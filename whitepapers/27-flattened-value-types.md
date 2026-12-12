@@ -7,7 +7,7 @@ description: "Indirection and boxing can make small values expensive. Flat stora
 
 # Flattened Value Types and Zero-Copy Data Structures
 
-**Technical Papers · Paper 27 · Version 0.4 · 11 December 2026**  
+**Technical Papers · Paper 27 · Version 0.5 · 12 December 2026**  
 **Status:** Expanded research paper (design and proposed evaluation; no new implementation or benchmark claim).
 
 ## The thesis
@@ -27,112 +27,22 @@ Define target-specific alignment, padding, layout and ABI; permit inline storage
 
 A telemetry record containing a timestamp, sensor ID and integer reading may be represented contiguously. A batch can move by transferring ownership of its buffer when the receiving domain permits it. Adding a variable-length label changes the layout problem: it needs a separate allocation, offset or validated representation. A native pointer is not a portable wire value.
 
-## Value semantics
+## Design requirements
 
-A value's meaning does not require one physical layout.
-
-- **Design obligation:** Choose representation without changing field access, equality or observable effects.
-- **Failure mode:** Changing storage can change observable identity or destruction behavior.
-- **Proposed evaluation:** Compare legal representations against a semantic reference.
-
-
-## Alignment and padding
-
-Native offsets depend on target alignment and field sizes.
-
-- **Design obligation:** Calculate offsets with checked arithmetic and avoid exposing padding.
-- **Failure mode:** Uninitialized padding can leak unrelated bytes.
-- **Proposed evaluation:** Test layouts and serialization independently.
-
-
-## Tagged sums
-
-A sum representation contains a discriminant and active payload.
-
-- **Design obligation:** Interpret only the active variant and validate external tags.
-- **Failure mode:** An invalid tag may expose a nonexistent field.
-- **Proposed evaluation:** Generate every variant plus invalid discriminants.
-
-
-## Recursive values
-
-Inline recursion cannot have infinite representation size.
-
-- **Design obligation:** Introduce legal indirection for recursive or dynamic portions.
-- **Failure mode:** Blind flattening can produce impossible size calculations.
-- **Proposed evaluation:** Compile recursive examples and test bounded representation.
-
-
-## Nested ownership
-
-A product can contain multiple resources with different lifetimes.
-
-- **Design obligation:** A move transfers its owned fields and preserves borrowed-field restrictions.
-- **Failure mode:** A partial move can leave an invalid destructor path.
-- **Proposed evaluation:** Test field moves, partial initialization and cleanup.
-
-
-## Views
-
-A typed buffer view depends on range, alignment and lifetime.
-
-- **Design obligation:** Check bounds and keep the backing buffer valid until all views expire.
-- **Failure mode:** Resizing or freeing storage can invalidate a live view.
-- **Proposed evaluation:** Exercise resize and release with outstanding borrows.
-
-
-## Zero-copy conditions
-
-Moving a buffer handle is distinct from moving bytes or eliminating validation.
-
-- **Design obligation:** Require compatible storage domains, lifetime and mutation authority.
-- **Failure mode:** A receiving actor may access freed or concurrently mutated data.
-- **Proposed evaluation:** Test sender termination after transfer and reject conflicting aliases.
-
-
-## Foreign ABI
-
-Source-level type equality does not establish ABI equality.
-
-- **Design obligation:** Validate calling convention, field layout, alignment and representation.
-- **Failure mode:** Foreign code may interpret an offset incorrectly.
-- **Proposed evaluation:** Use target-specific ABI fixtures with known values.
-
-
-## Wire representation
-
-A stable encoding describes semantic values rather than compiler padding.
-
-- **Design obligation:** Version schemas and validate byte order, lengths and offsets.
-- **Failure mode:** Process pointers and unchecked lengths are not portable.
-- **Proposed evaluation:** Round-trip across targets and reject invalid encodings.
-
-
-## Variable-length fields
-
-A dynamic payload may require offsets or separately owned allocations.
-
-- **Design obligation:** Validate every offset and total byte count before constructing a view.
-- **Failure mode:** Integer overflow may bypass a naive bounds check.
-- **Proposed evaluation:** Exercise maximum lengths and malformed offsets.
-
-
-## Trade-offs
-
-Inlining can increase copy cost, frame size and alignment overhead.
-
-- **Design obligation:** Measure allocation count, bytes moved and cache behavior.
-- **Failure mode:** Flattening a large rarely read value may reduce performance.
-- **Proposed evaluation:** Compare small products, large products and shared immutable values.
-
-
-## Evidence
-
-A layout optimization needs semantic and target-level verification.
-
-- **Design obligation:** Test every active variant, invalid input and ownership path on each backend.
-- **Failure mode:** A byte-identical host example is not proof of cross-backend support.
-- **Proposed evaluation:** Preserve guest results and ABI receipts for exact revisions.
+| Area | Requirement | Failure it prevents | How to test |
+|---|---|---|---|
+| Value semantics | Choose representation without changing field access, equality or observable effects. | Changing storage can change observable identity or destruction behavior. | Compare legal representations against a semantic reference. |
+| Alignment and padding | Calculate offsets with checked arithmetic and avoid exposing padding. | Uninitialized padding can leak unrelated bytes. | Test layouts and serialization independently. |
+| Tagged sums | Interpret only the active variant and validate external tags. | An invalid tag may expose a nonexistent field. | Generate every variant plus invalid discriminants. |
+| Recursive values | Introduce legal indirection for recursive or dynamic portions. | Blind flattening can produce impossible size calculations. | Compile recursive examples and test bounded representation. |
+| Nested ownership | A move transfers its owned fields and preserves borrowed-field restrictions. | A partial move can leave an invalid destructor path. | Test field moves, partial initialization and cleanup. |
+| Views | Check bounds and keep the backing buffer valid until all views expire. | Resizing or freeing storage can invalidate a live view. | Exercise resize and release with outstanding borrows. |
+| Zero-copy conditions | Require compatible storage domains, lifetime and mutation authority. | A receiving actor may access freed or concurrently mutated data. | Test sender termination after transfer and reject conflicting aliases. |
+| Foreign ABI | Validate calling convention, field layout, alignment and representation. | Foreign code may interpret an offset incorrectly. | Use target-specific ABI fixtures with known values. |
+| Wire representation | Version schemas and validate byte order, lengths and offsets. | Process pointers and unchecked lengths are not portable. | Round-trip across targets and reject invalid encodings. |
+| Variable-length fields | Validate every offset and total byte count before constructing a view. | Integer overflow may bypass a naive bounds check. | Exercise maximum lengths and malformed offsets. |
+| Trade-offs | Measure allocation count, bytes moved and cache behavior. | Flattening a large rarely read value may reduce performance. | Compare small products, large products and shared immutable values. |
+| Evidence | Test every active variant, invalid input and ownership path on each backend. | A byte-identical host example is not proof of cross-backend support. | Preserve guest results and ABI receipts for exact revisions. |
 
 ## Representation is not semantics
 
@@ -171,14 +81,9 @@ Propose a bounded model of two domains, one buffer, two views and one transfer o
 
 Measure actual bytes copied at each named boundary, validation time, allocations, retained bytes, locality and end-to-end guest latency. A no-copy path may be slower than copying into a local compact representation. The [compiler/runtime draft](https://github.com/atto-lang/atto-language-specs.md/blob/17056c6719e852f1cf3be8b868bf536915c7af14/spec/compiler-runtime-contract.md#5-ownership-and-allocation-across-managed-and-native-runtimes) provides the semantic design context; neither this paper nor an ABI sketch qualifies a particular backend.
 
-## Research acceptance boundary
+## Evidence status
 
-The experiments above are proposed rather than executed results. A report must identify workload, target, toolchain, source revision, expected observable outcomes and actual execution receipts. A successful experiment on one backend does not establish parity.
+Check size, alignment, aliasing, moves and native loads/stores across qualified targets. No tests, benchmarks or proofs are reported in this paper. A result counts only with the exact source revision, target, toolchain and execution record, and a result on one backend does not establish another.
 
-## What would establish the claim?
+Related: [Paper 03](03-memory-ownership-and-zero-gc.html). See the [editorial evidence policy](README.html) and [publication status](STATUS.html).
 
-Check size, alignment, aliasing, moves and native loads/stores across qualified targets.
-
-**Evidence boundary:** No new tests, benchmarks or formal proofs are reported here. Backend support and production readiness require separate exact-revision receipts.
-
-Related foundation: [Paper 03](03-memory-ownership-and-zero-gc.html). See the [editorial evidence policy](README.html) and [publication status](STATUS.html).

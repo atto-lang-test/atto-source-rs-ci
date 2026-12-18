@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, mkdir, symlink, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { packagePlayground, ASSETS, PUBLICATION_ASSETS, validateBrandSvg, validateBrandPng } from './package-playground.mjs';
+import { packagePlayground, ASSETS, PUBLICATION_ASSETS, validateBrandSvg, validateBrandPng, validateLogoPng, LOGO_PNGS } from './package-playground.mjs';
 
 async function fixture(t) {
   const workspace = await mkdtemp(join(tmpdir(),'atto-public-package-'));
@@ -19,7 +19,7 @@ async function fixture(t) {
   for (const name of PUBLICATION_ASSETS) {
     const file = join(renderedSiteRoot, name);
     await mkdir(dirname(file), {recursive:true});
-    const bytes = ['deck/index.html','survey/index.html','comparisons/index.html','contributing/index.html'].includes(name) || name.endsWith('.js') || name.endsWith('.svg') || name.endsWith('.css') || name.endsWith('.png')
+    const bytes = ['deck/index.html','slideshow/index.html','survey/index.html','comparisons/index.html','contributing/index.html','logos/index.html'].includes(name) || name.endsWith('.js') || name.endsWith('.svg') || name.endsWith('.css') || name.endsWith('.png')
       ? await readFile(new URL('../../' + name, import.meta.url))
       : Buffer.from('<!doctype html><html lang="en"><head><title>Documentation fixture</title></head><body>Reviewed ' + name + '</body></html>');
     await writeFile(file, bytes);
@@ -218,7 +218,7 @@ test('packaging refuses active content in the logo allowlist', async t => {
 });
 
 test('approved PNG derivatives reject unknown or modified bytes', async () => {
-  for (const name of ['assets/favicon-32x32.png','assets/apple-touch-icon.png','assets/atto-social-preview.png']) {
+  for (const name of ['assets/atto-logo-blue.png','assets/favicon-32x32.png','assets/apple-touch-icon.png','assets/atto-social-preview.png']) {
     const source=await readFile(new URL('../../'+name,import.meta.url));
     assert.doesNotThrow(()=>validateBrandPng(source,name));
     assert.throws(()=>validateBrandPng(Buffer.concat([source,Buffer.from('injection')]),name),
@@ -226,6 +226,18 @@ test('approved PNG derivatives reject unknown or modified bytes', async () => {
     const altered=Buffer.from(source);altered[20]^=1;
     assert.throws(()=>validateBrandPng(altered,name),/Invalid or altered Atto brand PNG/);
   }
+});
+test('wordmark gallery PNGs are pinned to exact bytes and dimensions', async () => {
+  for (const name of ['logos/square/atto-orbitron-aqua-rose.png','logos/core/atto-blue.png']) {
+    const source=await readFile(new URL('../../'+name,import.meta.url));
+    assert.doesNotThrow(()=>validateLogoPng(source,name));
+    assert.throws(()=>validateLogoPng(Buffer.concat([source,Buffer.from('injection')]),name),
+      /Invalid or altered Atto wordmark PNG/);
+    const altered=Buffer.from(source);altered[20]^=1;
+    assert.throws(()=>validateLogoPng(altered,name),/Invalid or altered Atto wordmark PNG/);
+    assert.throws(()=>validateLogoPng(source,'logos/core/unknown.png'),/Invalid or altered Atto wordmark PNG/);
+  }
+  assert.equal(Object.keys(LOGO_PNGS).length,PUBLICATION_ASSETS.filter(x=>x.startsWith('logos/')&&x.endsWith('.png')).length);
 });
 test('staged publication refuses a tampered social preview',async t=>{
   const f=await fixture(t);

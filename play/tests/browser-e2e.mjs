@@ -744,6 +744,42 @@ try {
       await js(`new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(${literal});r.onsuccess=()=>resolve(true);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('tab test cleanup blocked'))})`);
     }
   }
+  // Check rendered styles on both the checkout and the staged release.
+  const themePicker = "document.querySelector('header [data-editor-theme-picker]')";
+  const chooseTheme = theme => js(`(() => {
+    const select = ${themePicker};
+    select.value = ${JSON.stringify(theme)};
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+    return document.documentElement.dataset.editorTheme;
+  })()`);
+  async function checkThemeLayout() {
+    try {
+      for (const width of [320, 375, 600, 851, 1280]) {
+        await cdp('Emulation.setDeviceMetricsOverride', {width,height:800,deviceScaleFactor:1,mobile:false});
+        assert.ok(await js(`(() => {
+          const header = document.querySelector('header').getBoundingClientRect();
+          const box = ${themePicker}.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= innerWidth &&
+            box.top >= header.top && box.bottom <= header.bottom;
+        })()`), 'theme picker fits header at ' + width);
+      }
+    } finally {
+      await cdp('Emulation.clearDeviceMetricsOverride');
+    }
+  }
+  await example('fib');
+  const keywordColor = () => js("getComputedStyle(document.querySelector('.syntax-layer .tok-keyword')).color");
+  const beforeTheme = await js("document.querySelector('#source').value");
+  const paletteColors = new Set();
+  for (const theme of ['atto','vscode','intellij','sublime','zed','emacs','vim']) {
+    assert.equal(await chooseTheme(theme), theme);
+    paletteColors.add(await keywordColor());
+    assert.equal(await js("document.querySelector('#source').value"), beforeTheme);
+  }
+  assert.equal(paletteColors.size, 7, 'distinct rendered keyword colors');
+  await example('hello');
+  assert.equal(await keywordColor(), 'rgb(255, 255, 96)');
+  await checkThemeLayout();
   const createBefore = await js("localStorage.getItem('atto.playground.saved-programs.v1')");
   // /play/create/ is the separate project surface; the single-file
   // draft entry remains /play/?create=1. Never wait for the wrong editor DOM.
@@ -752,6 +788,16 @@ try {
   await poll(()=>js("location.pathname==='/play/create/' && document.querySelectorAll('textarea[data-project-file]').length===6 && document.querySelector('#package-manifest')"),'Create route opens project');
   assert.equal(await js("Boolean(document.querySelector('#source'))"),false);
   assert.equal(await js("localStorage.getItem('atto.playground.saved-programs.v1')"),createBefore);
+  await poll(()=>js("document.readyState === 'complete' && document.querySelectorAll('.project-syntax').length === 7"),'project highlighting ready');
+  assert.equal(await js(themePicker+'.value'), 'vim');
+  await checkThemeLayout();
+  const projectColors = () => js(`Array.from(document.querySelectorAll('.project-syntax'),
+    layer => getComputedStyle(layer.querySelector('.tok-keyword')).color)`);
+  assert.deepEqual(await projectColors(), Array(7).fill('rgb(255, 255, 96)'));
+  assert.equal(await chooseTheme('vscode'), 'vscode');
+  assert.deepEqual(await projectColors(), Array(7).fill('rgb(86, 156, 214)'));
+  await chooseTheme('atto');
+  ok('shared syntax theme follows examples, project files and manifest at mobile and desktop widths');
   ok('create route opens six-file project with manifest and without saved-program writes');
   await navigate(base+'?create=1');
   await poll(async()=>await js("document.querySelector('#example')?.value === 'custom:new'"),'Create query selects custom draft');
@@ -1287,16 +1333,16 @@ try {
     assert.ok(matching.every(token => token.color === rgb), 'unexpected color for ' + word);
   };
   for (const word of ['^', '=', 'eq', 'neq']) expectPaint(word, 'operator-accent', 'rgb(255, 120, 138)');
-  for (const word of ['borrow', 'take', 'share', 'copy']) expectPaint(word, 'keyword', 'rgb(185, 162, 255)');
+  for (const word of ['borrow', 'take', 'share', 'copy']) expectPaint(word, 'keyword', 'rgb(147, 197, 253)');
   const bangs = painted.filter(token => token.text === '!' && token.kind === 'tok-ownership-bang');
   assert.equal(bangs.length, 6, 'copy!! must contribute two separately highlighted bangs');
   assert.ok(bangs.every(token => token.color === 'rgb(255, 120, 138)'));
   for (const word of ['block', 'task']) expectPaint(word, 'concurrency', 'rgb(101, 222, 185)');
-  expectPaint('Packet', 'user-type', 'rgb(233, 185, 255)');
+  expectPaint('Packet', 'user-type', 'rgb(253, 164, 175)');
   expectPaint('int', 'type', 'rgb(114, 216, 223)');
   assert.equal(painted.some(token => token.text.includes('class Fake') && token.kind !== 'tok-comment'), false);
   assert.equal(painted.some(token => token.text.includes('copy!! block task Packet') && token.kind !== 'tok-string'), false);
-  ok('source overlay renders exact red operators and bangs, purple ownership words, mint blocks, and distinct type colors');
+  ok('source overlay renders exact red operators and bangs, blue ownership words, mint blocks, and distinct type colors');
   await example('hello');
   let s=await run('success','main() → 42');
   assert.match(s.output,/^Hello from WebAssembly!\n42\nmain\(\) → 42/);
@@ -1555,6 +1601,17 @@ try {
   assert.match(wasmTimers.stopped.message,/^E_STOPPED:/);
   assert.equal(wasmTimers.stopped.stdout,'');
   ok('Chromium event-loop tenant resumes a compiled timer guest and honors supervisor STOP');
+  // A real three-second task sleep must outlive the old fixed 3s watchdog.
+  // Keep the existing non-cooperative scalar/actor deadline tests unchanged.
+  // The preceding architecture/Worker checks run on a different route.
+  await navigate(base);
+  await poll(async () => await js("!!document.querySelector('#source') && !!document.querySelector('#run')"), 'playground editor restored');
+  await source('susp fnc delayed_answer(): int { await sleeper(3000ms); return 42; }\npub susp fnc main(): int { val pending = task { return await delayed_answer(); }; return await pending; }');
+  const longTimerStarted = performance.now();
+  s = await run('success','main() → 42');
+  assert.ok(performance.now() - longTimerStarted >= 3000, 'three-second sleep returned too early');
+  assert.match(s.output,/OresVM (?:carrier thread|event-loop driver)/);
+  ok('pinned compiler three-second sleep completes within bounded task watchdog');
   // Homepage showcase deep links must compile real Atto, then run guest Wasm.
   await navigate(base + '?example=preview/lambdas&run=1');
   // Navigation may resolve while the previous document is still visible.

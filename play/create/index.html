@@ -8,12 +8,15 @@
   <title>AttoLang · Multi-file project playground</title>
   <link rel="stylesheet" href="/play/create/styles.css">
   <script type="module" src="/play/create/project.js"></script>
+  <link rel="stylesheet" href="/play/editor-themes.css">
+  <script type="module" src="/play/src/editor-themes.js"></script>
 </head>
 <body>
   <header>
     <nav aria-label="Playground navigation"><a href="/play/">Single-file playground</a> · <a href="/play/?create">Custom panel</a></nav>
     <h1>Multi-file project playground</h1>
     <p>Edit Atto source files and the project’s package manifest.</p>
+    <label class="editor-theme-control">Syntax theme <select data-editor-theme-picker><option value="atto">Atto (default)</option><option value="vscode">VS Code</option><option value="intellij">IntelliJ</option><option value="sublime">Sublime Text</option><option value="zed">Zed</option><option value="emacs">Emacs</option><option value="vim">Vim</option></select></label>
   </header>
   <main>
     <section class="panel project-build" aria-labelledby="project-build-title">
@@ -26,11 +29,12 @@
         <select id="project-profile" disabled><option value="direct">Direct imports</option><option value="transitive" disabled>Transitive imports</option><option value="package" disabled>Package manifest</option></select>
       </div>
       <div class="build-actions">
+        <button id="load-grouped" type="button" disabled>Load grouped imports example</button>
         <button id="load-transitive" type="button" disabled>Load transitive example</button>
         <button id="load-package" type="button" disabled>Load package example</button>
         <button id="load-module" type="button" disabled>Load module example</button>
       </div>
-      <p>Direct and transitive profiles link file functions. The package profile uses typed module linking when supported by the verified compiler. A module-qualified class is distinct from a standalone class import.</p>
+      <p>Use Direct or Transitive imports to link file functions. Use Package manifest to resolve namespace exports and typed module imports.</p>
       <p id="project-status" role="status" data-state="unchecked">Compiler support not checked.</p>
       <pre id="project-output" aria-label="Project output" aria-live="polite"></pre>
       <div id="project-diagnostics" aria-label="Diagnostic file navigation"></div>

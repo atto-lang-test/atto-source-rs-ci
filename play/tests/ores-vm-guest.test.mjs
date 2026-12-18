@@ -44,11 +44,52 @@ for (const [name, want] of Object.entries(EXPECT)) {
   });
 }
 
+test('checked wake guest runs through worker admission and the real scheduler', async () => {
+  const [wasm, source, raw] = await Promise.all([
+    readFile(new URL('checked-wake.wasm', dir)),
+    readFile(new URL('checked-wake.atto', dir)),
+    readFile(new URL('CHECKED-WAKE-PROVENANCE.json', dir), 'utf8'),
+  ]);
+  const receipt = JSON.parse(raw);
+  assert.equal(createHash('sha256').update(source).digest('hex'), receipt.source_sha256);
+  assert.equal(createHash('sha256').update(wasm).digest('hex'), receipt.wasm_sha256);
+  assert.equal(wasm.length, receipt.bytes);
+  assert.equal(taskGuestAbi(await WebAssembly.compile(wasm)), true);
+  const result = await runTenantWasm({ tenantId: 'task-checked-wake', wasm, timeoutMs: 5000 });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.value, '42');
+  assert.equal(result.scheduler, 'carrier');
+
+  const withoutCheckedMarker = stripCustomSection(wasm, 'atto.task.checked_wake.v1');
+  const denied = await runTenantWasm({ tenantId: 'task-missing-wake-marker', wasm: withoutCheckedMarker, timeoutMs: 5000 });
+  assert.equal(denied.ok, false);
+  assert.match(denied.message, /E_TASK_ABI/);
+});
+
 test('sleeper waits on a real reactor timer, not a busy loop', async () => {
   const started = performance.now();
   const result = await runTenantWasm({ tenantId: 'task-timer', wasm: await guest('timers-sleep'), timeoutMs: 5000 });
   assert.equal(result.ok, true, result.message);
   assert.ok(performance.now() - started >= 95, 'await sleeper(100ms) resumes after ~100 ms');
+});
+
+test('pinned compiler sleeper(3000ms) actually suspends for three seconds', async () => {
+  const compiler = await createCompiler(await readFile(new URL('../public/atto_compiler.wasm', import.meta.url)));
+  const source = 'susp fnc delayed_answer(): int { await sleeper(3000ms); return 42; }\n'
+    + 'pub susp fnc main(): int { val pending = task { return await delayed_answer(); }; return await pending; }';
+  const result = compiler.compile(source);
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  const module = await WebAssembly.compile(result.wasm);
+  assert.equal(taskGuestAbi(module), true);
+  const instance = await WebAssembly.instantiate(module);
+  const vm = createOresVM({ instance, scheduler: 'event-loop' });
+  const started = performance.now();
+  const execution = vm.run();
+  assert.ok(vm.reactor.pendingCount > 0, 'guest must park on a pending timer');
+  const outcome = await execution;
+  assert.equal(outcome.value, 42n);
+  assert.ok(performance.now() - started >= 3000, 'guest resumed before its monotonic deadline');
+  assert.equal(vm.reactor.pendingCount, 0);
 });
 
 test('supervisor STOP retires a compiled guest parked on a timer in the event-loop driver', async () => {

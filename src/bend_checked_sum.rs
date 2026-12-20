@@ -123,11 +123,14 @@ fn lower(tokens: &[Token], reduction_pos: Pos) -> Result<Program> {
     let mut c = Cursor { tokens, at: 0 };
     c.expect([identifier("pub"), identifier("fnc")])?;
     let helper = c.binding()?;
-    if helper == "main" || crate::check::reserved_top_level_function_name(&helper) {
-        return Err(c.reject("expected a distinct reduction function"));
+    if helper != "total" {
+        return Err(c.reject("the checked-sum pilot requires the total function from the shared profile"));
     }
     c.expect([LParen, identifier("Sequence"), Lt, identifier("int"), Gt])?;
     let input = c.binding()?;
+    if input == "Integer" {
+        return Err(c.reject("the sequence parameter cannot shadow Integer.checked_add"));
+    }
     c.expect([
         RParen,
         Colon,

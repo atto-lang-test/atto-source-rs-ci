@@ -103,6 +103,7 @@ pub mod target_typed;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
 pub mod wasm;
+mod bend_checked_sum;
 
 pub use diag::{Diagnostic, Pos};
 
@@ -215,6 +216,15 @@ fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::
     -> Result<Vec<u8>, Diagnostic> {
     if allocation_guarantees::present(&tokens) {
         return allocation_guarantees::compile(tokens);
+    }
+    if let Some(program) = bend_checked_sum::try_lower(&tokens)? {
+        let typed = check::check(&program)?;
+        actor_stack_bound::verify(&typed)?;
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
     }
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
     // Affine Future-family violations are diagnosed before any lowerer/emitter.

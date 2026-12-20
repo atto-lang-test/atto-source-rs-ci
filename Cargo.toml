@@ -566,3 +566,7 @@ path = "tests/named_static_call_v1.rs"
 [[test]]
 name = "actor_spawn_reservation"
 path = "tests/actor_spawn_reservation.rs"
+
+[[test]]
+name = "bend_checked_sum"
+path = "tests/bend_checked_sum.rs"

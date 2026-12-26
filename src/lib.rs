@@ -528,7 +528,7 @@ pub fn compile_full_coverage(source: &str, logical_path: &std::path::Path) -> Re
 
 fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
-        "function coverage is limited to the checked synchronous scalar Wasm profile")
+        "coverage is not available for this program: actors, generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
 }
 
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
@@ -1447,14 +1447,15 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
-    // Initial full-site qualification is deliberately scalar-only. The full
-    // candidate's counters are the only permitted globals; richer profiles
-    // require a separate runtime/actor/cleanup qualification.
-    if coverage_export::enabled() && (output != WasmOutput::Plain || javascript || typed.heap || typed.strings
-        || !typed.data.is_empty() || typed.globals.len() != coverage_export::count() as usize
+    // Full-site profile: synchronous programs, including strings, heap values,
+    // host imports and guest error handling (throw, raise, trap, catch, defer,
+    // recover, finally). Counters are the only permitted source globals: they sit
+    // after the heap pointer and before the catch-depth cell, so no runtime cell
+    // moves. Actors, generators and tasks need their own qualification.
+    if coverage_export::enabled() && (output != WasmOutput::Plain || javascript
+        || typed.globals.len() != coverage_export::count() as usize
         || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty()
-        || typed.task_main || typed.guest_eh || typed.raise_tag || typed.catch_depth
-        || !typed.imports.is_empty() || coverage_export::emission_plan(typed.globals.len()).is_none()) {
+        || typed.task_main || coverage_export::emission_plan(typed.globals.len()).is_none()) {
         return Err(coverage_unsupported());
     }
     let mut bytes = match output {

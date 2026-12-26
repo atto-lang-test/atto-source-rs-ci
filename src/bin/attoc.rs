@@ -790,13 +790,13 @@ fn instrument_capabilities() -> String {
     // Hooks emitted for every tool that consumes them.
     const SUPPORTED: &[&str] = &[
         "fn.enter", "stmt", "branch.arm", "branch.else_implicit", "call",
-        "actor.spawn", "actor.send", "actor.receive",
+        "error.throw", "error.raise",
     ];
-    // Indexed as statement/guard sites, but the coverage profile refuses any
-    // program containing them (E_COVERAGE_UNSUPPORTED), so no coverage probe is
-    // ever emitted. I8: say so per tool instead of claiming them.
-    const INDEX_ONLY: &[&str] = &["error.throw", "error.raise"];
-    const COVERAGE_REFUSED: &[&str] = &["error.catch", "error.recover", "cleanup.defer", "cleanup.finally"];
+    // Counted by coverage under synthetic keys; the index has no entity for
+    // them. Exact counts: tests/coverage_error_hooks_guest.rs.
+    const COVERAGE_ONLY: &[&str] = &["error.catch", "error.recover", "cleanup.defer", "cleanup.finally"];
+    // Indexed, but coverage refuses programs with actors (E_COVERAGE_UNSUPPORTED).
+    const INDEX_ONLY: &[&str] = &["actor.spawn", "actor.send", "actor.receive"];
     const UNSUPPORTED: &[&str] = &[
         "fn.exit.normal", "fn.exit.throw", "fn.exit.raise", "fn.exit.panic", "fn.exit.cancel",
         "alloc", "free", "actor.exit", "actor.restart", "task.suspend", "task.resume",
@@ -804,10 +804,10 @@ fn instrument_capabilities() -> String {
     ];
     let hooks: Vec<String> = SUPPORTED.iter().map(|h| format!("    \"{h}\": \"supported\""))
         .chain(INDEX_ONLY.iter().map(|h| format!("    \"{h}\": {{\"index\": \"supported\", \"coverage\": \"unsupported\", \"*\": \"unsupported\"}}")))
-        .chain(COVERAGE_REFUSED.iter().map(|h| format!("    \"{h}\": \"unsupported\"")))
+        .chain(COVERAGE_ONLY.iter().map(|h| format!("    \"{h}\": {{\"coverage\": \"supported\", \"*\": \"unsupported\"}}")))
         .chain(UNSUPPORTED.iter().map(|h| format!("    \"{h}\": \"unsupported\"")))
         .collect();
     format!(
-        "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage limited to the checked synchronous scalar Wasm profile: programs with throw/raise/trap/catch/defer/recover/finally fail closed with E_COVERAGE_UNSUPPORTED, so coverage is L1\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L1\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
+        "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; programs with actors, generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
         env!("CARGO_PKG_VERSION"), hooks.join(",\n"))
 }

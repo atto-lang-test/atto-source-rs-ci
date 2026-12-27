@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn differential_ledger_and_dispatch_guard() {
         #[derive(Clone)]
-        struct Cell { phase: u8, generation: u64, stamp: usize, ticket: usize, value: u64 }
+        struct Cell { phase: u8, generation: u64, ticket: usize, value: u64 }
         let mut decisions = 0usize;
         for capacity in [1usize, 2, 4, 8] {
             for seed in [0u64, (1u64<<63)-2, u64::MAX-3, u64::MAX] {
@@ -346,8 +346,10 @@ mod tests {
                     thread::scope(|scope| {
                         scope.spawn(|| assert!(!pump.can_dispatch_here().unwrap())).join().unwrap();
                     });
-                    let mut slots: Vec<Cell>=(0..capacity).map(|i|Cell{phase:0,generation:seed,stamp:capacity-i,ticket:usize::MAX,value:0}).collect();
-                    let mut stamp=capacity;
+                    let mut slots: Vec<Cell>=(0..capacity).map(|_|Cell{phase:0,generation:seed,ticket:usize::MAX,value:0}).collect();
+                    // Mirror the pump's FIFO free list, including its initial-generation gate.
+                    let mut model_free=std::collections::VecDeque::<usize>::new();
+                    if seed < u64::MAX { model_free.extend(0..capacity); }
                     let mut ready=std::collections::VecDeque::<usize>::new();
                     let mut tickets:Vec<Option<Ticket>>=Vec::new();
                     let mut rng=0x9e3779b9u32^(capacity as u32)^trial.wrapping_mul(0x45d9f3b);
@@ -359,7 +361,7 @@ mod tests {
                         let id=if tickets.is_empty(){0}else{random() as usize%tickets.len()};
                         let value=(u64::from(random())<<32)|u64::from(random());
                         if op<2 {
-                            let chosen=if sealed{None}else{slots.iter().enumerate().filter(|(_,s)|s.phase==0&&s.generation!=u64::MAX).max_by_key(|(_,s)|s.stamp).map(|(i,_)|i)};
+                            let chosen=if sealed{None}else{model_free.pop_front()};
                             let actual=pump.reserve().unwrap();
                             assert_eq!(actual.is_some(),chosen.is_some());
                             if let Some(i)=chosen{
@@ -373,7 +375,7 @@ mod tests {
                             assert_eq!(actual,chosen.is_some());
                             if let Some(i)=chosen{
                                 if op==2{slots[i].phase=2;slots[i].value=value;ready.push_back(i);}
-                                else{stamp+=1;slots[i].phase=0;slots[i].stamp=stamp;}
+                                else{slots[i].phase=0;if slots[i].generation<u64::MAX {model_free.push_back(i);}}
                             }
                         }else{
                             let chosen=ready.pop_front();
@@ -384,7 +386,7 @@ mod tests {
                                 assert_eq!(pump.run_one(Duration::ZERO, |_|panic!("nested")).unwrap(),Outcome::Busy);
                             }).unwrap();
                             assert_eq!(actual,expected);
-                            if let Some(i)=chosen{stamp+=1;slots[i].phase=0;slots[i].stamp=stamp;}
+                            if let Some(i)=chosen{slots[i].phase=0;if slots[i].generation<u64::MAX {model_free.push_back(i);}}
                             assert!(pump.can_dispatch_here().unwrap());
                         }
                         decisions+=1;

@@ -31,22 +31,14 @@
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::actor_arena::{ArenaError, FixedActorArena};
 use crate::backend::{self, Compiled};
 use crate::frontend;
 
-/// Shared cross-backend upgrade status codes; do not renumber.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum UpgradeStatus {
-    Ok = 0,
-    Busy = 1,
-    Retired = 2,
-    Identity = 3,
-    Shape = 4,
-    Declined = 5,
-    NoMemory = 6,
-}
+/// Shared cross-backend upgrade status codes, defined once with the arena.
+pub use crate::actor_arena::upgrade_v1::UpgradeStatus;
 
 const MAX_FIELDS: usize = 3;
 const MAX_SOURCE: usize = 16384;
@@ -174,11 +166,22 @@ pub struct UpgradeReceipt {
     pub retired_image_id: String,
 }
 
+type StateArena = FixedActorArena<i64, MAX_FIELDS>;
+
+/// An upgrade keeps the incarnation (atto-spec #662). Only a restart, which
+/// this host does not implement, would change it.
+const INCARNATION: u64 = 1;
+static NEXT_ACTOR_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One live actor incarnation: identity is this value; state, mailbox and
 /// outputs survive an upgrade, only the generation changes.
 pub struct ScalarActorV1 {
     generation: Rc<ActorGenerationV1>,
-    state: Vec<i64>,
+    actor_id: u64,
+    arena_id: u64,
+    /// Actor-owned words. `None` only inside `upgrade`, while `migrate_v1`
+    /// owns the arena by value; every path there puts an arena back.
+    state: Option<StateArena>,
     mailbox: VecDeque<i64>,
     outputs: VecDeque<i64>,
     retired: bool,
@@ -194,15 +197,23 @@ impl ScalarActorV1 {
                 return Err(deny(&format!("field {} is never initialized", f.name)));
             }
         }
-        let mut state: Vec<i64> = generation
+        let mut words: Vec<i64> = generation
             .fields
             .iter()
             .map(|f| f.constant_init.unwrap_or(0))
             .collect();
-        generation.apply(&generation.start, &mut state, 0)?;
+        generation.apply(&generation.start, &mut words, 0)?;
+        let actor_id = NEXT_ACTOR_ID.fetch_add(1, Ordering::Relaxed);
+        let arena_id = 1;
+        let mut arena = StateArena::new(actor_id, INCARNATION, arena_id).map_err(arena_error)?;
+        for word in words {
+            arena.try_insert(word).map_err(|(e, _)| arena_error(e))?;
+        }
         Ok(ScalarActorV1 {
             generation,
-            state,
+            actor_id,
+            arena_id,
+            state: Some(arena),
             mailbox: VecDeque::new(),
             outputs: VecDeque::new(),
             retired: false,
@@ -231,13 +242,36 @@ impl ScalarActorV1 {
             return Ok(false);
         };
         let generation = Rc::clone(&self.generation);
-        let mut next = self.state.clone();
+        let mut next = self.load()?;
         generation.apply(&generation.receive, &mut next, value)?;
-        if let Some(send) = &generation.send {
-            self.outputs.push_back(run_handler(send, &next, value)?);
-        }
-        self.state = next;
+        let output = generation
+            .send
+            .as_ref()
+            .map(|send| run_handler(send, &next, value))
+            .transpose()?;
+        // Nothing is stored or emitted until the whole turn has succeeded.
+        self.store(&next)?;
+        self.outputs.extend(output);
         Ok(true)
+    }
+
+    fn load(&self) -> Result<Vec<i64>, String> {
+        let arena = self.state.as_ref().ok_or("actor state is unavailable")?;
+        (0..self.generation.fields.len())
+            .map(|i| {
+                let handle = arena.field_handle_v1(i).ok_or("actor field is vacant")?;
+                arena.get(handle).copied().map_err(arena_error)
+            })
+            .collect()
+    }
+
+    fn store(&mut self, words: &[i64]) -> Result<(), String> {
+        let arena = self.state.as_mut().ok_or("actor state is unavailable")?;
+        for (i, word) in words.iter().enumerate() {
+            let handle = arena.field_handle_v1(i).ok_or("actor field is vacant")?;
+            *arena.get_mut(handle).map_err(arena_error)? = *word;
+        }
+        Ok(())
     }
 
     pub fn take_output(&mut self) -> Option<i64> {
@@ -272,12 +306,56 @@ impl ScalarActorV1 {
             return refuse(UpgradeStatus::Identity, "CONTROL contract changed");
         }
         let migrated = candidate.state_canonical() != current.state_canonical();
-        let next_state = if migrated {
-            migrate(&current.fields, &self.state, &candidate.fields)?
+        // Plan first, so rule refusals happen while the arena is untouched.
+        let plan = if migrated {
+            plan_migration(&current.fields, &candidate.fields)?
         } else {
-            self.state.clone()
+            Vec::new()
         };
-        self.state = next_state;
+        let Some(mut arena) = self.state.take() else {
+            return refuse(UpgradeStatus::Retired, "actor state is unavailable");
+        };
+        let (old_count, new_count) = (current.fields.len(), candidate.fields.len());
+        let status = if migrated {
+            // A fresh arena id fences every handle minted by the old arena.
+            let next_arena_id = self.arena_id.wrapping_add(1);
+            let moved = arena.migrate_v1::<i64, MAX_FIELDS, _>(
+                self.actor_id,
+                INCARNATION,
+                INCARNATION,
+                next_arena_id,
+                old_count,
+                new_count,
+                |old, new| {
+                    for (i, step) in plan.iter().enumerate() {
+                        let word = match *step {
+                            Step::Carry(from) => *old.get(from).ok_or(())?,
+                            Step::Initialize(word) => word,
+                        };
+                        new.set(i, word).map_err(|_| ())?;
+                    }
+                    Ok(())
+                },
+            );
+            match moved {
+                Ok(fresh) => {
+                    self.state = Some(fresh);
+                    self.arena_id = next_arena_id;
+                    UpgradeStatus::Ok
+                }
+                Err((old, status)) => {
+                    self.state = Some(old);
+                    status
+                }
+            }
+        } else {
+            let status = arena.adopt_v1(self.actor_id, INCARNATION, old_count, new_count);
+            self.state = Some(arena);
+            status
+        };
+        if status != UpgradeStatus::Ok {
+            return refuse(status, "actor state arena refused the upgrade");
+        }
         self.generation = candidate;
         Ok(UpgradeReceipt {
             migrated,
@@ -286,14 +364,23 @@ impl ScalarActorV1 {
     }
 }
 
+fn arena_error(error: ArenaError) -> String {
+    format!("actor state arena: {error:?}")
+}
+
+/// How one new field gets its value.
+enum Step {
+    Carry(usize),
+    Initialize(i64),
+}
+
 /// Derived migration: carry same name (all fields are int), initialize a new
 /// field from its constant initializer, refuse an implicit removal. Removal is
 /// reported before a missing initializer, so a rename names its removed field.
-fn migrate(
+fn plan_migration(
     old: &[FieldDecl],
-    values: &[i64],
     new: &[FieldDecl],
-) -> Result<Vec<i64>, (UpgradeStatus, String)> {
+) -> Result<Vec<Step>, (UpgradeStatus, String)> {
     for o in old {
         if !new.iter().any(|n| n.name == o.name) {
             return Err((
@@ -304,8 +391,8 @@ fn migrate(
     }
     new.iter()
         .map(|n| match old.iter().position(|o| o.name == n.name) {
-            Some(i) => Ok(values[i]),
-            None => n.constant_init.ok_or_else(|| {
+            Some(i) => Ok(Step::Carry(i)),
+            None => n.constant_init.map(Step::Initialize).ok_or_else(|| {
                 (
                     UpgradeStatus::Shape,
                     format!(

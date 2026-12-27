@@ -239,3 +239,35 @@ fn the_profile_stays_closed() {
         "spawn refuses an uninitialized field"
     );
 }
+
+/// Each migration moves the words to a fresh arena, so a chain of upgrades
+/// (adopt, adopt back, migrate, migrate again) must keep carrying them.
+#[test]
+fn a_chain_of_upgrades_and_a_code_only_downgrade_keep_state() {
+    let compile = |source: &str| ActorGenerationV1::compile(source).unwrap();
+    let mut actor = spawn_v1();
+    assert_eq!(deliver(&mut actor, 1), 6);
+    assert!(!actor.upgrade(compile(V2)).unwrap().migrated);
+    assert_eq!(deliver(&mut actor, 1), 107);
+    assert!(!actor.upgrade(compile(V1)).unwrap().migrated, "downgrade");
+    assert_eq!(deliver(&mut actor, 1), 108, "v1 code on the state v2 left");
+    assert!(actor.upgrade(compile(V2_BONUS)).unwrap().migrated);
+    assert_eq!(deliver(&mut actor, 1), 1109);
+    // Reordered fields carry by name, not by position.
+    let v3 = "
+define actor Counter as
+  let int extra = 7;
+  let int bonus;
+  let int count;
+  receive(ActorMail<int> mail): void {
+    self.count = self.count + mail.value;
+    self.send(self.count + self.bonus + self.extra);
+    return;
+  }
+end";
+    assert!(actor.upgrade(compile(v3)).unwrap().migrated);
+    assert_eq!(deliver(&mut actor, 1), 1117, "110 + 1000 + 7");
+    let (status, why) = actor.upgrade(compile(V1)).unwrap_err();
+    assert_eq!(status, UpgradeStatus::Shape, "{why}");
+    assert_eq!(deliver(&mut actor, 1), 1118, "refused downgrade changes nothing");
+}

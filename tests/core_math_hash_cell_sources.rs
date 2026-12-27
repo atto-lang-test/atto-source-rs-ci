@@ -37,8 +37,8 @@ fn fold_reference_vectors_not_compiled_guest() {
 }
 #[test]
 fn pure_policy_never_grants_cell_mutability() {
-    assert!(CELL.contains("not real Cell<T>/RefCell<T>"));
-    assert!(CELL.contains("do NOT grant loans"));
+    assert!(CELL.contains("*not* shared mutable storage or RefCell<T>"));
+    assert!(CELL.contains("must NEVER be represented as a live borrow capability"));
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn no_core_policy_predicate_is_a_borrow_capability_or_guest_proof() {
         assert_eq!(owner_can_move, writable == 1);
     }
     // Host-only independent model deliberately confers no source-level loan.
-    assert!(CELL.contains("NON-CAPABILITIES"));
+    assert!(CELL.contains("non-capability admission predicates"));
 }
 fn writer_active_is_true(value: i32) -> bool {
     value != 0

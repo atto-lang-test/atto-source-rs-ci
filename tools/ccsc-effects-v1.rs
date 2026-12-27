@@ -59,3 +59,58 @@ mod tests {
         assert!(!compatible(&a, &empty()));
     }
 }
+
+ // Conservative reference for concrete contracts only; generic normalization
+ // and lifetime/ownership variance require separate proof machinery.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ enum Domain { Actor(u64), TenantActor { vm: u64, actor: u64, incarnation: u64 } }
+ #[derive(Clone)]
+ struct ConcreteContract {
+     effects: Contract,
+     required_capabilities: Option<Effects>,
+     guarantees: Option<Effects>,
+     domain: Option<Domain>,
+ }
+ fn substitutes(actual: &ConcreteContract, bound: &ConcreteContract) -> bool {
+     compatible(&actual.effects, &bound.effects)
+         && matches!((&actual.required_capabilities, &bound.required_capabilities),
+             (Some(a), Some(b)) if a.is_subset(b))
+         && matches!((&actual.guarantees, &bound.guarantees),
+             (Some(a), Some(b)) if b.is_subset(a))
+         && matches!((&actual.domain, &bound.domain), (Some(a), Some(b)) if a == b)
+ }
+ #[cfg(test)]
+ mod concrete_tests {
+     use super::*;
+     fn base() -> ConcreteContract {
+         ConcreteContract {
+             effects: std::array::from_fn(|_| Some(Effects::new())),
+             required_capabilities: Some(Effects::new()),
+             guarantees: Some(["cleanup"].into_iter().collect()),
+             domain: Some(Domain::Actor(1)),
+         }
+     }
+     #[test] fn capability_cannot_widen() {
+         let b = base(); let mut a = b.clone();
+         assert!(substitutes(&a,&b));
+         a.required_capabilities = Some(["network"].into_iter().collect());
+         assert!(!substitutes(&a,&b));
+     }
+     #[test] fn guarantee_cannot_weaken() {
+         let b = base(); let mut a = b.clone();
+         a.guarantees = Some(Effects::new());
+         assert!(!substitutes(&a,&b));
+     }
+     #[test] fn unknown_domain_rejects() {
+         let b = base(); let mut a = b.clone();
+         a.domain = None;
+         assert!(!substitutes(&a,&b));
+     }
+     #[test] fn tenant_incarnation_not_interchangeable() {
+         let mut b = base();
+         b.domain = Some(Domain::TenantActor {vm:1,actor:1,incarnation:1});
+         let mut a = b.clone();
+         a.domain = Some(Domain::TenantActor {vm:1,actor:1,incarnation:2});
+         assert!(!substitutes(&a,&b));
+     }
+ }

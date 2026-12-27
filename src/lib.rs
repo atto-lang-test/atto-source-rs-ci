@@ -4,6 +4,7 @@
 //! No guest access, automatic registry trust or default CLI cache activation.
 
 /// Pinned Rust host allocator substrate; not guest integration.
+pub mod actor_scalar_profile_v1;
 pub mod actor_slab_heap;
 pub mod actor_slab_temporal_heap;
 /// Trusted host terminal drain gate; not guest scheduling or release authority.
@@ -110,6 +111,13 @@ pub mod protocol_session_ledger_v1;
 
 /// Canonical host metadata codec; not resolver authority or cache admission.
 pub mod incremental_declaration_id;
+
+#[cfg(all(
+    feature = "sqlite-native-host-v1",
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+pub mod sqlite_fenced_host_v1;
 
 /// Opt-in closed scalar native object compiler with identity wrapper elision.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -24,3 +24,5 @@ impl Store {
  #[test] fn roundtrip_and_dedup(){let d=tempfile::tempdir().unwrap();let s=Store::open(d.path()).unwrap();let a=s.put(b"state").unwrap();assert_eq!(a,s.put(b"state").unwrap());assert_eq!(s.get(&a).unwrap(),b"state");}
  #[test] fn corruption_and_traversal(){let d=tempfile::tempdir().unwrap();let s=Store::open(d.path()).unwrap();let a=s.put(b"state").unwrap();fs::write(d.path().join(&a),b"bad").unwrap();assert!(s.get(&a).is_err());assert!(s.get("../secret").is_err());}
 }
+
+pub mod manifest;

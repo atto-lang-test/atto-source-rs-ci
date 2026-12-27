@@ -32,3 +32,5 @@ pub mod ledger;
 pub mod chunks;
 
 pub mod remote;
+
+pub mod mock_remote;

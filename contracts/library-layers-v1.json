@@ -133,6 +133,33 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/alloc/bounds.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/alloc/dense_index.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/alloc/layout_policy.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/core/atomic.atto",
       "layer": "core",
       "imports": [],
@@ -520,6 +547,60 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/core/arena_plan.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/capacity_plan.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/budget_growth_v2.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/index_bounds.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/utf8_width_v1.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/html_text_width_v1.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/std/net/http_policy.atto",
       "layer": "std",
       "imports": [],
@@ -808,6 +889,15 @@
     },
     {
       "path": "stdlib/std/zorde.atto",
+      "layer": "std",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/std/http_wire.atto",
       "layer": "std",
       "imports": [],
       "capabilities": [

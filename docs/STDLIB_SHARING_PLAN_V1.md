@@ -211,6 +211,23 @@ Not hoisted in wave 1, and why:
   methods and explicit `borrow!`; the copies use `pub mtd (Utf8String self)`
   receivers. Adopting it needs a guest run on each compiler.
 
+### Wave 3, first part: Java's generic policies
+
+Ten units came from atto-source.java with only header comments changed:
+`core/{arena_plan,capacity_plan,budget_growth_v2,index_bounds,utf8_width_v1,html_text_width_v1}`,
+`alloc/{bounds,dense_index,layout_policy}` and `std/http_wire`. The three
+`alloc` units do not allocate; they return `Result<int, String>`, and the
+guard does not admit `String` in `core`.
+
+Still local to Java, on purpose: policies that mirror one Java host class
+(`cpu_budget_policy`, `source_budget_policy`, `cooperation_policy`,
+`task_parallel_policy`, `region_policy`, `admission_deadline_policy`,
+`http_response_phase_policy`, `actor_result_policy`).
+
+Blocked: about 4,700 lines (`alloc/{set,map,linked_list,bitset,allocator}`,
+`path_lexical`, `http`, `telemetry` and others) use `rt fail`, which
+atto-spec removed. They can move after atto-source.java#3941 converts them.
+
 ### Measured effect
 
 Each compiler's `origin/main` tree was given a lock that pins every wave 1 unit

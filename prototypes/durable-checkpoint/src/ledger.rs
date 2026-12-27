@@ -1,5 +1,5 @@
 //! Local SQLite publication authority. No distributed fencing claim.
-use crate::{Store,manifest::Manifest};
+use crate::{chunks::ChunkStore,manifest::Manifest};
 use rusqlite::{Connection,TransactionBehavior,params,OptionalExtension};
 use std::path::Path;
 pub type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
@@ -22,11 +22,11 @@ impl Ledger {
  }
  /// Caller supplies expected generation; chunks must already be durable.
  /// Assumes trusted store with no concurrent chunk deletion.
- pub fn publish(&mut self,store:&Store,m:&Manifest,expected:u64)->Result<bool>{
+ pub fn publish(&mut self,store:&impl ChunkStore,m:&Manifest,expected:u64)->Result<bool>{
  let bytes=m.encode()?;
  let epoch=i64::try_from(m.epoch)?; let generation=i64::try_from(expected)?;
  let next=generation.checked_add(1).ok_or("generation overflow")?;
- for c in &m.chunks {let id=c.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("");store.get(&id)?;}
+ for c in &m.chunks {let id=c.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("");store.get_verified(&id)?;}
  let tx=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
  let n=tx.execute("UPDATE actors SET generation=?4,manifest=?5 WHERE id=?1 AND epoch=?2 AND generation=?3",params![&m.actor[..],epoch,generation,next,bytes])?;
  tx.commit()?; Ok(n==1)
@@ -38,6 +38,7 @@ impl Ledger {
 }
 #[cfg(test)] mod tests {
  use super::*;
+ use crate::Store;
  #[test] fn stale_epoch_and_generation_and_reopen()->Result<()>{
  let d=tempfile::tempdir()?;let s=Store::open(&d.path().join("chunks"))?;let p=d.path().join("ledger.db");
  let mut l=Ledger::open(&p)?;let id=[1;16];let e=l.acquire(id)?;

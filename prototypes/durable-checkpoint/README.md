@@ -1,2 +1,4 @@
 # Durable checkpoint local prototype
 Standalone Rust crate; run cargo test --manifest-path Cargo.toml from this directory. Implements SHA-256 immutable chunks, atomic no-clobber publication, file and directory sync, integrity checks and deduplication. Intended for trusted local POSIX filesystem; no hostile filesystem, remote durability, ownership fencing, manifest CAS, or actor serialization guarantees yet. Next: canonical typed codec, manifest with actor ID/schema/code version/epoch/mailbox cursor/chunk IDs, fenced publication and crash injection. No Python, interpreter or tracing GC. Tests supplied but not yet executed.
+
+Local ledger prototype: SQLite WAL/FULL, monotonic local epochs, generation CAS, chunk verification before publication, reopen and stale-writer tests. Assumes trusted filesystem and no concurrent chunk reclamation. Not a distributed lease service. Tests not executed.

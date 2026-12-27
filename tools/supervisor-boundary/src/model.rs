@@ -58,6 +58,29 @@ struct World {
 }
 
 impl World {
+    fn new(t: &Table) -> Result<Self, String> {
+        Ok(World {
+            slot: t.slot.enter("-")?,
+            generation: 0,
+            consumed: 0,
+            budget: RESTARTS,
+            route: 0,
+            installed: 0,
+            refused: None,
+            sent: 0,
+            stops: 0,
+            child: None,
+            child_image: 0,
+            turn_open: false,
+            notices_sent: 0,
+            terminal_sent: false,
+            to_child: VecDeque::new(),
+            to_slot: VecDeque::new(),
+            promotions: 0,
+            duplicated: false,
+        })
+    }
+
     fn guard(&self, name: &str) -> bool {
         let stale = self.route != self.installed && self.refused != Some(self.route);
         match name {
@@ -128,7 +151,8 @@ impl World {
         if to.ends_with(".switching") && self.turn_open {
             return Err("switched code while a turn was still open".into());
         }
-        if event == "switch_ok" {
+        // A result that arrives after stop or panic is discarded, not installed.
+        if event == "switch_ok" && from.ends_with(".switching") {
             self.child_image = self.sent;
         }
         if from == "done" && to != "done" {
@@ -136,8 +160,7 @@ impl World {
         }
         self.child = Some(to);
         match emit.as_str() {
-            "-" | "defer" => {}
-            "refuse" => {}
+            "-" | "defer" | "refuse" | "cancel_owned" => {}
             kind => {
                 if self.terminal_sent {
                     return Err(format!("child sent `{kind}` after its final notice"));
@@ -207,10 +230,12 @@ impl World {
             })?;
         }
         if self.promotions < PROMOTIONS {
-            for image in (0..IMAGES).filter(|i| *i != self.route) {
-                attempt("another version promoted", &|w| {
+            for image in 0..IMAGES {
+                attempt(&format!("promote {image}"), &|w| {
                     w.promotions += 1;
                     w.route = image;
+                    // A refusal belongs to one attempt; promoting is a new one.
+                    w.refused = None;
                     w.slot_event(t, "promote")
                 })?;
             }
@@ -234,7 +259,15 @@ impl World {
             attempt("panic", &|w| w.child_event(t, "panic", 0))?;
         }
         for event in [
-            "init_ok", "init_fail", "turn_end", "suspend", "resume", "drain_timeout", "switch_ok", "switch_fail",
+            "init_ok",
+            "init_fail",
+            "turn_end",
+            "suspend",
+            "resume",
+            "drain_cancel",
+            "drain_timeout",
+            "switch_ok",
+            "switch_fail",
             "owned_settled",
         ] {
             if t.child.handles(&child, event) {
@@ -263,26 +296,7 @@ impl World {
 }
 
 pub fn explore(t: &Table, fence: Fence) -> Result<Report, String> {
-    let start = World {
-        slot: t.slot.enter("-")?,
-        generation: 0,
-        consumed: 0,
-        budget: RESTARTS,
-        route: 0,
-        installed: 0,
-        refused: None,
-        sent: 0,
-        stops: 0,
-        child: None,
-        child_image: 0,
-        turn_open: false,
-        notices_sent: 0,
-        terminal_sent: false,
-        to_child: VecDeque::new(),
-        to_slot: VecDeque::new(),
-        promotions: 0,
-        duplicated: false,
-    };
+    let start = World::new(t)?;
     let mut index = HashMap::from([(start.clone(), 0usize)]);
     let mut worlds = vec![start];
     let mut from: Vec<Option<(usize, String)>> = vec![None];
@@ -398,6 +412,35 @@ mod tests {
         broken("child done mail - = refuse", "child done mail_typo - = refuse", "no rule for `mail`");
         // A finished child must stay finished.
         broken("child done stop - = -", "child done stop - stopping -", "finished child ran again");
+    }
+
+    /// Follow one exact path and return the world it ends in.
+    fn walk(path: &[&str]) -> World {
+        let table = Table::parse(TABLE).unwrap();
+        let mut world = World::new(&table).unwrap();
+        for step in path {
+            let next = world.successors(&table, Fence::On).unwrap();
+            world = next.into_iter().find(|(label, _)| label == step).unwrap_or_else(|| panic!("`{step}` is not possible")).1;
+        }
+        world
+    }
+
+    /// Found in review: a drain timeout used to make a version uninstallable.
+    #[test]
+    fn a_refused_version_can_be_promoted_again() {
+        let refused = [
+            "supervisor spawns", "init_ok", "notice delivered", "mail", "promote 1", "command reaches child",
+            "drain_timeout", "notice delivered", "turn_end",
+        ];
+        let world = walk(&refused);
+        assert_eq!((world.slot.as_str(), world.child_image), ("present.running.steady", 0));
+        for again in [&["promote 0", "promote 1"][..], &["promote 1"][..]] {
+            let mut path = refused.to_vec();
+            path.extend(again);
+            path.extend(["command reaches child", "switch_ok", "notice delivered"]);
+            let world = walk(&path);
+            assert_eq!((world.slot.as_str(), world.child_image), ("present.running.steady", 1), "{again:?}");
+        }
     }
 
     #[test]

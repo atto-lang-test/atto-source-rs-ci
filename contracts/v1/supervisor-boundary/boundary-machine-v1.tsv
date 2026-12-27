@@ -31,6 +31,7 @@ child	live.upgrading.draining.turn	suspend	-	live.upgrading.draining.suspended	-
 child	live.upgrading.draining.suspended	resume	-	live.upgrading.draining.turn	-
 child	live.upgrading.draining.turn	drain_timeout	-	live.serving.turn	upgrade_refused
 child	live.upgrading.draining.suspended	drain_timeout	-	live.serving.suspended	upgrade_refused
+child	live.upgrading.draining	drain_cancel	-	=	cancel_owned
 child	live.upgrading.switching	switch_ok	-	live.serving.idle	upgrade_ok
 child	live.upgrading.switching	switch_fail	-	live.serving.idle	upgrade_refused
 child	starting	stop	-	stopping	-
@@ -39,11 +40,17 @@ child	live	panic	-	failing	-
 child	stopping	owned_settled	-	done	stopped
 child	stopping	panic	-	failing	-
 child	stopping	stop	-	=	-
+child	stopping	switch_ok	-	=	-
+child	stopping	switch_fail	-	=	-
+child	stopping	drain_timeout	-	=	-
 child	stopping	mail	-	=	refuse
 child	stopping	upgrade	-	=	-
 child	failing	owned_settled	-	done	failed
 child	failing	panic	-	=	-
 child	failing	stop	-	=	-
+child	failing	switch_ok	-	=	-
+child	failing	switch_fail	-	=	-
+child	failing	drain_timeout	-	=	-
 child	failing	mail	-	=	refuse
 child	failing	upgrade	-	=	-
 child	done	mail	-	=	refuse

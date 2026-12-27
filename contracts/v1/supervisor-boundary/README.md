@@ -47,7 +47,7 @@ state:
 4. A finished child never runs again.
 5. Code never switches while a turn is open.
 6. A version promoted at any moment, including during an upgrade, ends up running
-   unless the child refused it.
+   unless the child refused that attempt.
 7. The restart budget never goes negative.
 8. A supervisor that has stopped or escalated has no running child.
 9. The pair can always reach a finished state.
@@ -61,12 +61,38 @@ cargo run --release --manifest-path tools/supervisor-boundary/Cargo.toml -- \
   contracts/v1/supervisor-boundary/boundary-machine-v1.tsv
 ```
 
+## What a backend must supply
+
+- **A refusal belongs to one attempt.** Promoting again, including promoting the same
+  version, is a new attempt. That is how an operator retries after a drain timeout.
+  A backend that pulls (each member reads the current route at its next dispatch, as
+  .NET cohorts do) meets the same rule: only the latest route matters.
+- **Promotion checks compatibility first.** A version with an incompatible supervisor
+  contract must never be promoted. Otherwise a crash restart would install it,
+  because a restart starts fresh on the promoted version even if the old incarnation
+  refused it (for example, over a state migration).
+- **Drain deadline policy** is the supervisor's choice (spec ch. 27 rule 12):
+  `drain_cancel` cancels owned work and keeps draining, `drain_timeout` rolls back.
+- **A late switch result** after stop or panic is discarded, with its staged heap.
+
 `start_child` means: start the version promoted at that moment, as a new
 incarnation, and discard commands meant for the old one. The model takes that as
 given, so a backend must implement it.
 
+## Related models
+
+These own the detail inside or around this boundary, in atto-spec:
+`formal/cbc21-upgrade-publication-v1.smt2` (heap ownership inside `switching`),
+`formal/upgrade-mailbox-seam-v1.md` (queued mail and attempt identity),
+`formal/actor-canary-sticky-drain-v1.md` (who gets promoted) and
+`language/actor-failure-supervision-v1.md` (failure and restart rules).
+
 ## Not covered
 
+- Queued mail whose type the new version no longer accepts, which must be rejected to
+  its sender (spec ch. 27 rule 19).
+- Automatic restart as such: Java and .NET cohorts leave it to the host, so this slot
+  is a layer above them.
 - One child per slot. `one_for_all`, `rest_for_one` and nested supervisors are
   later compositions of this machine.
 - Every child is treated as `permanent` after a crash, and as finished after a
@@ -76,8 +102,8 @@ given, so a backend must implement it.
 - State is lost on restart. Durable recovery is separate.
 - Time, fairness, and whether a backend implements the table correctly.
 
-## Open decision
+## Decided
 
-Rule 1 is stricter than Java today. In `one_for_all` and `rest_for_one`,
-`SupervisorStrategy` cancels siblings and starts their replacements without
-waiting for the old ones to finish, so two incarnations can overlap briefly.
+The owner chose, on 2026-12-27, that a group restart waits for old siblings to finish
+before starting replacements, with a time limit. This matches "Cleanup and quiescence
+precede any generation replacement" in `actor-failure-supervision-v1.md`.

@@ -40,3 +40,5 @@ pub mod retry;
 pub mod state;
 
 pub mod s3;
+
+pub mod remote_manifest;

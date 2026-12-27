@@ -134,7 +134,7 @@ define actor Gauge as
   receive(ActorMail<int> mail): void { self.send(mail.value); return; }
 end", UpgradeStatus::Identity, "actor type changed"),
         ("same image", V1, UpgradeStatus::Identity, "installed image"),
-        ("let -> val flip still carries? no: refused only if it changes protocol", "
+        ("let -> val flip carries", "
 define actor Counter as
   val int count;
   on_start(): void { self.count = 0; return; }
@@ -269,5 +269,33 @@ end";
     assert_eq!(deliver(&mut actor, 1), 1117, "110 + 1000 + 7");
     let (status, why) = actor.upgrade(compile(V1)).unwrap_err();
     assert_eq!(status, UpgradeStatus::Shape, "{why}");
-    assert_eq!(deliver(&mut actor, 1), 1118, "refused downgrade changes nothing");
+    assert_eq!(
+        deliver(&mut actor, 1),
+        1118,
+        "refused downgrade changes nothing"
+    );
+}
+
+#[test]
+fn a_retired_actor_runs_nothing_and_drops_pending_mail() {
+    let mut actor = spawn_v1();
+    assert_eq!(deliver(&mut actor, 1), 6);
+    actor.send(2).unwrap();
+    assert!(actor.dispatch_next().unwrap());
+    actor.send(4).unwrap();
+    actor.retire();
+    assert_eq!(actor.pending(), 0, "pending mail is erased");
+    assert!(actor.dispatch_next().is_err(), "no turn after retirement");
+    assert!(actor.send(5).is_err());
+    let candidate = ActorGenerationV1::compile(V2).unwrap();
+    assert_eq!(
+        actor.upgrade(candidate).unwrap_err().0,
+        UpgradeStatus::Retired
+    );
+    assert_eq!(
+        actor.take_output(),
+        Some(8),
+        "output emitted before retirement stays readable"
+    );
+    assert_eq!(actor.take_output(), None);
 }

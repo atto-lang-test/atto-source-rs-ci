@@ -238,6 +238,9 @@ impl ScalarActorV1 {
 
     /// Run one queued message to completion on the current generation.
     pub fn dispatch_next(&mut self) -> Result<bool, String> {
+        if self.retired {
+            return Err("actor retired".into());
+        }
         let Some(value) = self.mailbox.pop_front() else {
             return Ok(false);
         };
@@ -278,8 +281,11 @@ impl ScalarActorV1 {
         self.outputs.pop_front()
     }
 
+    /// Stop for good: pending mail is erased and no further turn runs. Output
+    /// emitted by earlier turns stays readable.
     pub fn retire(&mut self) {
         self.retired = true;
+        self.mailbox.clear();
     }
 
     /// In-place upgrade between two dispatches (the only time `&mut self` is

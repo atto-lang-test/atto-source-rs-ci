@@ -24,7 +24,7 @@ pub const LOCK: &str = "vendor/atto-stdlib/lock.json";
 pub const UPSTREAM_COPIES: &str = "vendor/atto-stdlib/upstream";
 pub const EXTENSIONS: &str = "vendor/atto-stdlib/extensions";
 const MODULE_END: &[u8] = b"end\n";
-const LAYERS: [&str; 3] = ["core", "alloc", "std"];
+const LAYERS: [&str; 4] = ["core", "alloc", "std", "actor"];
 const LIBRARY_ROOTS: [&str; 4] = ["stdlib", "library", "core", "alloc"];
 const UNIT_FIELDS: [&str; 8] = [
     "source",

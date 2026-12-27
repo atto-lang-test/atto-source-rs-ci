@@ -190,6 +190,10 @@ fn audit_uses_committed_bytes_and_enforces_trusted_upstream_and_layer_floor() {
         b"legacy policy\n",
     );
     write(
+        &f.compiler.join("stdlib/actor/policy.atto"),
+        b"local actor policy\n",
+    );
+    write(
         &f.compiler.join("stdlib/tests/fixture.atto"),
         b"ignored fixture\n",
     );
@@ -224,16 +228,16 @@ fn audit_uses_committed_bytes_and_enforces_trusted_upstream_and_layer_floor() {
         .lines()
         .any(|line| line.starts_with("alloc files=2 shared_files=0")));
     assert!(report.contains("std files=0"));
+    assert!(report.contains("actor files=1 shared_files=0"));
     assert!(report.contains("atto_only_alloc files=1 shared_files=0"));
     assert!(report.contains("atto_only_core files=1 shared_files=1"));
     assert!(audit_at("prior", None, None)
         .unwrap_err()
         .0
         .contains("outside trusted upstream"));
-    assert!(audit_at("HEAD", Some(50), None)
-        .unwrap_err()
-        .0
-        .contains("50% in alloc"));
+    let floor = audit_at("HEAD", Some(50), None).unwrap_err().0;
+    assert!(floor.contains("50% in alloc"));
+    assert!(!floor.lines().last().unwrap().contains("actor"));
     let unchanged = audit_at("HEAD", None, Some("HEAD")).unwrap();
     assert!(unchanged.contains("baseline_atto_only_core files=1 shared_files=1"));
     write(&f.compiler.join("core/added.atto"), b"local growth\n");
@@ -551,11 +555,12 @@ fn source_paths_allow_one_domain_level_only() {
         "stdlib/core/policy/mem.atto",
         "stdlib/std/net/udp.atto",
         "stdlib/alloc/string.atto",
+        "stdlib/actor/policy.atto",
     ] {
         assert!(parse_source(ok).is_some(), "{ok}");
     }
     for bad in [
-        "stdlib/actor/policy.atto",
+        "stdlib/actors/policy.atto",
         "stdlib/std/net/x/udp.atto",
         "stdlib/core/Mem.atto",
         "stdlib/core/../std/io.atto",
@@ -734,6 +739,44 @@ fn profile_fixture() -> Fixture {
     f.lock(json!([{"source": SOURCE, "output": OUTPUT}]));
     f.sync().unwrap();
     f
+}
+
+/// The actor layer follows the concurrency column: every actor backend may
+/// adopt it, no actor-free backend may, whatever the unit's tags say.
+#[test]
+fn actor_layer_is_admitted_only_with_an_actor_runtime() {
+    let f = profile_fixture();
+    let unit = "stdlib/actor/policy.atto";
+    write(&f.upstream.join(unit), b"pub fnc p(): int { return 0; }\n");
+    write(
+        &f.upstream.join("contracts/stdlib-profiles-v1/modules.tsv"),
+        b"path\tlayer\trequires\tdomains\nstdlib/actor/policy.atto\tactor\t-\tgeneral\nstdlib/core/cmp.atto\tcore\t-\tgeneral\nstdlib/core/deploy_route.atto\tcore\t-\thot_deployment\n",
+    );
+    write(
+        &f.upstream.join("contracts/stdlib-profiles-v1/backends.tsv"),
+        b"backend\tlibrary_mode\tconcurrency\texcludes\toutcome\nmini\thosted-std\ttasks_await\tactor_runtime,hot_code_loading\tNOT_EXECUTED\nllvm\thosted-std\tactors\t-\tNOT_EXECUTED\nbare\tfreestanding-alloc\tactors\t-\tNOT_EXECUTED\ncoreonly\tfreestanding-core\tactors\t-\tNOT_EXECUTED\n",
+    );
+    write(
+        &f.upstream.join("contracts/library-layers-v1.json"),
+        json!({"schema": "atto.library.layers.v1", "sources": [
+            {"path": unit, "layer": "actor", "imports": [SOURCE]},
+            {"path": SOURCE, "layer": "core", "imports": []},
+            {"path": "stdlib/core/deploy_route.atto", "layer": "core", "imports": []}
+        ]})
+        .to_string()
+        .as_bytes(),
+    );
+    f.commit();
+    let ships = |backend: &str| {
+        profile::manifest(&f.upstream, "HEAD", backend).unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(unit))
+    };
+    assert!(ships("llvm"));
+    assert!(ships("bare"));
+    assert!(!ships("mini"));
+    assert!(!ships("coreonly"));
 }
 
 #[test]

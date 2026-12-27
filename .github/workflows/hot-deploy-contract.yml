@@ -1,10 +1,10 @@
-name: Hot deploy contract (shared core/alloc/std reference)
+name: Hot deploy contract (shared core/actor reference)
 on:
   pull_request:
     paths:
       - 'stdlib/core/deploy_route.atto'
-      - 'stdlib/alloc/code_lease.atto'
-      - 'stdlib/std/deployment.atto'
+      - 'stdlib/actor/code_lease.atto'
+      - 'stdlib/actor/deployment.atto'
       - 'contracts/v1/hot-deploy/**'
       - 'contracts/library-layers-v1.json'
       - 'tests/hot-deploy-route.test.mjs'

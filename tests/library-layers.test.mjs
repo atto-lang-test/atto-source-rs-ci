@@ -29,7 +29,7 @@ test('actual checked-in canonical source is covered; structural validation never
   assert.deepEqual(Object.keys(src.files).sort(),m.sources.map(e=>e.path).sort());
   assert.deepEqual(check(m,src),{
     structuralAdmission:true,freestandingGuestProved:false,backendParityCertified:false,
-    libraryCount:m.sources.length,profiles:{core:['core'],alloc:['core','alloc'],std:['core','alloc','std']}
+    libraryCount:m.sources.length,profiles:{core:['core'],alloc:['core','alloc'],std:['core','alloc','std'],actor:['core','alloc','actor']}
   });
 });
 test('all layers support downward imports without implicit OS and without false positives in strings/comments',()=>{
@@ -172,6 +172,44 @@ test('freestanding core/alloc exclude actor scheduler, std excludes actor platfo
   // The structural scanner must not confuse inert text with real code.
   assert.deepEqual(inspectAtto('// spawn Worker()\nlet string s = "await job";','core'),[]);
   assert.deepEqual(inspectAtto('pub fnc hosted() { await io_ready; }','std'),[]);
+});
+
+const ac='stdlib/actor/policy.atto';
+test('actor layer may import core, alloc and actor; it never crosses with std in either direction',()=>{
+  const m=manifest(),s=sources(),peer='stdlib/actor/peer.atto';
+  add(m,s,al,'alloc',[id],'import module identity from "atto.core/identity";',['allocator']);
+  add(m,s,peer,'actor',[],'pub fnc peer() -> int { return 1; }');
+  add(m,s,ac,'actor',[id,al,peer],'import module identity from "atto.core/identity";\n'+
+    'import module pool from "atto.alloc/pool";\nimport module peer from "atto.actor/peer";');
+  assert.equal(check(m,s).libraryCount,4);
+  for(const [path,layer] of [[id,'core'],[al,'alloc'],[st,'std']]){
+    const n=manifest(),t=sources();
+    add(n,t,al,'alloc',[],'');add(n,t,st,'std',[],'');add(n,t,ac,'actor',[],'');
+    assert.equal(check(n,t).libraryCount,4);
+    n.sources.find(e=>e.path===path).imports=[ac];
+    t.files[path]='import module policy from "atto.actor/policy";';
+    assert.throws(()=>check(n,t),new RegExp('^TypeError: E_LIBRARY_LAYER: '+layer+' cannot depend on actor'));
+  }
+  const n=manifest(),t=sources();
+  add(n,t,st,'std',[],'');
+  add(n,t,ac,'actor',[st],'import module file from "atto.std/file";');
+  denied('E_LIBRARY_LAYER',()=>check(n,t));
+});
+test('actor layer admits actor constructs only with the actor.runtime capability and still has no host access',()=>{
+  for(const construct of ['spawn Worker()','await task','define actor Worker as end','supervisor.stop()','Channel<int> values']){
+    const m=manifest(),s=sources();
+    add(m,s,ac,'actor',[],'pub fnc f() { '+construct+'; }');
+    denied('E_LIBRARY_CAPABILITY',()=>check(m,s));
+    m.sources.at(-1).capabilities=['actor.runtime'];
+    assert.equal(check(m,s).libraryCount,2);
+  }
+  for(const bad of ['using io','stdio.out << 1;','std.fs.open()','process.exit()','extern fnc f();'])
+    denied('E_LIBRARY_HOST',()=>inspectAtto(bad,'actor'));
+  for(const [path,layer,cap] of [[ac,'actor','os.net'],[ac,'actor','host.scheduler'],[st,'std','actor.runtime'],[al,'alloc','actor.runtime']]){
+    const m=manifest(),s=sources();
+    add(m,s,path,layer,[],'',[cap]);
+    denied('E_LIBRARY_CAPABILITY',()=>check(m,s));
+  }
 });
 
 test('allocator effects cannot be misdeclared pure in hosted std',()=>{

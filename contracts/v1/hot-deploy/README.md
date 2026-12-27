@@ -1,4 +1,4 @@
-# Atto hot deploy contract v1 (shared core / alloc / std)
+# Atto hot deploy contract v1 (shared core / actor)
 
 Status: **shared reference + one compiled-guest backend (LLVM)**. Other
 backends must run the same vectors before claiming parity.
@@ -11,8 +11,8 @@ executable images, turn-boundary adoption).
 | Layer | Module | Owns |
 | --- | --- | --- |
 | core | `stdlib/core/deploy_route.atto` | keyed bucket (`deploy_bucket_v1`), basis-point routing rule, epoch CAS, non-wrapping generations, code-ABI compatibility (state schema, DATA protocol, parent CONTROL contract, field count) |
-| alloc | `stdlib/alloc/code_lease.atto` | `CodeImageLedger`: leases + cohort references per loaded image; retirement only at zero, never resurrected |
-| std | `stdlib/std/deployment.atto` | `CohortRouting`: stage / set_traffic / promote / abort decisions and the restart routing rule |
+| actor | `stdlib/actor/code_lease.atto` | `CodeImageLedger`: leases + cohort references per loaded image; retirement only at zero, never resurrected |
+| actor | `stdlib/actor/deployment.atto` | `CohortRouting`: stage / set_traffic / promote / abort decisions and the restart routing rule |
 
 ## Routing
 

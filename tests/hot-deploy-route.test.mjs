@@ -1,7 +1,7 @@
 // Host reference for the shared hot-deploy routing contract
 // (stdlib/core/deploy_route.atto, contracts/v1/hot-deploy/).
 // Independent BigInt splitmix64 derivation of the bucket vectors, plus the
-// cohort state machine decisions of stdlib/std/deployment.atto restated as a
+// cohort state machine decisions of stdlib/actor/deployment.atto restated as a
 // host model. Not guest execution: compiled-guest evidence comes from each
 // backend running the .atto module against the same vector file.
 import assert from 'node:assert/strict';
@@ -32,7 +32,7 @@ test('1% of sequential keys routes to the candidate', () => {
   assert.ok(hit >= 900 && hit <= 1100, String(hit));
 });
 
-// Host restatement of std/deployment.atto CohortRouting.
+// Host restatement of actor/deployment.atto CohortRouting.
 class Cohort {
   constructor(stable) { this.stable = stable; this.candidate = 0; this.bps = 0; this.epoch = 1; this.migrates = false; }
   member(b) { return this.candidate && b >= 0 && b < 10000 && b < this.bps ? this.candidate : this.stable; }
@@ -84,10 +84,10 @@ test('stdlib modules expose the contract entry points', () => {
     assert.equal(((BigInt(hi) << 32n) | BigInt(lo)).toString(16), hex);
     assert.ok(core.includes(`${hi}, ${lo}`) || core.includes(`, ${lo})`), hex);
   }
-  const std = readFileSync(new URL('../stdlib/std/deployment.atto', import.meta.url), 'utf8');
+  const std = readFileSync(new URL('../stdlib/actor/deployment.atto', import.meta.url), 'utf8');
   for (const m of ['set_traffic', 'promote', 'abort', 'stage', 'stage_migrating']) assert.match(std, new RegExp(`mtd \\(mut self: CohortRouting\\) ${m}\\(`));
   assert.match(std, /pub restart_image\(int bucket\): int/);
-  const alloc = readFileSync(new URL('../stdlib/alloc/code_lease.atto', import.meta.url), 'utf8');
+  const alloc = readFileSync(new URL('../stdlib/actor/code_lease.atto', import.meta.url), 'utf8');
   for (const m of ['acquire_lease', 'release_lease', 'add_reference', 'drop_reference', 'retire'])
     assert.match(alloc, new RegExp(`mtd \\(mut self: CodeImageLedger\\) ${m}\\(`));
 });

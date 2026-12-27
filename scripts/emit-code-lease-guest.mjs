@@ -37,6 +37,6 @@ export function emit(source, raw) {
   return source.toString('utf8') + lines.join('\n');
 }
 export function emitCanonical() {
-  return emit(readFileSync(new URL('stdlib/alloc/code_lease.atto',root)),readFileSync(new URL('contracts/v1/hot-deploy/lease-vectors-v1.json',root)));
+  return emit(readFileSync(new URL('stdlib/actor/code_lease.atto',root)),readFileSync(new URL('contracts/v1/hot-deploy/lease-vectors-v1.json',root)));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.stdout.write(emitCanonical());

@@ -10,6 +10,7 @@
 //     but not used), so the tags cannot silently drift from the sources;
 //   * a backend set differs from the 14 atto-source.* compilers;
 //   * an actor-free backend (mini) would ship an actor or hot-load module;
+//   * an actor-only feature is required outside the actor layer;
 //   * a shipped module imports a module the same backend does not ship;
 //   * any row claims an execution outcome other than NOT_EXECUTED.
 //
@@ -37,7 +38,7 @@ const FEATURES: [&str; 10] = [
 ];
 // Features that only a hosted, actor-capable runtime can provide.
 const ACTOR_ONLY: [&str; 2] = ["hot_code_loading", "actor_runtime"];
-const LAYERS: [&str; 3] = ["core", "alloc", "std"];
+const LAYERS: [&str; 4] = ["core", "alloc", "std", "actor"];
 const DOMAINS: [&str; 7] = ["general", "actors", "distributed", "scientific", "time_series", "advanced_compute", "hot_deployment"];
 
 #[derive(Debug, Clone)]
@@ -276,8 +277,17 @@ fn layer_manifest(text: &str) -> BTreeMap<String, (String, Vec<String>)> {
     out
 }
 
+// The actor layer follows the concurrency model, not the library mode: it
+// needs an actor runtime and an allocator, but no OS.
+fn admits_layer(b: &Backend, layer: &str) -> bool {
+    if layer == "actor" {
+        return b.concurrency == "actors" && b.mode != "freestanding-core";
+    }
+    layers_of(&b.mode).contains(&layer)
+}
+
 fn ships(backend: &str, b: &Backend, m: &Module) -> bool {
-    layers_of(&b.mode).contains(&m.layer.as_str())
+    admits_layer(b, &m.layer)
         && m.requires.is_disjoint(&b.excludes)
         && (backend != "mini" || (m.domains.len() == 1 && m.domains.contains("general")))
 }
@@ -359,6 +369,47 @@ fn core_never_requires_runtime_services() {
 }
 
 #[test]
+fn actor_only_features_live_only_in_the_actor_layer() {
+    let c = load();
+    for (p, m) in &c.modules {
+        assert_eq!(p.starts_with("stdlib/actor/"), m.layer == "actor", "{p}: path and actor layer disagree");
+        if m.layer == "actor" {
+            assert!(!m.domains.contains("general"), "{p}: actor-layer module cannot be general-purpose");
+        } else {
+            for f in ACTOR_ONLY {
+                assert!(!m.requires.contains(f), "{p}: {f} belongs in stdlib/actor");
+            }
+        }
+    }
+}
+
+#[test]
+fn actor_layer_ships_exactly_to_backends_with_actors() {
+    let c = load();
+    let units: BTreeSet<String> =
+        c.modules.iter().filter(|(_, m)| m.layer == "actor").map(|(p, _)| p.clone()).collect();
+    assert!(!units.is_empty());
+    for (name, b) in &c.backends {
+        let shipped: BTreeSet<String> = ship_set(&c, name).intersection(&units).cloned().collect();
+        if b.concurrency == "actors" {
+            assert_eq!(shipped, units, "{name}: actor backend must ship the actor layer");
+        } else {
+            assert!(shipped.is_empty(), "{name}: actor-free backend ships {shipped:?}");
+        }
+    }
+    let with = |mode: &str, concurrency: &str| Backend {
+        mode: mode.into(), concurrency: concurrency.into(), excludes: BTreeSet::new(),
+    };
+    assert!(admits_layer(&with("freestanding-alloc", "actors"), "actor"));
+    assert!(!admits_layer(&with("freestanding-core", "actors"), "actor"));
+    for mode in ["hosted-std", "freestanding-alloc", "freestanding-core"] {
+        for concurrency in ["tasks_await", "none"] {
+            assert!(!admits_layer(&with(mode, concurrency), "actor"));
+        }
+    }
+}
+
+#[test]
 fn backends_are_exactly_the_compiler_repositories() {
     let c = load();
     let got: Vec<&str> = c.backends.keys().map(String::as_str).collect();
@@ -398,7 +449,8 @@ fn mini_excludes_specialized_domains() {
     let all: BTreeSet<String> = c.modules.keys().cloned().collect();
     let missing: Vec<&String> = all.difference(&mini).collect();
     assert_eq!(missing, vec![
-        "stdlib/alloc/code_lease.atto",
+        "stdlib/actor/code_lease.atto",
+        "stdlib/actor/deployment.atto",
         "stdlib/core/deploy_route.atto",
         "stdlib/core/measure-derived-linear.atto",
         "stdlib/core/measure.atto",
@@ -416,7 +468,6 @@ fn mini_excludes_specialized_domains() {
         "stdlib/core/time_index_tree_coordinates.atto",
         "stdlib/core/timeseries_bounds.atto",
         "stdlib/std/compute.atto",
-        "stdlib/std/deployment.atto",
     ]);
     for p in ["stdlib/core/num.atto", "stdlib/alloc/stats.atto", "stdlib/std/io.atto", "stdlib/std/net/udp.atto"] {
         assert!(mini.contains(p), "mini must retain general-purpose module {p}");
@@ -497,7 +548,7 @@ fn mini_domain_exclusion_exhaustive() {
                     .filter(|(i, _)| features & (1 << i) != 0)
                     .map(|(_, f)| f.to_string()).collect();
                 let m = Module { layer: layer.into(), requires, domains: domains.clone() };
-                assert_eq!(ships("mini", b, &m), mask == 1 && features == 0);
+                assert_eq!(ships("mini", b, &m), layer != "actor" && mask == 1 && features == 0);
             }
         }
     }

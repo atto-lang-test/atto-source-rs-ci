@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {blob,emit,emitCanonical} from '../scripts/emit-code-lease-guest.mjs';
-const source=readFileSync(new URL('../stdlib/alloc/code_lease.atto',import.meta.url));
+const source=readFileSync(new URL('../stdlib/actor/code_lease.atto',import.meta.url));
 const vectors=readFileSync(new URL('../contracts/v1/hot-deploy/lease-vectors-v1.json',import.meta.url));
 test('exact canonical source and deterministic generated guest',()=>{
   const guest=emitCanonical();

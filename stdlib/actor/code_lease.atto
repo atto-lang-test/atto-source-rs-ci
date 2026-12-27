@@ -1,4 +1,4 @@
-// Code-image lease ledger (alloc layer). One ledger per loaded code image.
+// Code-image lease ledger (actor layer). One ledger per loaded code image.
 //
 // A runtime may unload an image only when nothing can still execute it:
 // every incarnation running the image, and every pending code route that
@@ -6,7 +6,7 @@
 // holds one REFERENCE. Retirement is admissible only when both reach zero,
 // and a retired ledger never admits a new lease (no resurrection).
 //
-// Status codes match the deployment ABI (std/deployment.atto and each
+// Status codes match the deployment ABI (actor/deployment.atto and each
 // backend's native deployment API): 0 OK, 4 BUSY, 7 INVALID_ARGUMENT.
 // Counters are bounded and fail closed instead of wrapping.
 

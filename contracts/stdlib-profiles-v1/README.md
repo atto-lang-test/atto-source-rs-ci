@@ -12,7 +12,10 @@ actor-free (tasks + `await` only, no hot code loading), and
   model, and the features it declares unsupported.
 
 A backend ships a module when the module's layer is in the backend's
-library mode and none of the module's required features is excluded.
+library mode and none of the module's required features is excluded. The
+`actor` layer is the exception to the library-mode rule: it ships exactly to
+backends whose concurrency is `actors` (and that have a heap), so `mini` and
+`hdl` never receive `stdlib/actor/`.
 `tests/stdlib_profiles.rs` derives these ship sets and fails closed on:
 
 - a stdlib file missing from, or extra in, `modules.tsv`;
@@ -23,6 +26,8 @@ library mode and none of the module's required features is excluded.
   2^53 (`int64_exact`, which matters for double-backed JS numbers);
 - a backend list that is not exactly the 14 compiler repositories;
 - a backend without actors that does not exclude `actor_runtime` and
+  `hot_code_loading`;
+- a module outside `stdlib/actor/` that requires `actor_runtime` or
   `hot_code_loading`;
 - a shipped module whose import the same backend does not ship.
 

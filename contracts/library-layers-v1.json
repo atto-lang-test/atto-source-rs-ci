@@ -3,6 +3,26 @@
   "status": "CANDIDATE_NOT_EXECUTED",
   "sources": [
     {
+      "path": "stdlib/actor/code_lease.atto",
+      "layer": "actor",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/actor/deployment.atto",
+      "layer": "actor",
+      "imports": [
+        "stdlib/core/deploy_route.atto"
+      ],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/alloc/arena.atto",
       "layer": "alloc",
       "imports": [
@@ -28,15 +48,6 @@
       "imports": [
         "stdlib/core/byte_bounds.atto"
       ],
-      "capabilities": [
-        "allocator"
-      ],
-      "execution": "NOT_EXECUTED"
-    },
-    {
-      "path": "stdlib/alloc/code_lease.atto",
-      "layer": "alloc",
-      "imports": [],
       "capabilities": [
         "allocator"
       ],
@@ -579,17 +590,6 @@
       "imports": [],
       "capabilities": [
         "pure"
-      ],
-      "execution": "NOT_EXECUTED"
-    },
-    {
-      "path": "stdlib/std/deployment.atto",
-      "layer": "std",
-      "imports": [
-        "stdlib/core/deploy_route.atto"
-      ],
-      "capabilities": [
-        "allocator"
       ],
       "execution": "NOT_EXECUTED"
     },

@@ -32,6 +32,7 @@ without an operating system.
 | `core` | nothing: no heap, OS, scheduler or host | `core` | bare metal, `wasm32-unknown-unknown`, HDL, every hosted target |
 | `alloc` | `core` plus an explicit allocator provider | `core`, `alloc` | any target that names an allocator; still no OS |
 | `std` | a hosted runtime (files, clocks, network, processes) | `core`, `alloc`, `std` | hosted targets only |
+| `actor` | an actor runtime plus an allocator; no OS | `core`, `alloc`, `actor` | any target with an actor runtime |
 
 Rules for shared source:
 
@@ -39,8 +40,9 @@ Rules for shared source:
    policy belongs in `core` even if today's callers are hosted. Code moves up a
    layer only for a real dependency (heap, then OS).
 2. The actor platform (`spawn`, `actor`, `supervisor`, mailboxes) is **not**
-   part of `core`, `alloc` or `std`. `src/library-layers.mjs` rejects it in all
-   three. See §8, decision D1.
+   part of `core`, `alloc` or `std`. It lives in `stdlib/actor/`, which none of
+   the three may import. `src/library-layers.mjs` enforces this. See §8,
+   decision D1.
 3. Every `.atto` file under `stdlib/` is registered in
    `contracts/library-layers-v1.json` with its layer, imports and capabilities.
    `node src/library-layers.mjs .` fails closed on an unregistered file, an
@@ -256,7 +258,7 @@ is not evidence of execution.
 | 1 | The 42 units in §5. One PR per backend: lock, vendored copies, header-only source changes, CI `check` and `ratio --min` at the measured floor. | all nine backends pinned; floors recorded |
 | 2 | **Relayer** the 21 units from finding 6 to the lowest admissible layer, after review of each, with backend registries updated together. **Reconcile** drift forks: `log`, `core/borrow_ranges`, `alloc/{slab,pool,deque,arc,weak,aligned,capacity_plan}`, `core/{cell,contracts,num,cmp,mem}`, `net/tcp_policy`. Gaps become `variant_reason` entries with an issue each. | llvm, net and rs ≥ 0.65 |
 | 3 | **Upstream Java's portable code** (finding 5) here, then adopt it in the other backends. | java ≥ 0.50; every floor ≥ 0.50 |
-| 4 | Move `stdlib/net/*` to `stdlib/std/net/*` with its contracts. Hoist `actor/*` once D1 is decided. | no unpinnable shared source remains |
+| 4 | Move `stdlib/net/*` to `stdlib/std/net/*` with its contracts. Hoist `actor/*` into `stdlib/actor/` (D1 is decided, §8). | no unpinnable shared source remains |
 
 Each wave's compiler PRs run that compiler's normal library guest corpus. The
 change is comment-only for wave 1, but the corpus still runs because the
@@ -264,21 +266,20 @@ vendored copies are new inputs to the build.
 
 ## 8. Open decisions
 
-* **D1, actor platform layer.** The guard keeps actor constructs out of
-  `core`, `alloc` and `std`, but 8 backends ship identical `actor/*` sources.
-  Options: (a) a fourth shared tree `stdlib/actor/` for a separate
-  `atto.actor/*` selector root that may import `core` and `alloc` (and `std`
-  only on hosted targets); (b) fold it into `std`, and allow actor constructs
-  there. Recommendation: (a). It keeps the actor platform usable on
-  freestanding targets that provide a scheduler, which matches the
-  shared-process TenantVM model. It needs an atto-spec decision before
-  wave 4.
-* **D2, relayering authority.** Wave 2 moves units such as `std/quic` and
-  `std/websocket` to `core`. That makes them available on more targets and
-  never fewer, but the spec's v1 catalog lists some names (for example
-  `std/time`) under a fixed layer. Recommendation: relayer only units that are
-  not in the normative catalog. Propose catalog changes to atto-spec
-  separately.
+* **D1, actor platform layer: decided 2026-12-26 (owner).** `stdlib/actor/` is a
+  separate tree beside `std`, imported as `atto.actor/<unit>`. It may import
+  `core`, `alloc` and `actor`. It may not import `std`, and no other layer may
+  import it. It has no OS access, so a freestanding target that provides an
+  actor runtime and an allocator can ship it. Actor-free compilers
+  (`atto-source.mini`, `atto-source.hdl`) drop the whole tree.
+  `actor/deployment` and `actor/code_lease` moved there first. Still to do:
+  atto-spec reserves only the `core`, `alloc` and `std` roots, and no compiler
+  registry resolves `atto.actor/*` yet.
+* **D2, relayering authority: decided 2026-12-26 (owner).** A `std` unit may move
+  to `core` or `alloc` when tests prove it: the unit must compile and pass its
+  vectors as a guest on the backends that ship it. Passing the structural guard
+  is not enough. Units named in the normative catalog (for example `std/time`)
+  still need an atto-spec change first.
 
 ## 9. Superseded statements
 

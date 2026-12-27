@@ -98,3 +98,48 @@ fn bench_edit_loop_front_end_reuse() {
     println!("EDIT_LOOP_MS per build: memo_off={off:.2} memo_on={on:.2} speedup={:.2}x", off / on);
     set_unit_frontend_memo(true);
 }
+
+#[test]
+fn imported_parse_reuse_survives_edit_and_rollback() {
+    use atto_compiler::linker::unit_module_misses;
+    let edited = "pub fnc alpha(): int { return 42; }\n";
+    let baseline = clean(ALPHA);
+    let changed = clean(edited);
+    let before = unit_module_misses();
+    assert_eq!(delta(ALPHA).0, baseline);
+    let cold = unit_module_misses();
+    assert!(cold >= before + 2);
+    assert_eq!(delta(ALPHA).0, baseline);
+    assert_eq!(unit_module_misses(), cold);
+    assert_eq!(delta(edited).0, changed);
+    assert_eq!(unit_module_misses(), cold + 1);
+    assert_eq!(delta(ALPHA).0, baseline);
+    assert_eq!(unit_module_misses(), cold + 1);
+}
+
+#[test]
+fn cached_package_export_is_rechecked_for_each_consumer() {
+    use atto_compiler::linker::unit_module_misses;
+    let ws = include_str!("../stdlib/std/websocket.atto").replacen(
+        "define pub module websocket",
+        "export pub[pkg] module websocket;\ndefine module websocket",
+        1,
+    );
+    let entry = "tests/stdlib/websocket_quic_compute_smoke.atto";
+    let link = |consumer: &str| compile_linked(entry, &[
+        LinkUnit { path: entry, package: consumer, source: include_str!("stdlib/websocket_quic_compute_smoke.atto") },
+        LinkUnit { path: "stdlib/std/websocket.atto", package: "atto-std@1", source: &ws },
+        LinkUnit { path: "stdlib/std/quic.atto", package: "atto-std@1", source: include_str!("../stdlib/std/quic.atto") },
+        LinkUnit { path: "stdlib/std/compute.atto", package: "atto-std@1", source: include_str!("../stdlib/std/compute.atto") },
+    ]);
+    set_unit_frontend_memo(false);
+    let denied = link("atto-app@1").unwrap_err();
+    assert_eq!(denied.code, "E_VISIBILITY");
+    set_unit_frontend_memo(true);
+    let allowed = link("atto-std@1").unwrap();
+    let before = unit_module_misses();
+    let warm = link("atto-app@1").unwrap_err();
+    assert_eq!((warm.code, warm.message), (denied.code, denied.message));
+    assert_eq!(unit_module_misses(), before);
+    assert_eq!(link("atto-std@1").unwrap(), allowed);
+}

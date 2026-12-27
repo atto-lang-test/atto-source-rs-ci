@@ -803,6 +803,17 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
     Ok(result)
 }
 
+fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_package: &str) -> R<()> {
+    if !public && provider != entry_package {
+        return Err(err(
+            imp.pos,
+            "E_VISIBILITY",
+            "pub[pkg] module cannot be imported by a different package",
+        ));
+    }
+    Ok(())
+}
+
 fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
     let hdr = header(dependency.source, dependency.path)?;
     if imp.namespace {
@@ -871,6 +882,13 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         return imported_module(&synthetic_import, &synthetic_unit, entry_package);
     }
 
+    // Cache only source-local facts. Package identity belongs to the current
+    // import edge, so always recheck it, even on an exact body hit.
+    if let Some((source, public)) = unit_memo::module(&hdr.body, &imp.name) {
+        check_import_visibility(imp, public, dependency.package, entry_package)?;
+        return Ok(source);
+    }
+
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
@@ -914,13 +932,8 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         return Err(err(imp.pos, "E_VISIBILITY", "imported module is not exported"));
     }
     let public = module.inline_public || allowed.is_some_and(|e| e.visibility == visibility_lower::Visibility::Public);
-    if !public && dependency.package != entry_package {
-        return Err(err(
-            imp.pos,
-            "E_VISIBILITY",
-            "pub[pkg] module cannot be imported by a different package",
-        ));
-    }
+    check_import_visibility(imp, public, dependency.package, entry_package)?;
+    let cache_key = unit_memo::module_key(&hdr.body, &imp.name);
     // Erase all file export directives: a referenced module's visibility is
     // checked above, but must NOT be serialized as an entry-file re-export.
     let mut spans = Vec::new();
@@ -949,7 +962,11 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         }
         i += 1;
     }
-    Ok(erase(hdr.body, spans))
+    let source = erase(hdr.body, spans);
+    if let Some(key) = cache_key {
+        unit_memo::remember_module(key, &source, public);
+    }
+    Ok(source)
 }
 
 /// Read only the declared import graph; the filesystem resolver uses this
@@ -1600,11 +1617,13 @@ pub(crate) mod unit_memo {
     struct Memo {
         headers: HashMap<(String, String), Header>,
         bodies: HashMap<String, Vec<Token>>,
+        modules: HashMap<(String, String), (String, bool)>,
         bytes: usize,
     }
 
     thread_local! {
         static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
+        static MODULE_MISSES: Cell<u64> = const { Cell::new(0) };
         static HEADER_MISSES: Cell<u64> = const { Cell::new(0) };
         static BODY_MISSES: Cell<u64> = const { Cell::new(0) };
         static ENABLED: Cell<bool> = const { Cell::new(true) };
@@ -1612,7 +1631,7 @@ pub(crate) mod unit_memo {
 
     fn admit(m: &mut Memo, bytes: usize) -> bool {
         if bytes > MAX_BYTES / 4 { return false; }
-        if m.headers.len() + m.bodies.len() >= MAX_ENTRIES || m.bytes + bytes > MAX_BYTES {
+        if m.headers.len() + m.bodies.len() + m.modules.len() >= MAX_ENTRIES || m.bytes + bytes > MAX_BYTES {
             *m = Memo::default();
         }
         m.bytes += bytes;
@@ -1632,6 +1651,34 @@ pub(crate) mod unit_memo {
             if admit(&mut m, 2 * source.len() + file.len()) { m.headers.insert(key, h.clone()); }
         });
         Ok(h)
+    }
+
+    pub(super) fn module_key(body: &str, name: &str) -> Option<(String, String)> {
+        (ENABLED.with(Cell::get) && body.len() + name.len() <= MAX_BYTES / 4)
+            .then(|| (body.to_owned(), name.to_owned()))
+    }
+
+    pub(super) fn module(body: &str, name: &str) -> Option<(String, bool)> {
+        let key = module_key(body, name)?;
+        let hit = MEMO.with(|m| m.borrow().modules.get(&key).cloned());
+        if hit.is_none() {
+            MODULE_MISSES.with(|c| c.set(c.get() + 1));
+        }
+        hit
+    }
+
+    pub(super) fn remember_module(key: (String, String), source: &str, public: bool) {
+        MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if admit(&mut m, key.0.len() + key.1.len() + source.len()) {
+                m.modules.insert(key, (source.to_owned(), public));
+            }
+        });
+    }
+
+    /// Source-local import cache misses on this thread, excluding bypasses.
+    pub fn module_misses() -> u64 {
+        MODULE_MISSES.with(Cell::get)
     }
 
     pub(super) fn lex_body(body: &str) -> R<Vec<Token>> {
@@ -1661,4 +1708,5 @@ pub(crate) mod unit_memo {
 }
 
 /// Public observation of per-unit front-end reuse (tests, `--explain-rebuild`).
+pub use unit_memo::module_misses as unit_module_misses;
 pub use unit_memo::{misses as unit_frontend_misses, set_enabled as set_unit_frontend_memo};

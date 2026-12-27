@@ -1,0 +1,26 @@
+//! Local immutable chunk prototype; not a distributed ownership authority.
+use sha2::{Digest,Sha256};
+use std::{fs,io::{self,Write},path::{Path,PathBuf}};
+pub fn digest(bytes:&[u8])->String { format!("{:x}",Sha256::digest(bytes)) }
+pub struct Store { root:PathBuf }
+impl Store {
+ pub fn open(root:&Path)->io::Result<Self>{fs::create_dir_all(root)?; Ok(Self{root:root.into()})}
+ pub fn put(&self,bytes:&[u8])->io::Result<String>{
+  let id=digest(bytes); let path=self.root.join(&id);
+  let mut tmp=tempfile::NamedTempFile::new_in(&self.root)?;
+  tmp.write_all(bytes)?; tmp.as_file().sync_all()?;
+  match tmp.persist_noclobber(&path) {Ok(_)=>{},Err(e) if e.error.kind()==io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e.error)}
+  if self.get(&id)? != bytes {return Err(io::Error::new(io::ErrorKind::InvalidData,"chunk mismatch"));}
+  fs::File::open(&self.root)?.sync_all()?; Ok(id)
+ }
+ pub fn get(&self,id:&str)->io::Result<Vec<u8>>{
+  if id.len()!=64 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)){return Err(io::Error::new(io::ErrorKind::InvalidInput,"invalid digest"));}
+  let bytes=fs::read(self.root.join(id))?;
+  if digest(&bytes)!=id{return Err(io::Error::new(io::ErrorKind::InvalidData,"corrupt chunk"));} Ok(bytes)
+ }
+}
+#[cfg(test)] mod tests {
+ use super::*;
+ #[test] fn roundtrip_and_dedup(){let d=tempfile::tempdir().unwrap();let s=Store::open(d.path()).unwrap();let a=s.put(b"state").unwrap();assert_eq!(a,s.put(b"state").unwrap());assert_eq!(s.get(&a).unwrap(),b"state");}
+ #[test] fn corruption_and_traversal(){let d=tempfile::tempdir().unwrap();let s=Store::open(d.path()).unwrap();let a=s.put(b"state").unwrap();fs::write(d.path().join(&a),b"bad").unwrap();assert!(s.get(&a).is_err());assert!(s.get("../secret").is_err());}
+}

@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 const root = new URL('../', import.meta.url);
 const operations = new Set(['acquire_lease','release_lease','add_reference','drop_reference','retire']);
-const sourcePin = '80198d5a8cc6e3de32fb891e6069df7ee8f39d06';
+const sourcePin = 'd96495de5d032a49e6048f627b5d146851189a71';
 const vectorsPin = 'bb3a22116440c44d48680465d9ef8c55d752f016';
 export const blob = b => createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
 export function emit(source, raw) {

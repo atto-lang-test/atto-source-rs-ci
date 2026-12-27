@@ -31,9 +31,7 @@ in atto-platform-conformance (#2359). No guest code is emitted here.
 ## Analysis
 
 CFG interval analysis with hull joins and loop widening (`hi -> *`).
-Unknown indirect targets cannot prove exactly-once. Verified contracts
-are erased at lowering (stack allocation / scalar replacement / closure
-elimination); runtime synchronisation (lease counter) is introduced only
+Unknown indirect targets cannot prove exactly-once. Redundant runtime checks may be eliminated after verification (stack allocation / scalar replacement / closure elimination); semantic contracts remain available in compiler and interface metadata (see ccsc-integration-v1.md). runtime synchronisation (lease counter) is introduced only
 for concurrent or escaping callables.
 
 ## Reconciliation

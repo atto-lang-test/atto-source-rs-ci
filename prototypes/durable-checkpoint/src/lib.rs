@@ -34,3 +34,5 @@ pub mod chunks;
 pub mod remote;
 
 pub mod mock_remote;
+
+pub mod retry;

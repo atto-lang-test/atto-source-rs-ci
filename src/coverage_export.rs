@@ -27,9 +27,12 @@
 //! obligations; coverage-only events use a disjoint /coverage/ namespace.
 //! Ordinals are exact-build identities, never cross-revision hit identities.
 //!
-//! Not yet instrumented (reported as `gaps` in the map, never as covered):
-//! implicit `?` propagation edges, short-circuit conditions (MC/DC), match
-//! arms, loop-not-entered outcomes, closures and task bodies.
+//! An actor program runs one Wasm instance per actor, each with its own
+//! counters: the host must add them up across all instances.
+//!
+//! Not instrumented, and not listed in the map: implicit `?` propagation edges,
+//! short-circuit conditions (MC/DC) and loop-not-entered outcomes. Programs
+//! with tasks are refused.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -256,6 +259,7 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
     let mut entries = BTreeSet::new();
     let mut referenced = BTreeSet::new();
     let mut ids = BTreeSet::new();
+    let mut statements = BTreeMap::<u32, usize>::new();
     for s in sites {
         let r = bodies.get(&s.function_index).ok_or("coverage body absent from static inventory")?;
         let base = format!("{}/{}", r.qname, r.arity);
@@ -276,6 +280,7 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
                 r.ix.sites.get(ordinal).map(|(p, _)| *p) != Some(s.pos) {
                 return Err("coverage statement differs from static inventory");
             }
+            *statements.entry(s.function_index).or_default() += 1;
         } else if let Some(g) = s.guard {
             // Branch-arm probe keyed by the index guard: same ordinal, same position.
             if s.kind != "branch" || r.ix.guards.get(g as usize).map(|x| x.pos) != Some(s.pos) {
@@ -286,6 +291,14 @@ pub fn verify_index_sites(unit: &str, sites: &[Site], records: &[crate::index_ex
         if !valid_id(&id) || !ids.insert(id) { return Err("invalid or duplicate semantic identity"); }
     }
     if !referenced.is_subset(&entries) { return Err("instrumented body has no function entry"); }
+    // Completeness: semantic ids are unique, so equal counts mean every indexed
+    // statement has its probe. A missing one must fail, not read as covered.
+    for (index, r) in &bodies {
+        if !entries.contains(index) { return Err("static body has no function entry probe"); }
+        if statements.get(index).copied().unwrap_or(0) != r.ix.sites.len() {
+            return Err("static statement has no coverage probe");
+        }
+    }
     Ok(())
 }
 

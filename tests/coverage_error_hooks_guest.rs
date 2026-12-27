@@ -105,15 +105,57 @@ fn error_and_cleanup_hooks_count_exactly_when_they_happen() {
 }
 
 #[test]
-fn actor_programs_still_fail_closed_without_guest_or_map() {
-    let dir = temp("actor-refusal");
-    let actor = include_str!("fixtures/pass/65-actor-bare-end-form.atto");
-    std::fs::write(dir.join("p.atto"), actor).unwrap();
-    ok(attoc(&dir, &["p.atto", "-o", "plain.wasm"]));
-    let refused = attoc(&dir, FULL);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_COVERAGE_UNSUPPORTED"));
-    // The index sidecar is independent of coverage and may still be written.
-    for f in ["cov.wasm", "map.json"] { assert!(!dir.join(f).exists(), "{f} written on refusal"); }
+fn every_c_style_for_clause_has_its_own_probe() {
+    let dir = temp("for-clauses");
+    std::fs::write(dir.join("p.atto"), "pub fnc main(): int {\n  let int n = 0;\n  for (let i = 0; i < 5; i++) do\n    if i == 2 then continue; fi\n    n += 1;\n  done\n  return n;\n}\n").unwrap();
+    ok(attoc(&dir, FULL));
+    // `position: count` for every statement site, from one run of main.
+    let script = r#"
+const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('cov.wasm')),{}).exports;
+if(e.main()!==4n)throw Error('result');
+console.log(JSON.parse(fs.readFileSync('map.json')).sites.map((s,i)=>[s,i]).filter(([s])=>s.kind==='region')
+  .map(([s,i])=>`${s.line}:${s.column}=${e['__atto_cov_'+i].value}`).sort().join(' '));"#;
+    let out = ok(Command::new("node").current_dir(&dir).args(["-e", script]).output().expect("Node required"));
+    // 3:8 is the initializer (once); 3:26 the update (five times, also after continue).
+    assert_eq!(out.trim(), "2:3=1 3:26=5 3:3=1 3:8=1 4:20=1 4:5=5 5:5=4 7:3=1");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_actor_instance_counts_its_own_hits() {
+    let dir = temp("actor");
+    std::fs::write(dir.join("p.atto"), "actor W\n    receive(ActorMail<int> mail): void {\n        stdio.println(mail.value);\n        return;\n    }\nend\npub fnc main(): int {\n    val a = spawn W();\n    val b = spawn W();\n    a.send(5);\n    a.send(6);\n    b.send(7);\n    return 0;\n}\n").unwrap();
+    ok(attoc(&dir, FULL));
+    // One Wasm instance per actor, mail drained in spawn order after main.
+    let script = r#"
+const fs=require('node:fs');const m=new WebAssembly.Module(fs.readFileSync('cov.wasm')),out=[],actors=[];
+const make=()=>new WebAssembly.Instance(m,{atto:{print_i64:v=>out.push(v),print_newline(){},
+  actor_spawn:t=>{const x={t,q:[],e:make()};x.e.actor_init(t);return actors.push(x)-1},
+  actor_send:(r,v)=>actors[r].q.push(v)}}).exports;
+const main=make();main.main();for(const a of actors)a.q.forEach((v,s)=>a.e.actor_receive(a.t,v,BigInt(s)));
+const i=JSON.parse(fs.readFileSync('map.json')).sites.findIndex(s=>s.kind==='function'&&s.symbol.startsWith('W.receive'));
+console.log(out.join(),[main,...actors.map(a=>a.e)].map(e=>e['__atto_cov_'+i].value).join());"#;
+    let out = ok(Command::new("node").current_dir(&dir).args(["-e", script]).output().expect("Node required"));
+    assert_eq!(out.trim(), "5,6,7 0,2,1");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn programs_with_unprobed_bodies_are_refused_without_guest_or_map() {
+    for (name, source) in [
+        ("generator", include_str!("fixtures/pass/131-generator-empty.atto")),
+        ("task", include_str!("fixtures/task/interleaving.atto")),
+        // Both callees are inlined away before the checker runs.
+        ("inlined", include_str!("fixtures/canonical-formal-forwarding/canonical_formal_forward_implicit.atto")),
+    ] {
+        let dir = temp(name);
+        std::fs::write(dir.join("p.atto"), source).unwrap();
+        ok(attoc(&dir, &["p.atto", "-o", "plain.wasm"]));
+        let refused = attoc(&dir, FULL);
+        assert!(!refused.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("E_COVERAGE_UNSUPPORTED"), "{name}");
+        // The index sidecar is independent of coverage and may still be written.
+        for f in ["cov.wasm", "map.json"] { assert!(!dir.join(f).exists(), "{name}: {f} written on refusal"); }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

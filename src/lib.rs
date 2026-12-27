@@ -526,9 +526,9 @@ pub fn compile_full_coverage(source: &str, logical_path: &std::path::Path) -> Re
     compile_inner_mode(source, Some(logical_path), false, false, None)
 }
 
-fn coverage_unsupported() -> Diagnostic {
+pub(crate) fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
-        "coverage is not available for this program: actors, generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
+        "coverage is not available for this program: generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
 }
 
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
@@ -1451,10 +1451,11 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     // host imports and guest error handling (throw, raise, trap, catch, defer,
     // recover, finally). Counters are the only permitted source globals: they sit
     // after the heap pointer and before the catch-depth cell, so no runtime cell
-    // moves. Actors, generators and tasks need their own qualification.
+    // moves. An actor program runs one instance per actor, each with its own
+    // counters. Generator and task bodies have separate IR with no probes (or
+    // index facts), so admitting them would silently hide whole functions.
     if coverage_export::enabled() && (output != WasmOutput::Plain || javascript
-        || typed.globals.len() != coverage_export::count() as usize
-        || !typed.actors.is_empty() || !typed.generators.is_empty() || !typed.tasks.is_empty()
+        || !typed.generators.is_empty() || !typed.tasks.is_empty()
         || typed.task_main || coverage_export::emission_plan(typed.globals.len()).is_none()) {
         return Err(coverage_unsupported());
     }

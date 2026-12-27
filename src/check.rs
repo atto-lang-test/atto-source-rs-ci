@@ -3837,13 +3837,7 @@ impl<'a> FnCx<'a> {
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
         for (i, stmt) in body.iter().enumerate() {
             // Preserve the semantic predecessor and ownership census.
-            let coverage_hit = if self.cov_fn.is_some() {
-                crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0).and_then(|p| {
-                    let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
-                    let ordinal = Some(self.cov_next_statement);
-                    self.cov_hit_at(kind, "", p, ordinal, None)
-                })
-            } else { None };
+            let coverage_hit = self.cov_stmt(stmt);
             let fact = self.positive_parameter_after(checked.last(), stmt);
             let previous = std::mem::replace(&mut self.return_divisor, fact);
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
@@ -4462,7 +4456,10 @@ impl<'a> FnCx<'a> {
                 let r = (|| {
                     let mut out = Vec::new();
                     if let Some(i) = init {
-                        out.push(self.stmt(i)?);
+                        let hit = self.cov_stmt(i);
+                        let init = self.stmt(i)?;
+                        out.extend(hit);
+                        out.push(init);
                     }
                     self.check_cooperative_loop_loan(*pos)?;
                     // The initializer executes once. By contrast the
@@ -4487,7 +4484,10 @@ impl<'a> FnCx<'a> {
                     }
                     self.loop_floors.push(repeated_floor);
                     let update_result = match update {
-                        Some(u) => self.stmt(u).map(|u| vec![u]),
+                        Some(u) => {
+                            let hit = self.cov_stmt(u);
+                            self.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                        }
                         None => Ok(Vec::new()),
                     };
                     self.loop_floors.pop();
@@ -7982,6 +7982,16 @@ impl FnCx<'_> {
     /// `None` unless `--coverage` is active for this body.
     fn cov_hit(&mut self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
         self.cov_hit_at(kind, detail, pos, None, None)
+    }
+
+    /// Probe for the statement about to be checked, keyed like its index
+    /// site. Every caller of `stmt` must insert it before that statement.
+    fn cov_stmt(&mut self, stmt: &Stmt) -> Option<TStmt> {
+        self.cov_fn.as_ref()?;
+        let pos = crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0)?;
+        let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
+        let ordinal = Some(self.cov_next_statement);
+        self.cov_hit_at(kind, "", pos, ordinal, None)
     }
 
     /// Branch-arm probe keyed by the guard just entered (`<fn>/g<n>`).

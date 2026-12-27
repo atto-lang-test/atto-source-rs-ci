@@ -932,8 +932,12 @@ fn lower_readonly_forwarding_guest(tokens: &[Token]) -> Option<Vec<Token>> {
 }
 
 pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
-    if let Some(lowered)=lower_shared_identity_guest(&tokens){return Ok(lowered);}
-    if let Some(lowered)=lower_readonly_forwarding_guest(&tokens){return Ok(lowered);}
+    if let Some(lowered)=lower_shared_identity_guest(&tokens).or_else(|| lower_readonly_forwarding_guest(&tokens)) {
+        // These inline whole functions away before the checker sees them, so a
+        // coverage map would silently omit them.
+        if crate::coverage_export::enabled() { return Err(crate::coverage_unsupported()); }
+        return Ok(lowered);
+    }
     let mut templates = Vec::<Template>::new();
     let mut i = 0;
     let mut braces = 0usize;

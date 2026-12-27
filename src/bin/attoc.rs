@@ -795,7 +795,8 @@ fn instrument_capabilities() -> String {
     // Counted by coverage under synthetic keys; the index has no entity for
     // them. Exact counts: tests/coverage_error_hooks_guest.rs.
     const COVERAGE_ONLY: &[&str] = &["error.catch", "error.recover", "cleanup.defer", "cleanup.finally"];
-    // Indexed, but coverage refuses programs with actors (E_COVERAGE_UNSUPPORTED).
+    // Coverage counts receive bodies by function and statement, with no probe
+    // specific to spawn, send or receive.
     const INDEX_ONLY: &[&str] = &["actor.spawn", "actor.send", "actor.receive"];
     const UNSUPPORTED: &[&str] = &[
         "fn.exit.normal", "fn.exit.throw", "fn.exit.raise", "fn.exit.panic", "fn.exit.cancel",
@@ -808,6 +809,6 @@ fn instrument_capabilities() -> String {
         .chain(UNSUPPORTED.iter().map(|h| format!("    \"{h}\": \"unsupported\"")))
         .collect();
     format!(
-        "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; programs with actors, generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
+        "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; actor programs have one counter set per actor instance, which the host adds up; programs with generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
         env!("CARGO_PKG_VERSION"), hooks.join(",\n"))
 }

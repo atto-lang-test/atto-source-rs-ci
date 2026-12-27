@@ -451,6 +451,7 @@ fn mini_excludes_specialized_domains() {
     assert_eq!(missing, vec![
         "stdlib/actor/code_lease.atto",
         "stdlib/actor/deployment.atto",
+        "stdlib/actor/policy.atto",
         "stdlib/core/deploy_route.atto",
         "stdlib/core/measure-derived-linear.atto",
         "stdlib/core/measure.atto",

@@ -23,6 +23,15 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/actor/policy.atto",
+      "layer": "actor",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/alloc/arena.atto",
       "layer": "alloc",
       "imports": [

@@ -28,3 +28,5 @@ impl Store {
 pub mod manifest;
 
 pub mod ledger;
+
+pub mod chunks;

@@ -169,3 +169,44 @@ mod transfer_tests {
         assert!(!admit_transfer(&Domain::Actor(1), &Domain::Actor(2), TransferMode::SharedRead, &f));
     }
 }
+
+// Sequential ownership ledger reference. Production transitions must be atomic,
+// authenticated, and fenced by the destination incarnation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transit { Sender, Prepared, Mailbox, Receiver, Returned, Reclaimed }
+#[derive(Clone, Copy)]
+enum Event { Prepare, Commit, Accept, Return, Reclaim, Abort }
+fn transition(state: Transit, event: Event) -> Option<Transit> {
+    use Transit::*;
+    match (state,event) {
+        (Sender,Event::Prepare) => Some(Prepared),
+        (Prepared,Event::Commit) => Some(Mailbox),
+        (Prepared,Event::Abort) => Some(Sender),
+        (Mailbox,Event::Accept) => Some(Receiver),
+        (Mailbox,Event::Return) => Some(Returned),
+        (Mailbox,Event::Reclaim) => Some(Reclaimed),
+        _ => None,
+    }
+}
+#[cfg(test)]
+mod transit_tests {
+    use super::*;
+    #[test] fn committed_move_has_one_terminal_disposition() {
+        let s=transition(Transit::Sender,Event::Prepare).unwrap();
+        let s=transition(s,Event::Commit).unwrap();
+        for event in [Event::Accept,Event::Return,Event::Reclaim] {
+            let terminal=transition(s,event).unwrap();
+            for late in [Event::Prepare,Event::Commit,Event::Accept,Event::Return,Event::Reclaim,Event::Abort] {
+                assert_eq!(transition(terminal,late),None);
+            }
+        }
+    }
+    #[test] fn abort_before_commit_restores_sender() {
+        assert_eq!(transition(Transit::Prepared,Event::Abort),Some(Transit::Sender));
+        assert_eq!(transition(Transit::Mailbox,Event::Abort),None);
+    }
+    #[test] fn no_accept_before_commit() {
+        assert_eq!(transition(Transit::Sender,Event::Accept),None);
+        assert_eq!(transition(Transit::Prepared,Event::Accept),None);
+    }
+}

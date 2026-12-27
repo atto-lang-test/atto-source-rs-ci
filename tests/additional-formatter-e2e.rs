@@ -17,12 +17,29 @@ fn formatting_is_idempotent_and_preserves_strings_and_comments() {
 #[test]
 fn empty_and_whitespace_only_sources_format_to_empty() {
     let empty = format_source("").unwrap();
-    assert!(empty.trim().is_empty(), "empty input must format to blank: {empty:?}");
-    assert_eq!(format_source(&empty).unwrap(), empty, "blank output must be idempotent");
+    assert!(
+        empty.trim().is_empty(),
+        "empty input must format to blank: {empty:?}"
+    );
+    assert_eq!(
+        format_source(&empty).unwrap(),
+        empty,
+        "blank output must be idempotent"
+    );
     let ws = format_source("   \n\n  ").unwrap();
-    assert!(ws.trim().is_empty(), "whitespace-only input must format to blank: {ws:?}");
-    assert_eq!(format_source(&ws).unwrap(), ws, "blank output must be idempotent");
-    assert!(is_formatted(&empty).unwrap(), "formatter output must read as formatted");
+    assert!(
+        ws.trim().is_empty(),
+        "whitespace-only input must format to blank: {ws:?}"
+    );
+    assert_eq!(
+        format_source(&ws).unwrap(),
+        ws,
+        "blank output must be idempotent"
+    );
+    assert!(
+        is_formatted(&empty).unwrap(),
+        "formatter output must read as formatted"
+    );
 }
 
 #[test]
@@ -67,7 +84,13 @@ fn nested_blocks_round_trip_without_losing_markers() {
 "#;
     let once = format_source(source).unwrap();
     assert_eq!(format_source(&once).unwrap(), once);
-    for marker in ["if true", "val x = 1;", "if x > 0", "return x;", "return 0;"] {
+    for marker in [
+        "if true",
+        "val x = 1;",
+        "if x > 0",
+        "return x;",
+        "return 0;",
+    ] {
         assert!(once.contains(marker), "lost {marker}: {once}");
     }
 }

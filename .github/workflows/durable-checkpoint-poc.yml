@@ -1,0 +1,16 @@
+name: Durable checkpoint prototype
+on:
+  pull_request:
+    paths:
+      - 'prototypes/durable-checkpoint/**'
+      - '.github/workflows/durable-checkpoint-poc.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --manifest-path prototypes/durable-checkpoint/Cargo.toml

@@ -51,8 +51,33 @@ of the same incarnation, and is published together with the new code (the
 per-actor commit point of atto-spec #680). Failure keeps the old heap and
 route. With no reverse migrator the candidate is **promote-all or
 abort-before-routing**: `set_traffic` with partial traffic, or reducing
-traffic once members migrated, returns `9 ROLLBACK_UNAVAILABLE` (#662 §5).
+traffic once members migrated, returns `9 ROLLBACK_UNAVAILABLE, 10 NO_ELIGIBLE_ROUTE` (#662 §5).
 `CohortRouting.stage_migrating` models this.
+
+## Automatic canary control
+
+`stdlib/core/canary_control.atto` decides; the backend gathers evidence and
+applies the decision. `canary-vectors-v1.txt` is normative for `canary_decide`.
+
+- **Attribution:** a turn counts for the image that ran it, not for the image
+  currently routed. Backends differ in when a route is adopted (at the next
+  message, or eagerly when idle), so a turn finished by the old image after a
+  routing change is neither a candidate sample nor a candidate failure.
+- **Failures:** a failed or crashed turn (even with no reply), a refused
+  adoption, a failed host health check, and any restart of a candidate member
+  while a rollout runs. Failures accumulate over the whole rollout; samples
+  are counted per step.
+- **Rollback must survive a crash:** a stopped member cannot adopt a route.
+  Reassign it without publishing, so its restart uses the stable image, and
+  never let it block the other members' rollback. If a rollback fails partway,
+  members already moved to stable stay there and the rollback is retried.
+- **No way back:** a schema-changing candidate cannot roll back (9). Its only
+  step is 10000, and on ROLLBACK the controller fences it and reports HALTED
+  for an operator.
+- **Admission:** eligibility is rechecked for each message sent through the
+  cohort. A member on a fenced candidate, or with a failure of its own, gets
+  `10 NO_ELIGIBLE_ROUTE`; the message is never silently sent elsewhere.
+  Messages already accepted are not recalled.
 
 ## Status codes (shared by every backend's native ABI)
 

@@ -823,6 +823,15 @@
         "allocator"
       ],
       "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/canary_control.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
     }
   ],
   "proof": {

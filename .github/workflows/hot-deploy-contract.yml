@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'stdlib/core/deploy_route.atto'
+      - 'stdlib/core/canary_control.atto'
+      - 'tests/canary-control.test.mjs'
       - 'stdlib/alloc/code_lease.atto'
       - 'stdlib/std/deployment.atto'
       - 'contracts/v1/hot-deploy/**'
@@ -48,7 +50,7 @@ jobs:
       - name: Vectors, state machine and layer admission
         run: |
           set -euo pipefail
-          node --test tests/hot-deploy-route.test.mjs tests/hot-deploy-lease.test.mjs tests/library-layers.test.mjs tests/code-lease-guest-source.test.mjs
+          node --test tests/hot-deploy-route.test.mjs tests/hot-deploy-lease.test.mjs tests/canary-control.test.mjs tests/library-layers.test.mjs tests/code-lease-guest-source.test.mjs
           node src/library-layers.mjs .
       - name: Replay code-image lease inductive safety obligations (MODEL_ONLY)
         run: |

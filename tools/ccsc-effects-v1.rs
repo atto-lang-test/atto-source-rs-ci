@@ -114,3 +114,58 @@ mod tests {
          assert!(!substitutes(&a,&b));
      }
  }
+
+// Bounded transfer admission model: inputs are assumed to be verified facts,
+// not claims supplied by an untrusted guest. No runtime transport is implemented.
+#[derive(Clone, Copy)]
+enum TransferMode { Move, SharedRead, DeepCopy, Borrow }
+struct TransferFacts {
+    live: bool,
+    exclusive_owner: bool,
+    live_loans: bool,
+    writer: bool,
+    independent_backing: bool,
+    transferable_graph: bool,
+    validated_representation: bool,
+    authorized_boundary: bool,
+}
+fn admit_transfer(from: &Domain, to: &Domain, mode: TransferMode, f: &TransferFacts) -> bool {
+    if !f.live { return false; }
+    let cross = from != to;
+    // Conservatively mediate every cross-domain transfer involving a guest.
+    let guest = matches!(from, Domain::TenantActor {..}) || matches!(to, Domain::TenantActor {..});
+    if cross && guest && !(f.authorized_boundary && f.validated_representation) { return false; }
+    match mode {
+        TransferMode::Borrow => !cross && !f.writer,
+        TransferMode::Move => f.exclusive_owner && !f.live_loans && (!cross || f.transferable_graph),
+        TransferMode::SharedRead => !f.writer && (!cross || f.independent_backing) && !(cross && guest),
+        TransferMode::DeepCopy => !f.writer && (!cross || f.validated_representation),
+    }
+}
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    fn facts() -> TransferFacts {
+        TransferFacts { live:true, exclusive_owner:true, live_loans:false, writer:false,
+            independent_backing:true, transferable_graph:true, validated_representation:true,
+            authorized_boundary:true }
+    }
+    #[test] fn private_borrow_cannot_cross_actor() {
+        assert!(!admit_transfer(&Domain::Actor(1), &Domain::Actor(2), TransferMode::Borrow, &facts()));
+    }
+    #[test] fn move_rejects_live_loans() {
+        let mut f=facts(); f.live_loans=true;
+        assert!(!admit_transfer(&Domain::Actor(1), &Domain::Actor(2), TransferMode::Move, &f));
+    }
+    #[test] fn guest_requires_authorization() {
+        let guest=Domain::TenantActor{vm:1,actor:1,incarnation:1};
+        let mut f=facts(); f.authorized_boundary=false;
+        assert!(!admit_transfer(&Domain::Actor(1), &guest, TransferMode::DeepCopy, &f));
+        f.authorized_boundary=true;
+        assert!(admit_transfer(&Domain::Actor(1), &guest, TransferMode::DeepCopy, &f));
+    }
+    #[test] fn shared_read_requires_independent_backing() {
+        let mut f=facts(); f.independent_backing=false;
+        assert!(!admit_transfer(&Domain::Actor(1), &Domain::Actor(2), TransferMode::SharedRead, &f));
+    }
+}

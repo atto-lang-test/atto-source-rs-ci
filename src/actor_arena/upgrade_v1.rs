@@ -122,11 +122,15 @@ impl<T, const N: usize> FixedActorArena<T, N> {
     /// `field_count` slots form an initialized prefix and nothing else is
     /// live; an empty arena (first turn not yet run) also qualifies.
     fn fields_only(&self, field_count: usize) -> bool {
-        self.live == 0 || (field_count <= N && self.live == field_count && self.slots[..field_count].iter().all(|s| s.value.is_some()))
+        self.live == 0
+            || (field_count <= N
+                && self.live == field_count
+                && self.slots[..field_count].iter().all(|s| s.value.is_some()))
     }
 
     fn fields_present(&self, field_count: usize) -> bool {
-        self.live == 0 || (field_count <= N && self.slots[..field_count].iter().all(|s| s.value.is_some()))
+        self.live == 0
+            || (field_count <= N && self.slots[..field_count].iter().all(|s| s.value.is_some()))
     }
 
     /// Handle to live field `index`, for code that addresses actor fields by
@@ -146,7 +150,13 @@ impl<T, const N: usize> FixedActorArena<T, N> {
     /// Same state schema: the new code keeps this arena in place, with no copy.
     /// `old_field_count` comes from the running code's descriptor and
     /// `field_count` from the new one; live temporaries stay valid.
-    pub fn adopt_v1(&mut self, actor_id: u64, incarnation: u64, old_field_count: usize, field_count: usize) -> UpgradeStatus {
+    pub fn adopt_v1(
+        &mut self,
+        actor_id: u64,
+        incarnation: u64,
+        old_field_count: usize,
+        field_count: usize,
+    ) -> UpgradeStatus {
         if actor_id != self.actor_id || incarnation != self.incarnation {
             return UpgradeStatus::Identity;
         }
@@ -178,10 +188,14 @@ impl<T, const N: usize> FixedActorArena<T, N> {
         if new_incarnation == 0 || new_arena_id == 0 || new_field_count > M {
             return Err((self, UpgradeStatus::Shape));
         }
-        if actor_id != self.actor_id || incarnation != self.incarnation || new_arena_id == self.arena_id {
+        if actor_id != self.actor_id
+            || incarnation != self.incarnation
+            || new_arena_id == self.arena_id
+        {
             return Err((self, UpgradeStatus::Identity));
         }
-        let mut fresh = match FixedActorArena::<U, M>::new(actor_id, new_incarnation, new_arena_id) {
+        let mut fresh = match FixedActorArena::<U, M>::new(actor_id, new_incarnation, new_arena_id)
+        {
             Ok(fresh) => fresh,
             Err(_) => return Err((self, UpgradeStatus::NoMemory)),
         };
@@ -198,7 +212,10 @@ impl<T, const N: usize> FixedActorArena<T, N> {
             if migrate(&old, &mut new).is_err() {
                 return Err((self, UpgradeStatus::Declined));
             }
-            if fresh.slots[..new_field_count].iter().any(|s| s.value.is_none()) {
+            if fresh.slots[..new_field_count]
+                .iter()
+                .any(|s| s.value.is_none())
+            {
                 return Err((self, UpgradeStatus::Declined));
             }
             fresh.live = new_field_count;

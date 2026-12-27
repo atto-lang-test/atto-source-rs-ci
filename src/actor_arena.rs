@@ -126,9 +126,15 @@ impl<T, const N: usize> ArenaContext<'_, T, N> {
     /// Check quota before invoking the constructor exactly once. Exclusive
     /// access reserves the free slot logically for this synchronous call.
     /// The slot is untouched until a complete value has been returned.
-    pub fn try_make<E>(&mut self, ctor: impl FnOnce() -> Result<T, E>) -> Result<ArenaHandle, ConstructError<E>> {
-        let index = self.arena.slots.iter().position(|slot|
-            slot.value.is_none() && slot.generation != u64::MAX)
+    pub fn try_make<E>(
+        &mut self,
+        ctor: impl FnOnce() -> Result<T, E>,
+    ) -> Result<ArenaHandle, ConstructError<E>> {
+        let index = self
+            .arena
+            .slots
+            .iter()
+            .position(|slot| slot.value.is_none() && slot.generation != u64::MAX)
             .ok_or(ConstructError::Admission(ArenaError::CapacityExhausted))?;
         let value = ctor().map_err(ConstructError::Constructor)?;
         let slot = &mut self.arena.slots[index];
@@ -149,11 +155,25 @@ impl<T, const N: usize> ArenaContext<'_, T, N> {
 }
 
 impl<T, const N: usize> FixedActorArena<T, N> {
-    pub fn bind_context(&mut self, actor_id: u64, incarnation: u64, arena_id: u64) -> Result<ArenaContext<'_, T, N>, ArenaError> {
-        if actor_id != self.actor_id { return Err(ArenaError::WrongOwner); }
-        if incarnation != self.incarnation { return Err(ArenaError::WrongIncarnation); }
-        if arena_id != self.arena_id { return Err(ArenaError::WrongArena); }
-        Ok(ArenaContext { arena: self, local_only: std::marker::PhantomData })
+    pub fn bind_context(
+        &mut self,
+        actor_id: u64,
+        incarnation: u64,
+        arena_id: u64,
+    ) -> Result<ArenaContext<'_, T, N>, ArenaError> {
+        if actor_id != self.actor_id {
+            return Err(ArenaError::WrongOwner);
+        }
+        if incarnation != self.incarnation {
+            return Err(ArenaError::WrongIncarnation);
+        }
+        if arena_id != self.arena_id {
+            return Err(ArenaError::WrongArena);
+        }
+        Ok(ArenaContext {
+            arena: self,
+            local_only: std::marker::PhantomData,
+        })
     }
 
     pub fn new(actor_id: u64, incarnation: u64, arena_id: u64) -> Result<Self, ArenaError> {
@@ -279,8 +299,10 @@ mod tests {
         let mut ctx = arena.bind_context(10, 1, 1).unwrap();
         let live = ctx.try_make(|| Ok::<_, ()>(42)).unwrap();
         assert_eq!(live.slot(), 1);
-        assert_eq!(ctx.try_make::<()>(|| panic!("retired slot cannot admit")),
-            Err(ConstructError::Admission(ArenaError::CapacityExhausted)));
+        assert_eq!(
+            ctx.try_make::<()>(|| panic!("retired slot cannot admit")),
+            Err(ConstructError::Admission(ArenaError::CapacityExhausted))
+        );
         assert_eq!(ctx.take(old), Err(ArenaError::StaleGeneration));
         assert_eq!(ctx.take(live), Ok(42));
         let next = ctx.try_make(|| Ok::<_, ()>(9)).unwrap();

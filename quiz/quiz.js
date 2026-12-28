@@ -467,6 +467,26 @@ const questions = [
     ],
     "Serial admission limits logical message processing to one invocation at a time. Thread affinity restricts which physical pool worker may execute the actor. A serial actor may move between workers when allowed, while a pinned actor could interleave multiple suspended invocations unless serial admission is also enabled. The two policies can be combined.",
     "Separate logical message admission from physical worker selection."
+  ],
+  [
+    "What is a TenantVM in Atto?",
+    [
+      "A logical tenant execution and isolation boundary hosted by OresVM",
+      "A container for tenant actors, lifecycle and resource policies",
+      "A boundary that can restrict host capabilities according to its isolation profile",
+      "An execution environment that can coexist with other TenantVMs in one OS process",
+      "Always a separate hardware virtual machine",
+      "An interpreter required to execute Atto source",
+      "A guarantee that every tenant has identical security isolation regardless of profile"
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "A TenantVM is a logical guest environment for a tenant's compiled Atto application and actors. OresVM hosts scheduling and capability services; multiple TenantVMs can coexist in one OS process, potentially sharing runtime infrastructure and executable code while maintaining tenant-specific state and policies. Trusted shared, trusted isolated and untrusted WASM profiles can enforce different boundaries. TenantVM lifecycle can support recovery and hibernation where implemented. A TenantVM is not necessarily a hardware VM, and isolation guarantees depend on the selected profile and its qualification.",
+    "Distinguish a logical tenant boundary from an OS process, a hardware VM and a source interpreter."
   ]
 ];
 const $ = id => document.getElementById(id);

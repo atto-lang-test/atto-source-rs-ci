@@ -62,6 +62,10 @@ jobs:
           test -s _site/whitepapers/index.html
           test -s _site/whitepapers/11-async-programming-and-structured-concurrency.html
           test -s _site/whitepapers/assets/11-structured-concurrency.svg
+          test -s _site/whitepapers/71-actor-boundary-law.html
+          test -s _site/whitepapers/assets/71-actor-boundary-law.svg
+          test -s _site/whitepapers/assets/71-invalidation-boundaries.svg
+          grep -q 'The Actor Boundary Law: Isolation as the Build System' _site/whitepapers/71-actor-boundary-law.html
           test -s _site/index.html
           test -s _site/atto-the-pl/index.html
           test -s _site/assets/site.css

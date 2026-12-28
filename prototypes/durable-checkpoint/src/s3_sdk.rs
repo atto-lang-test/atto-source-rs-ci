@@ -201,6 +201,21 @@ mod tests {
         assert_eq!(guard(&req, std::future::pending::<()>()).await, Err(RemoteError::Deadline));
     }
 
+    #[tokio::test]
+    async fn stream_rejects_wrong_length_and_limit() {
+        let cancelled = AtomicBool::new(false);
+        let req = Request { deadline: std::time::Instant::now() + Duration::from_secs(2),
+            cancelled: &cancelled };
+        let exact = GetObjectOutput::builder().body(ByteStream::from_static(b"state"))
+            .content_length(5).build();
+        assert_eq!(read_bounded(exact, 5, &req).await, Ok(b"state".to_vec()));
+        let truncated = GetObjectOutput::builder().body(ByteStream::from_static(b"state"))
+            .content_length(6).build();
+        assert_eq!(read_bounded(truncated, 6, &req).await, Err(RemoteError::Integrity));
+        let undeclared = GetObjectOutput::builder().body(ByteStream::from_static(b"state")).build();
+        assert_eq!(read_bounded(undeclared, 4, &req).await, Err(RemoteError::Integrity));
+    }
+
     #[test]
     fn etag_is_single_strong_token() {
         assert!(valid_etag("\"abc-1\""));

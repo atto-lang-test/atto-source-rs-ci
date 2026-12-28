@@ -695,7 +695,7 @@ function show(){
  $("question").textContent=question; $("difficulty").textContent=i<33?"Fundamentals":([34,35,36,39,40].includes(i)?"Advanced":"Intermediate");
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  $("clue").textContent=hint; $("hint-box").open=false;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of shuffle(options.map((_,n)=>n))){

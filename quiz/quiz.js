@@ -430,7 +430,7 @@ const questions = [
   [
     "Which are suitable use cases for long-running actors?",
     [
-      "WebSocket connection management",
+      "Web Socket connection management",
       "Durable actor state",
       "Recoverable and replayable systems",
       "Stateful computation and workflows",
@@ -661,7 +661,7 @@ const questions = [
       5
     ],
     "Actor and supervision boundaries can become deployment units. Safe hot loading requires compatible message interfaces, state schemas, ownership rules, and controlled handling of in-flight invocations. Unaffected actors may continue operating when the upgrade protocol permits it; this is an intended capability, not a guarantee for every upgrade.",
-    "Imagine an application with thousands of active WebSocket connections."
+    "Imagine an application with thousands of active Web Socket connections."
   ],
   [
     "Why can a long-running Atto process contain application and infrastructure actors?",

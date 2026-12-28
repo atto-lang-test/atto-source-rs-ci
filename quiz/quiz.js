@@ -862,9 +862,33 @@ const questions = [
     ],
     "The intended logical hierarchy is application → package → namespace → module. Modules organize declarations and implementations. This hierarchy does not imply a separate process for each module or prescribe a one-to-one mapping to source files. Actor isolation is a separate runtime and semantic boundary.",
     "Think from the complete application down to its code organization units."
+  ],
+  [
+    "How do Atto modules compare with Rust modules? (Pick true statements)",
+    [
+      "Both languages use modules to organize code and declarations",
+      "Rust modules form a potentially nested tree within a crate",
+      "Atto's intended hierarchy explicitly places modules within namespaces within packages",
+      "Rust modules can be declared inline or loaded from source files",
+      "A Rust Cargo package may contain multiple crates",
+      "Atto modules automatically create isolated actor heaps",
+      "Rust modules cannot contain functions or types",
+      "Atto actor boundaries provide an additional intended ownership and incremental compilation boundary beyond code organization"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      7
+    ],
+    "Both languages organize code into modules. Rust uses a crate-rooted module tree; a Cargo package can contain a library crate and binary crates. Atto's intended organization distinguishes applications, packages, namespaces and modules. Actor isolation is a separate semantic boundary, not a property of every module. Rust also supports incremental and parallel compilation; the proposed Atto distinction is actor-granular analysis, not exclusive access to those techniques. The Atto hierarchy is a design description, not a claim of verified implementation parity.",
+    "Compare logical code organization with compilation and runtime isolation boundaries."
   ]
 ];
 const explanationDiagrams = {
+"How do Atto modules compare with Rust modules? (Pick true statements)": "RUST                       ATTO (intended)\nCargo package              Application\n  +-- Crate                  +-- Package\n      +-- Root module            +-- Namespace\n          +-- Module                 +-- Module\n              +-- Submodule              +-- Declarations\n\nModules organize code in both languages.\nAtto actor isolation is an additional boundary.",
 "How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",
   "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
   "Do all actors have a supervisor in Atto?": "Root supervisor\n  +-- Supervisor A\n  |     +-- Actor A1\n  |     +-- Actor A2\n  +-- Actor B",

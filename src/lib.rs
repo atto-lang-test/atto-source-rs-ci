@@ -2771,10 +2771,6 @@ fn canonicalize_instance_method_prefix(line: &str, words: &[WordSpan]) -> Option
         return None;
     }
     let name = &words[prefix_len];
-    // Preserve explicit `fnc new` for a potential user-defined Newable factory.
-    if &line[name.start..name.end] == "new" {
-        return None;
-    }
     let suffix = line[name.end..].trim_start();
     if !(suffix.starts_with('(') || suffix.starts_with('<')) {
         return None;

@@ -2,7 +2,7 @@
 //! Callers configure the SDK endpoint, region, scoped credential provider and TLS.
 //! Use one SDK attempt per request so application-level retry budgets are authoritative.
 use crate::{remote::{Pending, RemoteError, Request}, s3::{ConditionalTransport, Create}};
-use aws_sdk_s3::{Client, primitives::ByteStream, operation::get_object::GetObjectOutput};
+use aws_sdk_s3::{Client, config::retry::RetryConfig, primitives::ByteStream, operation::get_object::GetObjectOutput};
 use crate::remote_manifest::{Head, ManifestTransport, Version};
 use std::{future::Future, time::Duration};
 
@@ -12,6 +12,9 @@ pub struct SdkTransport {
 }
 impl SdkTransport {
     pub fn new(client: Client, bucket: impl Into<String>) -> Self {
+        // Disable hidden SDK retries, especially after an ambiguous mutable write.
+        let client = Client::from_conf(client.config().to_builder()
+            .retry_config(RetryConfig::disabled()).build());
         Self { client, bucket: bucket.into() }
     }
 }
@@ -109,9 +112,11 @@ async fn read_bounded(output: GetObjectOutput, max: usize, req: &Request<'_>)
         out.try_reserve(bytes.len()).map_err(|_| RemoteError::Integrity)?;
         out.extend_from_slice(&bytes);
     }
+    if declared.is_some_and(|n| n as u64 != out.len() as u64) {
+        return Err(RemoteError::Integrity);
+    }
     req.check()?;
     Ok(out)
-
 }
 
 // Only accept one strong quoted ETag, never header lists or wildcard matches.

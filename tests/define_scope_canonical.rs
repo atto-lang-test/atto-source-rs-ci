@@ -23,7 +23,7 @@ pub define fnc entry() -> int {
 "#;
     let formatted = format_source(input).unwrap();
     assert!(formatted.contains("define pub class Cart as"), "{formatted}");
-    assert!(formatted.contains("  pub fnc new() -> Cart {"), "{formatted}");
+    assert!(formatted.contains("  pub new() -> Cart {"), "{formatted}");
     assert!(!formatted.contains("pub define fnc"), "{formatted}");
     assert!(!formatted.contains("define pub fnc checkout"), "{formatted}");
     assert!(formatted.contains("define module Helpers as"), "{formatted}");
@@ -44,7 +44,7 @@ fn declaration_scope_is_not_expression_scope() {
 end
 "#;
     let formatted = format_source(input).unwrap();
-    assert!(formatted.contains("  pub fnc new() -> Example {"), "{formatted}");
+    assert!(formatted.contains("  pub new() -> Example {"), "{formatted}");
     assert!(formatted.contains("\"pub define fnc fake()\""), "{formatted}");
     assert!(formatted.contains("// pub define fnc fake()"), "{formatted}");
     assert_eq!(format_source(&formatted).unwrap(), formatted);
@@ -106,7 +106,7 @@ fn multiline_member_header_round_trips_without_nested_scope_inference() {
 end
 "#;
     let formatted = format_source(source).unwrap();
-    assert!(formatted.contains("pub fnc new("), "{formatted}");
+    assert!(formatted.contains("pub new("), "{formatted}");
     assert!(formatted.contains("int id"), "{formatted}");
     assert_eq!(format_source(&formatted).unwrap(), formatted);
 }

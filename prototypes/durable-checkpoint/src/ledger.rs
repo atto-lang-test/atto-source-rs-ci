@@ -81,6 +81,30 @@ impl Ledger {
      tx.commit()?;
      Ok(true)
  }
+
+ /// Inventory of current committed checkpoint roots, including inactive forks.
+ /// A single SQLite read snapshot; deliberately NOT a deletion authorization.
+ /// Active restore pins, uncommitted uploads, remote replicas and historical
+ /// retention are not tracked here. Corrupt rows fail the entire inventory.
+ pub fn live_checkpoint_chunks(&self) -> Result<std::collections::BTreeSet<[u8;32]>> {
+     let mut stmt = self.db.prepare(
+         "SELECT id,epoch,generation,manifest FROM actors WHERE manifest IS NOT NULL"
+     )?;
+     let mut rows = stmt.query([])?;
+     let mut roots = std::collections::BTreeSet::new();
+     while let Some(row) = rows.next()? {
+         let id: Vec<u8> = row.get(0)?;
+         let epoch = u64::try_from(row.get::<_,i64>(1)?)?;
+         let generation = u64::try_from(row.get::<_,i64>(2)?)?;
+         let bytes: Vec<u8> = row.get(3)?;
+         let m = Manifest::decode(&bytes)?;
+         if id.as_slice() != m.actor.as_slice() || m.epoch > epoch || generation == 0 {
+             return Err("inconsistent checkpoint root".into());
+         }
+         roots.extend(m.chunks);
+     }
+     Ok(roots)
+ }
  pub fn load(&self,id:[u8;16])->Result<Option<(u64,Manifest)>>{
  let row:Option<(i64,Option<Vec<u8>>)>=self.db.query_row("SELECT generation,manifest FROM actors WHERE id=?1",params![&id[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
  match row {Some((g,Some(b)))=>Ok(Some((u64::try_from(g)?,Manifest::decode(&b)?))),_=>Ok(None)}
@@ -132,6 +156,7 @@ mod fork_tests {
      assert_eq!(g,1); assert_eq!(seed.actor,child);
      assert_eq!(seed.epoch,0); assert_eq!(seed.mailbox_cursor,0);
      assert_eq!(seed.chunks,original.chunks);
+     assert_eq!(l.live_checkpoint_chunks()?.len(),2);
      assert!(!l.publish(&s,&seed,1)?);
      let ce=l.acquire(child)?;
      assert_eq!(ce,1);
@@ -139,8 +164,10 @@ mod fork_tests {
      assert!(l.publish(&s,&changed,1)?);
      assert_eq!(changed.chunks[0],original.chunks[0]);
      assert_ne!(changed.chunks[1],original.chunks[1]);
+     assert_eq!(l.live_checkpoint_chunks()?.len(),3);
      drop(l);
      let l=Ledger::open(&p)?;
+     assert_eq!(l.live_checkpoint_chunks()?.len(),3);
      assert_eq!(l.load(parent)?,Some((1,original)));
      assert_eq!(l.load(child)?,Some((2,changed)));
      Ok(())

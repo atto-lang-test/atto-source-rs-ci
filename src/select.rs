@@ -120,14 +120,88 @@ pub(crate) fn matching_brace(tokens: &[Token<'_>], open: usize) -> Option<usize>
     None
 }
 
+fn matching_select_end(tokens: &[Token<'_>], over: usize) -> Option<usize> {
+    let mut brace_depth = 0usize;
+    for (i, token) in tokens.iter().enumerate().skip(over + 1) {
+        match token.text {
+            "{" => brace_depth += 1,
+            "}" => brace_depth = brace_depth.checked_sub(1)?,
+            "end" if brace_depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+// Preserve the explicit stream-receive header used in the stdio demo:
+// when stream >> val item -> { ... }
+// Keep this deliberately bounded to named sources and named bindings. Do not
+// reinterpret a shift expression, add a colon, or repair malformed operators.
+fn stream_receive_body(tokens: &[Token<'_>], arm: usize, limit: usize) -> Option<usize> {
+    fn identifier(s: &str) -> bool {
+        s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+    let body = arm.checked_add(8)?;
+    if body >= limit {
+        return None;
+    }
+    let t = tokens.get(arm..=body)?;
+    (matches!(t[0].text, "when" | "on" | "case")
+        && identifier(t[1].text)
+        && t[2].text == ">" && t[3].text == ">" && t[2].end == t[3].start
+        && matches!(t[4].text, "val" | "let" | "const")
+        && identifier(t[5].text)
+        && t[6].text == "-" && t[7].text == ">" && t[6].end == t[7].start
+        && t[8].text == "{")
+        .then_some(body)
+}
+
+/// Both bytes of an executable slim arrow must be contiguous.
+fn contiguous_slim_arrow(tokens: &[Token<'_>], at: usize) -> bool {
+    tokens.get(at).is_some_and(|t| t.text == "-")
+        && tokens.get(at + 1).is_some_and(|t| t.text == ">")
+        && tokens[at].end == tokens[at + 1].start
+}
+
 fn is_arm_start(tokens: &[Token<'_>], index: usize) -> bool {
     match tokens[index].text {
-        "when" | "case" => tokens.get(index + 1).is_some_and(|token| {
-            matches!(
-                token.text,
-                "readch" | "writech" | "await" | "timeout" | "cancelled"
-            )
-        }),
+        "when" | "case" | "on" => {
+            if stream_receive_body(tokens, index, tokens.len()).is_some() {
+                return true;
+            }
+            if tokens.get(index + 1).is_some_and(|token| {
+                matches!(
+                    token.text,
+                    "readch" | "writech" | "await" | "timeout" | "cancelled"
+                )
+            }) {
+                return true;
+            }
+            // Generic Selectable arms are recognized only by the explicit
+            // typed-arrow shape, so an ordinary identifier named 'when' or 'on'
+            // inside a legacy unbraced body is not mistaken for a new arm.
+            let mut nesting = Vec::new();
+            let mut separator = false;
+            for cursor in index + 1..tokens.len().min(index + 60) {
+                let text = tokens[cursor].text;
+                match text {
+                    "(" | "[" => nesting.push(text),
+                    ")" | "]" if !pop_matching(&mut nesting, text) => return false,
+                    ":" if nesting.is_empty() => separator = true,
+                    "-" if separator
+                        && nesting.is_empty()
+                        && tokens.get(cursor + 1).is_some_and(|t| t.text == ">")
+                        && tokens.get(cursor + 2).is_some_and(|t| t.text == "{") =>
+                    {
+                        return true;
+                    }
+                    "{" | "}" | ";" if nesting.is_empty() => return false,
+                    _ => {}
+                }
+            }
+            false
+        }
         "default" => tokens.get(index + 1).is_some_and(|token| token.text == ":"),
         _ => false,
     }
@@ -157,6 +231,11 @@ fn slim_arrow_before_select_body(
     let mut nesting = Vec::new();
     let mut i = start;
     while i < limit {
+        // An arrow in a later arm must never retroactively become the
+        // delimiter of the current legacy arm.
+        if nesting.is_empty() && is_arm_start(tokens, i) {
+            return None;
+        }
         match tokens[i].text {
             "(" | "[" => nesting.push(tokens[i].text),
             ")" | "]" => {
@@ -167,13 +246,21 @@ fn slim_arrow_before_select_body(
             "{" if nesting.is_empty() => {
                 // A record projection may begin directly at the header or
                 // follow a binding kind/type. It is a projection *only* when
-                // its balanced closing brace is immediately followed by ->.
-                // Otherwise this first brace is the legacy statement body.
+                // its balanced closing brace is followed by ->, or by a
+                // single binding name and -> for a typed record binding.
+                // Never scan arbitrarily beyond a possible legacy body.
                 let end = matching_brace(tokens, i)?;
-                return (end + 2 < limit
-                    && tokens[end + 1].text == "-"
-                    && tokens[end + 2].text == ">")
-                    .then_some(end + 1);
+                let next = end + 1;
+                let is_arrow = |at: usize| at + 1 < limit
+                    && tokens[at].text == "-" && tokens[at + 1].text == ">";
+                if is_arrow(next) {
+                    return Some(next);
+                }
+                let name = tokens.get(next)?;
+                let is_name = name.text.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && name.text.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !matches!(name.text, "when" | "case" | "on" | "default");
+                return (is_name && is_arrow(next + 1)).then_some(next + 1);
             }
             "-" if nesting.is_empty() && i + 1 < limit && tokens[i + 1].text == ">" => {
                 return Some(i);
@@ -255,7 +342,8 @@ pub(crate) fn normalize(source: &str) -> Result<String, FormatError> {
         {
             open += 1;
         }
-        if tokens.get(open).is_none_or(|t| t.text != "{") {
+        let end_delimited = tokens.get(open).is_some_and(|t| t.text == "over");
+        if !end_delimited && tokens.get(open).is_none_or(|t| t.text != "{") {
             continue;
         }
         let error = |pos: usize, message: &str| {
@@ -264,21 +352,40 @@ pub(crate) fn normalize(source: &str) -> Result<String, FormatError> {
                 message,
             )
         };
-        let close = matching_brace(&tokens, open)
-            .ok_or_else(|| error(token.start, "unclosed static select"))?;
+        let close = if end_delimited {
+            matching_select_end(&tokens, open)
+                .ok_or_else(|| error(token.start, "unclosed static select over (expected end)"))?
+        } else {
+            matching_brace(&tokens, open)
+                .ok_or_else(|| error(token.start, "unclosed static select"))?
+        };
         break_after(source, tokens[open].end, &mut edits);
         break_before(source, tokens[close].start, &mut edits);
         let mut arm = open + 1;
+        let mut seen_default = false;
         while arm < close {
-            if !matches!(tokens[arm].text, "when" | "case" | "default") {
+            if !matches!(tokens[arm].text, "when" | "case" | "on" | "default") {
                 return Err(error(
                     tokens[arm].start,
-                    "expected when/case/default inside select",
+                    "expected when/on/case/default inside select",
+                ));
+            }
+            if seen_default {
+                return Err(error(
+                    tokens[arm].start,
+                    if tokens[arm].text == "default" {
+                        "select permits at most one default arm"
+                    } else {
+                        "select default arm must be last"
+                    },
                 ));
             }
             break_before(source, tokens[arm].start, &mut edits);
             let arm_keyword = tokens[arm].text;
-            if arm_keyword == "case" {
+            if arm_keyword == "default" {
+                seen_default = true;
+            }
+            if matches!(arm_keyword, "case" | "on") {
                 edits.entry(tokens[arm].start).or_default().push_str("when");
                 for (offset, _) in source[tokens[arm].start..tokens[arm].end].char_indices() {
                     removed.insert(tokens[arm].start + offset);
@@ -288,19 +395,14 @@ pub(crate) fn normalize(source: &str) -> Result<String, FormatError> {
             let read = operation == Some("readch");
             let await_future = operation == Some("await");
             let readiness_without_colon = matches!(operation, Some("timeout" | "cancelled"));
-            if matches!(arm_keyword, "when" | "case")
-                && !matches!(
-                    operation,
-                    Some("readch" | "writech" | "await" | "timeout" | "cancelled")
-                )
-            {
-                return Err(error(
-                    tokens[arm].start,
-                    "select arm must start with readch, writech, await, timeout, or cancelled",
-                ));
-            }
+            let known_operation = matches!(
+                operation,
+                Some("readch" | "writech" | "await" | "timeout" | "cancelled")
+            );
 
-            let (body, header_end) = if readiness_without_colon {
+            let (body, header_end) = if let Some(body) = stream_receive_body(&tokens, arm, close) {
+                (body, tokens[body - 1].end)
+            } else if readiness_without_colon {
                 // timeout/cancelled have no ':' separator and the compiler
                 // requires a braced body. Fail closed rather than guessing
                 // where an unbraced cancellation expression ends.
@@ -370,6 +472,12 @@ pub(crate) fn normalize(source: &str) -> Result<String, FormatError> {
                     return Err(error(tokens[arm].start, "select arm requires ':'"));
                 }
                 if let Some(arrow) = slim_arrow_before_select_body(&tokens, header + 1, close) {
+                    if !contiguous_slim_arrow(&tokens, arrow) {
+                        return Err(error(
+                            tokens[arrow].start,
+                            "select slim arrow '->' must be contiguous",
+                        ));
+                    }
                     let body = arrow + 2; // tokenizer represents '->' as '-' and '>'
                     if tokens.get(body).is_none_or(|t| t.text != "{") {
                         return Err(error(
@@ -379,6 +487,12 @@ pub(crate) fn normalize(source: &str) -> Result<String, FormatError> {
                     }
                     (body, tokens[body - 1].end)
                 } else {
+                    if matches!(arm_keyword, "when" | "case" | "on") && !known_operation {
+                        return Err(error(
+                            tokens[arm].start,
+                            "select arm must be readch, writech, await, timeout, cancelled, or a typed Selectable arm using '->'",
+                        ));
+                    }
                     if invalid_legacy_arm_header(&tokens, header + 1, close, read || await_future) {
                         return Err(error(
                             tokens[arm].start,

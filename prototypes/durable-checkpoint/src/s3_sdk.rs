@@ -93,7 +93,8 @@ impl ConditionalTransport for SdkTransport {
 async fn read_bounded(output: GetObjectOutput, max: usize, req: &Request<'_>)
     -> Result<Vec<u8>, RemoteError>
 {
-    if let Some(n) = output.content_length() {
+    let declared = output.content_length();
+    if let Some(n) = declared {
         if n < 0 || u64::try_from(n).map_err(|_| RemoteError::Integrity)? > max as u64 {
             return Err(RemoteError::Integrity);
         }
@@ -113,6 +114,13 @@ async fn read_bounded(output: GetObjectOutput, max: usize, req: &Request<'_>)
 
 }
 
+// Only accept one strong quoted ETag, never header lists or wildcard matches.
+fn valid_etag(tag: &str) -> bool {
+    let b = tag.as_bytes();
+    b.len() > 2 && b[0] == b'"' && b[b.len()-1] == b'"' &&
+        b[1..b.len()-1].iter().all(|v| v.is_ascii_graphic() && *v != b'"' && *v != b',')
+}
+
 /// Mutable head operations use provider ETags solely as CAS preconditions.
 /// No actor ownership, chunk reachability, or external effect fencing is implied.
 impl ManifestTransport for SdkTransport {
@@ -127,7 +135,8 @@ impl ManifestTransport for SdkTransport {
                 Err(e) if e.raw_response().map(|r| r.status().as_u16()) == Some(404) => return Ok(None),
                 Err(e) => return Err(read_error(e.raw_response().map(|r| r.status().as_u16()))),
             };
-            let version = Version(output.e_tag().ok_or(RemoteError::Integrity)?.to_owned());
+            let tag = output.e_tag().filter(|tag| valid_etag(tag)).ok_or(RemoteError::Integrity)?;
+            let version = Version(tag.to_owned());
             let bytes = read_bounded(output, max, &req).await?;
             Ok(Some(Head { version, bytes }))
         })
@@ -143,13 +152,13 @@ impl ManifestTransport for SdkTransport {
             let request = match expected {
                 None => request.if_none_match("*"),
                 Some(v) => {
-                    if v.0.is_empty() || v.0 == "*" { return Err(RemoteError::Integrity); }
+                    if !valid_etag(&v.0) { return Err(RemoteError::Integrity); }
                     request.if_match(&v.0)
                 }
             };
             let result = guard(&req, request.send()).await.map_err(|_| RemoteError::UnknownCommit)?;
             match result {
-                Ok(out) => out.e_tag().map(|tag| Version(tag.to_owned())).ok_or(RemoteError::UnknownCommit),
+                Ok(out) => out.e_tag().filter(|tag| valid_etag(tag)).map(|tag| Version(tag.to_owned())).ok_or(RemoteError::UnknownCommit),
                 Err(e) => match e.raw_response().map(|r| r.status().as_u16()) {
                     Some(409 | 412) => Err(RemoteError::Conflict),
                     Some(401 | 403) => Err(RemoteError::Unauthorized),
@@ -185,6 +194,14 @@ mod tests {
         let req = Request { deadline: std::time::Instant::now() + Duration::from_millis(20),
             cancelled: &cancelled };
         assert_eq!(guard(&req, std::future::pending::<()>()).await, Err(RemoteError::Deadline));
+    }
+
+    #[test]
+    fn etag_is_single_strong_token() {
+        assert!(valid_etag("\"abc-1\""));
+        for bad in ["*", "", "\"\"", "W/\"abc\"", "abc", "\"a\",\"b\""] {
+            assert!(!valid_etag(bad));
+        }
     }
 
     #[test]

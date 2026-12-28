@@ -6,3 +6,5 @@
 .quiz #text-diagram{font-family:ui-monospace,monospace;font-size:.85rem;line-height:1.55;white-space:pre;overflow-x:auto;max-width:100%;padding:1rem;border:1px solid #52647b;border-radius:8px;background:#101e30;color:#e1edff;margin:1rem 0}
 
 .quiz code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.92em;color:#c4e0ff;background:#172b45;border:1px solid #435b78;border-radius:4px;padding:.08em .28em;overflow-wrap:anywhere}.quiz .choice-wrong code{text-decoration:inherit}
+
+#hint-code{background:#101b2b;color:#e3eaf5;padding:14px;border:1px solid #435b78;border-radius:8px;overflow-x:auto;line-height:1.65}#hint-code code{background:none;border:0;padding:0;color:inherit;font-size:.95em;white-space:pre;overflow-wrap:normal}#hint-code .syntax-keyword{color:#c4a7ff;font-weight:600}#hint-code .syntax-number{color:#f6c177}#hint-code .syntax-type{color:#9ccfd8}#hint-code .syntax-comment{color:#a3b5c9;font-style:italic}

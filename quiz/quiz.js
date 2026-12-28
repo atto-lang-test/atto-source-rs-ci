@@ -967,6 +967,23 @@ function formatCode(node,text){
  node.append(document.createTextNode(text.slice(offset)));
 }
 
+
+const hintSamples=[
+ [/What does copy!!/, "let a = [10, 20, 30];\nlet b = copy!! a;\n// What relationship do a and b have?"],
+ [/What does copy!(?!\!)/, "let a = [10, 20, 30];\nlet b = copy! a;\n// What relationship do a and b have?"],
+ [/What does rebind/, "// Illustrative parameter binding\nrebind Person p\nset p = bob;"],
+ [/What does define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
+];
+function renderHintSample(question){
+ const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
+ pre.hidden=!sample;code.replaceChildren();if(!sample)return;
+ const tokens=/(\/\/[^\n]*|\b(?:let|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter)\b)/g;
+ let offset=0;for(const m of sample.matchAll(tokens)){
+ code.append(document.createTextNode(sample.slice(offset,m.index)));
+ const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;
+ }code.append(document.createTextNode(sample.slice(offset)));
+}
+
 function show(){
  const state=current();answered=state.graded;
  const [question,options,correct,explanation,hint]=questions[i];
@@ -974,7 +991,7 @@ function show(){
  $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
  formatCode($("question"),question); $("difficulty").textContent=difficultyByQuestion.get(question);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
- formatCode($("clue"),hint); $("hint-box").open=state.hint;
+ formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
  $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);

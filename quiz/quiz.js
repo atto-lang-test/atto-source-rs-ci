@@ -1,3 +1,504 @@
 "use strict";
-const questions=[["What was the previous name for Atto?",["ores-lang","lima lang","llama lang","rian lang"],[0],"Proposed historical answer: ores-lang."],["What is the name of the Atto compiler CLI?",["attoc","edna","ecma","ores"],[0],"Proposed CLI answer: attoc."],["Can Atto consume native code and native header files?",["Yes, through supported native interoperability and ABI bindings","Only through a network service","Only Java bytecode","No native interoperability"],[0],"Native interoperability depends on backend and ABI support."],["How should Atto generate native header files?",["Emit declarations from exported ABI-compatible interfaces","Rename arbitrary source files","Copy machine code into headers","Generate headers from runtime logs"],[0],"Header generation should preserve exported ABI contracts."],["Which file suffixes are intended for Atto and its headers?",[".atto",".attoh",".atto.h",".ores"],[0,1,2],"Atto source, Atto headers and native headers respectively; proposed conventions."],["Do all actors live in separate heaps in Atto?",["True","False"],[0],"Actor-local heaps establish ownership boundaries."],["Do all actors have a supervisor in Atto?",["True, under the intended supervision model","False, supervision is never used"],[0],"The intended model places actors under supervision; root/bootstrap semantics require specification."],["Can an actor also be a supervisor?",["Yes, it can own supervisory responsibilities and receive messages","No, actors cannot receive messages","Yes, because every actor shares a global heap","No, supervision requires a separate OS process"],[0],"Supervision is a role that can coexist with actor behavior."],["Which statements describe Atto's intended differences from Erlang?",["Atto targets full AOT; Erlang commonly uses BEAM bytecode and may use JIT","Atto targets compiler-managed reclamation without tracing GC; Erlang uses GC","Atto favors bounded mailbox channels; ordinary Erlang mailboxes are not capacity-bounded by default","Priority mail can be an Atto scheduling policy, but does not alone guarantee fairness"],[0,1,2,3],"These are design distinctions, not claims that Erlang is purely interpreted or lacks priority features."],["What should happen when a mailbox or stdio channel is full?",["Apply backpressure: suspend or wait when the operation permits, or report capacity failure for nonblocking operations","Silently discard every message","Allocate unlimited memory","Terminate the entire OS process"],[0],"Backpressure should respect operation contracts, cancellation and explicit overflow policies."],["What is the intended role of OresVM?",["Host scheduling and capabilities","Interpret all Atto source","Replace the operating system in every deployment","Provide tracing GC"],[0],"OresVM is a hosting runtime, not an interpreter."],["What does copy! represent?",["A shallow shared readable view","An independent deep copy","A network broadcast","A forced GC cycle"],[0],"Shared readers exclude mutation."],["What does copy!! represent?",["An independent deep copy","An alias allowing concurrent writes","A scheduler yield","A mailbox reset"],[0],"Deep copies establish independent ownership."],["Which ownership arrangements are allowed?",["Exclusive writable ownership","Multiple shared readers without a writer","Unrestricted simultaneous writers","Mutation through an immutable shared view"],[0,1],"Exclusive mutation and shared immutable access are distinct."],["What does define serial actor request?",["Serialized actor execution","A separate OS process","A global heap","An interpreted actor"],[0],"Serial execution is explicit; concurrent actors are the default design."],["Can actors run concurrently by default?",["Yes","No, every actor must be serial"],[0],"Actor concurrency and physical runtime threading are separate concepts."],["What does suspends fnc communicate?",["The function may suspend","The function must use tracing GC","The function is a native thread","The function cannot return"],[0],"Suspension is an explicit execution contract."],["Why use separate actor heaps?",["Limit cross-actor aliasing","Make ownership transfer explicit","Guarantee every program is deadlock-free","Require one OS process per actor"],[0,1],"Heap boundaries help localize ownership analysis but do not eliminate all concurrency bugs."],["What does checkpoint! aim to support?",["Capture recoverable actor state","Delete actor state","Disable supervision","Convert source into JavaScript"],[0],"Checkpointing is a durable actor design goal."],["What does migrate! aim to support?",["Move actor execution/state under a safe ownership handoff","Duplicate unrestricted writers","Remove all message ordering contracts","Force a GC cycle"],[0],"Migration requires fencing and state transfer."],["What is the purpose of incarnation fencing?",["Prevent stale actor instances from acting as current owners","Increase mailbox capacity","Remove type checking","Share mutable heaps"],[0],"Fencing protects ownership during recovery and migration."],["Does Atto require one OS process per tenant?",["No, isolated TenantVMs may coexist in one process","Yes, always"],[0],"Multi-tenant hosting is an architectural goal; isolation depends on the profile."],["What is the intended compilation model?",["Ahead-of-time compilation across qualified backends","Mandatory interpretation","Mandatory runtime source parsing","Tracing GC as compilation"],[0],"Full AOT is a target; backend qualification remains necessary."],["Which are useful incremental compilation boundaries?",["Packages","Namespaces","Actor boundaries","Random source line numbers"],[0,1,2],"Actor interfaces may localize analysis in addition to conventional module boundaries."],["What does shard! tensor over a mesh aim to express?",["Distribute tensor partitions across devices","Copy every tensor into one global heap","Disable device placement","Convert tensors into source headers"],[0],"Mesh-aware sharding is a proposed distributed ML primitive."]];
-const $=id=>document.getElementById(id);let i=0,score=0,answered=false;function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}function show(){answered=false;const [question,options,correct]=questions[i];$("progress").textContent="Question "+(i+1)+" of "+questions.length;$("bar").value=i;$("question").textContent=question;$("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";const field=$("options");field.replaceChildren();const legend=document.createElement("legend");legend.textContent="Choose your answer";field.append(legend);for(const n of shuffle(options.map((_,n)=>n))){const label=document.createElement("label"),input=document.createElement("input");input.type=correct.length>1?"checkbox":"radio";input.name="answer";input.value=n;label.append(input,document.createTextNode(options[n]));field.append(label);}$("feedback").textContent="";$("check").disabled=false;$("next").hidden=true;$("question").focus();} $("check").addEventListener("click",()=>{if(answered)return;const selected=[...$("options").querySelectorAll("input:checked")].map(x=>Number(x.value));if(!selected.length){$("feedback").textContent="Choose an answer first.";return;}answered=true;const [,options,correct,explanation]=questions[i];const ok=selected.length===correct.length&&correct.every(n=>selected.includes(n));if(ok)score++;$("feedback").textContent=(ok?"Correct! ":"Not quite. Correct: "+correct.map(n=>options[n]).join("; ")+". ")+explanation;for(const input of $("options").querySelectorAll("input"))input.disabled=true;$("check").disabled=true;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";});$("next").addEventListener("click",()=>{if(!answered)return;if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});$("retry").addEventListener("click",()=>{i=0;score=0;$("result").hidden=true;$("game").hidden=false;show();});show();
+const questions = [
+  [
+    "What was the previous name for Atto?",
+    [
+      "ores-lang",
+      "lima lang",
+      "llama lang",
+      "rian lang"
+    ],
+    [
+      0
+    ],
+    "The proposed historical answer is ores-lang. Ores survives in the naming of runtime infrastructure such as OresVM. The historical name should be checked against project records before publication.",
+    "Think of the runtime's name."
+  ],
+  [
+    "What is the name of the Atto compiler CLI?",
+    [
+      "attoc",
+      "edna",
+      "ecma",
+      "ores"
+    ],
+    [
+      0
+    ],
+    "attoc is the proposed compiler executable, distinct from the higher-level atto command. The driver coordinates project operations while the compiler analyzes and emits code.",
+    "Think of the distinction between the driver and compiler."
+  ],
+  [
+    "Can Atto consume native code and native header files?",
+    [
+      "Yes, through supported native interoperability and ABI bindings",
+      "Only through a network service",
+      "Only Java bytecode",
+      "No native interoperability"
+    ],
+    [
+      0
+    ],
+    "Native interoperability lets Atto call compiled native libraries using supported ABI declarations. Header ingestion must account for layouts, calling conventions, ownership and foreign lifetimes; support depends on the backend.",
+    "Think about ABI boundaries rather than translating every foreign language."
+  ],
+  [
+    "How should Atto generate native header files?",
+    [
+      "Emit declarations from exported ABI-compatible interfaces",
+      "Rename arbitrary source files",
+      "Copy machine code into headers",
+      "Generate headers from runtime logs"
+    ],
+    [
+      0
+    ],
+    "The compiler should derive headers from exported ABI-compatible declarations, including types, layout and calling conventions. Headers describe the interface rather than containing machine instructions. Exact flags and supported types need qualification.",
+    "Think about which declarations are visible outside a compiled library."
+  ],
+  [
+    "Which file suffixes are intended for Atto and its headers?",
+    [
+      ".atto",
+      ".attoh",
+      ".atto.h",
+      ".ores"
+    ],
+    [
+      0,
+      1,
+      2
+    ],
+    ".atto denotes source, .attoh denotes Atto headers and .atto.h denotes native headers under the proposed naming convention. A header describes an interface; it is not itself a compiled binary.",
+    "Separate source files from language and foreign interface declarations."
+  ],
+  [
+    "Do all actors live in separate heaps in Atto?",
+    [
+      "True",
+      "False"
+    ],
+    [
+      0
+    ],
+    "Actor-local heaps establish ownership and reclamation boundaries. Cross-actor communication must obey transfer or sharing contracts rather than granting arbitrary access to another actor's mutable state. This is a logical isolation boundary, not necessarily an OS process.",
+    "Consider where an actor's mutable state belongs."
+  ],
+  [
+    "Do all actors have a supervisor in Atto?",
+    [
+      "True, under the intended supervision model",
+      "False, supervision is never used"
+    ],
+    [
+      0
+    ],
+    "Supervisors manage actor lifecycle, failure and restart policy. The intended supervision hierarchy provides an accountable parent for ordinary actors; root and bootstrap rules need explicit specification.",
+    "Think about who handles failure and lifecycle."
+  ],
+  [
+    "Can an actor also be a supervisor?",
+    [
+      "Yes, it can own supervisory responsibilities and receive messages",
+      "No, actors cannot receive messages",
+      "Yes, because every actor shares a global heap",
+      "No, supervision requires a separate OS process"
+    ],
+    [
+      0
+    ],
+    "An actor can receive messages while supervising children. Supervisory responsibilities include lifecycle management and restart decisions; combining roles does not remove ownership or scheduling constraints.",
+    "Consider whether supervision is a role or a mutually exclusive execution type."
+  ],
+  [
+    "Which statements describe Atto's intended differences from Erlang?",
+    [
+      "Atto targets full AOT; Erlang commonly uses BEAM bytecode and may use JIT",
+      "Atto targets compiler-managed reclamation without tracing GC; Erlang uses GC",
+      "Atto favors bounded mailbox channels; ordinary Erlang mailboxes are not capacity-bounded by default",
+      "Priority mail can be an Atto scheduling policy, but does not alone guarantee fairness"
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Erlang uses BEAM bytecode and may JIT compile; Atto targets full AOT. Erlang uses garbage collection, while Atto targets compiler-managed reclamation without tracing GC. Ordinary Erlang mailboxes lack a fixed capacity by default; Atto favors bounded channels. Both can support priority messages, and fairness requires more than priority alone.",
+    "Compare execution, reclamation and overload handling separately."
+  ],
+  [
+    "What should happen when a mailbox or stdio channel is full?",
+    [
+      "Apply backpressure: suspend or wait when the operation permits, or report capacity failure for nonblocking operations",
+      "Silently discard every message",
+      "Allocate unlimited memory",
+      "Terminate the entire OS process"
+    ],
+    [
+      0
+    ],
+    "Bounded channels force overload to become visible. A suspending send can wait for capacity without necessarily blocking a worker; a nonblocking send can report failure. Cancellation, deadlines and explicit overflow policies must be respected. Unbounded allocation or silent loss is not the default solution.",
+    "Think about what happens when producers outrun consumers."
+  ],
+  [
+    "What is the intended role of OresVM?",
+    [
+      "Host scheduling and capabilities",
+      "Interpret all Atto source",
+      "Replace the operating system in every deployment",
+      "Provide tracing GC"
+    ],
+    [
+      0
+    ],
+    "OresVM hosts scheduler and capability services for compiled guests. It is not intended as a source interpreter. AOT code can use runtime services for actor scheduling, isolation and I/O.",
+    "Distinguish hosting from executing source code."
+  ],
+  [
+    "What does copy! represent?",
+    [
+      "A shallow shared readable view",
+      "An independent deep copy",
+      "A network broadcast",
+      "A forced GC cycle"
+    ],
+    [
+      0
+    ],
+    "copy! creates a shallow readable view under the intended ownership rules. The compiler must track shared access and prevent mutation while readers exist, including aliases nested in aggregate values.",
+    "Think about aliases to the same underlying data."
+  ],
+  [
+    "What does copy!! represent?",
+    [
+      "An independent deep copy",
+      "An alias allowing concurrent writes",
+      "A scheduler yield",
+      "A mailbox reset"
+    ],
+    [
+      0
+    ],
+    "copy!! creates an independent owned value according to the deep-copy contract. Independent mutable storage allows the original and copy to be modified separately; noncopyable resources need explicit rules.",
+    "Think about whether nested mutable storage is shared."
+  ],
+  [
+    "Which ownership arrangements are allowed?",
+    [
+      "Exclusive writable ownership",
+      "Multiple shared readers without a writer",
+      "Unrestricted simultaneous writers",
+      "Mutation through an immutable shared view"
+    ],
+    [
+      0,
+      1
+    ],
+    "Exclusive writable ownership prevents conflicting access. Multiple readers can coexist when no writer is active. These rules apply to aliases and borrowed views, not just variable names.",
+    "Consider the difference between reading and writing."
+  ],
+  [
+    "What does define serial actor request?",
+    [
+      "Process exactly one message at a time",
+      "A separate OS process",
+      "A global heap",
+      "An interpreted actor"
+    ],
+    [
+      0
+    ],
+    "A serial actor processes one message at a time, including across suspension under the intended admission contract. This is distinct from thread affinity: an actor can also be configured so only one selected pool thread executes its work. A serial actor need not be permanently pinned, and pinning alone does not establish message serialization.",
+    "Think about the number of messages admitted for processing at once."
+  ],
+  [
+    "Can actors run concurrently by default?",
+    [
+      "Yes",
+      "No, every actor must be serial"
+    ],
+    [
+      0
+    ],
+    "Concurrent actors are the default design. Their handlers may overlap subject to ownership and scheduling contracts. Serial admission and thread affinity are separate options; physical runtime threads are not the same as logical message invocations.",
+    "Think about the default versus an explicit serial declaration."
+  ],
+  [
+    "What does suspends fnc communicate?",
+    [
+      "The function may suspend",
+      "The function must use tracing GC",
+      "The function is a native thread",
+      "The function cannot return"
+    ],
+    [
+      0
+    ],
+    "suspends fnc exposes possible suspension in the function contract. The compiler can check callers, resource lifetimes and cancellation obligations across suspension instead of hiding execution effects.",
+    "Think about what a caller must know before invoking a function."
+  ],
+  [
+    "Why use separate actor heaps?",
+    [
+      "Limit cross-actor aliasing",
+      "Make ownership transfer explicit",
+      "Guarantee every program is deadlock-free",
+      "Require one OS process per actor"
+    ],
+    [
+      0,
+      1
+    ],
+    "Separate heaps restrict arbitrary cross-actor mutable aliases. Typed message transfer and borrowing contracts can localize compiler analysis and reduce invalidation. Isolation does not automatically eliminate deadlocks, protocol bugs or unsafe foreign code.",
+    "Think about how far alias analysis must follow a reference."
+  ],
+  [
+    "What does checkpoint! aim to support?",
+    [
+      "Capture recoverable actor state",
+      "Delete actor state",
+      "Disable supervision",
+      "Convert source into JavaScript"
+    ],
+    [
+      0
+    ],
+    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery.",
+    "Think about recovery after a process stops."
+  ],
+  [
+    "What does migrate! aim to support?",
+    [
+      "Move actor execution/state under a safe ownership handoff",
+      "Duplicate unrestricted writers",
+      "Remove all message ordering contracts",
+      "Force a GC cycle"
+    ],
+    [
+      0
+    ],
+    "Migration transfers state and execution responsibility to another location. Fencing, message settlement and recovery protocols prevent old and new instances from acting as simultaneous owners.",
+    "Think about moving ownership, not merely copying bytes."
+  ],
+  [
+    "What is the purpose of incarnation fencing?",
+    [
+      "Prevent stale actor instances from acting as current owners",
+      "Increase mailbox capacity",
+      "Remove type checking",
+      "Share mutable heaps"
+    ],
+    [
+      0
+    ],
+    "Incarnation fencing uses an authority or epoch to reject stale ownership claims. It matters when delayed messages, partitions or crashes allow a previous actor instance to resume after replacement.",
+    "Think about an old instance waking after failover."
+  ],
+  [
+    "Does Atto require one OS process per tenant?",
+    [
+      "No, isolated TenantVMs may coexist in one process",
+      "Yes, always"
+    ],
+    [
+      0
+    ],
+    "Multiple TenantVMs may coexist within one process, reducing duplicated runtime overhead. Isolation profiles determine which capabilities and memory boundaries are enforced; a shared process is not automatically equivalent to a hardware VM.",
+    "Distinguish an OS process from a tenant isolation boundary."
+  ],
+  [
+    "What is the intended compilation model?",
+    [
+      "Ahead-of-time compilation across qualified backends",
+      "Mandatory interpretation",
+      "Mandatory runtime source parsing",
+      "Tracing GC as compilation"
+    ],
+    [
+      0
+    ],
+    "Atto targets AOT compilation before application execution across qualified backends. Runtime scheduling and dynamic dispatch are compatible with AOT. Full backend parity is a goal, not a claim that every backend already meets it.",
+    "Think about when executable instructions are produced."
+  ],
+  [
+    "Which are useful incremental compilation boundaries?",
+    [
+      "Packages",
+      "Namespaces",
+      "Actor boundaries",
+      "Random source line numbers"
+    ],
+    [
+      0,
+      1,
+      2
+    ],
+    "Packages, namespaces and actors can serve as incremental units. Cached analysis is reusable when relevant dependencies and contracts remain unchanged. Actor message and ownership boundaries can reduce cross-unit borrow analysis, but changed interfaces still invalidate dependents.",
+    "Think about boundaries with stable public contracts."
+  ],
+  [
+    "What does shard! tensor over a mesh aim to express?",
+    [
+      "Distribute tensor partitions across devices",
+      "Copy every tensor into one global heap",
+      "Disable device placement",
+      "Convert tensors into source headers"
+    ],
+    [
+      0
+    ],
+    "Mesh-aware sharding expresses how tensor partitions are placed across devices. A compiler/runtime must account for communication, layout and memory budgets; the syntax is a proposed distributed ML primitive.",
+    "Think about partitioning a large array across a device topology."
+  ],
+  [
+    "What does atto build do?",
+    [
+      "Invokes attoc under the hood to build the project",
+      "Interprets the source without compiling",
+      "Runs the existing executable only",
+      "Starts an actor supervisor without building"
+    ],
+    [
+      0
+    ],
+    "atto build is the project-level driver command. It invokes attoc to compile the relevant source and produce build artifacts, coordinating dependencies and configuration as supported. It does not imply executing the resulting program.",
+    "Distinguish the project driver from the compiler executable."
+  ],
+  [
+    "How is incremental compilation intended to work in Atto?",
+    [
+      "Reuse valid cached compilation results",
+      "Track package and namespace dependencies",
+      "Use actor interfaces as additional analysis boundaries",
+      "Invalidate affected dependents when relevant contracts change",
+      "Recompile every file regardless of changes",
+      "Ignore ownership and effect changes"
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Incremental compilation reuses analysis and code generation when inputs and dependency contracts remain valid. Packages, namespaces and actor boundaries can localize invalidation. Separate actor heaps and typed message interfaces can reduce cross-boundary borrow checking, but changed ABI, ownership, effects or optimization dependencies must invalidate affected artifacts.",
+    "Think about what can be reused safely and what must be invalidated."
+  ],
+  [
+    "How does Atto's borrow checking address shallow-copy aliasing problems familiar from Go?",
+    [
+      "Track shared aliases and forbid writes while shared readers exist",
+      "Distinguish copy! shared views from copy!! independent deep copies",
+      "Treat every shallow copy as independent mutable storage",
+      "Rely on tracing GC to prevent conflicting writes"
+    ],
+    [
+      0,
+      1
+    ],
+    "Go assignments can copy descriptors or aggregate fields while retaining references to shared backing storage, as with slices and maps. Go does not impose a general static ownership discipline on these aliases. Atto intends to track shared views, including nested aliases, and prevent conflicting mutation; copy!! instead creates independent ownership. Garbage collection alone cannot enforce these access rules.",
+    "Copying a descriptor is not the same as copying its backing storage."
+  ],
+  [
+    "What does atto run do?",
+    [
+      "Invokes attoc and then executes the resulting binary",
+      "Interprets each source statement",
+      "Only generates native headers",
+      "Runs a binary without considering compilation"
+    ],
+    [
+      0
+    ],
+    "The intended atto run workflow builds through attoc and then executes the produced binary, conceptually exec <binary> on a suitable native host. A driver may reuse valid build artifacts; the exact launch mechanism can vary by target. It is not an interpreter.",
+    "Think of a build step followed by a launch step."
+  ],
+  [
+    "Which compiler is intended for ephemeral Lambda functions and small CLI tools?",
+    [
+      "atto-source.mini",
+      "atto-source.mlir",
+      "atto-source.lean",
+      "OresVM"
+    ],
+    [
+      0
+    ],
+    "atto-source.mini is the lightweight, task-oriented compiler intended for short-lived workloads such as command-line utilities and ephemeral functions. Such workloads prioritize startup and small deployment footprint over long-running actor infrastructure. Actual performance requires benchmarks.",
+    "Think about the compiler designed for minimal, task-oriented workloads."
+  ],
+  [
+    "Which are suitable use cases for long-running actors?",
+    [
+      "WebSocket connection management",
+      "Durable actor state",
+      "Recoverable and replayable systems",
+      "Stateful computation and workflows",
+      "Device sessions and industrial control",
+      "Agent memory and orchestration",
+      "Persistent multiplayer sessions",
+      "Guaranteeing exactly-once external effects without a protocol"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "Long-running actors maintain logical identity and state across messages. They can manage connections, workflows, sessions, devices and agents; durable variants can checkpoint and recover. Replay requires suitable event records and deterministic or recorded effects. Long lifetime alone does not guarantee durability or exactly-once external effects.",
+    "Look for workloads that benefit from retaining identity or state across events."
+  ],
+  [
+    "What is the difference between serial actor execution and single-thread affinity?",
+    [
+      "Serial execution admits one message at a time",
+      "Thread affinity restricts execution to one selected worker thread",
+      "They are independent scheduling constraints",
+      "A pinned actor automatically processes only one message at a time",
+      "Every serial actor must be pinned permanently"
+    ],
+    [
+      0,
+      1,
+      2
+    ],
+    "Serial admission limits logical message processing to one invocation at a time. Thread affinity restricts which physical pool worker may execute the actor. A serial actor may move between workers when allowed, while a pinned actor could interleave multiple suspended invocations unless serial admission is also enabled. The two policies can be combined.",
+    "Separate logical message admission from physical worker selection."
+  ]
+];
+const $ = id => document.getElementById(id);
+let i=0, score=0, answered=false;
+function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
+function show(){
+ answered=false;
+ const [question,options,correct,explanation,hint]=questions[i];
+ $("progress").textContent="Question "+(i+1)+" of "+questions.length;
+ $("bar").max=questions.length; $("bar").value=i;
+ $("question").textContent=question;
+ $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
+ $("clue").textContent=hint; $("hint-box").open=false;
+ $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ const field=$("options"); field.replaceChildren();
+ const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
+ for(const n of shuffle(options.map((_,n)=>n))){
+  const label=document.createElement("label"),input=document.createElement("input");
+  input.type=correct.length>1?"checkbox":"radio";input.name="answer";input.value=n;
+  label.append(input,document.createTextNode(options[n]));field.append(label);
+ }
+ $("feedback").textContent="";$("check").disabled=false;$("next").hidden=true;$("question").focus();
+}
+$("check").addEventListener("click",()=>{
+ if(answered)return;
+ const selected=[...$("options").querySelectorAll("input:checked")].map(x=>Number(x.value));
+ if(!selected.length){$("feedback").textContent="Choose an answer first.";return;}
+ answered=true;const [,options,correct]=questions[i];
+ const ok=selected.length===correct.length&&correct.every(n=>selected.includes(n));if(ok)score++;
+ $("feedback").textContent=(ok?"Correct! ":"Not quite. ")+"Correct answer"+(correct.length>1?"s":"")+": "+correct.map(n=>options[n]).join("; ")+".";
+ for(const input of $("options").querySelectorAll("input")){input.disabled=true;const right=correct.includes(Number(input.value));if(right||input.checked){const marker=document.createElement("span");marker.className=right?"right":"wrong";marker.textContent=right?"Correct choice":"Incorrect choice";input.parentElement.append(marker);}}
+ $("bar").value=i+1;$("check").disabled=true;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
+});
+$("next").addEventListener("click",()=>{if(!answered)return;if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
+$("retry").addEventListener("click",()=>{i=0;score=0;$("result").hidden=true;$("game").hidden=false;show();});show();

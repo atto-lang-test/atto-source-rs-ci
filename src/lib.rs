@@ -909,7 +909,8 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         content = canonicalize_export_line(&content);
         let instance_member =
             keyword_stack.is_empty() && in_direct_instance_container(&define_stack, &brace_stack);
-        if keyword_stack.is_empty()
+        if !generator_header
+            && keyword_stack.is_empty()
             && pending_callable_parameter_depth == 0
             && lambda_expr_continuation.is_none()
             && !pending_assignment_continuation
@@ -918,12 +919,14 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             let allow_types = in_direct_module_container(&define_stack, &brace_stack);
             content = canonicalize_nested_define_member(&content, lex, allow_types);
         }
-        content = canonicalize_declaration_line(
-            &content,
-            lex,
-            instance_member,
-            keyword_stack.is_empty() && in_direct_storage_container(&define_stack, &brace_stack),
-        );
+        if !generator_header {
+            content = canonicalize_declaration_line(
+                &content,
+                lex,
+                instance_member,
+                keyword_stack.is_empty() && in_direct_storage_container(&define_stack, &brace_stack),
+            );
+        }
         // Interface and trait signatures, and struct instance members, are
         // also methods. Do not broaden executable class/actor detection or
         // the opt-in --insert-mtd behavior in other contexts.
@@ -3457,6 +3460,11 @@ fn define_kind(line: &str) -> Option<DefineKind> {
         // Nested types omit `define` canonically, including end-delimited
         // class/interface/trait/contract bodies. Do not interpret an arbitrary
         // use of `class` or `module` in an expression as a declaration.
+        // A `define` anywhere else (e.g. `static interface define Bad`)
+        // is malformed ordering, not a nested declaration: fail closed.
+        if header.iter().any(|word| *word == "define") {
+            return None;
+        }
         let mut found_kind = None;
         for word in &header {
             match *word {

@@ -106,6 +106,21 @@ fn check_is_nonzero_but_does_not_write() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("needs formatting"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn write_accepts_long_valid_filename() {
+    let repo = TempRepo::new("long-filename");
+    let filename = format!("{}.ores", "f".repeat(240));
+    let path = repo.write(&filename, UNFORMATTED);
+    let output = repo.run(&["--write", "--ok-to-mod-untracked-files", &filename]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), FORMATTED);
+}
+
 #[test]
 fn write_allows_clean_tracked_file() {
     let repo = TempRepo::new("clean-tracked");
@@ -192,6 +207,26 @@ fn write_refuses_untracked_file_unless_explicitly_allowed() {
     let allowed = repo.run(&["--write", "--ok-to-mod-untracked-files", "sample.ores"]);
     assert!(allowed.status.success());
     assert_eq!(fs::read_to_string(path).unwrap(), FORMATTED);
+}
+
+#[test]
+fn oversized_source_refusal_keeps_earlier_files_unchanged() {
+    let repo = TempRepo::new("oversized-preflight");
+    let earlier = repo.write("a.ores", UNFORMATTED);
+    let huge = repo.root.join("z.ores");
+    let limit = 16 * 1024 * 1024;
+    fs::write(&huge, vec![b'x'; limit + 1]).unwrap();
+
+    let output = repo.run(&["--write", "--ok-to-mod-untracked-files", "."]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("refusing source exceeding"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(earlier).unwrap(), UNFORMATTED);
+    assert_eq!(fs::metadata(huge).unwrap().len(), (limit + 1) as u64);
 }
 
 #[test]
@@ -430,7 +465,7 @@ fn analyze_recursively_discovers_atto_and_ores_without_mutation() {
         "compiler",
         r#"test "$1" = --analyze || exit 9
 case "$2" in
-  src/alpha.atto|src/deep/beta.ores) printf '%s\n' "$2" ;;
+  src/alpha.atto|src/deep/beta.ores) printf '%s\n' "$2"; printf 'ORES-ANALYZE-V0\tstatus=known\n' ;;
   *) exit 9 ;;
 esac"#,
     );
@@ -467,6 +502,7 @@ fn analyze_preserves_inconclusive_and_failure_precedence_for_multi_file() {
         &repo,
         "compiler",
         r#"test "$1" = --analyze || exit 9
+printf 'ORES-ANALYZE-V0\tstatus=known\n'
 case "$2" in
   a.atto) exit "${ANALYSIS_A_STATUS:-2}" ;;
   b.ores) exit "${ANALYSIS_B_STATUS:-0}" ;;
@@ -515,7 +551,8 @@ fn analyze_command(repo: &TempRepo) -> Command {
     command
         .current_dir(&repo.root)
         .env_remove("ORESFMT_ANALYZE_ACTIVE")
-        .env_remove("ORESFMT_ANALYZE_TIMEOUT_SECS");
+        .env_remove("ORESFMT_ANALYZE_TIMEOUT_SECS")
+        .env("ORESLANG_BIN", "oreslang-core");
     command
 }
 
@@ -527,12 +564,136 @@ fn write_script(repo: &TempRepo, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn recursive_discovery_includes_atto_and_legacy_ores_but_not_other_extensions() {
+    let repo = TempRepo::new("atto-discovery");
+    let atto = repo.write("src/a.atto", UNFORMATTED);
+    let ores = repo.write("src/b.ores", UNFORMATTED);
+    repo.write("src/c.txt", UNFORMATTED);
+
+    let directory = repo.run(&["src"]);
+    assert!(directory.status.success());
+    let output = String::from_utf8_lossy(&directory.stdout);
+    assert!(output.contains("a.atto"), "expected .atto: {output}");
+    assert!(output.contains("b.ores"), "expected legacy .ores: {output}");
+    assert!(!output.contains("c.txt"), "other extension selected: {output}");
+    assert!(repo.run(&["src/a.atto"]).status.success());
+    assert_eq!(fs::read_to_string(atto).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(ores).unwrap(), UNFORMATTED);
+}
+
+#[test]
+fn analyze_requires_explicit_compiler_selection() {
+    let repo = TempRepo::new("analyze-explicit-compiler");
+    let source = repo.write("input.atto", UNFORMATTED);
+    let output = Command::new(env!("CARGO_BIN_EXE_oresfmt"))
+        .current_dir(&repo.root)
+        .env_remove("ORESLANG_BIN")
+        .args(["--analyze", "input.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("set ORESLANG_BIN"));
+    assert_eq!(fs::read_to_string(source).unwrap(), UNFORMATTED);
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_incomplete_compiler_fails_closed_without_versioned_result() {
+    let repo = TempRepo::new("analyze-unsupported");
+    let source = repo.write("sample.atto", UNFORMATTED);
+    let compiler = write_script(&repo, "compiler", r#"echo "effect inference unsupported" >&2
+exit 2"#);
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "sample.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("effect inference unsupported"));
+    assert!(stderr.contains("no ORES-ANALYZE-V0 result"));
+    assert_eq!(fs::read_to_string(source).unwrap(), UNFORMATTED);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a separately built exact-head oreslang-llvmc; run with --ignored and ORESLANG_REAL_LLVM_BIN"]
+fn analyze_real_llvm_compiler_bridge_is_inconclusive() {
+    use std::ffi::OsString;
+
+    let compiler: OsString = std::env::var_os("ORESLANG_REAL_LLVM_BIN")
+        .expect("set ORESLANG_REAL_LLVM_BIN to the exact-head oreslang-llvmc binary");
+    let compiler = fs::canonicalize(PathBuf::from(compiler))
+        .expect("ORESLANG_REAL_LLVM_BIN must resolve to the compiled LLVM binary");
+    let repo = TempRepo::new("real-llvm-analyze-bridge");
+    let valid = "pub routine main(): int {\n    return 0;\n}\n";
+    let invalid = "pub routine main(): int {\n    return ;\n}\n";
+    let atto = repo.write("src/valid.atto", valid);
+    let ores = repo.write("src/legacy.ores", valid);
+    let bad = repo.write("src/invalid.atto", invalid);
+    // Verify the real compiler behavior first: no green status for valid
+    // source before typed escaping-effect analysis exists.
+    let native = Command::new(&compiler)
+        .current_dir(&repo.root)
+        .args(["--analyze", "src/valid.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(native.status.code(), Some(2), "{native:?}");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("effects inconclusive"));
+    assert!(native.stdout.is_empty(), "LLVM IR must not escape analysis mode");
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", &compiler)
+        .args(["--analyze", "src"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("effects inconclusive"), "{stderr}");
+    assert!(stderr.contains("compiler analysis unsupported or failed"), "{stderr}");
+    assert_eq!(fs::read_to_string(atto).unwrap(), valid);
+    assert_eq!(fs::read_to_string(ores).unwrap(), valid);
+    assert_eq!(fs::read_to_string(bad).unwrap(), invalid);
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_mixed_finding_and_inconclusive_fails_closed_without_versioned_results() {
+    let repo = TempRepo::new("analysis-mixed-status");
+    let first = repo.write("a.atto", UNFORMATTED);
+    let second = repo.write("b.ores", UNFORMATTED);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"case "$2" in
+ a.atto) echo "finding" >&2; exit 1 ;;
+ b.ores) echo "effects inconclusive" >&2; exit 2 ;;
+ *) exit 9 ;;
+esac"#,
+    );
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "a.atto", "b.ores"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("finding"));
+    assert!(stderr.contains("effects inconclusive"));
+    assert!(stderr.contains("no ORES-ANALYZE-V0 result"));
+    assert_eq!(fs::read_to_string(first).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(second).unwrap(), UNFORMATTED);
+}
 #[cfg(unix)]
 #[test]
 fn analyze_dash_prefixed_source_cannot_become_a_compiler_option() {
     let repo = TempRepo::new("analysis-dash-path");
     repo.write("-x.ores", UNFORMATTED);
-    let compiler = write_script(&repo, "compiler", r#"[ "$2" = ./-x.ores ] || exit 9"#);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"[ "$2" = ./-x.ores ] || exit 9; printf 'ORES-ANALYZE-V0\tstatus=known\n'"#,
+    );
     let output = analyze_command(&repo)
         .env("ORESLANG_BIN", compiler)
         .args(["--analyze", "--", "-x.ores"])
@@ -548,7 +709,11 @@ fn analyze_gives_the_compiler_a_closed_stdin() {
     use std::process::Stdio;
     let repo = TempRepo::new("analysis-stdin");
     repo.write("sample.ores", UNFORMATTED);
-    let compiler = write_script(&repo, "compiler", r#"[ -z "$(/bin/cat)" ] || exit 9"#);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"[ -z "$(/bin/cat)" ] || exit 9; printf 'ORES-ANALYZE-V0\tstatus=known\n'"#,
+    );
     let mut child = analyze_command(&repo)
         .env("ORESLANG_BIN", compiler)
         .args(["--analyze", "sample.ores"])
@@ -593,10 +758,15 @@ fn analyze_path_search_skips_non_executable_shadows() {
     let repo = TempRepo::new("analysis-path-shadow");
     repo.write("sample.ores", UNFORMATTED);
     repo.write("first/oreslang-core", "not executable");
-    write_script(&repo, "second/oreslang-core", "echo ran > ran");
+    write_script(
+        &repo,
+        "second/oreslang-core",
+        r#"echo ran > ran; printf 'ORES-ANALYZE-V0\tstatus=known\n'"#,
+    );
     let path = format!("{0}/first:{0}/second", repo.root.display());
     let output = analyze_command(&repo)
         .env("PATH", path)
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -618,6 +788,7 @@ fn analyze_refuses_the_formatter_found_on_path_through_a_symlink() {
     .unwrap();
     let output = analyze_command(&repo)
         .env("PATH", repo.root.join("tools"))
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -641,6 +812,7 @@ fn analyze_non_executable_shadow_cannot_hide_the_formatter_from_the_self_check()
     let path = format!("{0}/first:{0}/second", repo.root.display());
     let output = analyze_command(&repo)
         .env("PATH", path)
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -657,6 +829,7 @@ fn analyze_ignores_relative_and_empty_path_entries() {
     for path in [".", ""] {
         let output = analyze_command(&repo)
             .env("PATH", path)
+            .env("ORESLANG_BIN", "oreslang-core")
             .args(["--analyze", "sample.ores"])
             .output()
             .unwrap();
@@ -738,12 +911,94 @@ fn analyze_rejects_insert_mtd() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--insert-mtd cannot be combined"));
 }
 
+#[test]
+fn analyze_requires_explicit_compiler_instead_of_guessing_backend_support() {
+    let repo = TempRepo::new("analyze-explicit-compiler");
+    repo.write("sample.atto", UNFORMATTED);
+    let output = Command::new(env!("CARGO_BIN_EXE_oresfmt"))
+        .current_dir(&repo.root)
+        .env_remove("ORESLANG_BIN")
+        .args(["--analyze", "sample.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("set ORESLANG_BIN"));
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_propagates_inconclusive_status_without_claiming_success() {
+    let repo = TempRepo::new("analyze-exit-2");
+    repo.write("a.atto", UNFORMATTED);
+    repo.write("b.atto", UNFORMATTED);
+    // Inconclusive requires a versioned result record; a bare exit 2 is
+    // treated as an unsupported compiler (fail-closed, exit 1).
+    let compiler = write_script(&repo, "compiler",
+        r#"printf 'ORES-ANALYZE-V0\tstatus=known\n'; exit 2"#);
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "a.atto", "b.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_refuses_non_source_input_before_compiler_launch() {
+    let repo = TempRepo::new("analyze-unsupported-extension");
+    repo.write("input.txt", "not source");
+    let compiler = write_script(&repo, "compiler", "echo ran > ran");
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "input.txt"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("only .atto or legacy .ores")
+            || stderr.contains("unsupported source extension"),
+        "{stderr}"
+    );
+    assert!(!repo.root.join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_timeout_terminates_background_wrapper_descendants() {
+    let repo = TempRepo::new("analysis-descendant-timeout");
+    repo.write("src.atto", UNFORMATTED);
+    // A naive child.kill() leaves the background writer alive after the
+    // command shell is terminated. The process-group kill must prevent it.
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        "(sleep 3; echo leaked > leaked) &\nexec /bin/sleep 30",
+    );
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .env("ORESFMT_ANALYZE_TIMEOUT_SECS", "1")
+        .args(["--analyze", "src.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("analysis timed out"));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!repo.root.join("leaked").exists(),
+        "a timed-out compiler wrapper left a background writer alive");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn analyze_retries_a_compiler_that_is_briefly_open_for_writing() {
     let repo = TempRepo::new("analysis-text-busy");
     repo.write("sample.ores", UNFORMATTED);
-    let compiler = write_script(&repo, "compiler", "exit 0");
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"printf 'ORES-ANALYZE-V0\tstatus=known\n'"#,
+    );
     let writer = fs::OpenOptions::new().append(true).open(&compiler).unwrap();
     let child = analyze_command(&repo)
         .env("ORESLANG_BIN", &compiler)
@@ -795,7 +1050,11 @@ fn analyze_spawn_failure_after_a_real_failure_is_never_reported_as_inconclusive(
     let repo = TempRepo::new("analysis-vanishing-compiler");
     repo.write("a.ores", UNFORMATTED);
     repo.write("b.ores", UNFORMATTED);
-    let compiler = write_script(&repo, "compiler", r#"/bin/rm -f "$0"; exit 2"#);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"printf 'ORES-ANALYZE-V0\tstatus=known\n'; /bin/rm -f "$0"; exit 2"#,
+    );
     let output = analyze_command(&repo)
         .env("ORESLANG_BIN", compiler)
         .args(["--analyze", "a.ores", "b.ores"])
@@ -831,4 +1090,343 @@ fn analyze_argument_errors_remain_usage_errors() {
     let output = repo.run(&["--analyze", "--nonsense", "sample.ores"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option"));
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_status_without_a_versioned_result_fails() {
+    for (name, body) in [
+        (
+            "rejected-flag",
+            "echo 'unknown option: --analyze' >&2; exit 2",
+        ),
+        ("accepts-anything", "exit 0"),
+        ("prose", "echo 'looks fine'; exit 0"),
+        (
+            "not-line-start",
+            r#"printf 'see ORES-ANALYZE-V0\tstatus=known\n'; exit 0"#,
+        ),
+        ("no-separator", "echo 'ORES-ANALYZE-V0'; exit 0"),
+        (
+            "stderr-only",
+            r#"printf 'ORES-ANALYZE-V0\tstatus=known\n' >&2; exit 0"#,
+        ),
+    ] {
+        let repo = TempRepo::new(&format!("analysis-no-result-{name}"));
+        repo.write("sample.ores", UNFORMATTED);
+        let compiler = write_script(&repo, "compiler", body);
+        let output = analyze_command(&repo)
+            .env("ORESLANG_BIN", compiler)
+            .args(["--analyze", "sample.ores"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("no ORES-ANALYZE-V0 result"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("analysis inconclusive"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_finds_results_split_across_writes_or_after_large_output() {
+    for (name, body) in [
+        (
+            "split",
+            r#"printf 'ORES-ANA'; /bin/sleep 0.2; printf 'LYZE-V0\tstatus=known\n'"#,
+        ),
+        (
+            "after-large-output",
+            r#"/usr/bin/head -c 300000 /dev/zero | /usr/bin/tr '\0' 'x'; printf '\nORES-ANALYZE-V0\tstatus=known\n'"#,
+        ),
+    ] {
+        let repo = TempRepo::new(&format!("analysis-result-{name}"));
+        repo.write("sample.ores", UNFORMATTED);
+        let compiler = write_script(&repo, "compiler", body);
+        let output = analyze_command(&repo)
+            .env("ORESLANG_BIN", compiler)
+            .args(["--analyze", "sample.ores"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{name}: {:?}", output.stderr);
+        assert!(
+            String::from_utf8_lossy(&output.stdout).ends_with("ORES-ANALYZE-V0\tstatus=known\n"),
+            "{name}: compiler stdout was not forwarded"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_is_not_held_open_by_a_descendant_keeping_stdout() {
+    use std::process::Stdio;
+    let repo = TempRepo::new("analysis-held-stdout");
+    repo.write("sample.ores", UNFORMATTED);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"printf 'ORES-ANALYZE-V0\tstatus=known\n'; /bin/sleep 30 &"#,
+    );
+    let started = std::time::Instant::now();
+    let status = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "sample.ores"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn directory_walk_discovers_atto_and_legacy_ores_but_ignores_other_files() {
+    let repo = TempRepo::new("atto-discovery");
+    let atto = repo.write("src/entry.atto", UNFORMATTED);
+    let legacy = repo.write("src/legacy.ores", UNFORMATTED);
+    let text = repo.write("src/unrelated.txt", UNFORMATTED);
+    repo.commit_all("baseline");
+
+    let checked = repo.run(&["--check", "src"]);
+    assert_eq!(checked.status.code(), Some(1));
+    let errors = String::from_utf8_lossy(&checked.stderr);
+    assert!(errors.contains("src/entry.atto"), "{errors}");
+    assert!(errors.contains("src/legacy.ores"), "{errors}");
+    assert!(!errors.contains("unrelated.txt"), "{errors}");
+    assert_eq!(fs::read_to_string(&atto).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), UNFORMATTED);
+
+    let written = repo.run(&["--write", "src"]);
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    assert_eq!(fs::read_to_string(atto).unwrap(), FORMATTED);
+    assert_eq!(fs::read_to_string(legacy).unwrap(), FORMATTED);
+    assert_eq!(fs::read_to_string(text).unwrap(), UNFORMATTED);
+    assert!(repo.run(&["--check", "src"]).status.success());
+}
+
+#[test]
+fn explicit_atto_input_is_formatted_and_help_documents_atto_discovery() {
+    let repo = TempRepo::new("atto-explicit");
+    let source = repo.write("program.atto", UNFORMATTED);
+    let checked = repo.run(&["--check", "program.atto"]);
+    assert_eq!(checked.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(source).unwrap(), UNFORMATTED);
+
+    let output = repo.run(&["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("*.atto and legacy *.ores"), "{help}");
+}
+
+
+#[test]
+fn write_replaces_only_requested_hardlink_path() {
+    let repo = TempRepo::new("hardlink-isolation");
+    let target = repo.write("sample.ores", UNFORMATTED);
+    let other = repo.root.join("hardlinked-copy.ores");
+    fs::hard_link(&target, &other).unwrap();
+    repo.commit_all("hardlink baseline");
+
+    let output = repo.run(&["--write", "sample.ores"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(target).unwrap(), FORMATTED);
+    assert_eq!(
+        fs::read_to_string(other).unwrap(),
+        UNFORMATTED,
+        "formatting one hard-linked path must not mutate its sibling"
+    );
+}
+
+#[test]
+fn equivalent_input_paths_are_processed_once() {
+    let repo = TempRepo::new("path-alias");
+    let target = repo.write("sample.ores", UNFORMATTED);
+    repo.commit_all("baseline");
+
+    let output = repo.run(&["--write", "sample.ores", "./sample.ores"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(target).unwrap(), FORMATTED);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.matches("formatted ").count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn stdout_rejects_symlinks_and_symlinked_parents() {
+    use std::os::unix::fs::symlink;
+
+    let repo = TempRepo::new("stdout-symlinks");
+    repo.write("src/example.ores", UNFORMATTED);
+    let leaf = repo.root.join("link.ores");
+    symlink(repo.root.join("src/example.ores"), &leaf).unwrap();
+
+    let leaf_result = repo.run(&["--stdout", "link.ores"]);
+    assert_eq!(leaf_result.status.code(), Some(2));
+    assert!(leaf_result.stdout.is_empty());
+
+    let linked_directory = repo.root.join("dirlink");
+    symlink(repo.root.join("src"), &linked_directory).unwrap();
+    let parent_result = repo.run(&["--stdout", "dirlink/example.ores"]);
+    assert_eq!(parent_result.status.code(), Some(2));
+    assert!(parent_result.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn atomic_write_preserves_existing_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempRepo::new("file-permissions");
+    let target = repo.write("sample.ores", UNFORMATTED);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    repo.commit_all("baseline");
+
+    let output = repo.run(&["--write", "sample.ores"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+}
+
+#[cfg(unix)]
+#[test]
+fn atomic_write_rejects_special_unix_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempRepo::new("special-permissions");
+    let target = repo.write("sample.ores", UNFORMATTED);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o1644)).unwrap();
+    repo.commit_all("baseline");
+
+    let output = repo.run(&["--write", "sample.ores"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("special Unix permission bits"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), UNFORMATTED);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn atomic_write_refuses_extended_attributes_without_changing_source() {
+    use std::ffi::{CString, c_void};
+    use std::os::raw::{c_char, c_int};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            flags: c_int,
+        ) -> c_int;
+        fn getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            size: usize,
+        ) -> isize;
+    }
+
+    let repo = TempRepo::new("linux-xattr");
+    let path = repo.write("sample.ores", UNFORMATTED);
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let name = CString::new("user.oresfmt.security-check").unwrap();
+    let original_attr = b"preserve-me";
+    let set_result = unsafe {
+        setxattr(
+            c_path.as_ptr(),
+            name.as_ptr(),
+            original_attr.as_ptr().cast(),
+            original_attr.len(),
+            0,
+        )
+    };
+    assert_eq!(
+        set_result,
+        0,
+        "test filesystem needs user xattr support: {}",
+        std::io::Error::last_os_error()
+    );
+    repo.commit_all("baseline with xattr");
+
+    let output = repo.run(&["--write", "sample.ores"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("extended attributes or ACLs"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), UNFORMATTED);
+    let mut retrieved = [0u8; 32];
+    let len = unsafe {
+        getxattr(
+            c_path.as_ptr(),
+            name.as_ptr(),
+            retrieved.as_mut_ptr().cast(),
+            retrieved.len(),
+        )
+    };
+    assert_eq!(len, original_attr.len() as isize);
+    assert_eq!(&retrieved[..len as usize], original_attr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn atomic_write_preflights_xattrs_across_multiple_files() {
+    use std::ffi::{CString, c_void};
+    use std::os::raw::{c_char, c_int};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            flags: c_int,
+        ) -> c_int;
+    }
+
+    let repo = TempRepo::new("linux-xattr-multifile");
+    let first = repo.write("a.ores", UNFORMATTED);
+    let second = repo.write("z.ores", UNFORMATTED);
+    let path = CString::new(second.as_os_str().as_bytes()).unwrap();
+    let name = CString::new("user.oresfmt.security-check").unwrap();
+    let attr = b"preserve-me";
+    let status = unsafe {
+        setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            attr.as_ptr().cast(),
+            attr.len(),
+            0,
+        )
+    };
+    assert_eq!(status, 0, "test filesystem lacks user xattr support");
+    repo.commit_all("baseline");
+
+    let output = repo.run(&["--write", "."]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(first).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(second).unwrap(), UNFORMATTED);
 }

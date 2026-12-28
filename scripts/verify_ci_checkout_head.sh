@@ -100,8 +100,21 @@ while IFS= read -r -d '' item; do
       # A symlink blob can match HEAD while resolving to mutable content
       # outside the authenticated checkout (including Git metadata). Only
       # references resolving to existing paths within the source tree qualify.
-      resolved="$(/usr/bin/realpath -e -- "$root/$path" 2>/dev/null)" ||
+      # Resolve physically without GNU realpath (absent on macOS):
+      # follow readlink hops, then canonicalize the final directory.
+      resolved="$root/$path"
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [[ -L "$resolved" ]] || break
+        target="$(readlink -n -- "$resolved")" ||
+          fail "tracked symlink target missing or inaccessible"
+        case "$target" in
+          /*) resolved="$target" ;;
+          *) resolved="$(dirname -- "$resolved")/$target" ;;
+        esac
+      done
+      [[ -e "$resolved" ]] ||
         fail "tracked symlink target missing or inaccessible"
+      resolved="$(cd -P -- "$(dirname -- "$resolved")" 2>/dev/null && pwd -P)/$(basename -- "$resolved")"
       case "$resolved" in
         "$root"/*) ;;
         *) fail "tracked symlink escapes checkout" ;;

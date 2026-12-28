@@ -4,7 +4,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"oresfmt - the canonical Oreslang formatter
@@ -18,8 +20,8 @@ MODES:
     --write     Rewrite files in place after Git safety checks
     --check     Do not write files; exit 1 if any input is not canonical
     --stdout    Print one formatted file to stdout instead of writing it
-    --analyze   Run compiler static diagnostics without executing or modifying source
-                Requires explicit ORESLANG_BIN pointing to a compiler with --analyze
+    --analyze   EXPERIMENTAL: delegate to ORESLANG_BIN --analyze (explicit executable required)
+                Compiler effect-inference support is not established
                 Limits each file to ORESFMT_ANALYZE_TIMEOUT_SECS (default: 300)
 
 MIGRATION:
@@ -41,7 +43,7 @@ OTHER:
 
 PATHS:
     Files are formatted directly. Directories are traversed recursively and
-    only *.ores files are selected. '-' reads stdin and writes stdout.
+    *.atto and legacy *.ores files are selected. '-' reads stdin and writes stdout.
 
 There are intentionally no general style flags or configuration files.
 "#;
@@ -77,9 +79,38 @@ fn main() -> ExitCode {
             eprintln!("oresfmt: {err}");
             // Syntax/formatting rejection is an ordinary input failure.
             // Keep usage, Git-policy, filesystem and process failures distinct.
-            ExitCode::from(if err.is::<FormatError>() { 1 } else { 2 })
+            let rejected = err.is::<FormatError>() || err.is::<FileFormatError>();
+            ExitCode::from(if rejected { 1 } else { 2 })
         }
     }
+}
+
+/// A source rejection attributed to the file that caused it, so a multi-file
+/// run names the offending path. Still exit status 1 (rejected source).
+#[derive(Debug)]
+struct FileFormatError {
+    path: PathBuf,
+    inner: FormatError,
+}
+
+impl std::fmt::Display for FileFormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.inner)
+    }
+}
+
+impl std::error::Error for FileFormatError {}
+
+fn format_file(path: &Path, input: &str, insert_mtd: bool) -> Result<String, FileFormatError> {
+    let result = if insert_mtd {
+        format_source_with_mtd(input)
+    } else {
+        format_source(input)
+    };
+    result.map_err(|inner| FileFormatError {
+        path: path.to_path_buf(),
+        inner,
+    })
 }
 
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -145,7 +176,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     if paths.is_empty() {
         return Err(
-            "no input paths; pass one or more .ores files/directories, or '-' for stdin".into(),
+            "no input paths; pass one or more .atto/.ores files or directories, or '-' for stdin".into(),
         );
     }
 
@@ -196,27 +227,25 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Err("--stdout requires exactly one filesystem file".into());
         }
         let input = fs::read_to_string(&paths[0])?;
-        let formatted = if insert_mtd {
-            format_source_with_mtd(&input)?
-        } else {
-            format_source(&input)?
-        };
+        let formatted = format_file(&paths[0], &input, insert_mtd)?;
         io::stdout().write_all(formatted.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let files = collect_files(&paths)?;
+    // Exit 2 means "inconclusive" in analyze mode, so a run that analyzed nothing
+    // must not be able to report it. Argument errors above remain usage errors.
+    let files = match collect_files(&paths) {
+        Ok(files) => files,
+        Err(error) if mode == Mode::Analyze => return Ok(analysis_setup_failure(error)),
+        Err(error) => return Err(error),
+    };
 
     match mode {
-        Mode::Analyze => run_analysis(files),
+        Mode::Analyze => Ok(run_analysis(files).unwrap_or_else(analysis_setup_failure)),
         Mode::DryRun => {
             for path in files {
                 let input = fs::read_to_string(&path)?;
-                let formatted = if insert_mtd {
-                    format_source_with_mtd(&input)?
-                } else {
-                    format_source(&input)?
-                };
+                let formatted = format_file(&path, &input, insert_mtd)?;
                 if formatted != input {
                     println!("would format {}", path.display());
                 }
@@ -227,11 +256,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut dirty = false;
             for path in files {
                 let input = fs::read_to_string(&path)?;
-                let formatted = if insert_mtd {
-                    format_source_with_mtd(&input)?
-                } else {
-                    format_source(&input)?
-                };
+                let formatted = format_file(&path, &input, insert_mtd)?;
                 if formatted != input {
                     eprintln!("needs formatting: {}", path.display());
                     dirty = true;
@@ -274,11 +299,7 @@ fn write_files(
 
     for path in files {
         let input = fs::read_to_string(&path)?;
-        let formatted = if insert_mtd {
-            format_source_with_mtd(&input)?
-        } else {
-            format_source(&input)?
-        };
+        let formatted = format_file(&path, &input, insert_mtd)?;
         if formatted != input {
             changes.push((path, input, formatted));
         }
@@ -496,14 +517,20 @@ const ANALYZE_TIMEOUT_ENV: &str = "ORESFMT_ANALYZE_TIMEOUT_SECS";
 const DEFAULT_ANALYZE_TIMEOUT_SECS: u64 = 300;
 const MAX_ANALYZE_TIMEOUT_SECS: u64 = 86_400;
 
+fn analysis_setup_failure(error: Box<dyn std::error::Error>) -> ExitCode {
+    eprintln!("oresfmt: {error}");
+    ExitCode::from(1)
+}
+
 fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if env::var_os(ANALYZE_GUARD_ENV).is_some() {
         return Err("compiler re-entered the formatter; recursive analysis refused".into());
     }
     let timeout = analysis_timeout()?;
-    let requested = env::var_os("ORESLANG_BIN").ok_or(
-        "--analyze requires explicit ORESLANG_BIN; for advisory hints use atto test --effects"
-    )?;
+    // No production compiler has been shown to implement the effect-analysis
+    // contract yet. Never silently select an arbitrary executable from PATH.
+    let requested = env::var_os("ORESLANG_BIN")
+        .ok_or("--analyze is experimental; set ORESLANG_BIN to a verified compiler")?;
     let compiler = resolve_compiler(Path::new(&requested))?;
     if fs::canonicalize(&compiler)? == fs::canonicalize(env::current_exe()?)? {
         return Err("ORESLANG_BIN resolves to the formatter; recursive analysis refused".into());
@@ -518,49 +545,151 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
     )) {
         return Err("--analyze accepts only .atto or legacy .ores files".into());
     }
-    let mut failed = false;
-    let mut inconclusive = false;
+    // Preserve the compiler-owned analysis outcomes across multiple files:
+    // 0 = all verified in the backend's explicitly supported subset,
+    // 1 = any source/compilation/process failure,
+    // 2 = at least one inconclusive result, with no failures.
+    // Never coerce "inconclusive" to either success or a syntax failure.
+    let mut outcome: u8 = 0;
     for path in files {
         let mut command = Command::new(&compiler);
         command
             .arg("--analyze")
             .arg(compiler_path_argument(&path))
             .env(ANALYZE_GUARD_ENV, "1")
-            .stdin(Stdio::null());
-        // Put the selected analyzer and ordinary descendants in their own
-        // process group so a timed-out wrapper cannot leave a child running.
-        // This is timeout containment, not a sandbox against setsid() escapes.
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("cannot run compiler {}: {error}", compiler.display()))?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut child = match spawn_retrying_busy(&mut command) {
+            Ok(child) => child,
+            Err(error) => {
+                eprintln!(
+                    "oresfmt: cannot run compiler {} for {}: {error}",
+                    compiler.display(),
+                    path.display()
+                );
+                outcome = 1;
+                continue;
+            }
+        };
+        let result = child.stdout.take().map(forward_and_scan_stdout);
         match wait_with_timeout(&mut child, timeout)? {
-            Some(status) => match status.code() {
-                Some(0) => {}
-                Some(1) => failed = true,
-                _ => inconclusive = true,
-            },
+            // Only a versioned record proves the compiler ran an analysis. An
+            // incompatible compiler usually exits 2 for an unknown flag, and
+            // anything can exit 0, so neither status means anything alone.
+            Some(status)
+                if (status.success() || status.code() == Some(2))
+                    && !result.is_some_and(|result| result.reported()) =>
+            {
+                eprintln!(
+                    "oresfmt: compiler reported no {} result for {}; it may not support --analyze",
+                    ANALYZE_RESULT_NAME,
+                    path.display()
+                );
+                outcome = 1;
+            }
+            Some(status) if status.success() => {}
+            Some(status) if status.code() == Some(2) => {
+                eprintln!("oresfmt: analysis inconclusive: {}", path.display());
+                if outcome == 0 {
+                    outcome = 2;
+                }
+            }
+            Some(_) => outcome = 1,
             None => {
                 eprintln!(
                     "oresfmt: analysis timed out after {}s: {}",
                     timeout.as_secs(),
                     path.display()
                 );
-                inconclusive = true;
+                outcome = 1;
             }
         }
     }
-    Ok(if inconclusive {
-        ExitCode::from(2)
-    } else if failed {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(ExitCode::from(outcome))
+}
+
+const ANALYZE_RESULT_NAME: &str = "ORES-ANALYZE-V0";
+const ANALYZE_RESULT_PREFIX: &[u8] = b"ORES-ANALYZE-V0\t";
+/// How long to wait for buffered output after the compiler exits. A descendant
+/// that keeps the pipe open must not stall the run, and missing the record in
+/// that window fails closed.
+const ANALYZE_OUTPUT_DRAIN: Duration = Duration::from_secs(5);
+
+struct AnalysisResultScan {
+    seen: Arc<AtomicBool>,
+    drained: mpsc::Receiver<()>,
+}
+
+impl AnalysisResultScan {
+    fn reported(&self) -> bool {
+        let _ = self.drained.recv_timeout(ANALYZE_OUTPUT_DRAIN);
+        self.seen.load(Ordering::Acquire)
+    }
+}
+
+/// Streams compiler stdout to our stdout while looking for a line that starts
+/// with the versioned result prefix. Uses no line buffer, so output size is not
+/// limited and a record split across reads still matches.
+fn forward_and_scan_stdout(mut source: ChildStdout) -> AnalysisResultScan {
+    let seen = Arc::new(AtomicBool::new(false));
+    let (done, drained) = mpsc::channel();
+    let flag = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        let mut matched = Some(0_usize);
+        let mut stdout = io::stdout();
+        while let Ok(count) = source.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            for &byte in &buffer[..count] {
+                matched = match matched {
+                    _ if byte == b'\n' => Some(0),
+                    Some(index)
+                        if index < ANALYZE_RESULT_PREFIX.len()
+                            && byte == ANALYZE_RESULT_PREFIX[index] =>
+                    {
+                        Some(index + 1)
+                    }
+                    Some(index) if index == ANALYZE_RESULT_PREFIX.len() => Some(index),
+                    _ => None,
+                };
+                if matched == Some(ANALYZE_RESULT_PREFIX.len()) {
+                    flag.store(true, Ordering::Release);
+                }
+            }
+            // A closed stdout must not stop the scan or block the compiler.
+            let _ = stdout.write_all(&buffer[..count]);
+            let _ = stdout.flush();
+        }
+        let _ = done.send(());
+    });
+    AnalysisResultScan { seen, drained }
+}
+
+/// Retries briefly when the kernel reports the executable as open for writing.
+/// A just-written wrapper script can hit this while any concurrently forked
+/// process still holds the writer's descriptor.
+fn spawn_retrying_busy(command: &mut Command) -> std::io::Result<Child> {
+    // Make every Unix compiler and its ordinary descendants a separate signal
+    // group, so a timeout cannot leave the compiler's direct children behind.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn analysis_timeout() -> Result<Duration, Box<dyn std::error::Error>> {
@@ -625,10 +754,11 @@ fn compiler_path_argument(path: &Path) -> PathBuf {
     }
 }
 
-/// Returns `None` after terminating a timed-out compiler. On Unix, kill the
-/// dedicated analyzer process group first, then reap the direct child. A child
-/// that deliberately creates an independent session can still escape; this
-/// containment is not a sandbox.
+/// Returns `None` after terminating an analyzer that exceeds its timeout.
+/// Unix children are launched in a distinct process group, and the whole group
+/// is signaled on timeout. This is not a sandbox: a hostile subprocess can
+/// intentionally escape the group (for example, by creating a new session).
+/// On non-Unix targets, only the direct process can currently be terminated.
 fn wait_with_timeout(
     child: &mut Child,
     timeout: Duration,
@@ -639,17 +769,21 @@ fn wait_with_timeout(
             return Ok(Some(status));
         }
         if Instant::now() >= deadline {
+            // Kill background children still in our isolated Unix process
+            // group before reaping the leader. Child::kill alone misses them.
             #[cfg(unix)]
-            if let Ok(group_id) = i32::try_from(child.id()) {
-                // An analyzer was started with process_group(0), making its
-                // PID the group ID. Negative PID signals that entire group.
-                // SIGKILL is 9 on the supported Unix targets.
+            {
                 unsafe extern "C" {
-                    fn kill(pid: i32, signal: i32) -> i32;
+                    fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
                 }
-                // SAFETY: kill() receives an OS-issued positive child ID,
-                // negated to address only the dedicated analyzer group.
-                let _ = unsafe { kill(-group_id, 9) };
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    if pid > 1 {
+                        // SAFETY: kill is the POSIX C ABI taking (pid_t, int).
+                        // The negative PID addresses only our child's PGID,
+                        // created by process_group(0) before the initial spawn.
+                        let _ = unsafe { kill(-pid, 9) }; // SIGKILL
+                    }
+                }
             }
             let _ = child.kill();
             let _ = child.wait();

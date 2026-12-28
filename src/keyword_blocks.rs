@@ -7,6 +7,7 @@ use crate::{LexState, is_ident_char};
 enum Phase {
     Header,
     Body,
+    Braced,
 }
 
 #[derive(Clone, Copy)]
@@ -26,14 +27,20 @@ fn lex_line<'a>(line: &'a str, state: &mut LexState) -> Lexed<'a> {
     let mut tokens = Vec::new();
     let mut chars = line.char_indices().peekable();
     let mut line_comment = None;
-    let mut block_comment_seen = state.block_comment;
+    let mut block_comment_seen = state.block_comment > 0;
 
     while let Some((start, ch)) = chars.next() {
         let next = chars.peek().map(|&(_, ch)| ch);
-        if state.block_comment {
+        if state.block_comment > 0 {
+            // AttoLang block comments nest (Java Lexer and LLVM agree).
+            if ch == '/' && next == Some('*') {
+                state.block_comment += 1;
+                chars.next();
+                continue;
+            }
             if ch == '*' && next == Some('/') {
                 chars.next();
-                state.block_comment = false;
+                state.block_comment -= 1;
             }
             continue;
         }
@@ -43,7 +50,7 @@ fn lex_line<'a>(line: &'a str, state: &mut LexState) -> Lexed<'a> {
         }
         if ch == '/' && next == Some('*') {
             chars.next();
-            state.block_comment = true;
+            state.block_comment = 1;
             block_comment_seen = true;
             continue;
         }
@@ -119,66 +126,45 @@ fn is_keyword_delimiter(tokens: &[Token<'_>], index: usize) -> bool {
         && !next.is_some_and(|token| matches!(token.text, "(" | "[" | "."))
 }
 
-fn has_top_level_keyword_header(tokens: &[Token<'_>], start: usize) -> bool {
-    let (mut parens, mut brackets) = (0usize, 0usize);
-
-    for (offset, token) in tokens[start..].iter().enumerate() {
-        match token.text {
-            "(" => parens += 1,
-            ")" => {
-                if parens == 0 {
-                    return false;
-                }
-                parens -= 1;
-            }
-            "[" => brackets += 1,
-            "]" => {
-                if brackets == 0 {
-                    return false;
-                }
-                brackets -= 1;
-            }
-            "{" if parens == 0 && brackets == 0 => return false,
-            "then" | "do" if parens == 0 && brackets == 0 => {
-                let absolute = start + offset;
-                if is_keyword_delimiter(tokens, absolute) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    false
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HeaderTerminator {
-    Keyword,
-    Brace,
-}
-
 fn first_top_level_header_terminator(
     tokens: &[Token<'_>],
     start: usize,
 ) -> Option<HeaderTerminator> {
     let (mut parens, mut brackets) = (0usize, 0usize);
 
-    for token in tokens.iter().skip(start) {
+    for (index, token) in tokens.iter().enumerate().skip(start) {
         match token.text {
             "(" => parens += 1,
-            ")" => parens = parens.saturating_sub(1),
+            ")" => {
+                if parens == 0 {
+                    return None;
+                }
+                parens -= 1;
+            }
             "[" => brackets += 1,
-            "]" => brackets = brackets.saturating_sub(1),
+            "]" => {
+                if brackets == 0 {
+                    return None;
+                }
+                brackets -= 1;
+            }
             "{" if parens == 0 && brackets == 0 => return Some(HeaderTerminator::Brace),
             "then" | "do" if parens == 0 && brackets == 0 => {
-                return Some(HeaderTerminator::Keyword);
+                if is_keyword_delimiter(tokens, index) {
+                    return Some(HeaderTerminator::Keyword);
+                }
             }
             _ => {}
         }
     }
 
     None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeaderTerminator {
+    Keyword,
+    Brace,
 }
 
 fn collapse_multiline_keyword_headers(source: &str) -> String {
@@ -271,15 +257,208 @@ fn inline_return_before(tokens: &[Token<'_>], index: usize) -> bool {
     let statement = &tokens[start..index];
     statement
         .first()
-        .is_some_and(|token| token.text == "return")
+        .is_some_and(|token| matches!(token.text, "return" | "^"))
         && statement.len() >= 2
+}
+
+fn guard_delimiter(tokens: &[Token<'_>], start: usize) -> Option<(usize, HeaderTerminator)> {
+    let (mut parens, mut brackets) = (0usize, 0usize);
+    let call_like = tokens
+        .get(start + 1)
+        .is_some_and(|next| next.text == "(" && next.start == tokens[start].end);
+    for (index, token) in tokens.iter().enumerate().skip(start + 1) {
+        match token.text {
+            "(" => parens += 1,
+            ")" if parens == 0 => break,
+            ")" => parens -= 1,
+            "[" => brackets += 1,
+            "]" if brackets == 0 => break,
+            "]" => brackets -= 1,
+            "{" if parens == 0 && brackets == 0 && index > start + 1 => {
+                return Some((index, HeaderTerminator::Brace));
+            }
+            "else"
+                if parens == 0
+                    && brackets == 0
+                    && index > start + 1
+                    && is_keyword_delimiter(tokens, index) =>
+            {
+                return if tokens.get(index + 1).is_some_and(|next| next.text == "{") {
+                    Some((index + 1, HeaderTerminator::Brace))
+                } else {
+                    Some((index, HeaderTerminator::Keyword))
+                };
+            }
+            "}" if parens == 0 && brackets == 0 => break,
+            "then" | "fi" | "end"
+                if parens == 0
+                    && brackets == 0
+                    && index > start + 1
+                    && is_keyword_delimiter(tokens, index) =>
+            {
+                break;
+            }
+            ";" if parens == 0
+                && brackets == 0
+                && (call_like
+                    || !tokens
+                        .get(index + 1)
+                        .is_some_and(|next| next.text == "else")) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn guard_body_kind(line: &str, mut state: LexState) -> Option<HeaderTerminator> {
+    let tokens = lex_line(line, &mut state).tokens;
+    if tokens.first()?.text != "guard" {
+        return None;
+    }
+    let (delimiter, kind) = guard_delimiter(&tokens, 0)?;
+    (delimiter + 1 == tokens.len()).then_some(kind)
+}
+
+pub(crate) fn is_guard_else_separator(line: &str, at: usize, mut state: LexState) -> bool {
+    let tokens = lex_line(line, &mut state).tokens;
+    let Some(separator) = tokens.iter().position(|token| token.start == at) else {
+        return false;
+    };
+    (0..separator).rev().any(|start| {
+        tokens[start].text == "guard"
+            && statement_boundary(&tokens, start)
+            && guard_delimiter(&tokens, start).is_some_and(|(delimiter, kind)| {
+                let before_body = delimiter - usize::from(kind == HeaderTerminator::Brace);
+                before_body == separator + 1
+            })
+    })
+}
+
+fn split_guard_blocks(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut lex = LexState::default();
+    let mut depth = (0usize, 0usize, 0usize);
+    let mut guards = Vec::new();
+
+    for (line_index, line) in source.split('\n').enumerate() {
+        if line_index != 0 {
+            output.push('\n');
+        }
+        let tokens = lex_line(line, &mut lex).tokens;
+        let mut cuts = Vec::new();
+        let mut header = None;
+        let mut after_guard = None;
+        for (index, token) in tokens.iter().enumerate() {
+            let next = tokens.get(index + 1).map(|token| token.text);
+            let starts_after_closer = cuts.last() == Some(&token.start)
+                || tokens
+                    .get(index.wrapping_sub(1))
+                    .is_some_and(|previous| cuts.last() == Some(&previous.end));
+            let recent_guard = guards.last().copied();
+            if let Some((delimiter, kind)) = header {
+                if index == delimiter {
+                    let mut body_depth = depth;
+                    body_depth.2 += usize::from(kind == HeaderTerminator::Brace);
+                    guards.push((body_depth, kind));
+                    if next.is_some() {
+                        cuts.push(token.end);
+                    }
+                    header = None;
+                }
+            } else if token.text == "guard"
+                && (statement_boundary(&tokens, index)
+                    || starts_after_closer
+                    || tokens
+                        .get(index.wrapping_sub(1))
+                        .is_some_and(|previous| previous.text == "do"))
+            {
+                header = guard_delimiter(&tokens, index);
+                if header.is_some() {
+                    cuts.push(token.start);
+                }
+            } else if let Some((_, kind)) = recent_guard.filter(|(body, _)| *body == depth) {
+                let closes = match kind {
+                    HeaderTerminator::Brace => token.text == "}",
+                    HeaderTerminator::Keyword => {
+                        token.text == "end"
+                            && is_keyword_delimiter(&tokens, index)
+                            && (statement_boundary(&tokens, index)
+                                || inline_return_before(&tokens, index)
+                                || tokens
+                                    .get(index.wrapping_sub(1))
+                                    .is_some_and(|t| t.text == ")")
+                                || (next != Some(";")
+                                    && tokens
+                                        .get(index.wrapping_sub(1))
+                                        .is_some_and(|t| t.text == "return")))
+                    }
+                };
+                if closes {
+                    guards.pop();
+                    after_guard = Some((
+                        depth.0,
+                        depth.1,
+                        depth
+                            .2
+                            .saturating_sub(usize::from(kind == HeaderTerminator::Brace)),
+                    ));
+                    cuts.push(token.start);
+                    match next {
+                        Some(";") if index + 2 < tokens.len() => cuts.push(tokens[index + 1].end),
+                        Some(text) if text != ";" => cuts.push(token.end),
+                        _ => {}
+                    }
+                } else if token.text == ";"
+                    && next.is_some_and(|text| !matches!(text, "then" | "do"))
+                {
+                    cuts.push(token.end);
+                }
+            } else if after_guard == Some(depth)
+                && token.text == ";"
+                && next.is_some_and(|text| !matches!(text, "then" | "do"))
+            {
+                cuts.push(token.end);
+            }
+            match token.text {
+                "(" => depth.0 += 1,
+                ")" => depth.0 = depth.0.saturating_sub(1),
+                "[" => depth.1 += 1,
+                "]" => depth.1 = depth.1.saturating_sub(1),
+                "{" => depth.2 += 1,
+                "}" => depth.2 = depth.2.saturating_sub(1),
+                _ => {}
+            }
+        }
+        append_split_line(&mut output, line, cuts);
+    }
+    output
+}
+
+fn append_split_line(output: &mut String, line: &str, mut cuts: Vec<usize>) {
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut last = 0;
+    for cut in cuts {
+        if line[cut..].trim().is_empty() {
+            continue;
+        }
+        if !line[last..cut].trim().is_empty() {
+            output.push_str(line[last..cut].trim_end());
+            output.push('\n');
+        }
+        last = cut;
+    }
+    output.push_str(&line[last..]);
 }
 
 fn return_expression_is_multiline(tokens: &[Token<'_>], next: &str) -> bool {
     let expression_head = tokens.get(1).map(|token| token.text);
     let expression_tail = tokens.last().map(|token| token.text);
 
-    matches!(expression_head, Some("match" | "select" | "switch" | "do"))
+    matches!(expression_head, Some("match" | "select" | "switch" | "do" | "maybe"))
         || matches!(
             expression_tail,
             Some(
@@ -298,15 +477,16 @@ fn return_expression_is_multiline(tokens: &[Token<'_>], next: &str) -> bool {
                     | "or"
             )
         )
-        || [".", "?.", "(", "[", "+", "-", "*", "/", "&&", "||", "|>"]
+        || [".", "?.", "(", "[", "+", "-", "*", "/", "&&", "||", "^^", "|>", "<|", "<<", ">>"]
             .iter()
             .any(|prefix| next.starts_with(prefix))
         || next.starts_with("/*")
-        || [
-            "on", "when", "case", "default", "as", "is", "with", "over", "and", "or",
-        ]
-        .iter()
-        .any(|word| crate::starts_word(next, word))
+        || ["on", "when", "case", "default", "as", "is", "with", "over"]
+            .iter()
+            .any(|word| crate::starts_word(next, word))
+        || ["and", "or", "pipe", "rpipe"]
+            .into_iter()
+            .any(|word| crate::starts_word_operator_continuation(next, word))
 }
 
 fn split_keyword_blocks(source: &str) -> String {
@@ -320,10 +500,17 @@ fn split_keyword_blocks(source: &str) -> String {
         }
         let scanned = lex_line(line, &mut lex);
         let tokens = scanned.tokens;
+        if tokens.first().is_some_and(|token| token.text == "guard")
+            && guard_delimiter(&tokens, 0).is_some_and(|(index, _)| index + 1 == tokens.len())
+        {
+            // The guard owns this delimiter, even inside a keyword conditional.
+            output.push_str(line);
+            continue;
+        }
         let mut cuts: Vec<usize> = Vec::new();
         // A keyword if may have opened on a previous line. Every logical
         // statement in its body still needs its own line.
-        let mut saw_keyword_arm = !frames.is_empty();
+        let mut saw_keyword_arm = frames.last() == Some(&Phase::Body);
         let (mut parens, mut brackets, mut braces) = (0usize, 0usize, 0usize);
 
         for (index, token) in tokens.iter().enumerate() {
@@ -341,15 +528,18 @@ fn split_keyword_blocks(source: &str) -> String {
             }
 
             match token.text {
-                "if" if statement_boundary(&tokens, index) => {
-                    // Braced if/elif arms are a separate grammatical form.
-                    // Require an actual keyword header terminator to opt in.
-                    let has_keyword_header = has_top_level_keyword_header(&tokens, index + 1);
-                    if has_keyword_header && (index == 0 || tokens[index - 1].text != "else") {
-                        frames.push(Phase::Header);
-                        if index > 0 {
-                            cuts.push(token.start);
+                "if" if statement_boundary(&tokens, index)
+                    && (index == 0 || tokens[index - 1].text != "else") =>
+                {
+                    match first_top_level_header_terminator(&tokens, index + 1) {
+                        Some(HeaderTerminator::Keyword) => {
+                            frames.push(Phase::Header);
+                            if index > 0 {
+                                cuts.push(token.start);
+                            }
                         }
+                        Some(HeaderTerminator::Brace) => frames.push(Phase::Braced),
+                        None => {}
                     }
                 }
                 "then" | "do"
@@ -366,7 +556,7 @@ fn split_keyword_blocks(source: &str) -> String {
                     }
                 }
                 "elif" | "elseif"
-                    if !frames.is_empty()
+                    if matches!(frames.last(), Some(Phase::Header | Phase::Body))
                         && statement_boundary(&tokens, index)
                         && is_keyword_delimiter(&tokens, index) =>
                 {
@@ -377,7 +567,7 @@ fn split_keyword_blocks(source: &str) -> String {
                     }
                 }
                 "else"
-                    if !frames.is_empty()
+                    if matches!(frames.last(), Some(Phase::Header | Phase::Body))
                         && statement_boundary(&tokens, index)
                         && is_keyword_delimiter(&tokens, index) =>
                 {
@@ -393,6 +583,12 @@ fn split_keyword_blocks(source: &str) -> String {
                     if frames.last() == Some(&Phase::Body) && index + 1 < tokens.len() {
                         cuts.push(token.end);
                     }
+                }
+                "fi" if frames.last() == Some(&Phase::Braced)
+                    && statement_boundary(&tokens, index)
+                    && is_keyword_delimiter(&tokens, index) =>
+                {
+                    frames.pop();
                 }
                 "fi" if frames.last() == Some(&Phase::Body)
                     && is_keyword_delimiter(&tokens, index)
@@ -420,24 +616,7 @@ fn split_keyword_blocks(source: &str) -> String {
             }
         }
 
-        cuts.sort_unstable();
-        cuts.dedup();
-        let mut last = 0;
-        for cut in cuts {
-            if line[cut..].trim().is_empty() {
-                continue;
-            }
-            if line[last..cut].trim().is_empty() {
-                // A preceding semicolon already inserted the newline.
-                // Discard the whitespace between that terminator and fi.
-                last = cut;
-                continue;
-            }
-            output.push_str(line[last..cut].trim_end());
-            output.push('\n');
-            last = cut;
-        }
-        output.push_str(&line[last..]);
+        append_split_line(&mut output, line, cuts);
     }
     output
 }
@@ -457,13 +636,20 @@ fn terminate_simple_returns(source: &str) -> String {
         let code_end = scanned.line_comment.unwrap_or(line.len());
         let code = line[..code_end].trim_end();
 
-        // Add a terminator only when the return is definitely complete on
-        // this line. Bare returns are always complete. Expression returns
+        // Add a terminator only when the return or its ^ shorthand is
+        // definitely complete on this line. Bare returns are complete.
+        // Expression returns
         // fail closed around multiline/block syntax so formatting cannot
         // silently terminate a future match/select/continuation early.
-        let is_return = !initial.block_comment
+        let is_return = initial.block_comment == 0
             && !scanned.block_comment_seen
-            && tokens.first().is_some_and(|token| token.text == "return")
+            && tokens
+                .first()
+                .is_some_and(|token| matches!(token.text, "return" | "^"))
+            // The merged logical-XOR token is ^^; spaced ^ ^ is also
+            // rejected source, not a return statement to auto-terminate.
+            && !code.starts_with("^^")
+            && !tokens.get(1).is_some_and(|token| token.text == "^")
             && !code.ends_with(';');
         let bare_return = is_return && tokens.len() == 1;
         let simple_expression_return = is_return
@@ -530,9 +716,67 @@ fn terminate_simple_returns(source: &str) -> String {
 }
 
 /// Break compact conditional arms and safely terminate full-line returns.
+/// `for ... do body` / `while ... do body` with the body continuing on later
+/// lines (closed by a `done` on another line) is valid source. Move the body
+/// onto its own line so the `do` header opens a block like any other loop.
+/// A complete one-line `... do body; done` loop is left as written.
+fn split_compact_loop_headers(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut lex = LexState::default();
+    for (line_number, line) in source.split('\n').enumerate() {
+        if line_number != 0 {
+            output.push('\n');
+        }
+        let tokens = lex_line(line, &mut lex).tokens;
+        let starts_loop = tokens
+            .first()
+            .is_some_and(|token| matches!(token.text, "for" | "while"));
+        let mut cut = None;
+        if starts_loop {
+            let (mut parens, mut brackets, mut braces) = (0usize, 0usize, 0usize);
+            for (index, token) in tokens.iter().enumerate() {
+                match token.text {
+                    "(" => parens += 1,
+                    ")" => parens = parens.saturating_sub(1),
+                    "[" => brackets += 1,
+                    "]" => brackets = brackets.saturating_sub(1),
+                    "{" => braces += 1,
+                    "}" => braces = braces.saturating_sub(1),
+                    _ => {}
+                }
+                if parens != 0 || brackets != 0 || braces != 0 {
+                    continue;
+                }
+                if token.text == "{" {
+                    break; // a braced loop body, not a `do` loop
+                }
+                if token.text == "do" && index > 0 && is_keyword_delimiter(&tokens, index) {
+                    let has_body = index + 1 < tokens.len();
+                    let closes_here = tokens[index + 1..].iter().any(|t| t.text == "done");
+                    if has_body && !closes_here {
+                        cut = Some(token.end);
+                    }
+                    break;
+                }
+            }
+        }
+        match cut {
+            Some(at) => {
+                output.push_str(line[..at].trim_end());
+                output.push('\n');
+                output.push_str(line[at..].trim_start());
+            }
+            None => output.push_str(line),
+        }
+    }
+    output
+}
+
 pub(crate) fn normalize(source: &str) -> String {
     let collapsed = collapse_multiline_keyword_headers(source);
-    terminate_simple_returns(&split_keyword_blocks(&collapsed))
+    let guards = split_guard_blocks(&collapsed);
+    let loops = split_compact_loop_headers(&guards);
+    terminate_simple_returns(&split_keyword_blocks(&loops))
 }
 
 #[cfg(test)]
@@ -622,6 +866,53 @@ mod tests {
     fn canonicalizes_bare_return_and_preserves_line_comment() {
         assert_eq!(normalize("return"), "return;");
         assert_eq!(normalize("return // done"), "return; // done");
+        assert_eq!(normalize("^"), "^;");
+        assert_eq!(normalize("^ // done"), "^; // done");
+        assert_eq!(normalize("^ 42"), "^ 42;");
+        assert_eq!(normalize("^ value // done"), "^ value; // done");
+    }
+
+    #[test]
+    fn caret_return_in_compact_keyword_if_splits_before_fi() {
+        assert_eq!(normalize("if ready then ^ 42 fi"), "if ready then\n ^ 42;\nfi");
+    }
+
+    #[test]
+    fn contextual_operator_identifier_after_return_is_a_new_statement() {
+        for op in ["pipe", "and", "or"] {
+            for keyword in ["return", "^"] {
+                let source = format!("{keyword} result\n{op} = 3;");
+                let expected = format!("{keyword} result;\n{op} = 3;");
+                assert_eq!(normalize(&source), expected, "{source}");
+            }
+        }
+        assert_eq!(
+            normalize("return source\npipe spawn Consumer();"),
+            "return source\npipe spawn Consumer();"
+        );
+    }
+
+    #[test]
+    fn caret_return_keeps_multiline_directional_and_actor_pipelines_open() {
+        for source in [
+            "^ spawn Producer()\npipe spawn Consumer();",
+            "^ future\n|> transform;",
+            "^ source\n>> val result;",
+            "^ sink\n<< payload;",
+            "^ pending\n<| transform_result;",
+            "return sink\nrpipe source;",
+            "return future\n|> transform\n<| finalizer;",
+        ] {
+            let output = normalize(source);
+            assert!(
+                !output.lines().next().unwrap().ends_with(';'),
+                "shorthand return was terminated before the next operator: {output}"
+            );
+        }
+        assert_eq!(normalize("\"^ 42\" // ^ 3"), "\"^ 42\" // ^ 3");
+        assert_eq!(normalize("^^ value"), "^^ value");
+        assert_eq!(normalize("^ ^ value"), "^ ^ value");
+        assert_eq!(normalize("^ 42 ^^ 1"), "^ 42 ^^ 1;");
     }
 
     #[test]

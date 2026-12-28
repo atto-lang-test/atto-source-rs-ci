@@ -841,9 +841,31 @@ const questions = [
     ],
     "A useful benchmark would use a large typed actor graph, change one private handler, and measure whether only that actor rebuilds and re-verifies while other results are reused. Then change a schema and measure the actual invalidation set. Include cold builds, linking, runtime versions, workload, delivery guarantees and reproducible baselines. The one-actor rebuild and zero-message-loss upgrade are targets to demonstrate, not established results.",
     "Prefer reproducible measurements of the actual edit-to-deployment path."
+  ],
+  [
+    "How is Atto application code organized? (Pick true statements)",
+    [
+      "Applications are composed of packages",
+      "Packages contain namespaces",
+      "Namespaces contain modules",
+      "Modules organize declarations and implementations such as actors, functions and types",
+      "Every namespace must be a separate application",
+      "Every module must run in a separate OS process",
+      "Logical code organization and runtime actor isolation are distinct concepts"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      6
+    ],
+    "The intended logical hierarchy is application → package → namespace → module. Modules organize declarations and implementations. This hierarchy does not imply a separate process for each module or prescribe a one-to-one mapping to source files. Actor isolation is a separate runtime and semantic boundary.",
+    "Think from the complete application down to its code organization units."
   ]
 ];
 const explanationDiagrams = {
+"How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",
   "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
   "Do all actors have a supervisor in Atto?": "Root supervisor\n  +-- Supervisor A\n  |     +-- Actor A1\n  |     +-- Actor A2\n  +-- Actor B",
   "Can an actor also be a supervisor?": "Supervisor\n  +-- Actor / supervisor\n        +-- Child actor",

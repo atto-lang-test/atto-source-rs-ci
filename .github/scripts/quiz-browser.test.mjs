@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count===50,'question count');
+ check(count===51,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');
  check($('back').disabled,'first back disabled');

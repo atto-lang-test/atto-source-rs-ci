@@ -9,9 +9,9 @@ permalink: /whitepapers/README.html
 This directory contains the published AttoLang white-paper series.
 
 - Public landing page: https://atto-lang.github.io/whitepapers/
-- Publication version: 0.6
+- Publication version: 0.7
 - Initial publication date: 2026-11-08
-- Candidate collection revision: 0.6 · 70 papers (deployment unverified)
+- Candidate collection revision: 0.7 · 71 papers (deployment unverified)
 - Repository: https://github.com/atto-lang/atto-lang.github.io
 
 ## Editorial and graphics audit
@@ -93,6 +93,8 @@ See [the latest editorial and graphics audit](AUDIT.md) for findings, correction
 
 70. [What AttoLang Can Learn from Par: Linear Sessions and Protocol-Typed Actors](70-par-inspired-actor-protocols.md)
 
+71. [The Actor Boundary Law: Isolation as the Build System](71-actor-boundary-law.md)
+
 ## Editorial and evidence policy
 
 These papers distinguish design proposals from implemented and verified behavior. Every public claim must be scoped to a specific language subset, backend, runtime, and source revision.
@@ -127,7 +129,7 @@ The [playground compiler contract](../play/docs/COMPILER_CONTRACT.md) describes 
 
 ## Series roadmap
 
-The four formerly planned papers are included as research briefs (12–15). Papers 17–68 extend the series into enterprise architecture, hardware, formal methods, operations, AI, tooling and comparisons. Paper 16 retains its extended treatment. Paper 69 adds a detailed actor-level deployment architecture proposal.
+The four formerly planned papers are included as research briefs (12–15). Papers 17–68 extend the series into enterprise architecture, hardware, formal methods, operations, AI, tooling and comparisons. Paper 16 retains its extended treatment. Paper 69 adds a detailed actor-level deployment architecture proposal. Paper 70 proposes protocol-typed actors and linear sessions inspired by Par. Paper 71 states the actor boundary law: actor isolation as the unit of ownership, compilation, compositional verification and live upgrade.
 
 ## Diagrams and visual assets
 

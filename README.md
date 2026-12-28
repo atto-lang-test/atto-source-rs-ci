@@ -22,6 +22,33 @@ Specify deterministic formatting and round-trip parsing behavior.
 
 Named AttoLang callables must explicitly declare a return type, including `-> void`. Explicit `-> infer` is accepted but a concrete type is preferred. The lexical formatter preserves these annotations, does not synthesize a result for omitted annotations, and refuses to normalize malformed unannotated method headers. A verified formatter rewrite still requires the real compiler to accept both programs and emit byte-identical guest artifacts. See [atto-spec](https://github.com/atto-lang/atto-spec/blob/main/language/explicit-callable-return-types-v1.md).
 
+## Scoped resource layout
+
+The formatter uses two spaces per ordinary indentation level, never tabs.
+A braced resource scope (`using expression as resource { ... }`, including
+`using await`) adds exactly one space to its body. Nested resource scopes
+add one space each; their closing braces align with their respective headers.
+Other blocks and multiline expression continuations retain their normal
+two-space indentation. This changes
+layout only; resource bindings, braces, evaluation order and cleanup
+semantics are not rewritten.
+
+```atto
+fnc run() -> void {
+  using open_resource() as first {
+   using open_resource() as second {
+    if ready then
+      consume(first, second);
+    fi
+   }
+  }
+}
+```
+
+## Unsafe-block layout (target only)
+
+[Unsafe block layout v1](docs/unsafe-blocks-v1.md) preserves lexical `unsafe { }` scope, nested braces, explicit unsafe callable headers, and safe near-miss literals. This is not an implemented formatter rewrite or compiler/guest parity claim.
+
 ## Validation
 
 Validation should rely on checked-in tests and exact-commit CI results. When reporting parity, distinguish **passed**, **failed**, **unsupported**, and **not executed**. Avoid inferring guest-runtime support from host-only tests.
@@ -103,4 +130,11 @@ atto-borrow-checker.rs#43 and atto-platform-conformance#76.
 
 ## Canonical spec consumer protocol
 
+
+## Checked owned Dyn interface-erasure formatting (target v1)
+
+Preserve the author-selected `Dyn<I>(take! owner)`, `(take! owner) as Dyn<I>`, `take! owner as Dyn<I>`, and `val Dyn<I> x = take! owner` spellings. Formatting MUST NOT synthesize or remove `take!`, forge a borrowed-to-owned conversion, or silently change cast precedence. The new `tests/checked_owned_dyn_as_roundtrip.rs` checks lexical preservation, comments/strings and idempotence. This is formatting source-test coverage, not executed compiler/guest runtime proof. Normative contract: [atto-spec checked owned Dyn erasure v1](https://github.com/atto-lang/atto-spec/blob/feat/checked-owned-dyn-as-v1/language/checked-owned-dyn-erasure-v1.md). Rust compiler draft: [#509](https://github.com/atto-lang/atto-source.rs/pull/509).
 See [spec-rule-consumer-v1](docs/spec-rule-consumer-v1.md) and the [pinned consumer contract](contracts/spec-rule-consumer-v1.json). Host-only lexical safety checks do **not** establish Atto parser/semantic AST/guest parity; track rule IDs and refresh the pinned atto-spec revision before claiming conformance.
+
+<!-- atto-cli-bootstrap:end -->
+

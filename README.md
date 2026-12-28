@@ -259,4 +259,115 @@ test evidence and qualified release catalog.
 This documentation does not independently establish
 feature availability or backend parity.
 
+Snapshot inventories and streamed SHA-256 digests reject source or auxiliary
+file additions, replacements, deletions, and persistent content changes in
+either comparison tree. Formatted source content is fixed before compiler
+admission and must remain unchanged afterward; compiler side effects cannot
+quietly become acceptance evidence. `--jobs` and `--timeout` must be
+positive. Run compiler commands only in an isolated, trusted environment:
+the harness is evidence collection, not a general untrusted-code sandbox.
+This is still parse/typecheck admission evidence only, not exact-head compiler
+execution certification, semantic AST equivalence, or cross-backend guest
+parity.
+
+```bash
+scripts/check_formatter_acceptance_delta.py \
+  --formatter target/release/oresfmt \
+  --compiler 'java=java -cp CLASSPATH dev.oreslang.launcher.OresMain --check {source}' \
+  --compiler 'llvm=PATH/TO/oreslang-llvmc {source}' \
+  --corpus ../oreslang-source.java --corpus ../oreslang-source.llvm
+```
+
+This is parse/typecheck admission evidence for the exact compiler builds
+used, not guest execution parity and not semantic AST equivalence.
+
+## Why no configuration?
+
+Oreslang should have one mechanically enforceable source style. This avoids
+project-specific formatter drift and gives compiler diagnostics, generated
+code, examples, editor integrations, and code review the same layout contract.
+
+## Exception effect annotations (staged grammar)
+
+Proposed optional postfix annotations for named functions and methods
+are `throws(ErrorType)`, `raises(ErrorType)`, and `panics(ErrorType)`.
+The formatter has round-trip preservation tests for these signatures;
+preservation does **not** mean that either production compiler accepts
+or executes the grammar. These three effects remain semantically distinct:
+ordinary catch/trap may handle throw; raise bypasses them and may reach
+a direct deferred recover; actor panic bypasses all local handlers and
+goes to supervisor CONTROL.
+
+A separate initial advisory checker is provided by
+`oreslang-test.cli --effects`. Integration with formatter diagnostics,
+complete callable-effect inference and LSP quick fixes remains pending.
+See the proposed shared contract in oreslang-common-source.
+
+## Optional `mtd` migration
+
+The Java compiler accepts both bare instance methods and the contextual `mtd`
+prefix in class/actor bodies. The formatter preserves either by default.
+Use `oresfmt --insert-mtd --stdout path/to/file.ores` to preview an explicit
+method-introducer migration, or `oresfmt --insert-mtd --write path/to/file.ores`
+(with the normal write-safety policy) to apply it. The same switch works with
+`--check` and stdin. It does not convert static `fnc`, top-level `fnc`,
+constructors, or nested callable bodies. Both `foo(): void {}` and
+`foo() -> void :: ... end` remain valid regardless of marker.
+
+The ordinary `format_source` API keeps existing default formatting.
+Library callers that explicitly want the marker can use
+`format_source_with_mtd`. Migration is idempotent and preserves existing
+explicit `mtd` and `method` declarations.
+
+## Experimental compiler analysis adapter
+
+`oresfmt --analyze src/` delegates each selected `.atto` (canonical) or
+legacy `.ores` file to `ORESLANG_BIN --analyze FILE` without rewriting the
+source. It is **not** an effect inference implementation and it is **not yet
+verified against a production compiler**: current Java/GraalVM and LLVM
+compiler entrypoints must implement and validate a compatible `--analyze`
+contract before this mode can be promoted. A missing/incompatible compiler
+fails rather than silently falling back to formatting or a lexical scan.
+Delegated analysis exit codes preserve the versioned compiler outcome:
+`0` means all inputs completed an explicitly supported analysis,
+`2` means at least one inconclusive input and no other failures, and
+`1` means any source/compiler/process failure. For multiple files,
+failure takes precedence over inconclusive; neither becomes success.
+Each inconclusive input is named on stderr. A missing or unrunnable compiler,
+an invalid analysis setting, or a path that selects no source also exits `1`, so
+`2` can never mean nothing was analyzed. Invalid command-line arguments still
+exit `2` as usage errors before analysis starts, and print no inconclusive line.
+This exit convention is experimental until verified against actual
+compiler binaries.
+
+For immediate advisory diagnostics on explicit `throw`, `raise`, `panic`,
+and declaration markers, use the independent
+`atto test --effects --file src/example.atto` command in
+`oreslang-test.cli`. That scanner is lexical and does not prove transitive
+effects or guest runtime behavior. Future compiler diagnostics must distinguish
+an unsupported/unknown effect from a certified safe result.
+
+The formatter preserves exception effect signatures and deferred `recover()`
+and never inserts/invents effect declarations. A caller's
+`unchecked call()` form is preserved unchanged; it is not a security
+or runtime-failure bypass.
+
+A bare `ORESLANG_BIN` searches only absolute `PATH` entries. The selected
+compiler cannot resolve to this formatter, including through a symlink.
+`ORESFMT_ANALYZE_ACTIVE` prevents recursive invocation through wrappers.
+The compiler receives closed stdin, and a per-file timeout of
+`ORESFMT_ANALYZE_TIMEOUT_SECS` (default 300 seconds; range 1–86400).
+On Unix, each analyzer runs in its own process group, and a timeout sends
+`SIGKILL` to **that process group** before reaping the direct child. Ordinary
+background shell children in that group are terminated; children that detach
+into another group/session can escape and are **not guaranteed contained**.
+On Windows, the direct child alone is terminated; a job-object implementation
+is still required for descendant cleanup. Do not use untrusted compiler
+binaries or rely on this adapter as an OS sandbox. Analysis failures produce nonzero status and no source rewrites.
+
+## Canonical rule-registry consumer
+
+[Atto specification alignment](docs/ATTO_SPEC_ALIGNMENT_V1.md) and [pinned consumer contract](contracts/v1/atto-spec-consumer-v1.json) describe how the historical formatter must follow the canonical atto-spec rules and coordinate with [atto-format](https://github.com/atto-lang/atto-format). The added Rust checks are host-only; semantic AST and cross-backend guest parity remain unexecuted.
+
 <!-- atto-cli-bootstrap:end -->
+

@@ -10,7 +10,7 @@ fn preserves_optional_effect_annotations_for_fncs_and_methods() {
 }
 
 define class Worker as {
-  method handle() -> void raises(Error) {
+  mtd handle() -> void raises(Error) {
     raise new Error();
   }
   static fnc shutdown() -> void panics(Error) {
@@ -23,7 +23,7 @@ define class Worker as {
     assert!(formatted.contains("throws(NetworkError, DecodeError)"));
     assert!(formatted.contains("raises(AccessError)"));
     assert!(formatted.contains("panics(InvariantError)"));
-    assert!(formatted.contains("method handle() -> void raises(Error)"));
+    assert!(formatted.contains("mtd handle() -> void raises(Error)"));
     assert!(formatted.contains("static fnc shutdown() -> void panics(Error)"));
     assert!(formatted.contains("raise! new Error();"));
     assert!(formatted.contains("panic! new Error();"));
@@ -64,4 +64,11 @@ fn preserves_supplied_clause_order_and_never_invents_annotations() {
     assert!(formatted.contains("panics(Error) raises(Error) throws(Error)"));
     assert!(formatted.contains("fnc g() -> void {"));
     assert_eq!(format_source(&formatted).unwrap(), formatted);
+}
+
+#[test]
+fn obsolete_method_introducer_with_effects_is_still_rejected() {
+    let source = "define class Worker as {\n  method handle() -> void raises(Error) {\n    raise new Error();\n  }\n}\n";
+    let error = format_source(source).unwrap_err();
+    assert!(error.message().contains("obsolete method introducer"));
 }

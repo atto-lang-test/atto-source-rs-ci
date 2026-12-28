@@ -2,7 +2,11 @@
  * Not a full formatter; it refuses to transform unrecognized declaration grammar.
  * Accepted spelling contract: atto-spec language/callable-body-styles-v1.md.
  */
+import { assert_namespace_header_order } from './namespace-header-guard.mjs';
+import { normalize_task_aliases } from './task-aliases.mjs';
+
 export function normalize_callable_headers(source) {
+  assert_namespace_header_order(source);
   const toks = [];
   const word = c => /[A-Za-z_]/.test(c || '');
   const tail = c => /[A-Za-z0-9_]/.test(c || '');
@@ -66,8 +70,9 @@ export function normalize_callable_headers(source) {
       if (j < 0) return -1;
     } else {
       while (true) {
-        if (is(j, '<')) {
-          j = skipPaired(j, '<', '>');
+        if (is(j, '<') || (is(j, '[') && !is(j + 1, ']'))) {
+          const square = is(j, '[');
+          j = skipPaired(j, square ? '[' : '<', square ? ']' : '>');
           if (j < 0) return -1;
         }
         if ((is(j, '.') || is(j, '::')) && ident(j + 1)) {
@@ -85,9 +90,10 @@ export function normalize_callable_headers(source) {
   function scanMethod(name) {
     if (!ident(name)) return -1;
     let j = name + 1;
-    // Return-first inline method: int <- name(...), with optional fnc.
+    // Return-first inline method: int <- name(...) OR int • name(...), with optional fnc.
+    // U+2022 BULLET is a token distinct from similar middle-dot characters.
     // This is a declaration delimiter, not a left-directed stream operator.
-    const returnFirst = is(j, '<-');
+    const returnFirst = is(j, '<-') || is(j, '•');
     if (returnFirst) {
       if (!ident(j + 1)) return -1;
       j += 2;
@@ -111,13 +117,43 @@ export function normalize_callable_headers(source) {
       j = skipType(j + 1);
       if (j < 0) return -1;
     }
-    if (colonType && is(j, '->')) ++j;
+    if (colonType && is(j, '->')) {
+      ++j;
+    // This is a bounded lexical normalizer, not a checked effects parser.
+    // Never drop an inline method prefix when type lists / effect bounds
+    // have not been parsed and proved equivalent by the real compiler.
+    if (['throws', 'raises', 'panics'].some(k => is(j, k))) return -1;
+      if (is(j, '{')) return skipPaired(j, '{', '}');
+      // Accepted single-expression body: : T -> expression;
+      // Fail closed on missing delimiter, another declaration, or a nested
+      // block. This bounded lexical normalizer MUST NOT silently turn an
+      // expression body into a braced body or an end-delimited sequence.
+      const start = j;
+      let parens = 0, brackets = 0;
+      for (; j < toks.length; ++j) {
+        if (is(j, '(')) ++parens;
+        else if (is(j, ')')) { if (--parens < 0) return -1; }
+        else if (is(j, '[')) ++brackets;
+        else if (is(j, ']')) { if (--brackets < 0) return -1; }
+        else if (!parens && !brackets && is(j, ';'))
+          return j > start ? j + 1 : -1;
+        else if (!parens && !brackets &&
+          ['fnc', 'method', 'static', 'pub', 'private', 'end', '{', '}'].some(s => is(j, s)))
+          return -1;
+      }
+      return -1;
+    }
+
     if (is(j, '{')) return skipPaired(j, '{', '}');
-    // Explicit statement/end allows empty bodies. All source body-family
-    // spellings must be preserved verbatim by the lexical formatter.
+    // Preserve body-family choice. New return-first '::' requires the
+    // following statement on a later physical line; fail closed otherwise.
     if (is(j, 'begin')) ++j;
+    else if (is(j, '::')) {
+      if (returnFirst && (!toks[j + 1] ||
+          !source.slice(toks[j].end, toks[j + 1].start).includes('\n'))) return -1;
+      ++j;
+    }
     else if (!returnFirst && !arrowType) return -1;
-    else if (!returnFirst && is(j, '::')) ++j;
     let nestedEnd = 0;
     for (; j < toks.length; ++j) {
       if (is(j, '{')) { j = skipPaired(j, '{', '}'); if (j < 0) return -1; --j; continue; }
@@ -127,10 +163,31 @@ export function normalize_callable_headers(source) {
     return -1;
   }
   for (let i = 0; i < toks.length; ++i) {
-    if (!is(i, 'define') || !(is(i + 1, 'class') || is(i + 1, 'actor'))) continue;
-    let as = i + 3;
-    while (as < toks.length && as < i + 20 && !is(as, 'as')) ++as;
-    if (!is(as, 'as')) continue;
+    // Recognize canonical define pub class and historical pub define class,
+    // with balanced generic parameters and nominal implements/extends lists.
+    if (!is(i, 'define')) continue;
+    let k = i + 1;
+    if (is(k, 'pub') || is(k, 'private')) ++k;
+    if (!(is(k, 'class') || is(k, 'actor')) || !ident(k + 1)) continue;
+    let as = k + 2;
+    if (is(as, '[') || is(as, '<')) {
+      const square = is(as, '[');
+      as = skipPaired(as, square ? '[' : '<', square ? ']' : '>');
+      if (as < 0) continue;
+    }
+    while (is(as, 'implements') || is(as, 'extends')) {
+      ++as;
+      let next = skipType(as);
+      if (next < 0) { as = -1; break; }
+      as = next;
+      while (is(as, ',')) {
+        next = skipType(as + 1);
+        if (next < 0) { as = -1; break; }
+        as = next;
+      }
+      if (as < 0) break;
+    }
+    if (as < 0 || !is(as, 'as')) continue;
     let j = as + 1;
     while (j < toks.length && !is(j, 'end')) {
       if (is(j, 'pub') || is(j, 'private')) { ++j; continue; }
@@ -146,7 +203,7 @@ export function normalize_callable_headers(source) {
         if (finish < 0) break;
         j = finish; continue;
       }
-      if (ident(j) && (is(j + 1, '(') || is(j + 1, '<') || is(j + 1, '<-'))) {
+      if (ident(j) && (is(j + 1, '(') || is(j + 1, '<') || is(j + 1, '<-') || is(j + 1, '•'))) {
         const finish = scanMethod(j);
         if (finish < 0) break;
         j = finish; continue;
@@ -160,7 +217,7 @@ export function normalize_callable_headers(source) {
     if (!is(i, 'mtd') || !is(i + 1, '(')) continue;
     const close = skipPaired(i + 1, '(', ')') - 1;
     if (close <= i + 1 || !ident(close + 1) ||
-        !(is(close + 2, '(') || is(close + 2, '<-'))) continue;
+        !(is(close + 2, '(') || is(close + 2, '<-') || is(close + 2, '•'))) continue;
     // Never normalize out-of-line receiver names when their named callable
     // lacks an explicit return result (including void or infer).
     if (scanMethod(close + 1) < 0) continue;
@@ -217,16 +274,15 @@ export function normalize_callable_headers(source) {
       }
       continue;
     }
-    if (is(i, 'suspends') &&
-        (startsCallable(i + 1) || (is(i + 1, 'spawns') && startsCallable(i + 2)))) {
-      // If `spawns suspends` contains a comment between modifiers, leave
-      // both unchanged rather than applying half of a reorder.
-      if (is(i - 1, 'spawns') && startsCallable(i + 1)) continue;
+    // Lone suspension spellings are preserved (main's contract); only
+    // `suspends spawns` is canonicalized, to `susp spawns`.
+    if (is(i, 'suspends') && is(i + 1, 'spawns') && startsCallable(i + 2)) {
       add(toks[i].start, toks[i].end, 'susp');
     }
   }
+
   edits.sort((a, b) => b.start - a.start);
   let result = source;
   for (const { start, end, replacement } of edits) result = result.slice(0, start) + replacement + result.slice(end);
-  return result;
+  return normalize_task_aliases(result);
 }

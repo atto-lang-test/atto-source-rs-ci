@@ -2,6 +2,7 @@
 //! Live integration test: explicit opt-in, disposable loopback MinIO only.
 use atto_durable_checkpoint_poc::{
     digest, remote::{RemoteChunks, RemoteError, Request},
+    remote_manifest::{publish, ManifestTransport},
     s3::{ConditionalTransport, Create, S3Chunks},
     s3_sdk::SdkTransport,
 };
@@ -39,6 +40,17 @@ async fn minio_signed_conditional_roundtrip() {
     assert_eq!(adapter.get(&id, bytes.len(), request(&c)).await.unwrap(), bytes);
     assert_eq!(adapter.get(&id, bytes.len()-1, request(&c)).await, Err(RemoteError::Integrity));
     assert_eq!(adapter.get(&digest(b"absent"), 1024, request(&c)).await, Err(RemoteError::NotFound));
+    // Mutable head CAS: a distinct publication identity prevents repeating bytes.
+    let head = "heads/actor-one";
+    let req = request(&c);
+    assert_eq!(ManifestTransport::read(&adapter.transport, head, 1024, request(&c)).await.unwrap(), None);
+    let v1 = publish(&adapter.transport, head, None, b"publication-one", &req).await.unwrap();
+    let v2 = publish(&adapter.transport, head, Some(&v1), b"publication-two", &req).await.unwrap();
+    assert_ne!(v1, v2);
+    assert_eq!(publish(&adapter.transport, head, Some(&v1), b"stale-publication", &req).await, Err(RemoteError::Conflict));
+    let h = ManifestTransport::read(&adapter.transport, head, 1024, request(&c)).await.unwrap().unwrap();
+    assert_eq!(h.version, v2);
+    assert_eq!(h.bytes, b"publication-two");
     // Fault injection through a separate test-only privileged client: wrong bytes
     // must never be accepted under a valid content-addressed key.
     client.put_object().bucket(bucket).key(&key)

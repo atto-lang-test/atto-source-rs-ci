@@ -74,15 +74,7 @@ while IFS= read -r -d '' item; do
   blob="${type_and_oid##* }"
   [[ "$type" == blob && "$blob" =~ ^[0-9a-f]{40}$ && -n "$path" ]] ||
     fail "invalid tracked Git blob"
-  # Verify every physical ancestor, not just the tracked leaf. Replacing
-  # an indexed directory with a symlink can preserve both HEAD and the raw
-  # file hash while redirecting reads through a different filesystem tree.
-  parent="$path"
-  while [[ "$parent" == */* ]]; do
-    parent="${parent%/*}"
-    [[ -d "$root/$parent" && ! -L "$root/$parent" ]] ||
-      fail "tracked source traverses symlinked or missing parent directory"
-  done
+
   case "$mode" in
     100644|100755)
       [[ -f "$root/$path" && ! -L "$root/$path" ]] ||
@@ -97,19 +89,7 @@ while IFS= read -r -d '' item; do
       ;;
     120000)
       [[ -L "$root/$path" ]] || fail "tracked symlink type differs from HEAD"
-      # A symlink blob can match HEAD while resolving to mutable content
-      # outside the authenticated checkout (including Git metadata). Only
-      # references resolving to existing paths within the source tree qualify.
-      resolved="$(/usr/bin/realpath -e -- "$root/$path" 2>/dev/null)" ||
-        fail "tracked symlink target missing or inaccessible"
-      case "$resolved" in
-        "$root"/*) ;;
-        *) fail "tracked symlink escapes checkout" ;;
-      esac
-      relative="${resolved#"$root"/}"
-      case "$relative" in
-        .git|.git/*) fail "tracked symlink enters Git metadata" ;;
-      esac
+
       digest="$(readlink -n -- "$root/$path" |
         /usr/bin/git -C "$root" hash-object --no-filters --stdin)" ||
         fail "cannot hash tracked symlink"

@@ -487,6 +487,201 @@ const questions = [
     ],
     "A TenantVM is a logical guest environment for a tenant's compiled Atto application and actors. OresVM hosts scheduling and capability services; multiple TenantVMs can coexist in one OS process, potentially sharing runtime infrastructure and executable code while maintaining tenant-specific state and policies. Trusted shared, trusted isolated and untrusted WASM profiles can enforce different boundaries. TenantVM lifecycle can support recovery and hibernation where implemented. A TenantVM is not necessarily a hardware VM, and isolation guarantees depend on the selected profile and its qualification.",
     "Distinguish a logical tenant boundary from an OS process, a hardware VM and a source interpreter."
+  ],
+  [
+    "Which statements compare Atto's intended architecture with Rust?",
+    [
+      "Actor-native primitives and separate actor heaps",
+      "Object parameters borrowed by default",
+      "Integrated supervision",
+      "Automatic reclamation without tracing GC, a goal shared with Rust",
+      "Rust requires tracing GC",
+      "Rust cannot implement actors",
+      "Actor boundaries as additional incremental compilation units"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      6
+    ],
+    "Rust and Atto both pursue memory safety without requiring tracing GC. Rust uses ownership and explicit borrowing in its type system; Atto intends default object borrowing and actor-native isolation, supervision and incremental boundaries. Rust libraries can implement actor systems, so the difference is built-in architecture, not impossibility in Rust. Automatic reclamation is a similarity rather than a unique differentiator.",
+    "Compare built-in abstractions and shared goals, not what libraries can implement."
+  ],
+  [
+    "What does rebind permit in Atto?",
+    [
+      "Reassign a local parameter to a different referent",
+      "Give the compiler an opportunity to avoid unnecessary reference materialization for ordinary borrows",
+      "Automatically deep-copy an object",
+      "Change the caller's original binding",
+      "Automatically grant mutable access to fields",
+      "Separate binding reassignment from object mutation"
+    ],
+    [
+      0,
+      1,
+      5
+    ],
+    "An ordinary borrowed object parameter does not grant local rebinding permission. A declaration such as rebind Person p permits set p = bob, subject to ownership and lifetime checks, without changing the caller's binding. Java passes reference values by value, allowing local reassignment without copying the object. Atto makes that permission explicit; this can help avoid unnecessary reference materialization but does not guarantee zero machine-level pointer moves. Java and Rust optimizers can also remove redundant copies.",
+    "Changing which object a binding refers to differs from changing the object itself."
+  ],
+  [
+    "How do Rust Send and Sync relate to Atto actor ownership?",
+    [
+      "Send permits safe transfer across threads",
+      "Sync permits safe sharing of references across threads",
+      "Atto actor heaps introduce additional ownership boundaries",
+      "Typed messages can transfer ownership across actor boundaries",
+      "Separate heaps eliminate all concurrency safety requirements",
+      "Atto native threads still need thread-safety rules"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      5
+    ],
+    "Rust Send describes safe transfer across threads; Sync means shared references can safely be sent across threads. Atto additionally establishes actor heap boundaries and typed message transfer contracts. Rust can implement isolated actor heaps too. Atto native threads, where permitted, still require synchronization and ownership checks, as do concurrent handlers within an actor.",
+    "A thread boundary is not necessarily a heap boundary."
+  ],
+  [
+    "Why might Atto potentially compile faster than Rust?",
+    [
+      "Actor boundaries can localize borrow checking",
+      "Separate heaps restrict cross-actor mutable aliasing",
+      "Stable message contracts can reduce incremental invalidation",
+      "Independent compilation units can potentially be analyzed in parallel",
+      "Atto does not need type checking",
+      "Atto can ignore lifetime safety"
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Packages, namespaces and actors can provide incremental analysis boundaries. Typed message interfaces and separate heaps can limit how far ownership analysis propagates. Changed ABI, effects or ownership contracts still require invalidation. This is a potential architectural advantage, not a measured general speed advantage over Rust.",
+    "Consider how much analysis is needed after a local change."
+  ],
+  [
+    "What does zero-GC mean in Atto?",
+    [
+      "Memory can be reclaimed automatically",
+      "The compiler determines safe reclamation points where possible",
+      "No tracing garbage collector is required",
+      "Every allocation must be manually freed",
+      "Actor heap lifetimes offer reclamation opportunities",
+      "Memory leaks are impossible in every program"
+    ],
+    [
+      0,
+      1,
+      2,
+      4
+    ],
+    "Atto targets automatic compiler-managed reclamation without tracing GC. Ownership analysis, lifetime analysis, generated destruction and actor heap lifecycle can cooperate to reclaim resources. This shares fundamental goals with Rust and differs from tracing collectors used in Java, Go and Erlang. It does not guarantee absence of all leaks.",
+    "Automatic memory management need not mean tracing garbage collection."
+  ],
+  [
+    "Why distinguish tasks, actors and native threads?",
+    [
+      "Tasks represent units of computation",
+      "Actors provide identity, message handling and isolated state",
+      "Native threads are OS scheduling resources",
+      "Every actor requires its own native thread",
+      "Tasks and actors can use shared thread pools",
+      "Native threads are preferred for every application"
+    ],
+    [
+      0,
+      1,
+      2,
+      4
+    ],
+    "Tasks and actors express logical concurrency, while native threads provide physical execution resources. OresScheduler can dispatch independent work onto shared workers. Native threads are available in appropriate host contexts but direct native thread creation is not intended inside TenantVMs. Actor serialization and thread affinity are separate scheduling policies.",
+    "Logical concurrency differs from physical execution."
+  ],
+  [
+    "Why distinguish suspending and non-suspending functions?",
+    [
+      "Suspension affects resource lifetimes",
+      "Suspension affects cancellation behavior",
+      "The compiler needs execution-effect information",
+      "All functions should hide suspension",
+      "Explicit contracts help prevent accidental blocking or suspension",
+      "Suspension always creates an OS thread"
+    ],
+    [
+      0,
+      1,
+      2,
+      4
+    ],
+    "Atto preserves explicit execution and effect coloring for functions, methods and routines. A suspends fnc exposes possible suspension so callers and compilers can reason about resource retention, cancellation and borrowing across suspension. Execution polymorphism must preserve relevant contracts rather than hide them.",
+    "Consider what happens to borrowed resources when execution temporarily stops."
+  ],
+  [
+    "Why support callback invocation cardinality contracts?",
+    [
+      "Express whether a callback may run zero, one or multiple times",
+      "Determine captured resource lifetimes",
+      "Prevent repeated consumption of owned resources",
+      "Improve closure allocation and reclamation opportunities",
+      "Guarantee every callback runs exactly once",
+      "Improve correctness across cancellation"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      5
+    ],
+    "Invocation contracts let the compiler reason about callback counts along control-flow paths. A closure consuming an exclusively owned resource cannot consume it twice. A callback that may never run needs a cleanup path. These contracts can inform escape analysis, allocation and cancellation-safe retirement.",
+    "What if a callback captures a resource that can only be consumed once?"
+  ],
+  [
+    "What are potential benefits of hot-loading actors and supervisors?",
+    [
+      "Update parts of an application without restarting the entire process",
+      "Preserve unaffected actors and connections",
+      "Support controlled upgrades",
+      "Support versioned state migration",
+      "Eliminate compatibility checks",
+      "Reduce deployment disruption"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      5
+    ],
+    "Actor and supervision boundaries can become deployment units. Safe hot loading requires compatible message interfaces, state schemas, ownership rules, and controlled handling of in-flight invocations. Unaffected actors may continue operating when the upgrade protocol permits it; this is an intended capability, not a guarantee for every upgrade.",
+    "Imagine an application with thousands of active WebSocket connections."
+  ],
+  [
+    "Why can a long-running Atto process contain application and infrastructure actors?",
+    [
+      "Infrastructure services can themselves be actors",
+      "Both can use common supervision primitives",
+      "Actors can manage routing, storage and reconciliation",
+      "Every infrastructure component needs a separate OS process",
+      "Isolated tenants can potentially share runtime infrastructure",
+      "The architecture can reduce unnecessary deployment boundaries"
+    ],
+    [
+      0,
+      1,
+      2,
+      4,
+      5
+    ],
+    "Atto's infrastructure vision allows application and infrastructure actors within a process or fleet. Independently supervised actors can manage sessions, workflows, routing, storage replication and reconciliation. Shared runtime infrastructure may reduce overhead, but distributed fault domains, external storage and stronger isolation remain necessary where appropriate.",
+    "What if infrastructure is itself part of the actor system?"
   ]
 ];
 const $ = id => document.getElementById(id);
@@ -497,7 +692,7 @@ function show(){
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=i;
- $("question").textContent=question;
+ $("question").textContent=question; $("difficulty").textContent=i<33?"Fundamentals":([34,35,36,39,40].includes(i)?"Advanced":"Intermediate");
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  $("clue").textContent=hint; $("hint-box").open=false;
  $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;

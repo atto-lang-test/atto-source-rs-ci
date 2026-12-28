@@ -28,6 +28,7 @@ REPOS = (
 SUFFIXES = {".atto", ".ores"}
 MAX_BYTES = 8 * 1024 * 1024
 MAX_TRACKED = 20000
+<<<<<<< HEAD
 MAX_TRACKED_BYTES = 64 * 1024 * 1024
 
 
@@ -80,6 +81,8 @@ def read_inventory(path):
                 or entry["tracked_bytes"] < entry["tracked_files"]):
             raise ValueError(f"{name}: inconsistent inventory counts")
     return document, hashlib.sha256(raw).hexdigest()
+=======
+>>>>>>> origin/main
 
 
 def parse_named(spec):
@@ -90,6 +93,7 @@ def parse_named(spec):
 
 
 def git(repo, *args):
+<<<<<<< HEAD
     # Inherited Git control variables can redirect -C to a different
     # repository, object database, index or remote config. Never use them
     # as an authority for compiler source identity.
@@ -105,6 +109,11 @@ def git(repo, *args):
          "-c", "core.hooksPath=/dev/null",
          "-C", str(repo), *args], stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, check=False, timeout=30, env=clean_env,
+=======
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, check=False, timeout=30,
+>>>>>>> origin/main
     )
     if result.returncode:
         raise ValueError(f"git {' '.join(args)} failed in {repo}: "
@@ -112,6 +121,7 @@ def git(repo, *args):
     return result.stdout
 
 
+<<<<<<< HEAD
 def inspect_repo(name, repo, sha, stats=None):
     if repo.is_symlink() or not repo.is_dir():
         raise ValueError(f"{name}: missing or symlinked worktree: {repo}")
@@ -119,11 +129,17 @@ def inspect_repo(name, repo, sha, stats=None):
     reported_root = git(repo, "rev-parse", "--show-toplevel").decode("utf-8").strip()
     if Path(reported_root).resolve(strict=True) != expected_root:
         raise ValueError(f"{name}: not an exact Git repository root: {repo}")
+=======
+def inspect_repo(name, repo, sha):
+    if repo.is_symlink() or not repo.is_dir():
+        raise ValueError(f"{name}: missing or symlinked worktree: {repo}")
+>>>>>>> origin/main
     actual = git(repo, "rev-parse", "HEAD").decode("ascii").strip()
     if actual != sha:
         raise ValueError(f"{name}: stale checkout: HEAD {actual}, expected {sha}")
     if git(repo, "status", "--porcelain=v1", "--untracked-files=no"):
         raise ValueError(f"{name}: tracked worktree is dirty")
+<<<<<<< HEAD
     # Untracked and ignored files can change package discovery or compiler
     # inputs without appearing in the checked immutable Git tree.
     if git(repo, "ls-files", "--others", "--exclude-standard", "-z"):
@@ -164,10 +180,20 @@ def inspect_repo(name, repo, sha, stats=None):
     seen = set()
     total_bytes = 0
     for raw in paths:
+=======
+    paths = git(repo, "ls-files", "-z").split(b"\0")
+    if len(paths) > MAX_TRACKED + 1:
+        raise ValueError(f"{name}: tracked-file limit exceeded")
+    source_paths = []
+    for raw in paths:
+        if not raw:
+            continue
+>>>>>>> origin/main
         try:
             rel = Path(raw.decode("utf-8"))
         except UnicodeDecodeError as error:
             raise ValueError(f"{name}: non-UTF8 tracked filename") from error
+<<<<<<< HEAD
         if rel.is_absolute() or ".." in rel.parts or rel in seen:
             raise ValueError(f"{name}: unsafe tracked path: {rel}")
         seen.add(rel)
@@ -247,12 +273,33 @@ def read_bounded_regular_source(source):
         raise ValueError("source exceeded byte bound during read")
     return data
 
+=======
+        if rel.suffix not in SUFFIXES:
+            continue
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"{name}: unsafe tracked path: {rel}")
+        source = repo / rel
+        # Reject tracked symlinks, including parent directories. Never
+        # follow a linked source out of the approved compiler worktree.
+        for part in (repo / Path(*rel.parts[:i]) for i in range(1, len(rel.parts) + 1)):
+            if part.is_symlink():
+                raise ValueError(f"{name}: linked source component: {part}")
+        info = source.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            raise ValueError(f"{name}: unsafe or oversized source: {rel}")
+        source_paths.append((rel, source))
+    if not source_paths:
+        raise ValueError(f"{name}: no tracked .atto/.ores source at {sha}")
+    return source_paths
+
+>>>>>>> origin/main
 
 def format_once(formatter, source, timeout):
     status, code, stdout, stderr = run_process(
         [str(formatter), "--stdout", str(source)], timeout,
         stdout_limit=2 * MAX_BYTES,
     )
+<<<<<<< HEAD
     diagnostic = stderr[:250].decode("utf-8", errors="replace")
     if status != "exited":
         raise ValueError(f"formatter execution failure: {status}: {diagnostic}")
@@ -260,6 +307,13 @@ def format_once(formatter, source, timeout):
         raise FormatterRejected(f"formatter rejected source (exit 1): {diagnostic}")
     if code != 0:
         raise ValueError(f"formatter tool failure (exit {code}): {diagnostic}")
+=======
+    if status != "exited" or code != 0:
+        raise ValueError(
+            f"formatter {status} / exit {code}: "
+            f"{stderr[:250].decode('utf-8', errors='replace')}"
+        )
+>>>>>>> origin/main
     try:
         stdout.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -270,7 +324,17 @@ def format_once(formatter, source, timeout):
 def audit_source(formatter, source, suffix, timeout):
     # Bound the read even if a checked source grows after the tracked-file
     # inventory. O_NOFOLLOW also closes a leaf-symlink substitution race.
+<<<<<<< HEAD
     before = read_bounded_regular_source(source)
+=======
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(source, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("source is not a regular file")
+        before = stream.read(MAX_BYTES + 1)
+    if len(before) > MAX_BYTES:
+        raise ValueError("source exceeded byte bound during read")
+>>>>>>> origin/main
     try:
         before.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -278,6 +342,7 @@ def audit_source(formatter, source, suffix, timeout):
     original_sha256 = hashlib.sha256(before).hexdigest()
     with tempfile.TemporaryDirectory(prefix="oresfmt-tip-") as tmp:
         once = format_once(formatter, source, timeout)
+<<<<<<< HEAD
         if len(once) > MAX_BYTES:
             raise ValueError("formatter output exceeded bounded source size")
         again_path = Path(tmp) / ("again" + suffix)
@@ -289,6 +354,14 @@ def audit_source(formatter, source, suffix, timeout):
     if once != twice:
         raise ValueError("formatter output is not idempotent")
     if read_bounded_regular_source(source) != before:
+=======
+        again_path = Path(tmp) / ("again" + suffix)
+        again_path.write_bytes(once)
+        twice = format_once(formatter, again_path, timeout)
+    if once != twice:
+        raise ValueError("formatter output is not idempotent")
+    if source.read_bytes() != before:
+>>>>>>> origin/main
         raise ValueError("formatter mutated input despite --stdout")
     return {"changed": once != before, "sha256": original_sha256}
 
@@ -301,6 +374,7 @@ def main(argv=None):
     parser.add_argument("--head", action="append", type=parse_named, required=True,
                         help="oreslang-source.BACKEND=EXACT_40_HEX_COMMIT")
     parser.add_argument("--timeout", type=int, default=30)
+<<<<<<< HEAD
     parser.add_argument("--inventory", type=Path, help="pin exact five-backend Git tree inventory")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
@@ -310,6 +384,11 @@ def main(argv=None):
         parser.error(f"unusable expected inventory: {error}")
     repos, heads = dict(args.repo), dict(args.head)
 
+=======
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args(argv)
+    repos, heads = dict(args.repo), dict(args.head)
+>>>>>>> origin/main
     if (len(args.repo) != len(REPOS) or len(args.head) != len(REPOS)
             or set(repos) != set(REPOS) or set(heads) != set(REPOS)):
         parser.error("exactly one --repo and --head for each of the five backends is required")
@@ -322,6 +401,7 @@ def main(argv=None):
     if not formatter.is_file() or not os.access(formatter, os.X_OK):
         parser.error("formatter must be an existing executable")
 
+<<<<<<< HEAD
     formatter_digest = hashlib.sha256()
     with formatter.open("rb") as binary:
         for chunk in iter(lambda: binary.read(1024 * 1024), b""):
@@ -335,10 +415,20 @@ def main(argv=None):
         supplied_root = Path(repos[name])
         root = supplied_root.resolve()
         stats = {"head": heads[name], "files": 0, "changed": 0, "unchanged": 0, "rejected": 0, "format_errors": 0}
+=======
+    report = {"schema": "oresfmt-compiler-tip-v1", "ok": False,
+              "scope": "read-only-formatting-and-idempotence-only", "repos": {},
+              "failures": []}
+    for name in REPOS:
+        supplied_root = Path(repos[name])
+        root = supplied_root.resolve()
+        stats = {"head": heads[name], "files": 0, "changed": 0, "unchanged": 0}
+>>>>>>> origin/main
         report["repos"][name] = stats
         try:
             if supplied_root.is_symlink():
                 raise ValueError("symlinked worktree argument")
+<<<<<<< HEAD
             files = inspect_repo(name, root, heads[name], stats)
             stats["tree"] = git(root, "rev-parse", "HEAD^{tree}").decode("ascii").strip()
             stats["atto_files"] = sum(1 for rel, _ in files if rel.suffix == ".atto")
@@ -359,11 +449,15 @@ def main(argv=None):
                             f"expected {expected[field]}, got {value}"
                         )
 
+=======
+            files = inspect_repo(name, root, heads[name])
+>>>>>>> origin/main
             for rel, source in files:
                 stats["files"] += 1
                 try:
                     result = audit_source(formatter, source, rel.suffix, args.timeout)
                     stats["changed" if result["changed"] else "unchanged"] += 1
+<<<<<<< HEAD
                 except FormatterRejected:
                     # Do not infer from the filename that this is an expected
                     # compiler-negative fixture. A real compiler baseline is
@@ -400,6 +494,16 @@ def main(argv=None):
             report["failures"].append("formatter executable modified during audit")
     except OSError as error:
         report["failures"].append(f"formatter executable unavailable after audit: {error}")
+=======
+                except (OSError, ValueError) as error:
+                    report["failures"].append(f"{name}/{rel}: {error}")
+            if git(root, "rev-parse", "HEAD").decode("ascii").strip() != heads[name]:
+                report["failures"].append(f"{name}: HEAD changed during audit")
+            if git(root, "status", "--porcelain=v1", "--untracked-files=no"):
+                report["failures"].append(f"{name}: tracked worktree changed during audit")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            report["failures"].append(f"{name}: {error}")
+>>>>>>> origin/main
     report["ok"] = not report["failures"] and all(
         stats["files"] > 0 for stats in report["repos"].values()
     )
@@ -408,8 +512,12 @@ def main(argv=None):
                                encoding="utf-8")
     for name, stats in report["repos"].items():
         print(f"{name} @{stats['head'][:12]}: {stats['files']} tracked sources, "
+<<<<<<< HEAD
               f"{stats['changed']} changed, {stats['unchanged']} already canonical, "
               f"{stats['rejected']} rejected, {stats['format_errors']} tool/audit failures")
+=======
+              f"{stats['changed']} changed, {stats['unchanged']} already canonical")
+>>>>>>> origin/main
     for failure in report["failures"][:30]:
         print(f"FAIL: {failure}", file=sys.stderr)
     if len(report["failures"]) > 30:

@@ -58,6 +58,7 @@ class TipAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dirty"):
             audit.inspect_repo(name, root, head)
 
+<<<<<<< HEAD
     def test_git_control_environment_cannot_redirect_source_identity(self):
         from unittest import mock
         name = audit.REPOS[0]
@@ -172,6 +173,8 @@ class TipAuditTests(unittest.TestCase):
         self.assertTrue(any(".ores.pkg.toml" in message and "physical Git blob mismatch" in message
                             for message in row["failures"]), row["failures"])
 
+=======
+>>>>>>> origin/main
     def test_formatting_stays_read_only_and_is_idempotent(self):
         root, _ = self.init_repo(audit.REPOS[0])
         source = root / "sample.atto"
@@ -198,6 +201,7 @@ class TipAuditTests(unittest.TestCase):
         self.assertEqual(audit.main(args + ["--report", str(report)]), 0)
         receipt = json.loads(report.read_text(encoding="utf-8"))
         self.assertTrue(receipt["ok"])
+<<<<<<< HEAD
         self.assertEqual(len(receipt["formatter_sha256"]), 64)
         self.assertEqual(set(receipt["repos"]), set(audit.REPOS))
         self.assertEqual(
@@ -210,11 +214,18 @@ class TipAuditTests(unittest.TestCase):
             self.assertEqual(item["files"], 1)
             self.assertEqual(item["unchanged"], 1)
             self.assertEqual(len(item["tree"]), 40)
+=======
+        self.assertEqual(set(receipt["repos"]), set(audit.REPOS))
+        for item in receipt["repos"].values():
+            self.assertEqual(item["files"], 1)
+            self.assertEqual(item["unchanged"], 1)
+>>>>>>> origin/main
         wrong = list(args)
         wrong[wrong.index(f"{audit.REPOS[4]}={roots[4][1]}")] = \
             f"{audit.REPOS[4]}={'0' * 40}"
         self.assertEqual(audit.main(wrong), 1)
 
+<<<<<<< HEAD
     def test_pinned_inventory_rejects_mismatched_counts_and_duplicate_keys(self):
         roots = [self.init_repo(name, ".atto" if i % 2 == 0 else ".ores")
                  for i, name in enumerate(audit.REPOS)]
@@ -294,6 +305,8 @@ class TipAuditTests(unittest.TestCase):
             report["failures"]
         )
 
+=======
+>>>>>>> origin/main
     @unittest.skipUnless(os.name == "posix", "symlink test requires POSIX")
     def test_tracked_symlink_is_rejected(self):
         name = audit.REPOS[0]
@@ -304,6 +317,7 @@ class TipAuditTests(unittest.TestCase):
         git(root, "add", "linked.atto")
         git(root, "commit", "-qm", "linked source")
         head = git(root, "rev-parse", "HEAD")
+<<<<<<< HEAD
         with self.assertRaisesRegex(ValueError, "unsafe Git tree entry|linked source component"):
             audit.inspect_repo(name, root, head)
 
@@ -355,6 +369,11 @@ class TipAuditTests(unittest.TestCase):
         with self.assertRaises(OSError):
             audit.audit_source(self.formatter, root / "sample.atto", ".atto", 10)
 
+=======
+        with self.assertRaisesRegex(ValueError, "linked source component"):
+            audit.inspect_repo(name, root, head)
+
+>>>>>>> origin/main
     def test_non_utf8_source_fails_closed(self):
         root, _ = self.init_repo(audit.REPOS[0])
         source = root / "sample.atto"

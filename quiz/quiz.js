@@ -844,7 +844,10 @@ const questions = [
   ]
 ];
 const $ = id => document.getElementById(id);
-let i=0, score=0, answered=false;
+let i=0, score=0, const state=current();answered=state.graded;
+const history=new Map();
+function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][1].map((_,n)=>n)),selected:[],graded:false,hint:false,explanation:false});return history.get(i);}
+function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n<33?'Fundamentals':([34,35,36,39,40,47,48,49].includes(n)?'Advanced':'Intermediate')]));
 shuffle(questions);
@@ -852,29 +855,38 @@ function show(){
  answered=false;
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
- $("bar").max=questions.length; $("bar").value=i;
+ $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
  $("question").textContent=question; $("difficulty").textContent=difficultyByQuestion.get(question);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
- $("clue").textContent=hint; $("hint-box").open=false;
+ $("clue").textContent=hint; $("hint-box").open=state.hint;
  $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
- for(const n of shuffle(options.map((_,n)=>n))){
+ for(const n of state.order){
   const label=document.createElement("label"),input=document.createElement("input");
   input.type=correct.length>1?"checkbox":"radio";input.name="answer";input.value=n;
-  label.append(input,document.createTextNode(options[n]));field.append(label);
+  input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";choice.textContent=options[n];label.append(input,choice);field.append(label);
  }
- $("feedback").textContent="";$("check").disabled=false;$("next").hidden=true;$("question").focus();
+ $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
+}
+function renderFeedback(selected){
+ const [,options,correct]=questions[i];
+ const hits=selected.filter(n=>correct.includes(n)).length,wrong=selected.length-hits,missing=correct.length-hits;
+ const ok=wrong===0&&missing===0;
+ $("feedback").className=ok?"feedback-correct":hits?"feedback-partial":"feedback-wrong";
+ $("feedback").textContent=ok?"Correct!":(hits?"Not quite. ":"Incorrect. ")+hits+" of "+correct.length+" correct choices selected; "+wrong+" incorrect; "+missing+" missed.";
+ for(const input of $("options").querySelectorAll("input")){
+  input.disabled=true;const right=correct.includes(Number(input.value));
+  if(right||input.checked){const label=input.parentElement;label.classList.add(right?(input.checked?"choice-right":"choice-missed"):"choice-wrong");const marker=document.createElement("span");marker.className=right?(input.checked?"right":"missed"):"wrong";marker.textContent=right?(input.checked?"Correct choice":"Missed correct choice"):"Incorrect choice";label.append(marker);}
+ }
+ $("bar").value=[...history.values()].filter(s=>s.graded).length;$("check").disabled=true;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
 }
 $("check").addEventListener("click",()=>{
- if(answered)return;
- const selected=[...$("options").querySelectorAll("input:checked")].map(x=>Number(x.value));
+ if(answered)return;saveView();const state=current(),selected=state.selected;
  if(!selected.length){$("feedback").textContent="Choose an answer first.";return;}
- answered=true;const [,options,correct]=questions[i];
- const ok=selected.length===correct.length&&correct.every(n=>selected.includes(n));if(ok)score++;
- $("feedback").textContent=(ok?"Correct! ":"Not quite. ")+"Correct answer"+(correct.length>1?"s":"")+": "+correct.map(n=>options[n]).join("; ")+".";
- for(const input of $("options").querySelectorAll("input")){input.disabled=true;const right=correct.includes(Number(input.value));if(right||input.checked){const marker=document.createElement("span");marker.className=right?"right":"wrong";marker.textContent=right?"Correct choice":"Incorrect choice";input.parentElement.append(marker);}}
- $("bar").value=i+1;$("check").disabled=true;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
+ answered=true;state.graded=true;const correct=questions[i][2];if(selected.length===correct.length&&correct.every(n=>selected.includes(n)))score++;
+ renderFeedback(selected);
 });
-$("next").addEventListener("click",()=>{if(!answered)return;if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
-$("retry").addEventListener("click",()=>{i=0;score=0;shuffle(questions);$("result").hidden=true;$("game").hidden=false;show();});show();
+$("back").addEventListener("click",()=>{if(i>0){saveView();i--;show();}});
+$("next").addEventListener("click",()=>{if(!answered)return;saveView();if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
+$("retry").addEventListener("click",()=>{i=0;score=0;history.clear();shuffle(questions);$("result").hidden=true;$("game").hidden=false;show();});show();

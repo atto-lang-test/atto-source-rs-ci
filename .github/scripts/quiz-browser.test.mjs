@@ -17,6 +17,7 @@ try {
  check(count===50,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');
+ check($('back').disabled,'first back disabled');
  for(let n=0;n<count;n++){
   check($('progress').textContent==='Question '+(n+1)+' of '+count,'progress');
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
@@ -28,10 +29,15 @@ try {
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');
   if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
   if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
+  const order=inputs.map(x=>x.value).join(',');
   $('next').click();
+  if(n===0){$('back').click();check($('feedback').textContent.startsWith('Correct!'),'back restores feedback');check([...$('options').querySelectorAll('input')].map(x=>x.value).join(',')===order,'back preserves order');check($('check').disabled,'no double scoring');$('next').click();}
  }
  check(!$('result').hidden&&$('score').textContent.includes(count+' / '+count),'final score');
  $('retry').click();check(!$('game').hidden&&$('bar').value===0,'restart');
+ const partial=questions.findIndex(q=>q[2].length>=2&&q[2].length<q[1].length);
+ check(partial>=0,'partial fixture');
+ for(let n=0;n<=partial;n++){const inputs=[...$('options').querySelectorAll('input')],correct=questions[n][2];if(n===partial){inputs.find(x=>correct.includes(Number(x.value))).click();inputs.find(x=>!correct.includes(Number(x.value))).click();$('check').click();check($('feedback').classList.contains('feedback-partial'),'orange partial');check($('options').querySelector('.choice-wrong .choice-text'),'wrong squiggle target');check($('options').querySelector('.choice-missed'),'missed answer');break;}for(const x of inputs)if(correct.includes(Number(x.value)))x.click();$('check').click();$('next').click();}
  document.body.dataset.quizTest='PASS';
 }catch(e){document.body.dataset.quizTest='FAIL';document.body.append(document.createTextNode(e.stack));}
 `;

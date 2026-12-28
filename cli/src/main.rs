@@ -266,11 +266,19 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             for path in files {
                 let input = fs::read_to_string(&path)?;
                 reject_oversized(&path.display().to_string(), &input)?;
-                reject_oversized(&path.display().to_string(), &input)?;
-                let formatted = format_file(&path, &input, insert_mtd)?;
-                if formatted != input {
-                    eprintln!("needs formatting: {}", path.display());
-                    dirty = true;
+                // Report *every* formatter rejection, not just the first
+                // one, while preserving syntax failure exit code 1.
+                // I/O failures still stop immediately with exit code 2.
+                match format_file(&path, &input, insert_mtd) {
+                    Ok(formatted) if formatted != input => {
+                        eprintln!("needs formatting: {}", path.display());
+                        dirty = true;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("oresfmt: rejected {}: {error}", path.display());
+                        dirty = true;
+                    }
                 }
             }
             Ok(if dirty {
@@ -599,10 +607,12 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
     if files.len() > 512 {
         return Err("--analyze supports at most 512 source files".into());
     }
-    if files.iter().any(|path| !matches!(
-        path.extension().and_then(|ext| ext.to_str()),
-        Some("atto" | "ores")
-    )) {
+    if files.iter().any(|path| {
+        !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("atto" | "ores")
+        )
+    }) {
         return Err("--analyze accepts only .atto or legacy .ores files".into());
     }
     // Preserve the compiler-owned analysis outcomes across multiple files:

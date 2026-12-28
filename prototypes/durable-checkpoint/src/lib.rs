@@ -45,3 +45,6 @@ pub mod remote_manifest;
 
 #[cfg(feature = "s3-sdk")]
 pub mod s3_sdk;
+
+#[cfg(feature = "s3-sdk")]
+pub mod backoff;

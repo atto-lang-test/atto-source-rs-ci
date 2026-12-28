@@ -14,7 +14,19 @@ test('every tracked top-level directory landing page has an explicit publication
 });
 test('reviewed public HTML local script, stylesheet and image dependencies are allowlisted',async()=>{
  for(const path of PUBLICATION_ASSETS.filter(x=>x.endsWith('.html'))){
-  const html=await readFile(new URL(path,root),'utf8');
+  const rendered=process.env.ATTO_RENDERED_SITE_ROOT;
+  let html;
+  if(rendered){
+   html=await readFile(new URL(path,new URL(rendered.replace(/\/$/,'')+'/',root)),'utf8');
+  }else{
+   try{html=await readFile(new URL(path,root),'utf8');}
+   catch(error){
+    if(error.code!=='ENOENT')throw error;
+    // Jekyll-generated HTML must have a corresponding source; rendered dependencies are checked after build.
+    await readFile(new URL(path.replace(/\.html$/,'.md'),root),'utf8');
+    continue;
+   }
+  }
   for(const match of html.matchAll(/<(?:script|img|link)\b[^>]*>/gi)){
    const tag=match[0];
    if(/^<link/i.test(tag)&&! /rel=["']stylesheet["']/i.test(tag))continue;

@@ -59,6 +59,7 @@ jobs:
           ATTO_RENDERED_SITE_ROOT: _whitepapers-build
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          node --test .github/scripts/public-page-coverage.test.mjs
           node .github/scripts/package-playground.mjs
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:e2e
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:project

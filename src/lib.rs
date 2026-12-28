@@ -919,14 +919,6 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             let allow_types = in_direct_module_container(&define_stack, &brace_stack);
             content = canonicalize_nested_define_member(&content, lex, allow_types);
         }
-        if !generator_header {
-            content = canonicalize_declaration_line(
-                &content,
-                lex,
-                instance_member,
-                keyword_stack.is_empty() && in_direct_storage_container(&define_stack, &brace_stack),
-            );
-        }
         // Interface and trait signatures, and struct instance members, are
         // also methods. Do not broaden executable class/actor detection or
         // the opt-in --insert-mtd behavior in other contexts.

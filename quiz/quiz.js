@@ -908,9 +908,33 @@ const questions = [
     ],
     "The package manifests v3 specification defines three package kinds: .atto.toml for an app/project with [entrypoints].main; .atto.pkg.toml for an importable library/SDK with no runnable entry; .atto.cli.toml for a CLI command with [cli].name. Exactly one manifest is allowed per package folder. Only libraries are intended to be importable; nested manifests start new packages. All three kinds own namespaces and incremental cache domains. Java implementation is reported in the specification, with app/CLI import rejection not yet enforced; other backends are marked NOT_EXECUTED. Node.js package.json describes metadata, dependencies and scripts; Rust Cargo.toml describes packages/workspaces; Go go.mod defines a module and dependency requirements. Source: https://github.com/atto-lang/atto-spec/blob/main/language/package-manifests-and-namespace-scopes-v3.md.",
     "Distinguish application, package and CLI configuration from other ecosystems' package or module manifests."
+  ],
+  [
+    "How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements)",
+    [
+      "A mutex normally permits one holder at a time",
+      "A reader-writer lock permits concurrent readers or an exclusive writer",
+      "Left-Right maintains two representations so readers can access a published side while a writer updates the other",
+      "Before modifying the formerly published side, a writer must ensure its previous readers have departed",
+      "Left-Right can be attractive for read-heavy workloads but adds memory and update costs",
+      "Left-Right automatically makes all writes wait-free",
+      "Left-Right guarantees that every read sees the newest uncommitted write",
+      "Actor-local state and message passing may eliminate the need for shared-memory synchronization in some designs"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      7
+    ],
+    "A mutex serializes access; a reader-writer lock allows multiple readers but excludes writers while readers hold the lock. A typical Left-Right design serializes writers, updates an inactive replica, publishes it, waits for readers of the former active replica to depart, and brings that replica up to date. Readers observe a consistent published representation, not uncommitted changes. Reader progress guarantees depend on the implementation; writers may wait for readers. Replication and repeated updates cost memory and work. Actor isolation can avoid some shared-memory synchronization, but concurrent actors and host resources still need appropriate synchronization. This is a general data-structure comparison, not a claim that Atto currently ships a qualified Left-Right primitive.",
+    "Consider whether readers and writers access the same representation at the same time."
   ]
 ];
 const explanationDiagrams = {
+"How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements)": "MUTEX\n Reader OR Writer --> [ lock ] --> [ data ]\n\nREADER-WRITER LOCK\n R1 + R2 --> [ read lock ] --> [ data ]\n Writer waits for exclusive access.\n\nLEFT-RIGHT\n Readers --> [ LEFT: published ]\n Writer  --> [ RIGHT: updating ]\n                  |\n               publish\n                  v\n New readers --> [ RIGHT: published ]\n Old readers --> [ LEFT: drain ]\n Writer waits, then updates LEFT.\n\n Two replicas; serialized writers.",
   "How do Atto manifests compare with manifests in other languages? (Pick true statements)": "ATTO (intended)\nApplication  --> .atto.toml\n  Package    --> .atto.pkg.toml\nCLI config   --> .atto.cli.toml\n\nOTHER ECOSYSTEMS\nNode.js package/project --> package.json\nRust package/workspace  --> Cargo.toml\nGo module               --> go.mod",
   "How do Atto modules compare with Rust modules? (Pick true statements)": "RUST                       ATTO (intended)\nCargo package              Application\n  +-- Crate                  +-- Package\n      +-- Root module            +-- Namespace\n          +-- Module                 +-- Module\n              +-- Submodule              +-- Declarations\n\nModules organize code in both languages.\nAtto actor isolation is an additional boundary.",
   "How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",

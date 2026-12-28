@@ -14,3 +14,35 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --manifest-path prototypes/durable-checkpoint/Cargo.toml
+  sdk-minio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Compile SDK feature and run unit/contract tests
+        run: cargo +stable test --manifest-path prototypes/durable-checkpoint/Cargo.toml --features s3-sdk
+      - name: Start isolated MinIO test service
+        run: |
+          docker run --rm -d --name atto-minio-ci \
+            -p 127.0.0.1:19000:9000 \
+            -e MINIO_ROOT_USER=atto-local-test \
+            -e MINIO_ROOT_PASSWORD=atto-local-test-only-password \
+            quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:19000/minio/health/ready; then exit 0; fi
+            sleep 1
+          done
+          docker logs atto-minio-ci
+          exit 1
+      - name: Exercise signed requests against MinIO
+        env:
+          ATTO_MINIO_ENDPOINT: http://127.0.0.1:19000
+        run: cargo +stable test --manifest-path prototypes/durable-checkpoint/Cargo.toml --features s3-sdk --test minio_sdk -- --ignored --nocapture
+      - name: Remove disposable service
+        if: always()
+        run: docker rm -f atto-minio-ci || true

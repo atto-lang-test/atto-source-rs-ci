@@ -535,10 +535,12 @@ explicit `mtd` and `method` declarations.
 
 `oresfmt --analyze src/` delegates each selected `.atto` (canonical) or
 legacy `.ores` file to `ORESLANG_BIN --analyze FILE` without rewriting the
-source. It is **not** an effect inference implementation and it is **not yet
+source. Set `ORESLANG_BIN` **explicitly** to a compiler supporting this flag;
+there is no implicit `oreslang-core` fallback. It is **not** an effect inference implementation and it is **not yet
 verified against a production compiler**: current Java/GraalVM and LLVM
 compiler entrypoints must implement and validate a compatible `--analyze`
-contract before this mode can be promoted. A missing/incompatible compiler
+contract before this mode can be promoted. LLVM draft PR #1373 implements a
+restricted native-subset experimental contract; Java/GraalVM parity is pending. A missing/incompatible compiler
 fails rather than silently falling back to formatting or a lexical scan.
 Delegated analysis exit codes preserve the versioned compiler outcome:
 `0` means all inputs completed an explicitly supported analysis,
@@ -572,6 +574,16 @@ compiler cannot resolve to this formatter, including through a symlink.
 `ORESFMT_ANALYZE_ACTIVE` prevents recursive invocation through wrappers.
 The compiler receives closed stdin, and a per-file timeout of
 `ORESFMT_ANALYZE_TIMEOUT_SECS` (default 300 seconds; range 1–86400).
+On Unix the selected compiler starts in a dedicated process group, and timeout
+termination signals that group before reaping the direct child. Ordinary
+descendants in that group are covered; descendants escaping into another
+session/process group cannot be contained by this adapter. Windows currently
+terminates only the direct child. Do not run untrusted compiler binaries or
+treat this adapter as a sandbox. At most 512 files may be selected. Exit 0 means the explicitly selected
+compiler returned 0 on every file; exit 1 represents compiler-reported
+rejection, and exit 2 represents unsupported/inconclusive analysis, timeout,
+child termination, or invalid configuration. None of these exit codes is a
+full-language purity or runtime-effect proof. Analysis never rewrites source.
 On Unix, each analyzer runs in its own process group, and a timeout sends
 `SIGKILL` to **that process group** before reaping the direct child. Ordinary
 background shell children in that group are terminated; children that detach

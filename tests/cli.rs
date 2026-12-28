@@ -516,7 +516,8 @@ fn analyze_command(repo: &TempRepo) -> Command {
     command
         .current_dir(&repo.root)
         .env_remove("ORESFMT_ANALYZE_ACTIVE")
-        .env_remove("ORESFMT_ANALYZE_TIMEOUT_SECS");
+        .env_remove("ORESFMT_ANALYZE_TIMEOUT_SECS")
+        .env("ORESLANG_BIN", "oreslang-core");
     command
 }
 
@@ -873,6 +874,80 @@ fn analyze_rejects_insert_mtd() {
     let output = repo.run(&["--analyze", "--insert-mtd", "sample.ores"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--insert-mtd cannot be combined"));
+}
+
+#[test]
+fn analyze_requires_explicit_compiler_instead_of_guessing_backend_support() {
+    let repo = TempRepo::new("analyze-explicit-compiler");
+    repo.write("sample.atto", UNFORMATTED);
+    let output = Command::new(env!("CARGO_BIN_EXE_oresfmt"))
+        .current_dir(&repo.root)
+        .env_remove("ORESLANG_BIN")
+        .args(["--analyze", "sample.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("set ORESLANG_BIN"));
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_propagates_inconclusive_status_without_claiming_success() {
+    let repo = TempRepo::new("analyze-exit-2");
+    repo.write("a.atto", UNFORMATTED);
+    repo.write("b.atto", UNFORMATTED);
+    // Inconclusive requires a versioned result record; a bare exit 2 is
+    // treated as an unsupported compiler (fail-closed, exit 1).
+    let compiler = write_script(&repo, "compiler",
+        r#"printf 'ORES-ANALYZE-V0\tstatus=known\n'; exit 2"#);
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "a.atto", "b.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_refuses_non_source_input_before_compiler_launch() {
+    let repo = TempRepo::new("analyze-unsupported-extension");
+    repo.write("input.txt", "not source");
+    let compiler = write_script(&repo, "compiler", "echo ran > ran");
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "input.txt"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(
+        "only .atto or legacy .ores"));
+    assert!(!repo.root.join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_timeout_terminates_background_wrapper_descendants() {
+    let repo = TempRepo::new("analysis-descendant-timeout");
+    repo.write("src.atto", UNFORMATTED);
+    // A naive child.kill() leaves the background writer alive after the
+    // command shell is terminated. The process-group kill must prevent it.
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        "(sleep 3; echo leaked > leaked) &\nexec /bin/sleep 30",
+    );
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .env("ORESFMT_ANALYZE_TIMEOUT_SECS", "1")
+        .args(["--analyze", "src.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("analysis timed out"));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!repo.root.join("leaked").exists(),
+        "a timed-out compiler wrapper left a background writer alive");
 }
 
 #[cfg(target_os = "linux")]

@@ -539,6 +539,15 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
         return Err("ORESLANG_BIN resolves to the formatter; recursive analysis refused".into());
     }
 
+    if files.len() > 512 {
+        return Err("--analyze supports at most 512 source files".into());
+    }
+    if files.iter().any(|path| !matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("atto" | "ores")
+    )) {
+        return Err("--analyze accepts only .atto or legacy .ores files".into());
+    }
     // Preserve the compiler-owned analysis outcomes across multiple files:
     // 0 = all verified in the backend's explicitly supported subset,
     // 1 = any source/compilation/process failure,

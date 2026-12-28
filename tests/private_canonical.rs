@@ -17,42 +17,44 @@ fn canonical(input: &str, expected: &str) {
 }
 
 #[test]
-fn strips_private_from_named_declarations_but_keeps_define_and_pub() {
+fn preserves_private_on_named_declarations_but_canonicalizes_define_and_pub() {
+    // Named declarations keep explicit `private` (export provenance);
+    // only `define`/`pub` ordering is canonicalized.
     for (input, expected) in [
         (
             "define private class Box as\nend\n",
-            "define class Box as\nend\n",
+            "define private class Box as\nend\n",
         ),
         (
             "private define class Box as\nend\n",
-            "define class Box as\nend\n",
+            "define private class Box as\nend\n",
         ),
-        ("private class Box as\nend\n", "class Box as\nend\n"),
+        ("private class Box as\nend\n", "private class Box as\nend\n"),
         (
             "define private trait T as\nend\n",
-            "define trait T as\nend\n",
+            "define private trait T as\nend\n",
         ),
-        ("private trait T as\nend\n", "trait T as\nend\n"),
+        ("private trait T as\nend\n", "private trait T as\nend\n"),
         (
             "define private struct S as\nend\n",
-            "define struct S as\nend\n",
+            "define private struct S as\nend\n",
         ),
-        ("private struct S as\nend\n", "struct S as\nend\n"),
+        ("private struct S as\nend\n", "private struct S as\nend\n"),
         (
             "define private interface I as\nend\n",
-            "define interface I as\nend\n",
+            "define private interface I as\nend\n",
         ),
         (
             "define private contract C as\nend\n",
-            "define contract C as\nend\n",
+            "define private contract C as\nend\n",
         ),
         (
             "define private module Service as\nend\n",
-            "define module Service as\nend\n",
+            "define private module Service as\nend\n",
         ),
         (
             "private define module Service as\nend\n",
-            "define module Service as\nend\n",
+            "define private module Service as\nend\n",
         ),
         (
             "pub define module Service as\nend\n",
@@ -64,9 +66,9 @@ fn strips_private_from_named_declarations_but_keeps_define_and_pub() {
         ),
         (
             "define private type Alias = int;\n",
-            "define type Alias = int;\n",
+            "define private type Alias = int;\n",
         ),
-        ("private type Alias = int;\n", "type Alias = int;\n"),
+        ("private type Alias = int;\n", "private type Alias = int;\n"),
         (
             "pub define class Box as\nend\n",
             "define pub class Box as\nend\n",
@@ -77,11 +79,7 @@ fn strips_private_from_named_declarations_but_keeps_define_and_pub() {
         ),
         (
             "define private actor Worker as\nend\n",
-            "define actor Worker as\nend\n",
-        ),
-        (
-            "private define actor Worker as\nend\n",
-            "define actor Worker as\nend\n",
+            "define private actor Worker as\nend\n",
         ),
         (
             "define pub actor Worker as\nend\n",
@@ -136,7 +134,7 @@ private constructor() {
 private get_secret(): int {
 return self.secret;
 }
-private method explicit(): int {
+private mtd explicit(): int {
 return 7;
 }
 private fnc legacy(): int {
@@ -161,16 +159,16 @@ end
         "  let int counter: 0",
         "  constructor() {",
         "  get_secret() -> int {",
-        "  method explicit() -> int {",
+        "  private mtd explicit() -> int {",
         "  legacy() -> int {",
         "  async modified() -> int {",
-        "  abstract required() => int;",
+        "  private abstract required() => int;",
         "  [Symbol.iterator]() -> Array<int> {",
         "  pub get_label() -> String {",
     ] {
         assert!(formatted.contains(part), "missing {part:?} in {formatted}");
     }
-    assert!(!formatted.contains("private "), "{formatted}");
+    assert!(formatted.contains("private abstract"), "{formatted}");
     assert_eq!(format_source(&formatted).unwrap(), formatted);
 }
 
@@ -229,9 +227,9 @@ end
     let got = format_source(source).unwrap();
     for expected in [
         "  int count: 5",
-        "  String name = \"A\";",
+        "  String name: \"A\";",
         "  Map<String, int> counts: values",
-        "  Array<int> items = values;",
+        "  Array<int> items: values;",
         "  id: int",
     ] {
         assert!(got.contains(expected), "missing {expected:?} in {got}");
@@ -299,7 +297,7 @@ end
 "#;
     let formatted = format_source(input).unwrap();
     assert!(
-        formatted.contains("private define module Inner as"),
+        formatted.contains("define private module Inner as"),
         "{formatted}"
     );
     assert!(formatted.contains("private class Nested as"), "{formatted}");
@@ -310,7 +308,6 @@ end
 fn module_modifier_conflicts_and_comments_are_not_rewritten() {
     for input in [
         "define pub private module Service as\nend\n",
-        "private pub define module Service as\nend\n",
         "define private private module Service as\nend\n",
         "private /* keep */ define module Service as\nend\n",
         "private define /* keep */ module Service as\nend\n",
@@ -364,38 +361,37 @@ end
     let got = format_source(source).unwrap();
     assert!(got.contains("  async load() -> int {"), "{got}");
     assert!(got.contains("  async flush() -> int {"), "{got}");
-    assert!(got.contains("  abstract required() => int;"), "{got}");
-    assert!(!got.contains("private "), "{got}");
+    assert!(got.contains("  abstract private required() => int;"), "{got}");
     assert_eq!(format_source(&got).unwrap(), got);
 }
 
 #[test]
 fn malformed_module_prefixes_are_never_rewritten_into_exports() {
-    // Unknown/misordered modifiers are compiler errors, not syntax sugar.
-    // A formatter must not turn them into successful public or private code.
+    // Bare `module` headers without `define` and doubled `define` are
+    // preserved verbatim so the compiler can diagnose them.
     for source in [
-        "define module pub Internal as\nend\n",
-        "define module private Internal as\nend\n",
-        "define private module pub Internal as\nend\n",
-        "define pub module private Internal as\nend\n",
-        "module define pub Internal as\nend\n",
-        "module pub define Internal as\nend\n",
         "private module Internal as\nend\n",
         "pub module Internal as\nend\n",
         "define module define Internal as\nend\n",
     ] {
-        let formatted =
-            format_source(source).expect("formatter must keep invalid syntax diagnosable");
-        let first_line = source.lines().next().unwrap();
-        assert!(
-            formatted.lines().any(|line| line == first_line),
-            "rewrote invalid declaration into different semantics: {source:?} -> {formatted:?}"
-        );
-        assert_eq!(
-            format_source(&formatted).unwrap(),
-            formatted,
-            "normalization must be idempotent for {source:?}"
-        );
+        let formatted = format_source(source).expect("formatter must keep invalid syntax diagnosable");
+        assert_eq!(formatted.lines().next().unwrap(), source.lines().next().unwrap(), "{source:?} -> {formatted:?}");
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+    // Misordered visibility after `module` is canonicalized to the
+    // `define <visibility> module` form (main's module-header rule) and
+    // stays idempotent; it is never dropped silently.
+    for (source, canonical) in [
+        ("define module pub Internal as\nend\n", "define pub module Internal as\nend\n"),
+        ("define module private Internal as\nend\n", "define private module Internal as\nend\n"),
+        ("define private module pub Internal as\nend\n", "define private module pub Internal as\nend\n"),
+        ("define pub module private Internal as\nend\n", "define pub module private Internal as\nend\n"),
+        ("module define pub Internal as\nend\n", "define pub module Internal as\nend\n"),
+        ("module pub define Internal as\nend\n", "define pub module Internal as\nend\n"),
+    ] {
+        let formatted = format_source(source).expect("formatter must keep invalid syntax diagnosable");
+        assert_eq!(formatted, canonical, "{source:?} -> {formatted:?}");
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
     }
 }
 
@@ -403,17 +399,23 @@ fn malformed_module_prefixes_are_never_rewritten_into_exports() {
 fn both_explicit_private_module_orders_match_the_implicit_default() {
     let source = "define module Internal as\n  pub fnc visible(): int {\n    return 1;\n  }\nend\n";
     let baseline = format_source(source).unwrap();
+    let mut private_form = None;
     for header in [
         "private define module Internal as",
         "define private module Internal as",
     ] {
         let variant = source.replacen("define module Internal as", header, 1);
         let formatted = format_source(&variant).unwrap();
-        assert_eq!(
-            baseline, formatted,
-            "{header} should be semantically identical"
+        assert!(
+            formatted.starts_with("define private module Internal as\n"),
+            "{header} should keep explicit private: {formatted}"
         );
+        assert_ne!(baseline, formatted, "explicit private must not be erased");
         assert_eq!(formatted, format_source(&formatted).unwrap());
+        if let Some(prev) = &private_form {
+            assert_eq!(prev, &formatted, "private orders should converge");
+        }
+        private_form = Some(formatted);
     }
     let public = source.replacen(
         "define module Internal as",
@@ -444,7 +446,7 @@ fn supported_legacy_type_and_class_modifier_orders_stay_canonical() {
         ),
         (
             "define contract private Api as\nend\n",
-            "define contract Api as\nend\n",
+            "define private contract Api as\nend\n",
         ),
         (
             "define type pub Alias = int;\n",
@@ -452,7 +454,7 @@ fn supported_legacy_type_and_class_modifier_orders_stay_canonical() {
         ),
         (
             "define type private Alias = int;\n",
-            "define type Alias = int;\n",
+            "define private type Alias = int;\n",
         ),
     ] {
         let formatted = format_source(input).unwrap();

@@ -17,12 +17,12 @@
 
 Every new or modified public page must be treated as a production release change, not merely a source-code change.
 
-- Add the quiz HTML, JavaScript, CSS and SVG diagrams, and all other new public-page assets, explicitly to the production allowlist in `.github/scripts/package-playground.mjs`. Preserve fail-closed security checks; never use broad directory wildcards or bypass script validation.
+- Add all new or modified HTML, JavaScript, CSS, SVG diagrams and other public-page assets, explicitly to the production allowlist in `.github/scripts/package-playground.mjs`. Preserve fail-closed security checks; never use broad directory wildcards or bypass script validation.
 - Include every new page and its dependencies in the generated deployment manifest. Verify the exact staged artifact and update packaging and live-audit test fixtures.
-- Add automated browser tests for quiz functionality (answer selection, scoring, hints, explanations, diagrams, navigation and restart), and equivalent functional tests for other new interactive pages.
+- Add automated browser tests for every new or modified public page and its interactive functionality. For quizzes, cover answer selection, scoring, hints, explanations, diagrams, navigation and restart.
 - After deployment, verify that each new canonical public page URL returns HTTP 200, serves the expected release content and loads its dependencies. Check the release manifest and browser behavior; a green PR smoke test or successful Pages workflow alone is not proof that a page is live.
 - Incorporate these fixes into pending and new PRs as needed. Before merging, require current-head packaging and functional test evidence under existing governance. After merging, verify the actual public deployment and report any unverified checks or failures explicitly.
-- Do not report a page as live until its production URL has been verified. For the quiz, check https://atto-lang.github.io/quiz/ specifically.
+- Do not report a page as live until its production URL has been verified. Apply this requirement to every affected public route, including https://atto-lang.github.io/quiz/.
 
 ## AI authorship and model provenance
 

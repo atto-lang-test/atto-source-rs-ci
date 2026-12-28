@@ -885,21 +885,33 @@ function saveView(){const s=current();s.selected=[...$('options').querySelectorA
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n<33?'Fundamentals':([34,35,36,39,40,47,48,49].includes(n)?'Advanced':'Intermediate')]));
 shuffle(questions);
+
+// Render known language constructs as inline code, without parsing HTML.
+function formatCode(node,text){
+ const pattern=/(?:\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
+ node.replaceChildren();let offset=0;
+ for(const match of text.matchAll(pattern)){
+  node.append(document.createTextNode(text.slice(offset,match.index)));
+  const code=document.createElement("code");code.textContent=match[0];node.append(code);offset=match.index+match[0].length;
+ }
+ node.append(document.createTextNode(text.slice(offset)));
+}
+
 function show(){
  const state=current();answered=state.graded;
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
- $("question").textContent=question; $("difficulty").textContent=difficultyByQuestion.get(question);
+ formatCode($("question"),question); $("difficulty").textContent=difficultyByQuestion.get(question);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
- $("clue").textContent=hint; $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation;const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ formatCode($("clue"),hint); $("hint-box").open=state.hint;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){
   const label=document.createElement("label"),input=document.createElement("input");
   input.type=correct.length>1?"checkbox":"radio";input.name="answer";input.value=n;
-  input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";choice.textContent=options[n];label.append(input,choice);field.append(label);
+  input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";formatCode(choice,options[n]);label.append(input,choice);field.append(label);
  }
  $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("edit").hidden=true;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
 }

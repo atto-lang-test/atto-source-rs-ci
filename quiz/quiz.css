@@ -4,3 +4,5 @@
 .quiz-navigation{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}.quiz label .choice-text{margin-left:0;font-size:inherit;flex:1}.quiz .choice-right{border-color:#8cdbac}.quiz .choice-wrong{border-color:#ff8b82}.quiz .choice-wrong .choice-text{text-decoration:underline wavy #ff8b82;text-underline-offset:.22em}.quiz .choice-missed{border-color:#ffb866}.quiz .missed,.quiz .feedback-partial{color:#ffb866}.quiz .feedback-correct{color:#8cdbac}.quiz .feedback-wrong{color:#ffb0a9}
 
 .quiz #text-diagram{font-family:ui-monospace,monospace;font-size:.85rem;line-height:1.55;white-space:pre;overflow-x:auto;max-width:100%;padding:1rem;border:1px solid #52647b;border-radius:8px;background:#101e30;color:#e1edff;margin:1rem 0}
+
+.quiz code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.92em;color:#c4e0ff;background:#172b45;border:1px solid #435b78;border-radius:4px;padding:.08em .28em;overflow-wrap:anywhere}.quiz .choice-wrong code{text-decoration:inherit}

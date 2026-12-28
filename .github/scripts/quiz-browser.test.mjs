@@ -22,6 +22,7 @@ try {
   check($('progress').textContent==='Question '+(n+1)+' of '+count,'progress');
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
   const inputs=[...$('options').querySelectorAll('input')];
+  if(questions[n][0].includes('checkpoint!'))check([...$('question').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
   check(inputs.length===questions[n][1].length,'all options rendered');
   if(questions[n][1].length===10)check($('difficulty').textContent==='Advanced','advanced difficulty follows question');
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();

@@ -860,7 +860,7 @@ const questions = [
       3,
       6
     ],
-    "The intended logical hierarchy is application → package → namespace → module. Modules organize declarations and implementations. This hierarchy does not imply a separate process for each module or prescribe a one-to-one mapping to source files. Actor isolation is a separate runtime and semantic boundary.",
+    "The intended logical hierarchy is application → package → namespace → module. Modules organize declarations and implementations. This hierarchy does not imply a separate process for each module or prescribe a one-to-one mapping to source files. Actor isolation is a separate runtime and semantic boundary. The v3 specification confirms namespaces belong to exactly one package, and app, CLI and library are all package kinds. File-local namespaces are the default; named scopes may span files within a package. The module hierarchy is an intended teaching model, not independently established by that specification.",
     "Think from the complete application down to its code organization units."
   ],
   [
@@ -890,8 +890,8 @@ const questions = [
     "How do Atto manifests compare with manifests in other languages? (Pick true statements)",
     [
       ".atto.toml is an Atto application manifest",
-      ".atto.pkg.toml is intended for package-level configuration",
-      "atto.cli.toml is intended for CLI-specific configuration",
+      ".atto.pkg.toml identifies an importable library or SDK package",
+      ".atto.cli.toml identifies a runnable CLI tool package",
       "package.json describes a Node.js package or application project, including dependencies and scripts",
       "Cargo.toml describes a Rust package or workspace and its configuration",
       "go.mod declares a Go module and its module dependencies",
@@ -906,12 +906,12 @@ const questions = [
       4,
       5
     ],
-    "Atto's intended manifest design distinguishes application, package and CLI configuration. The application manifest .atto.toml describes the application level; .atto.pkg.toml describes package-level configuration; atto.cli.toml is intended for CLI-specific configuration. Exact schemas and CLI manifest semantics require specification confirmation. Node.js package.json combines package metadata, dependencies and scripts; Rust Cargo.toml describes packages and workspaces, dependencies and targets; Go go.mod defines a module path, Go version and dependency requirements. These are analogous configuration files, not interchangeable formats.",
+    "The package manifests v3 specification defines three package kinds: .atto.toml for an app/project with [entrypoints].main; .atto.pkg.toml for an importable library/SDK with no runnable entry; .atto.cli.toml for a CLI command with [cli].name. Exactly one manifest is allowed per package folder. Only libraries are intended to be importable; nested manifests start new packages. All three kinds own namespaces and incremental cache domains. Java implementation is reported in the specification, with app/CLI import rejection not yet enforced; other backends are marked NOT_EXECUTED. Node.js package.json describes metadata, dependencies and scripts; Rust Cargo.toml describes packages/workspaces; Go go.mod defines a module and dependency requirements. Source: https://github.com/atto-lang/atto-spec/blob/main/language/package-manifests-and-namespace-scopes-v3.md.",
     "Distinguish application, package and CLI configuration from other ecosystems' package or module manifests."
   ]
 ];
 const explanationDiagrams = {
-  "How do Atto manifests compare with manifests in other languages? (Pick true statements)": "ATTO (intended)\nApplication  --> .atto.toml\n  Package    --> .atto.pkg.toml\nCLI config   --> atto.cli.toml\n\nOTHER ECOSYSTEMS\nNode.js package/project --> package.json\nRust package/workspace  --> Cargo.toml\nGo module               --> go.mod",
+  "How do Atto manifests compare with manifests in other languages? (Pick true statements)": "ATTO (intended)\nApplication  --> .atto.toml\n  Package    --> .atto.pkg.toml\nCLI config   --> .atto.cli.toml\n\nOTHER ECOSYSTEMS\nNode.js package/project --> package.json\nRust package/workspace  --> Cargo.toml\nGo module               --> go.mod",
   "How do Atto modules compare with Rust modules? (Pick true statements)": "RUST                       ATTO (intended)\nCargo package              Application\n  +-- Crate                  +-- Package\n      +-- Root module            +-- Namespace\n          +-- Module                 +-- Module\n              +-- Submodule              +-- Declarations\n\nModules organize code in both languages.\nAtto actor isolation is an additional boundary.",
   "How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",
   "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
@@ -958,7 +958,7 @@ shuffle(questions);
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\batto\.cli\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

@@ -123,7 +123,19 @@ fn sequence_pattern_rest_wildcards_keep_direction_and_explicit_binders() {
             "fnc check() -> int {{\n  match value over\n    on {pattern} -> {{ return 1; }}\n    on _ -> {{ return 0; }}\n  end\n}}\n"
         );
         let output = fixed_point(&source);
-        assert!(output.contains(pattern), "mutated rest/discard pattern: {output}");
+        // Long patterns are laid out one element per line; check that every
+        // element survives verbatim and in order, not the single-line form.
+        let mut cursor = 0;
+        for element in pattern.rsplit_once('(').map(|(_, rest)| rest).unwrap_or(pattern).split(',') {
+            let element = element.trim().trim_end_matches(')');
+            if element.is_empty() {
+                continue;
+            }
+            let at = output[cursor..]
+                .find(element)
+                .unwrap_or_else(|| panic!("mutated rest/discard pattern {element}: {output}"));
+            cursor += at + element.len();
+        }
         assert!(!output.contains("on default"), "changed match catch-all: {output}");
     }
 }
@@ -139,12 +151,15 @@ fn explicit_type_patterns_and_structural_union_formals_do_not_change_meaning() {
 }
 "#;
     let output = fixed_point(source);
+    // Block-arm `on is` canonicalizes to bare `is` (main's match_switch
+    // normalization); the catch-all keeps its `on` spelling.
     for marker in [
         "{foo: string | int, enabled?: bool} value",
-        "on is !int ->", "on is int as val v ->", "on _ ->",
+        "is !int ->", "is int as val v ->", "on _ ->",
     ] {
         assert!(output.contains(marker), "lost type/union marker {marker}: {output}");
     }
+    assert!(!output.contains("on is"), "block-arm on is not canonicalized: {output}");
 }
 
 #[test]

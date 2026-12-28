@@ -6,7 +6,33 @@ Canonical code formatter and formatting rules for AttoLang source code.
 
 ## Naming migration and language authority
 
+- two spaces per indentation level, never tabs for indentation;
+- static `select`, `nb select`, and `try select` arms are indented one level;
+- every `when` and `default` arm has a braced body; legacy `case` select arms are accepted and canonicalized to `when`;
+- brace-delimited `switch` and `match ... over` blocks coexist with legacy `end` delimiters; redundant `,`/`;` immediately after switch/match arm bodies are removed, while grouped case alternatives keep their commas;
+- braced `switch` `_` fallback and `match ... over` `on _` / `on default` fallback spellings are formatted as `default`, while tuple-pattern `_` discards are preserved;
+- LF line endings, no trailing whitespace, one final newline;
+- at most one ordinary blank line;
+- **two blank lines between sibling executable function/routine/method declarations**;
+- in class/actor bodies, legacy `fnc name(...)` formats as `name(...)`;
+  explicit `method name(...)` remains explicit, and `static fnc` is preserved;
+  instance methods require an explicit lambda to be used as callbacks;
+- executable declarations and method implementations use the slim arrow `->`;
+- interface/trait callable signatures use the type-level fat arrow `=>`;
+- conditionals canonically use `if ... then` / `elif ... then` / `else` / `fi`, and compact keyword-delimited conditionals are expanded so bodies and `fi` never share a line;
+- complete single-line `return` statements receive an explicit trailing semicolon, including bare `return;`; the formatter fails closed rather than inserting a semicolon when a return may continue as a multiline `match`, `select`, cast/member chain, or other continuation;
+- declaration modifiers are accepted in compatibility order but rewritten to one canonical order:
+  - classes: `[define] [pub] [abstract] class Name ... as`;
+  - interfaces/contracts/traits/structs/types: `[define] [pub] interface|contract|trait|struct|type Name ...`;
+  - actor declarations/callables: explicit `pub` (if present), effects, then `shared|untrusted` when present, then `actor|isoactor`, then `fnc|routine` for actor callables;
+  - package/module callables: `[pub] [quantum] [static] [async] [generator] [nlex] [pure] [trap] [structural] fnc|routine name ...`; `quantum` is currently meaningful only for `fnc`/`static fnc`, and unsupported quantum combinations are left untouched for compiler diagnostics;
+  - explicit `private` is accepted by the compiler but **stripped by the formatter** on recognized callables and class/actor members because private is the default (including class fields, constructors, type-first fields, and methods). Named declarations (classes, modules, types, actors) keep explicit `private` so export provenance is not erased. Only `pub` is retained on callables. The formatter never adds `pub` to an unmarked declaration. When `define` exists it precedes `pub`; the `define` keyword itself remains optional **except for module declarations**, which require `define`;
+  - `private define module Internal as ... end` and `define private module Internal as ... end` both canonicalize to `define private module Internal as ... end`. `pub define module PublicAPI as ... end` canonicalizes to `define pub module PublicAPI as ... end`. Malformed/conflicting modifiers are preserved for compiler diagnostics, not silently legalized;
+  - duplicate/conflicting or comment-separated modifier prefixes are left untouched so the compiler can diagnose them;
+  - class headers keep `as` after the complete inheritance/conformance clause.
+
 This repository is maintained at [atto-lang/atto-format](https://github.com/atto-lang/atto-format); use `https://github.com/atto-lang/atto-format.git` for Git remotes and canonical `.atto` source examples. The normative language contract is [atto-spec](https://github.com/atto-lang/atto-spec), with executable guest evidence tracked by [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Follow current ownership, borrowing, effects, actor, and syntax rules there; do not infer implemented features from a README or unexecuted CI.
+
 
 ## Purpose
 

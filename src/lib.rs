@@ -726,8 +726,10 @@ fn expand_compact_end_delimited_callables(source: &str) -> Result<String, Format
 /// - `end`, `fi`, `done`, braces, class/interface/contract/trait/struct/module nesting,
 ///   actor bodies, and strings/comments are indentation-aware.
 ///
-/// It canonicalizes recognized declaration-modifier prefixes, but does not
-/// reorder unrelated declarations or unknown grammar whose meaning depends on
+/// It canonicalizes recognized declaration-modifier prefixes and removes
+/// redundant `private` visibility, since private is the language default.
+/// It preserves conflicting or ambiguous modifiers for compiler diagnostics.
+/// It does not reorder unrelated declarations or unknown grammar whose meaning depends on
 /// the compiler's evolving syntax.
 pub fn format_source(source: &str) -> Result<String, FormatError> {
     format_source_impl(source, false)
@@ -966,6 +968,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
                 method_spelling_member,
                 keyword_stack.is_empty()
                     && in_direct_storage_container(&define_stack, &brace_stack),
+                in_declaration_scope(&define_stack, &brace_stack),
             );
         }
 
@@ -2151,6 +2154,50 @@ fn in_direct_instance_container(define_stack: &[DefineFrame], brace_stack: &[Bra
 
 // Only direct nominal instance contracts/members use the method spelling
 // rule. A module/namespace/static contract specifies free/static functions.
+fn in_declaration_scope(defines: &[DefineFrame], braces: &[BraceFrame]) -> bool {
+    let defined = defines.last().map(|frame| {
+        (
+            frame.order,
+            matches!(
+                frame.kind,
+                DefineKind::Module
+                    | DefineKind::Class
+                    | DefineKind::Actor
+                    | DefineKind::Interface
+                    | DefineKind::Contract
+                    | DefineKind::Trait
+                    | DefineKind::Struct
+            ),
+        )
+    });
+    let braced = braces.last().map(|frame| {
+        (
+            frame.order,
+            matches!(
+                frame.kind,
+                BraceKind::Module
+                    | BraceKind::Class
+                    | BraceKind::Actor
+                    | BraceKind::Interface
+                    | BraceKind::Contract
+                    | BraceKind::Trait
+                    | BraceKind::Struct
+            ),
+        )
+    });
+    match (defined, braced) {
+        (Some((a, allowed)), Some((b, other))) => {
+            if a > b {
+                allowed
+            } else {
+                other
+            }
+        }
+        (Some((_, allowed)), None) | (None, Some((_, allowed))) => allowed,
+        (None, None) => true,
+    }
+}
+
 fn in_direct_nominal_method_container(define_stack: &[DefineFrame], brace_stack: &[BraceFrame]) -> bool {
     let latest_define = define_stack.last().map(|frame| {
         (frame.order, matches!(frame.kind, DefineKind::Interface | DefineKind::Trait | DefineKind::Struct))
@@ -2388,7 +2435,15 @@ fn canonicalize_final_const_literal_field(line: &str, words: &[WordSpan]) -> Opt
     }
     let token = words[i + 1];
     let mut result = String::with_capacity(line.len());
-    result.push_str(&line[..token.start]);
+    // Drop a leading `private` as well as `const` (keep `pub`): the second
+    // pass would strip `private` via the member rule, so do it here to
+    // stay idempotent.
+    if i > 0 && &line[words[0].start..words[0].end] == "private" {
+        result.push_str(&line[..words[0].start]);
+    } else {
+        result.push_str(&line[..words[i].start]);
+    }
+    result.push_str(&line[words[i].start..token.start]);
     result.push_str(line[token.end..].trim_start_matches(|c: char| c.is_whitespace()));
     Some(result)
 }
@@ -2642,10 +2697,39 @@ fn canonicalize_declaration_line(
     initial: LexState,
     instance_member: bool,
     class_member: bool,
+    declaration_scope: bool,
 ) -> String {
     let words = visible_word_spans(line, initial);
     if words.is_empty() {
         return line.to_string();
+    }
+
+    // Normalizing a modifier on a malformed local/nested declaration can
+    // erase the compiler diagnostic. All declaration rewrites must stay at
+    // source-root or direct module/class/actor scope.
+    if !declaration_scope {
+        return line.to_string();
+    }
+
+    // Explicit `private abstract` is an actor framework-entrypoint contract,
+    // not disposable visibility sugar. The hidden superclass controls calls
+    // even when ordinary actor members default to private. Do not rewrite
+    // such headers until compiler-approved canonicalization is defined.
+    if instance_member {
+        let protected_modifiers: Vec<&str> = words
+            .iter()
+            .map(|span| &line[span.start..span.end])
+            .take_while(|word| {
+                matches!(*word,
+                    "private" | "pub" | "abstract" | "async" | "suspend"
+                    | "suspends" | "critical" | "structural" | "trap")
+            })
+            .collect();
+        if protected_modifiers.contains(&"private")
+            && protected_modifiers.contains(&"abstract")
+        {
+            return line.to_string();
+        }
     }
 
     if let Some(colored) = canonicalize_negative_suspension_header(line, &words) {
@@ -2671,6 +2755,12 @@ fn canonicalize_declaration_line(
     .or_else(|| canonicalize_simple_module_header(line, &words))
     .or_else(|| canonicalize_actor_declaration(line, &words))
     .or_else(|| canonicalize_callable_declaration(line, &words))
+    .or_else(|| {
+        instance_member
+            .then(|| canonicalize_private_instance_method(line, &words))
+            .flatten()
+    })
+    .or_else(|| canonicalize_private_member(line, &words, instance_member))
     .unwrap_or_else(|| line.to_string())
 }
 
@@ -3012,7 +3102,7 @@ fn canonicalize_instance_method_prefix(line: &str, words: &[WordSpan]) -> Option
         "structural",
         "abstract",
     ] {
-        if modifiers.contains(&modifier) {
+        if modifier != "private" && modifiers.contains(&modifier) {
             canonical.push(modifier);
         }
     }
@@ -3075,11 +3165,13 @@ fn canonicalize_class_declaration(line: &str, words: &[WordSpan]) -> Option<Stri
     Some(rewrite_word_prefix(line, prefix, &canonical))
 }
 
+// A declaration's 'define' keyword is optional. When present, visibility
+// follows it; otherwise visibility leads the declaration. Never invent 'pub'.
 fn canonicalize_defined_interface_or_contract(line: &str, words: &[WordSpan]) -> Option<String> {
     let is_prefix_word = |word: &str| {
         matches!(
             word,
-            "define" | "interface" | "contract" | "pub" | "private" | "static"
+            "define" | "module" | "interface" | "contract" | "trait" | "struct" | "type" | "pub" | "private" | "static"
         )
     };
     let prefix_len = words
@@ -3107,12 +3199,22 @@ fn canonicalize_defined_interface_or_contract(line: &str, words: &[WordSpan]) ->
                 visibility = Some(&line[span.start..span.end])
             }
             "static" if !is_static => is_static = true,
-            "interface" | "contract" if kind.is_none() => kind = Some(&line[span.start..span.end]),
+            "module" | "interface" | "contract" | "trait" | "struct" | "type" if kind.is_none() => kind = Some(&line[span.start..span.end]),
             _ => return None,
         }
     }
 
     let kind = kind?;
+    // Bare `define module Name` (no `as`) is handled by
+    // canonicalize_simple_module_header, which adds `as`.
+    if kind == "module" {
+        let suffix = line[prefix.last().map(|span| span.end).unwrap_or(0)..].trim_start();
+        let mut tokens = suffix.split_whitespace();
+        let has_as = tokens.next().is_some() && tokens.next() == Some("as");
+        if !has_as {
+            return None;
+        }
+    }
     if !saw_define || (is_static && kind != "contract") {
         return None;
     }
@@ -3147,6 +3249,7 @@ fn canonicalize_actor_declaration(line: &str, words: &[WordSpan]) -> Option<Stri
                 | "untrusted"
                 | "actor"
                 | "isoactor"
+                | "define"
                 | "fnc"
                 | "routine"
         )
@@ -3165,22 +3268,8 @@ fn canonicalize_actor_declaration(line: &str, words: &[WordSpan]) -> Option<Stri
         return None;
     }
 
-    // "fnc generator(...)" names an ordinary callable "generator". The same
-    // contextual word is a generator modifier only when another callable name
-    // follows it (or when the starred prepass has rewritten gen*/generator*).
-    for (index, span) in prefix.iter().enumerate() {
-        if &line[span.start..span.end] != "generator" {
-            continue;
-        }
-        let kind_before = prefix[..index]
-            .iter()
-            .any(|part| matches!(&line[part.start..part.end], "fnc" | "routine"));
-        if kind_before && line[span.end..].trim_start().starts_with('(') {
-            return None;
-        }
-    }
-
     let mut visibility: Option<&str> = None;
+    let mut saw_define = false;
     let mut is_static = false;
     let mut is_async = false;
     let mut is_generator = false;
@@ -3196,6 +3285,7 @@ fn canonicalize_actor_declaration(line: &str, words: &[WordSpan]) -> Option<Stri
     for span in prefix {
         let word = &line[span.start..span.end];
         let duplicate = match word {
+            "define" => set_once(&mut saw_define),
             "pub" | "private" => {
                 if visibility.is_some() {
                     true
@@ -3244,9 +3334,20 @@ fn canonicalize_actor_declaration(line: &str, words: &[WordSpan]) -> Option<Stri
     }
 
     let actor_marker = actor_marker?;
+    if saw_define && kind.is_some() {
+        // Defined actors are named types, not actor callables.
+        return None;
+    }
     let mut canonical = Vec::new();
-    if let Some(visibility) = visibility {
-        canonical.push(visibility);
+    if saw_define {
+        canonical.push("define");
+        // Named actor types keep explicit visibility (export provenance);
+        // only actor callables treat `private` as implicit sugar.
+        if let Some(visibility) = visibility {
+            canonical.push(visibility);
+        }
+    } else if visibility == Some("pub") {
+        canonical.push("pub");
     }
     if is_static {
         canonical.push("static");
@@ -3410,8 +3511,8 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
     if saw_define {
         canonical.push("define");
     }
-    if let Some(visibility) = visibility {
-        canonical.push(visibility);
+    if visibility == Some("pub") {
+        canonical.push("pub");
     }
     if is_quantum {
         canonical.push("quantum");
@@ -3448,8 +3549,169 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
     Some(rewrite_word_prefix(line, prefix, &canonical))
 }
 
-/// Code text with comments blanked and every literal (including its quotes)
-/// replaced by `x`, so a trailing string is never mistaken for an operator.
+fn is_type_first_class_field(line: &str, words: &[WordSpan]) -> bool {
+    if words.len() < 3 {
+        return false;
+    }
+    let type_start = words[1].start;
+    for (index, field) in words.iter().enumerate().skip(2) {
+        let suffix = line[field.end..].trim_start();
+        if !suffix.starts_with(':') && !suffix.starts_with('=') {
+            continue;
+        }
+        // A second visibility token must remain intact for the compiler to
+        // reject it. Otherwise "private pub int x: 1" becomes a public field.
+        if words[1..index]
+            .iter()
+            .any(|span| matches!(&line[span.start..span.end], "pub" | "private"))
+        {
+            return false;
+        }
+        let type_prefix = &line[type_start..field.start];
+        if type_prefix.contains("/*") || type_prefix.contains("//") {
+            return false;
+        }
+        let mut angles = 0usize;
+        let mut brackets = 0usize;
+        for ch in type_prefix.chars() {
+            match ch {
+                '<' => angles += 1,
+                '>' if angles > 0 => angles -= 1,
+                '[' => brackets += 1,
+                ']' if brackets > 0 => brackets -= 1,
+                c if c.is_alphanumeric()
+                    || c == '_'
+                    || c.is_whitespace()
+                    || matches!(c, ',' | '.' | '&' | '?' | '|' | '!') => {}
+                _ => return false,
+            }
+        }
+        return angles == 0 && brackets == 0;
+    }
+    false
+}
+
+fn canonicalize_private_member(
+    line: &str,
+    words: &[WordSpan],
+    instance_member: bool,
+) -> Option<String> {
+    let first = *words.first()?;
+    let second = *words.get(1)?;
+    if &line[first.start..first.end] != "private" {
+        return None;
+    }
+    // Symbol-key methods start with '[' rather than an identifier. Inspect
+    // this spelling before the ordinary whitespace-only word-prefix check.
+    let after_private = line[first.end..].trim_start();
+    if instance_member
+        && after_private.starts_with("[Symbol.")
+        && after_private
+            .find(']')
+            .is_some_and(|close| after_private[close + 1..].trim_start().starts_with('('))
+    {
+        let mut rewritten = String::with_capacity(line.len());
+        rewritten.push_str(&line[..first.start]);
+        rewritten.push_str(after_private);
+        return Some(rewritten);
+    }
+    if !plain_word_prefix(line, &words[..2]) {
+        return None;
+    }
+    let token = &line[second.start..second.end];
+    let suffix = line[second.end..].trim_start();
+    let is_binding = matches!(token, "let" | "val" | "const" | "final");
+    let is_constructor = instance_member && token == "constructor" && suffix.starts_with('(');
+    let is_explicit_method = instance_member
+        && token == "method"
+        && words.get(2).is_some_and(|name| {
+            plain_word_prefix(line, &words[..3]) && line[name.end..].trim_start().starts_with('(')
+        });
+    let is_implicit_method = instance_member
+        && token != "pub"
+        && token != "private"
+        && (suffix.starts_with('(') || suffix.starts_with('<'));
+    // Fields declared with name-first colon syntax are a class-only feature.
+    let is_colon_field = instance_member && suffix.starts_with(':');
+    let is_type_first_field = instance_member && is_type_first_class_field(line, words);
+
+    if !(is_binding
+        || is_constructor
+        || is_explicit_method
+        || is_implicit_method
+        || is_colon_field
+        || is_type_first_field)
+    {
+        return None;
+    }
+    let mut rewritten = String::with_capacity(line.len());
+    rewritten.push_str(&line[..first.start]);
+    rewritten.push_str(&line[second.start..]);
+    Some(rewritten)
+}
+
+fn canonicalize_private_instance_method(line: &str, words: &[WordSpan]) -> Option<String> {
+    let is_modifier = |word: &str| {
+        matches!(
+            word,
+            "pub"
+                | "private"
+                | "async"
+                | "suspend"
+                | "suspends"
+                | "critical"
+                | "structural"
+                | "abstract"
+                | "trap"
+        )
+    };
+    let prefix_len = words
+        .iter()
+        .take_while(|span| is_modifier(&line[span.start..span.end]))
+        .count();
+    if prefix_len == 0 || prefix_len >= words.len() {
+        return None;
+    }
+    let prefix = &words[..prefix_len];
+    if !plain_word_prefix(line, &words[..=prefix_len]) {
+        return None;
+    }
+    let modifiers: Vec<&str> = prefix.iter().map(|s| &line[s.start..s.end]).collect();
+    if modifiers.iter().filter(|&&s| s == "private").count() != 1 || modifiers.contains(&"pub") {
+        return None;
+    }
+    let target = words[prefix_len];
+    let target_word = &line[target.start..target.end];
+    let signature = if target_word == "method" {
+        words.get(prefix_len + 1).is_some_and(|name| {
+            plain_word_prefix(line, &words[..=prefix_len + 1])
+                && line[name.end..].trim_start().starts_with('(')
+        })
+    } else if target_word == "constructor" {
+        line[target.end..].trim_start().starts_with('(')
+    } else if matches!(
+        target_word,
+        "fnc" | "routine" | "static" | "class" | "actor"
+    ) {
+        false
+    } else {
+        line[target.end..].trim_start().starts_with('(')
+            || line[target.end..].trim_start().starts_with('<')
+    };
+    if !signature {
+        return None;
+    }
+    let rest: Vec<&str> = modifiers.into_iter().filter(|s| *s != "private").collect();
+    let mut out = String::with_capacity(line.len());
+    out.push_str(&line[..prefix[0].start]);
+    if !rest.is_empty() {
+        out.push_str(&rest.join(" "));
+        out.push(' ');
+    }
+    out.push_str(&line[target.start..]);
+    Some(out)
+}
+
 fn code_with_literal_placeholders(line: &str, initial: LexState) -> String {
     let mut state = initial;
     let mut out = String::with_capacity(line.len());
@@ -5934,6 +6196,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_abstract_actor_entrypoints_are_not_normalized_away() {
+        // Explicit private abstract preserves runtime-only invocation authority.
+        // Never replace this with an ordinary implicit-private method.
+        for header in [
+            "private abstract receive(Mail mail): void;",
+            "abstract private receive(Mail mail): void;",
+            "private abstract fnc receive(Mail mail): void;",
+        ] {
+            let input = format!("define actor Connection as\n  {}\nend\n", header);
+            let formatted = format_source(&input).expect("private abstract actor syntax");
+            // Other independent formatter rules may canonicalize the return
+            // separator, but the explicit hidden-hook modifiers must survive.
+            assert!(formatted.contains("private abstract")
+                        || formatted.contains("abstract private"),
+                "hidden actor entrypoint lost explicit visibility: {formatted}");
+            assert_eq!(format_source(&formatted).unwrap(), formatted);
+        }
+        // Ordinary redundant private still normalizes independently.
+        let ordinary = format_source(
+            "define actor Connection as\n  private fnc ordinary(): void;\nend\n"
+        ).unwrap();
+        assert!(!ordinary.contains("private fnc ordinary"));
+    }
+
     fn return_separator_unit_matrix_preserves_suffix_bytes() {
         let cases = [
             ("return   x;", "return x;"),

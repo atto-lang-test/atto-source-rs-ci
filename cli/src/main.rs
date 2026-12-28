@@ -20,8 +20,8 @@ MODES:
     --write     Rewrite files in place after Git safety checks
     --check     Do not write files; exit 1 if any input is not canonical
     --stdout    Print one formatted file to stdout instead of writing it
-    --analyze   Run compiler static diagnostics without executing or modifying source
-                Uses ORESLANG_BIN (default: oreslang-core) with --analyze
+    --analyze   EXPERIMENTAL: delegate to ORESLANG_BIN --analyze (explicit executable required)
+                Compiler effect-inference support is not established
                 Limits each file to ORESFMT_ANALYZE_TIMEOUT_SECS (default: 300)
 
 MIGRATION:
@@ -527,7 +527,10 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
         return Err("compiler re-entered the formatter; recursive analysis refused".into());
     }
     let timeout = analysis_timeout()?;
-    let requested = env::var_os("ORESLANG_BIN").unwrap_or_else(|| "oreslang-core".into());
+    // No production compiler has been shown to implement the effect-analysis
+    // contract yet. Never silently select an arbitrary executable from PATH.
+    let requested = env::var_os("ORESLANG_BIN")
+        .ok_or("--analyze is experimental; set ORESLANG_BIN to a verified compiler")?;
     let compiler = resolve_compiler(Path::new(&requested))?;
     if fs::canonicalize(&compiler)? == fs::canonicalize(env::current_exe()?)? {
         return Err("ORESLANG_BIN resolves to the formatter; recursive analysis refused".into());

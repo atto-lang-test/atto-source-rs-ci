@@ -528,6 +528,126 @@ fn write_script(repo: &TempRepo, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn recursive_discovery_includes_atto_and_legacy_ores_but_not_other_extensions() {
+    let repo = TempRepo::new("atto-discovery");
+    let atto = repo.write("src/a.atto", UNFORMATTED);
+    let ores = repo.write("src/b.ores", UNFORMATTED);
+    repo.write("src/c.txt", UNFORMATTED);
+
+    let directory = repo.run(&["src"]);
+    assert!(directory.status.success());
+    let output = String::from_utf8_lossy(&directory.stdout);
+    assert!(output.contains("a.atto"), "expected .atto: {output}");
+    assert!(output.contains("b.ores"), "expected legacy .ores: {output}");
+    assert!(!output.contains("c.txt"), "other extension selected: {output}");
+    assert!(repo.run(&["src/a.atto"]).status.success());
+    assert_eq!(fs::read_to_string(atto).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(ores).unwrap(), UNFORMATTED);
+}
+
+#[test]
+fn analyze_requires_explicit_compiler_selection() {
+    let repo = TempRepo::new("analyze-explicit-compiler");
+    let source = repo.write("input.atto", UNFORMATTED);
+    let output = Command::new(env!("CARGO_BIN_EXE_oresfmt"))
+        .current_dir(&repo.root)
+        .env_remove("ORESLANG_BIN")
+        .args(["--analyze", "input.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("set ORESLANG_BIN"));
+    assert_eq!(fs::read_to_string(source).unwrap(), UNFORMATTED);
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_incomplete_compiler_fails_closed_without_versioned_result() {
+    let repo = TempRepo::new("analyze-unsupported");
+    let source = repo.write("sample.atto", UNFORMATTED);
+    let compiler = write_script(&repo, "compiler", r#"echo "effect inference unsupported" >&2
+exit 2"#);
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "sample.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("effect inference unsupported"));
+    assert!(stderr.contains("no ORES-ANALYZE-V0 result"));
+    assert_eq!(fs::read_to_string(source).unwrap(), UNFORMATTED);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a separately built exact-head oreslang-llvmc; run with --ignored and ORESLANG_REAL_LLVM_BIN"]
+fn analyze_real_llvm_compiler_bridge_is_inconclusive() {
+    use std::ffi::OsString;
+
+    let compiler: OsString = std::env::var_os("ORESLANG_REAL_LLVM_BIN")
+        .expect("set ORESLANG_REAL_LLVM_BIN to the exact-head oreslang-llvmc binary");
+    let compiler = fs::canonicalize(PathBuf::from(compiler))
+        .expect("ORESLANG_REAL_LLVM_BIN must resolve to the compiled LLVM binary");
+    let repo = TempRepo::new("real-llvm-analyze-bridge");
+    let valid = "pub routine main(): int {\n    return 0;\n}\n";
+    let invalid = "pub routine main(): int {\n    return ;\n}\n";
+    let atto = repo.write("src/valid.atto", valid);
+    let ores = repo.write("src/legacy.ores", valid);
+    let bad = repo.write("src/invalid.atto", invalid);
+    // Verify the real compiler behavior first: no green status for valid
+    // source before typed escaping-effect analysis exists.
+    let native = Command::new(&compiler)
+        .current_dir(&repo.root)
+        .args(["--analyze", "src/valid.atto"])
+        .output()
+        .unwrap();
+    assert_eq!(native.status.code(), Some(2), "{native:?}");
+    assert!(String::from_utf8_lossy(&native.stderr).contains("effects inconclusive"));
+    assert!(native.stdout.is_empty(), "LLVM IR must not escape analysis mode");
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", &compiler)
+        .args(["--analyze", "src"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("effects inconclusive"), "{stderr}");
+    assert!(stderr.contains("compiler analysis unsupported or failed"), "{stderr}");
+    assert_eq!(fs::read_to_string(atto).unwrap(), valid);
+    assert_eq!(fs::read_to_string(ores).unwrap(), valid);
+    assert_eq!(fs::read_to_string(bad).unwrap(), invalid);
+}
+
+#[cfg(unix)]
+#[test]
+fn analyze_mixed_finding_and_inconclusive_fails_closed_without_versioned_results() {
+    let repo = TempRepo::new("analysis-mixed-status");
+    let first = repo.write("a.atto", UNFORMATTED);
+    let second = repo.write("b.ores", UNFORMATTED);
+    let compiler = write_script(
+        &repo,
+        "compiler",
+        r#"case "$2" in
+ a.atto) echo "finding" >&2; exit 1 ;;
+ b.ores) echo "effects inconclusive" >&2; exit 2 ;;
+ *) exit 9 ;;
+esac"#,
+    );
+    let output = analyze_command(&repo)
+        .env("ORESLANG_BIN", compiler)
+        .args(["--analyze", "a.atto", "b.ores"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("finding"));
+    assert!(stderr.contains("effects inconclusive"));
+    assert!(stderr.contains("no ORES-ANALYZE-V0 result"));
+    assert_eq!(fs::read_to_string(first).unwrap(), UNFORMATTED);
+    assert_eq!(fs::read_to_string(second).unwrap(), UNFORMATTED);
+}
 #[cfg(unix)]
 #[test]
 fn analyze_dash_prefixed_source_cannot_become_a_compiler_option() {
@@ -610,6 +730,7 @@ fn analyze_path_search_skips_non_executable_shadows() {
     let path = format!("{0}/first:{0}/second", repo.root.display());
     let output = analyze_command(&repo)
         .env("PATH", path)
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -631,6 +752,7 @@ fn analyze_refuses_the_formatter_found_on_path_through_a_symlink() {
     .unwrap();
     let output = analyze_command(&repo)
         .env("PATH", repo.root.join("tools"))
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -654,6 +776,7 @@ fn analyze_non_executable_shadow_cannot_hide_the_formatter_from_the_self_check()
     let path = format!("{0}/first:{0}/second", repo.root.display());
     let output = analyze_command(&repo)
         .env("PATH", path)
+        .env("ORESLANG_BIN", "oreslang-core")
         .args(["--analyze", "sample.ores"])
         .output()
         .unwrap();
@@ -670,6 +793,7 @@ fn analyze_ignores_relative_and_empty_path_entries() {
     for path in [".", ""] {
         let output = analyze_command(&repo)
             .env("PATH", path)
+            .env("ORESLANG_BIN", "oreslang-core")
             .args(["--analyze", "sample.ores"])
             .output()
             .unwrap();

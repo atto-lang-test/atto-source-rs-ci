@@ -338,7 +338,10 @@ Canonical AttoLang source formatter.
 
 ### Responsibilities
 
-Syntax normalization and semantics-preserving formatting.
+The installed binary is `oresfmt`; `oreslang-format` is also provided as an
+alias. Directories are walked recursively and select `.atto` files plus legacy `.ores` files.
+Filesystem arguments are parsed as native OS strings rather than forced through
+UTF-8, and `--` terminates option parsing for dash-prefixed filenames.
 
 ### Command-line interface
 

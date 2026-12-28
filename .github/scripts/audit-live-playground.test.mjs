@@ -52,11 +52,13 @@ function fixture({manifest=structuredClone(base), overrides={}, records=[]}={}) 
     if (path==='/') return respond(files.get('/index.html'),200,'text/html; charset=utf-8');
     if (path==='/atto-the-pl/') return respond(files.get('/atto-the-pl/index.html'),200,'text/html; charset=utf-8');
     if (path==='/comparisons/') return respond(files.get('/comparisons/index.html'),200,'text/html; charset=utf-8');
+    if (path==='/quiz/') return respond(files.get('/quiz/index.html'),200,'text/html; charset=utf-8');
     if (path==='/survey/') return respond(files.get('/survey/index.html'),200,'text/html; charset=utf-8');
     if (path==='/deck/') return respond(files.get('/deck/index.html'),200,'text/html; charset=utf-8');
     if (path==='/deck') return new Response(null,{status:301,headers:{location:'/deck/'}});
     if (path==='/whitepapers/') return respond(files.get('/whitepapers/index.html'),200,'text/html; charset=utf-8');
     if (path==='/play/showcase/') return respond(files.get('/play/showcase/index.html'),200,'text/html; charset=utf-8');
+    if (path.endsWith('/') && files.has(path+'index.html')) return respond(files.get(path+'index.html'),200,'text/html; charset=utf-8');
     if (files.has(path))
       return respond(files.get(path),200,contentType(path));
     if (FORBIDDEN.includes(path)) return respond('not found',404,'text/plain');
@@ -74,7 +76,7 @@ test('actual approved tree passes exact manifest, Wasm MIME, CSP and forbidden p
   assert.equal(receipt.checked_assets,ASSETS.length + PUBLICATION_ASSETS.length);
   assert.equal(receipt.forbidden_probes,FORBIDDEN.length);
   assert.equal(receipt.compiler_sha256,COMPILER);
-  assert.equal(records.length,15+ASSETS.length+PUBLICATION_ASSETS.length+FORBIDDEN.length);
+  assert.equal(records.length,9+PUBLICATION_ASSETS.filter(name=>name==='index.html'||name.endsWith('/index.html')).length+ASSETS.length+PUBLICATION_ASSETS.length+FORBIDDEN.length);
   assert.ok(!ASSETS.includes('BUILD_RECEIPT.md'));
   assert.ok(records.includes(PUBLIC_ORIGIN+'/play/BUILD_RECEIPT.md'));
 });

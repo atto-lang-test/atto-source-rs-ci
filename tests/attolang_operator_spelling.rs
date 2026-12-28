@@ -4,15 +4,18 @@ use oreslang_format::format_source;
 
 #[test]
 fn keeps_attolang_equality_operator_spelling_and_is_idempotent() {
+    // `eq` and `neq` keep their spelling untouched; `!eq` is canonicalized
+    // to `neq` by the narrow lexical alias pass (see `src/inequality.rs`),
+    // per the #63 gate: "only then consider canonicalizing it to `neq`".
     let cases = [
-        ("eq", "7 eq 7"),
-        ("neq", "7 neq 8"),
-        ("!eq", "7 !eq 8"),
+        ("eq", "7 eq 7", "7 eq 7"),
+        ("neq", "7 neq 8", "7 neq 8"),
+        ("!eq", "7 !eq 8", "7 neq 8"),
     ];
-    for (name, expr) in cases {
+    for (name, expr, canonical) in cases {
         let input = format!("fnc check() -> bool ::\n  return {expr};\nend\n");
         let once = format_source(&input).expect(name);
-        assert!(once.contains(&format!("return {expr};")), "{name}: {once}");
+        assert!(once.contains(&format!("return {canonical};")), "{name}: {once}");
         let twice = format_source(&once).expect(name);
         assert_eq!(once, twice, "{name}: formatter is not idempotent");
     }
@@ -82,6 +85,7 @@ end
     let once = format_source(src).expect("valid operator source");
     assert!(once.contains("7 == 7; 7 != 8; 7 eq 7; 7 neq 8; 7 !eq 8;"), "{once}");
     assert!(once.contains("\"7 eq 7; 7 neq 8; 7 !eq 8;\""), "{once}");
-    assert!(once.contains("return 7 !eq 8;"), "{once}");
+    // Code regions canonicalize `!eq` to `neq`; comments and strings do not.
+    assert!(once.contains("return 7 neq 8;"), "{once}");
     assert_eq!(once, format_source(&once).unwrap());
 }

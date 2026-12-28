@@ -2,7 +2,8 @@
 //! Callers configure the SDK endpoint, region, scoped credential provider and TLS.
 //! Use one SDK attempt per request so application-level retry budgets are authoritative.
 use crate::{remote::{Pending, RemoteError, Request}, s3::{ConditionalTransport, Create}};
-use aws_sdk_s3::{Client, primitives::ByteStream};
+use aws_sdk_s3::{Client, primitives::ByteStream, operation::get_object::GetObjectOutput};
+use crate::remote_manifest::{Head, ManifestTransport, Version};
 use std::{future::Future, time::Duration};
 
 pub struct SdkTransport {
@@ -84,23 +85,79 @@ impl ConditionalTransport for SdkTransport {
             let output = guard(&req, self.client.get_object().bucket(&self.bucket)
                 .key(key).send()).await?
                 .map_err(|e| read_error(e.raw_response().map(|r| r.status().as_u16())))?;
-            if let Some(n) = output.content_length() {
-                if n < 0 || u64::try_from(n).map_err(|_| RemoteError::Integrity)? > max as u64 {
-                    return Err(RemoteError::Integrity);
-                }
-            }
-            let mut body = output.body;
-            let mut out = Vec::new();
-            while let Some(chunk) = guard(&req, body.next()).await? {
-                let bytes = chunk.map_err(|_| RemoteError::Retryable)?;
-                if bytes.len() > max.saturating_sub(out.len()) {
-                    return Err(RemoteError::Integrity);
-                }
-                out.try_reserve(bytes.len()).map_err(|_| RemoteError::Integrity)?;
-                out.extend_from_slice(&bytes);
-            }
+            read_bounded(output, max, &req).await
+        })
+    }
+}
+
+async fn read_bounded(output: GetObjectOutput, max: usize, req: &Request<'_>)
+    -> Result<Vec<u8>, RemoteError>
+{
+    if let Some(n) = output.content_length() {
+        if n < 0 || u64::try_from(n).map_err(|_| RemoteError::Integrity)? > max as u64 {
+            return Err(RemoteError::Integrity);
+        }
+    }
+    let mut body = output.body;
+    let mut out = Vec::new();
+    while let Some(chunk) = guard(req, body.next()).await? {
+        let bytes = chunk.map_err(|_| RemoteError::Retryable)?;
+        if bytes.len() > max.saturating_sub(out.len()) {
+            return Err(RemoteError::Integrity);
+        }
+        out.try_reserve(bytes.len()).map_err(|_| RemoteError::Integrity)?;
+        out.extend_from_slice(&bytes);
+    }
+    req.check()?;
+    Ok(out)
+
+}
+
+/// Mutable head operations use provider ETags solely as CAS preconditions.
+/// No actor ownership, chunk reachability, or external effect fencing is implied.
+impl ManifestTransport for SdkTransport {
+    fn read<'a>(&'a self, key: &'a str, max: usize, req: Request<'a>)
+        -> Pending<'a, Option<Head>>
+    {
+        Box::pin(async move {
+            let result = guard(&req, self.client.get_object()
+                .bucket(&self.bucket).key(key).send()).await?;
+            let output = match result {
+                Ok(out) => out,
+                Err(e) if e.raw_response().map(|r| r.status().as_u16()) == Some(404) => return Ok(None),
+                Err(e) => return Err(read_error(e.raw_response().map(|r| r.status().as_u16()))),
+            };
+            let version = Version(output.e_tag().ok_or(RemoteError::Integrity)?.to_owned());
+            let bytes = read_bounded(output, max, &req).await?;
+            Ok(Some(Head { version, bytes }))
+        })
+    }
+
+    fn replace<'a>(&'a self, key: &'a str, expected: Option<&'a Version>,
+        bytes: &'a [u8], req: Request<'a>) -> Pending<'a, Version>
+    {
+        Box::pin(async move {
             req.check()?;
-            Ok(out)
+            let request = self.client.put_object().bucket(&self.bucket).key(key)
+                .body(ByteStream::from(bytes.to_vec()));
+            let request = match expected {
+                None => request.if_none_match("*"),
+                Some(v) => {
+                    if v.0.is_empty() || v.0 == "*" { return Err(RemoteError::Integrity); }
+                    request.if_match(&v.0)
+                }
+            };
+            let result = guard(&req, request.send()).await.map_err(|_| RemoteError::UnknownCommit)?;
+            match result {
+                Ok(out) => out.e_tag().map(|tag| Version(tag.to_owned())).ok_or(RemoteError::UnknownCommit),
+                Err(e) => match e.raw_response().map(|r| r.status().as_u16()) {
+                    Some(409 | 412) => Err(RemoteError::Conflict),
+                    Some(401 | 403) => Err(RemoteError::Unauthorized),
+                    Some(404) => Err(RemoteError::NotFound),
+                    Some(400 | 405 | 413) => Err(RemoteError::Integrity),
+                    _ => Err(RemoteError::UnknownCommit),
+                }
+            }
         })
     }
 }

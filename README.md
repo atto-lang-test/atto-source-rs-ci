@@ -132,6 +132,10 @@ atto-borrow-checker.rs#43 and atto-platform-conformance#76.
 
 Preserve the author-selected `Dyn<I>(take! owner)`, `(take! owner) as Dyn<I>`, `take! owner as Dyn<I>`, and `val Dyn<I> x = take! owner` spellings. Formatting MUST NOT synthesize or remove `take!`, forge a borrowed-to-owned conversion, or silently change cast precedence. The new `tests/checked_owned_dyn_as_roundtrip.rs` checks lexical preservation, comments/strings and idempotence. This is formatting source-test coverage, not executed compiler/guest runtime proof. Normative contract: [atto-spec checked owned Dyn erasure v1](https://github.com/atto-lang/atto-spec/blob/feat/checked-owned-dyn-as-v1/language/checked-owned-dyn-erasure-v1.md). Rust compiler draft: [#509](https://github.com/atto-lang/atto-source.rs/pull/509).
 
+## Canonical spec consumer protocol
+
+See [spec-rule-consumer-v1](docs/spec-rule-consumer-v1.md) and the [pinned consumer contract](contracts/spec-rule-consumer-v1.json). Host-only lexical safety checks do **not** establish Atto parser/semantic AST/guest parity; track rule IDs and refresh the pinned atto-spec revision before claiming conformance.
+
 ## Legacy provenance and transfer verification
 
 The historical predecessor was `ores-truffle-oreslang/oreslang-format` (Oreslang / ores-lang; provenance only). Current AttoLang formatting belongs to [atto-format](https://github.com/atto-lang/atto-format); use `atto` and `attoc` for developer and compiler entry points where implemented, and `.atto` for new source. This repository is maintained in `atto-lang`; matching names or imported history do not establish preserved numeric repository identity or code parity. Preserve working legacy `.ores` inputs and historical package/CLI aliases until compiler-backed replacements and consumers are verified. New source follows canonical `.atto` contracts.
@@ -155,7 +159,6 @@ Candidate v1 sources: [commands](https://github.com/atto-lang/atto-cli-spec.md/b
 ### Detailed arguments and options
 
 The merged [repository-local command reference](docs/CLI_REFERENCE.md) (PR #125) records source-observed arguments, options, and remaining qualification gaps. Keep it synchronized with the [central recovered command reference](https://github.com/atto-lang/atto-cli-spec.md/pull/6). Neither documentation nor layout alone establishes release or launcher qualification; do not independently redefine flag semantics.
-
 
 <!-- atto-cli-bootstrap:begin -->
 

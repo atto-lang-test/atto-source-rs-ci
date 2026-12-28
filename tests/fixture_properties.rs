@@ -81,19 +81,22 @@ fn has_multiline_block_comment(source: &str) -> bool {
 fn layout_noise_does_not_change_canonical_output() {
     for (name, source, expected) in fixtures() {
         if !has_multiline_block_comment(&source) {
-            let flat: String = source
-                .lines()
-                .map(|l| format!("{}\n", l.trim_start()))
-                .collect();
+            let mut flat = String::with_capacity(source.len());
+            for line in source.lines() {
+                flat.push_str(line.trim_start());
+                flat.push('\n');
+            }
             assert_eq!(fmt(&name, &flat), expected, "{name}: re-indent");
-            let tabs: String = source
-                .lines()
-                .map(|l| {
-                    let body = l.trim_start_matches(' ');
-                    let depth = (l.len() - body.len()).div_ceil(2);
-                    format!("{}{}\n", "\t".repeat(depth), body)
-                })
-                .collect();
+            let mut tabs = String::with_capacity(source.len());
+            for line in source.lines() {
+                let body = line.trim_start_matches(' ');
+                let depth = (line.len() - body.len()).div_ceil(2);
+                for _ in 0..depth {
+                    tabs.push('\t');
+                }
+                tabs.push_str(body);
+                tabs.push('\n');
+            }
             assert_eq!(fmt(&name, &tabs), expected, "{name}: tab indentation");
         }
         let crlf = source.replace('\n', "\r\n");
@@ -227,7 +230,18 @@ fn lex(source: &str) -> (Vec<Payload>, BTreeMap<String, usize>) {
                 .find(|&k| !(chars[k].is_alphanumeric() || chars[k] == '_'))
                 .unwrap_or(chars.len());
             let word = text(i, j);
-            if !REWRITABLE.contains(&word.as_str()) {
+            // Only an explicit declaration marker may migrate; a callable
+            // literally named `method` or `mtd` must still be counted.
+            let mut after = j;
+            while after < chars.len() && chars[after].is_whitespace() {
+                after += 1;
+            }
+            let declaration_marker = matches!(word.as_str(), "method" | "mtd")
+                && after > j
+                && chars
+                    .get(after)
+                    .is_some_and(|c| c.is_alphabetic() || *c == '_');
+            if !declaration_marker && !REWRITABLE.contains(&word.as_str()) {
                 *idents.entry(word).or_insert(0) += 1;
             }
             i = j;
@@ -308,4 +322,16 @@ fn the_token_check_catches_a_dropped_val() {
         result.is_err(),
         "dropping `val` must violate token preservation"
     );
+}
+
+#[test]
+fn inline_method_fixture_preserves_current_marker_and_rejects_retired_marker() {
+    let current = include_str!("fixtures/inline-legacy-prefixes.atto");
+    assert!(current.contains("pub mtd two()"));
+    let formatted = format_source(current).expect("current mtd fixture must format");
+    assert_tokens_preserved("inline-method-current", current, &formatted);
+    assert_eq!(format_source(&formatted).unwrap(), formatted);
+    let legacy = current.replace("pub mtd two()", "pub method two()");
+    let err = format_source(&legacy).expect_err("retired method marker must reject");
+    assert!(err.message().contains("obsolete method introducer"), "{}", err.message());
 }

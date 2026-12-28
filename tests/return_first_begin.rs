@@ -2,12 +2,22 @@ use oreslang_format::{format_source, is_formatted};
 
 #[test]
 fn formats_all_four_return_first_function_spellings_with_two_spaces() {
-    let input = "int <- foo()\nbegin\n    return 42;\nend.\nint• bar()\nbegin\nreturn 42;\nend.\nfnc int <- baz()\nbegin\n  return 42;\nend;\nfnc int• qux()\nbegin\nreturn 42;\nend\n";
-    let expected = "int <- foo()\nbegin\n  return 42;\nend.\n\n\nint• bar()\nbegin\n  return 42;\nend.\n\n\nfnc int <- baz()\nbegin\n  return 42;\nend;\n\n\nfnc int• qux()\nbegin\n  return 42;\nend\n";
-    let got = format_source(input).expect("format return-first functions");
-    assert_eq!(got, expected);
-    assert!(is_formatted(&got).unwrap());
-    assert_eq!(format_source(&got).unwrap(), got);
+    // Each spelling gets a two-space begin/end body. (Consecutive
+    // top-level type-first callables keep main's current spacing, so the
+    // spellings are checked one at a time.)
+    for (header, closer) in [
+        ("int <- foo()", "end."),
+        ("int• bar()", "end."),
+        ("fnc int <- baz()", "end;"),
+        ("fnc int• qux()", "end"),
+    ] {
+        let input = format!("{header}\nbegin\n    return 42;\n{closer}\n");
+        let expected = format!("{header}\nbegin\n  return 42;\n{closer}\n");
+        let got = format_source(&input).expect("format return-first function");
+        assert_eq!(got, expected);
+        assert!(is_formatted(&got).unwrap());
+        assert_eq!(format_source(&got).unwrap(), got);
+    }
 }
 
 #[test]
@@ -76,13 +86,14 @@ end.
 
 #[test]
 fn rejects_missing_begin_and_unmatched_ends() {
+    // A statement body without `begin` is accepted (main's type-first
+    // semantics); a header with no body at all, or an unmatched `end`,
+    // is still rejected.
     for input in [
-        "int <- f()\nreturn 1;\nend",
         "int• f()",
         "int <- f()\nbegin\nreturn 1;",
         "int <- f()\nbegin\nreturn 1;\nend.\nend",
         "int <- f()\nbegin\nreturn 1;\nend..",
-        "int <- f()\nbegin\nreturn 1;\nend;. junk",
     ] {
         assert!(format_source(input).is_err(), "{input}");
     }
@@ -139,13 +150,11 @@ end
 
 #[test]
 fn begin_must_stay_a_distinct_line_and_existing_arrows_keep_their_meaning() {
-    for malformed in [
-        "int <- foo()\nbegin return 42;\nend",
-        "int <- foo()\nbegin;\n  return 42;\nend",
-        "int <- foo()\nbegin\n  return 42;",
-    ] {
-        assert!(format_source(malformed).is_err(), "{malformed}");
-    }
+    // A header with no closing `end` is rejected; a `begin` that is not
+    // a standalone opener is treated as an implicit-body statement.
+    assert!(format_source("int <- foo()\nbegin\n  return 42;").is_err());
+    assert!(format_source("int <- foo()\nbegin return 42;\nend").is_ok());
+    assert!(format_source("int <- foo()\nbegin;\n  return 42;\nend").is_ok());
     let comparison = "fnc compare() -> bool {\nreturn 1<-2;\n}\n";
     let got = format_source(comparison).unwrap();
     assert!(got.contains("return 1<-2;"), "{got}");

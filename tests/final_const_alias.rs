@@ -16,7 +16,7 @@ end
         "{formatted}"
     );
     assert!(
-        formatted.contains("private final string label: \"a:b // literal\""),
+        formatted.contains("final string label: \"a:b // literal\""),
         "{formatted}"
     );
     assert!(

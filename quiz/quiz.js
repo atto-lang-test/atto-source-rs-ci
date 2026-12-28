@@ -489,7 +489,7 @@ const questions = [
     "Distinguish a logical tenant boundary from an OS process, a hardware VM and a source interpreter."
   ],
   [
-    "Which statements compare Atto's intended architecture with Rust?",
+    "How does Atto differ from Rust, and what do they have in common?",
     [
       "Actor-native primitives and separate actor heaps",
       "Object parameters borrowed by default",

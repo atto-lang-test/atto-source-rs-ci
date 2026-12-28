@@ -885,9 +885,33 @@ const questions = [
     ],
     "Both languages organize code into modules. Rust uses a crate-rooted module tree; a Cargo package can contain a library crate and binary crates. Atto's intended organization distinguishes applications, packages, namespaces and modules. Actor isolation is a separate semantic boundary, not a property of every module. Rust also supports incremental and parallel compilation; the proposed Atto distinction is actor-granular analysis, not exclusive access to those techniques. The Atto hierarchy is a design description, not a claim of verified implementation parity.",
     "Compare logical code organization with compilation and runtime isolation boundaries."
+  ],
+  [
+    "How do Atto manifests compare with manifests in other languages? (Pick true statements)",
+    [
+      ".atto.toml is an Atto application manifest",
+      ".atto.pkg.toml is intended for package-level configuration",
+      "atto.cli.toml is intended for CLI-specific configuration",
+      "package.json describes a Node.js package or application project, including dependencies and scripts",
+      "Cargo.toml describes a Rust package or workspace and its configuration",
+      "go.mod declares a Go module and its module dependencies",
+      "All these manifest formats have identical semantics",
+      "Every Atto package manifest must describe an independently running application"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "Atto's intended manifest design distinguishes application, package and CLI configuration. The application manifest .atto.toml describes the application level; .atto.pkg.toml describes package-level configuration; atto.cli.toml is intended for CLI-specific configuration. Exact schemas and CLI manifest semantics require specification confirmation. Node.js package.json combines package metadata, dependencies and scripts; Rust Cargo.toml describes packages and workspaces, dependencies and targets; Go go.mod defines a module path, Go version and dependency requirements. These are analogous configuration files, not interchangeable formats.",
+    "Distinguish application, package and CLI configuration from other ecosystems' package or module manifests."
   ]
 ];
 const explanationDiagrams = {
+"How do Atto manifests compare with manifests in other languages? (Pick true statements)": "ATTO (intended)\nApplication  --> .atto.toml\n  Package    --> .atto.pkg.toml\nCLI config   --> atto.cli.toml\n\nOTHER ECOSYSTEMS\nNode.js package/project --> package.json\nRust package/workspace  --> Cargo.toml\nGo module               --> go.mod",
 "How do Atto modules compare with Rust modules? (Pick true statements)": "RUST                       ATTO (intended)\nCargo package              Application\n  +-- Crate                  +-- Package\n      +-- Root module            +-- Namespace\n          +-- Module                 +-- Module\n              +-- Submodule              +-- Declarations\n\nModules organize code in both languages.\nAtto actor isolation is an additional boundary.",
 "How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",
   "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
@@ -934,7 +958,7 @@ shuffle(questions);
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\batto\.cli\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

@@ -34,13 +34,14 @@ jobs:
       - run: cargo test --doc
       - run: python3 -m unittest discover -s scripts -p 'test_compiler_parity.py'
       - run: python3 -m unittest discover -s scripts -p 'test_compiler_ast_parity.py'
+      - run: python3 -m unittest discover -s scripts -p 'test_audit_compiler_tip_format.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_private_ci_visibility.py'
       - run: cargo clippy --all-targets -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
       - run: cargo build --release --bins
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: indiebuild-linux-arm64
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

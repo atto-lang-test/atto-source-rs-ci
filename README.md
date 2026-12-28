@@ -185,6 +185,145 @@ Intended public command: `atto format`, with the Rust formatter maintained in th
 
 ### Specification and qualification
 
+## Multiline actor pipelines, directional I/O and return shorthand
+
+`oresfmt` and `oreslang-format` use the same formatter rules for `.atto`
+source. A binding split after `=` can begin with `spawn`; continuation
+stages introduced by `pipe` are indented one additional level:
+
+```atto
+pub fnc connect() -> int {
+  val connection =
+    spawn Producer()
+      pipe spawn Transformer()
+      pipe spawn Consumer();
+  stdio.out << "ready";
+  stdio.in >> val pending_line;
+  ^ 42;
+}
+```
+
+- `pipe` is the actor/stream/channel connection keyword. Formatting must
+  preserve it, not rewrite it into `|>`, `<<`, or `>>`.
+- `<<` and `>>` remain single operations on writable/readable endpoints.
+  They can continue on the next physical line but do not create an
+  ongoing `pipe` connection.
+- `^` begins a return statement; like `return`, a safe complete expression
+  without a semicolon receives one. Multiline operator continuations do
+  **not** receive a premature terminator.
+- Strings, nested generics, and comments containing these tokens remain
+  opaque. Formatting is idempotent: `oresfmt --check` accepts its output.
+
+These are **lexical formatting contracts only**. Acceptance, typechecking,
+I/O effects, pipe interoperation and guest execution require backend-specific
+compiler/runtime conformance tests; successful formatting does not prove them.
+
+### Merged-grammar compatibility and security
+
+The formatter also preserves multiline `^^` logical-XOR stages without
+confusing them with the proposed single-`^` return form. The **current
+merged Java and LLVM grammars still reject single `^`**, so return-shorthand
+formatting is a forward-looking syntax contract, not executable language
+support. This incompatibility needs a spec and backend-parser decision.
+
+Source preflight rejects a 129th nested `/* ... */` comment (spec chapter 16,
+Java/LLVM/.NET admission), raw ESC/DEL controls, and source-spoofing bidi
+characters, including those embedded in comments or literals. Ordinary Unicode
+and CRLF normalization remain supported.
+
+See [the November 11–16 merged-PR audit](docs/RECENT_MERGE_FORMATTER_AUDIT_2026-11-16.md)
+for upstream PRs, the identical Java `^^` source fixture and the additional
+regression gates.
+
+## Directional continuous pipelines and functional application
+
+The formatter preserves four separate operators, with no implicit reversal,
+canonical substitution, or conversion to one-shot I/O:
+
+| Syntax | Meaning |
+| --- | --- |
+| `A pipe B` | One continuous directed connection from A to B |
+| `A rpipe B` | One continuous directed connection from B to A |
+| `value |> f` | One application of f to value |
+| `f <| value` | The same one-value application, written in reverse order |
+
+The two continuous chains below describe the same **dataflow direction**,
+but the formatter retains their exact author-written stage order:
+
+```atto
+val forward =
+  spawn Producer()
+    pipe spawn Transformer()
+    pipe spawn Consumer();
+
+val reverse =
+  spawn Consumer()
+    rpipe spawn Transformer()
+    rpipe spawn Producer();
+
+readable pipe transform pipe writable;
+writable rpipe transform rpipe readable;
+```
+
+For functional application, `value |> f` and `f <| value` do **not**
+create or activate continuous stream/actor graphs. Both symbolic application
+operators may end a physical line or begin a continuation line; comments,
+quoted punctuation, generic closers and contextual method/variable names stay
+untouched.
+
+An inline buffered stream capture stage is preserved as an expression
+inside its own parentheses, not converted to a disconnected assignment:
+
+```atto
+readable
+  pipe transform
+  pipe (let results: Stream<Output> = Stream.buffered<Output>(64));
+
+(let results: Stream<Output> = Stream.buffered<Output>(64))
+  rpipe transform
+  rpipe readable;
+```
+
+The separate one-read/one-write operators `<<` and `>>` remain unchanged.
+Unparenthesized `pipe`/`rpipe` mixing is disallowed by the proposed
+compiler contract; formatting preserves such invalid source for diagnostics
+rather than silently reversing or fixing it.
+
+**Status:** [Atto spec PR #45](https://github.com/atto-lang/atto-spec/pull/45)
+is a draft candidate, not a merged compiler/runtime capability. In particular,
+this formatter does not prove typed endpoint roles, Stream ownership, atomic
+activation, backpressure, graph lifecycle, or guest execution. These require
+their own compiler-backed conformance tests.
+
+See `tests/directional_pipe_rpipe_application.rs` for fixed-point
+continuation tests and `tests/fixtures/directional-pipelines-v1.atto` for
+the CLI parity corpus.
+
+## ADT and modern callable syntax compatibility
+
+The formatter also round-trips merged Java, .NET and Rust/Wasm ADT guest
+fixtures for nominal enums, exhaustively matched Option/Result values,
+nested Option<Result> values and the original negative compiler fixtures.
+A formatter fixed point **does not** prove that an unsupported ADT variant,
+actor payload, structural pattern or enum ABI executes in every backend.
+
+For structural matches, the formatter distinguishes a brace-delimited record
+pattern from its arm body, even when the pattern is followed by an explicit
+binder and guard. It preserves rest wildcards and exact-value payload patterns.
+
+For accepted out-of-line method syntax, the receiver in
+`mtd (self: Type) method(args)` is not a method argument. Equivalent receiver
+spellings normalize without dropping `mut self`; both brace bodies and
+comma/end bodies retain their distinct delimiters and tail semantics.
+The merged spec prefers `susp`, but legacy effect spellings are retained
+until each compiler can accept the canonical form.
+
+See [the detailed merged-PR ADT and callable audit](docs/RECENT_MERGE_FORMATTER_AUDIT_2026-11-16.md)
+and the source regression suites `tests/adt_merge_window.rs` and
+`tests/modern_callable_receivers.rs`.
+
+## CLI
+
 Candidate v1 sources: [commands](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/commands-v1.md), [dispatch](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/dispatch-v1.md), [manifest/distribution](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/cli-manifest-v1.md), [Rust repository layout](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/repository-layout-v1.md), [conformance](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/conformance-v1.md). These are contract requirements, not release evidence. The component owns its parser; generic dispatch preserves native arguments and structured stdout. Managed installation requires a reviewed exact-version catalog, verified artifacts and qualified direct/launcher operation tests; layout/help alone is not qualification. Record unsupported and not-executed cases explicitly.
 
 ### Detailed arguments and options

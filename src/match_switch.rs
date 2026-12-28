@@ -111,14 +111,43 @@ pub(crate) fn normalize(source: &str) -> String {
                         break;
                     }
                     "{" if parens == 0 && brackets == 0 => {
-                        // The first brace in 'on Foo as {v} -> { ... }'
-                        // is a *record pattern*, not an executable block.
-                        // Only skip a balanced shape if '->' follows it.
+                        // ADT/structural field patterns can themselves
+                        // contain braces. Their arrow may follow a binding
+                        // and/or guard: on ~{x?: 10, y: _} as val p when ok(p)
+                        // -> { ... }. The first brace is a pattern, not a
+                        // statement body. Scan only the arm header; do not
+                        // consume an arrow from a subsequent arm or body.
                         if let Some(shape_end) = matching_brace(&lexed, body) {
-                            if shape_end + 2 < close
-                                && lexed[shape_end + 1].text == "-"
-                                && lexed[shape_end + 2].text == ">"
-                            {
+                            let mut candidate = shape_end + 1;
+                            let mut is_pattern = false;
+                            let mut guard_parens = 0usize;
+                            let mut guard_brackets = 0usize;
+                            while candidate + 1 < close {
+                                let current = lexed[candidate].text;
+                                match current {
+                                    "(" => guard_parens += 1,
+                                    ")" => guard_parens = guard_parens.saturating_sub(1),
+                                    "[" => guard_brackets += 1,
+                                    "]" => guard_brackets = guard_brackets.saturating_sub(1),
+                                    "{" if guard_parens == 0 && guard_brackets == 0 => break,
+                                    "}" if guard_parens == 0 && guard_brackets == 0 => break,
+                                    "on" | "case" | "default"
+                                        if guard_parens == 0 && guard_brackets == 0 =>
+                                    {
+                                        break;
+                                    }
+                                    "-" if guard_parens == 0
+                                        && guard_brackets == 0
+                                        && lexed[candidate + 1].text == ">" =>
+                                    {
+                                        is_pattern = true;
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                                candidate += 1;
+                            }
+                            if is_pattern {
                                 body = shape_end + 1;
                                 continue;
                             }
@@ -314,6 +343,54 @@ match msg over {
         assert!(output.contains("default {"), "{output}");
         assert!(!output.contains("on default"), "{output}");
         assert!(output.contains("on _ as"), "{output}");
+        assert_eq!(normalize(&output), output);
+    }
+
+    #[test]
+    fn structural_pattern_braces_with_guard_and_binding_are_not_arm_bodies() {
+        let source = r#"match value over {
+  on ~{ x?: 10, y: _ } as val point when is_ready(point) -> { process(point); },
+  on ~{ x: 11 } when has_tag(value) -> { process(value); };
+  on _ -> { fallback(); }
+}
+"#;
+        let output = normalize(source);
+        assert!(output.contains("on ~{ x?: 10, y: _ } as val point when is_ready(point) -> {"), "{output}");
+        assert!(output.contains("on ~{ x: 11 } when has_tag(value) -> {"), "{output}");
+        assert!(output.contains("on _ -> {"), "{output}");
+        assert!(!output.contains("on ~{\n"), "pattern was split as a body: {output}");
+        assert_eq!(normalize(&output), output);
+    }
+
+    #[test]
+    fn guard_call_with_nested_record_argument_does_not_end_pattern_early() {
+        let source = r#"match value over {
+  on ~{foo: "dog"} when accepts(record{allowed: true}) -> { process(value); },
+  on _ -> { fallback(); }
+}
+"#;
+        let output = normalize(source);
+        assert!(output.contains("on ~{foo: \"dog\"} when accepts(record{allowed: true}) -> {"), "{output}");
+        assert!(output.contains("on _ -> {"), "{output}");
+        assert_eq!(normalize(&output), output);
+    }
+
+    #[test]
+    fn nested_adt_record_patterns_never_steal_braced_arm_body() {
+        let source = r#"match value over {
+  on Some(~{ x: 10, y: _ }) when ok -> { accept(); },
+  on Err(message) -> { fail(message); };
+  on None -> { skip(); }
+}
+"#;
+        let output = normalize(source);
+        for needle in [
+            "on Some(~{ x: 10, y: _ }) when ok -> {",
+            "on Err(message) -> {",
+            "on None -> {",
+        ] {
+            assert!(output.contains(needle), "{needle}: {output}");
+        }
         assert_eq!(normalize(&output), output);
     }
 

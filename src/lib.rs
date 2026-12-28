@@ -604,16 +604,24 @@ fn expand_compact_end_delimited_callables(source: &str) -> Result<String, Format
         let forbidden = words
             .iter()
             .any(|span| matches!(word(*span), "actor" | "isoactor" | "static" | "abstract"));
+        let mtd_start = mtd_method_start(line, initial);
         if forbidden
-            || !words
-                .iter()
-                .any(|span| matches!(word(*span), "fnc" | "routine"))
+            || (mtd_start.is_none()
+                && !words
+                    .iter()
+                    .any(|span| matches!(word(*span), "fnc" | "routine")))
         {
             output.push_str(line);
             continue;
         }
 
-        let Some(close) = callable_parameter_close(line, line.len(), initial) else {
+        let close = if let Some(start) = mtd_start {
+            callable_parameter_close(&line[start..], line.len() - start, LexState::default())
+                .map(|relative| start + relative)
+        } else {
+            callable_parameter_close(line, line.len(), initial)
+        };
+        let Some(close) = close else {
             output.push_str(line);
             continue;
         };
@@ -769,6 +777,8 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
     reject_compact_bang_keywords(source)?;
     reject_pointer_style_ownership_syntax(source)?;
     reject_multiline_literals(source)?;
+    reject_comment_nesting_limit(source)?;
+    reject_disallowed_source_controls(source)?;
     bare_invocation_guard::reject_unterminated_literal_calls(source)?;
     let normalized = source.replace("\r\n", "\n");
     // A bare CR is not normalized: the conformance spec (import-v1) ends a
@@ -837,6 +847,11 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
     let mut expr_paren_balance = 0usize;
     let mut expr_paren_levels: Vec<usize> = Vec::new();
     let mut operator_continuation = false;
+    // A split binding whose right-hand side begins with an actor spawn keeps
+    // its following leading `pipe` stages one level deeper than the first
+    // spawned actor. This is presentation-only: no pipe tokens are inserted.
+    let mut pending_actor_pipeline_binding = false;
+    let mut multiline_actor_pipeline_binding = false;
 
     for (line_index, raw_line) in normalized.lines().enumerate() {
         let line_no = line_index + 1;
@@ -887,6 +902,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         }
 
         let mut content = trimmed_end.trim_start().to_string();
+        content = canonicalize_out_of_line_mtd_header(&content, lex);
         content = canonicalize_conditional_line(&content, lex);
         content = canonicalize_forever_loop_line(&content, lex);
         content = canonicalize_rt_cooperate_line(&content, lex);
@@ -1197,7 +1213,8 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             || (closes_multiline_callable
                 && signature_context
                 && structural.trim_end().ends_with(';'));
-        if (callable_body || callable_signature) && !generator_header {
+        let mtd_header = mtd_method_start(&content, lex).is_some();
+        if (callable_body || callable_signature) && !generator_header && !mtd_header {
             content = canonicalize_callable_parameter_order(&content, lex);
         }
         // LLVM's actor-callable parser requires `:` before the return type,
@@ -1205,9 +1222,10 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         // actor-callable spelling both production compilers accept.
         let actor_member =
             keyword_stack.is_empty() && in_direct_actor_container(&define_stack, &brace_stack);
-        if generator_header {
-            // See the generator note above: the return separator is part of
-            // the backend-specific header spelling.
+        if generator_header || mtd_header {
+            // Mtd headers were normalized using their second parameter
+            // list; never apply a generic rewrite to the receiver group.
+            // Generator return spelling is backend-specific, as above.
         } else if callable_body
             && !end_delimited_callable
             && (actor_member
@@ -1231,7 +1249,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         }
         // Normalize either typed pipe-lambda parameter order before layout.
         content = canonicalize_pipe_lambda_parameter_order(&content, lex);
-        let callable_parameter_layout = if callable_body || callable_signature {
+        let callable_parameter_layout = if (callable_body || callable_signature) && !mtd_header {
             wrap_callable_parameter_list(&content, lex)
         } else {
             None
@@ -1267,11 +1285,21 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             && define_stack.last().is_some_and(|f| f.kind == DefineKind::Protocol);
         // Display indentation and callable-end bookkeeping are measured in
         // spaces, not levels; continuations remain ordinary two-space levels.
+        let actor_pipeline_root_indent = pending_actor_pipeline_binding
+            && starts_word(structural, "spawn")
+            && !operator_indent;
         let continuation_levels = usize::from(lambda_expr_continuation.is_some())
             + usize::from(assignment_lambda_continuation)
             + usize::from(pending_callable_parameter_depth > 0 && !closes_multiline_callable)
             + paren_continuation
-            + usize::from(operator_indent);
+            + usize::from(operator_indent)
+            + usize::from(actor_pipeline_root_indent)
+            + usize::from(
+                multiline_actor_pipeline_binding
+                    && !in_callable_header
+                    && (starts_word(structural, "pipe")
+                        || starts_word(structural, "rpipe")),
+            );
         let current_indent = display_indent
             .saturating_sub(usize::from(protocol_header_as) * INDENT.len())
             + continuation_levels * INDENT.len();
@@ -1573,6 +1601,23 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
 
         pending_assignment_continuation = structural.trim_end().ends_with('=');
 
+        // An assignment line followed by `spawn` starts an actor pipeline.
+        // Keep the state across blank/comment-only lines, and release it at
+        // the statement terminator so later unrelated pipes are unaffected.
+        if starts_split_actor_pipeline_binding(structural) {
+            pending_actor_pipeline_binding = true;
+            multiline_actor_pipeline_binding = false;
+        } else if !structural.trim().is_empty() {
+            if pending_actor_pipeline_binding {
+                multiline_actor_pipeline_binding = starts_word(structural, "spawn");
+                pending_actor_pipeline_binding = false;
+            }
+            if ends_statement(structural) || is_closer_line(structural) {
+                pending_actor_pipeline_binding = false;
+                multiline_actor_pipeline_binding = false;
+            }
+        }
+
         if !structural.trim().is_empty() {
             operator_continuation =
                 ends_with_continuation_operator(&code_with_literal_placeholders(&content, lex));
@@ -1753,7 +1798,7 @@ fn end_delimited_dispatch_kind(line: &str) -> Option<DefineKind> {
     }
     let mut index = 0usize;
     match lexed.first()?.text {
-        "return" | "do" => index = 1,
+        "return" | "^" | "do" => index = 1,
         "nb" | "try" | "match" | "switch" | "select" => {}
         _ => {
             // Source declaration or assignment: only a direct RHS dispatch
@@ -2866,6 +2911,7 @@ fn canonicalize_instance_method_prefix(line: &str, words: &[WordSpan]) -> Option
                 | "⧖"
                 | "∂"
                 | "suspend"
+                | "susp"
                 | "critical"
                 | "structural"
                 | "abstract"
@@ -3256,9 +3302,9 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
     let mut is_static = false;
     let mut is_async = false;
     let mut is_suspends = false;
-    // `suspend` aliases `suspends` in the Java grammar, but LLVM admits a
-    // top-level `suspend fnc` as a distinct cooperative-loop form and rejects
-    // `suspends fnc`. Keep the author's spelling; reorder only.
+    // Atto spec #37 calls `susp` canonical, but deployed compiler versions
+    // disagree about the three effect spellings. Recognize `susp` without
+    // rewriting `suspend` / `suspends` into potentially rejected code.
     let mut suspends_word = "suspends";
     let mut is_generator = false;
     let mut is_nlex = false;
@@ -3420,13 +3466,118 @@ fn code_with_literal_placeholders(line: &str, initial: LexState) -> String {
     out
 }
 
+/// Frontend security admission on LLVM/.NET rejects raw terminal controls,
+/// and LLVM also rejects bidi source-spoofing controls before tokenization.
+/// Formatting must not launder these characters, even inside comments or
+/// literals, into output that appears clean in a terminal or review diff.
+fn reject_disallowed_source_controls(source: &str) -> Result<(), FormatError> {
+    for (byte, ch) in source.char_indices() {
+        let terminal = matches!(ch, '\u{1b}' | '\u{7f}');
+        let bidi = matches!(
+            ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        );
+        if terminal || bidi {
+            let line = source[..byte].bytes().filter(|&b| b == b'\n').count() + 1;
+            return Err(FormatError::new(
+                line,
+                if terminal {
+                    "raw ESC/DEL control is not allowed in source"
+                } else {
+                    "bidirectional source-control character is not allowed"
+                },
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The source-lexer contract (spec ch.16) caps nested block comments at 128.
+/// Reject before any rewriting instead of producing deceptively formatted
+/// source the Java, LLVM and .NET frontends must reject. Track strings and
+/// line comments so delimiter-like text in literals is never counted.
+fn reject_comment_nesting_limit(source: &str) -> Result<(), FormatError> {
+    const MAX_DEPTH: u32 = 128;
+    let mut depth = 0_u32;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+
+    for (line_index, line) in source.lines().enumerate() {
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let next = chars.peek().copied();
+            if depth > 0 {
+                if ch == '/' && next == Some('*') {
+                    depth += 1;
+                    if depth > MAX_DEPTH {
+                        return Err(FormatError::new(
+                            line_index + 1,
+                            "block comment nesting exceeds 128",
+                        ));
+                    }
+                    chars.next();
+                } else if ch == '*' && next == Some('/') {
+                    depth -= 1;
+                    chars.next();
+                }
+                continue;
+            }
+            if let Some(delimiter) = quote {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == delimiter {
+                    quote = None;
+                }
+                continue;
+            }
+            if ch == '/' && next == Some('/') {
+                break;
+            }
+            if ch == '/' && next == Some('*') {
+                depth = 1;
+                chars.next();
+                continue;
+            }
+            if matches!(ch, '"' | '\'' | '`') {
+                quote = Some(ch);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Only a binding whose right-hand side is split off may establish the
+/// additional actor-pipeline indentation context; ordinary expressions with
+/// the `pipe` keyword use the existing generic continuation rule.
+fn starts_split_actor_pipeline_binding(line: &str) -> bool {
+    let line = line.trim();
+    let Some(prefix) = line.strip_suffix('=') else {
+        return false;
+    };
+    (starts_word(line, "val") || starts_word(line, "let") || starts_word(line, "const"))
+        && !matches!(prefix.chars().last(), Some('=' | '!' | '<' | '>'))
+}
+
 /// A visible line ending with a binary operator continues onto the next line.
 fn ends_with_continuation_operator(structural: &str) -> bool {
     let line = structural.trim_end();
-    for op in ["&&", "||", "|>", "==", "!=", ":="] {
+    // Pipeline direction belongs to the token: never reverse operands.
+    // < | is single-value reverse application; pipe/rpipe build continuous
+    // directed graphs (formatter syntax only).
+    for op in ["&&", "||", "^^", "|>", "< |", "<|", "==", "!=", ":="] {
         if line.ends_with(op) {
             return true;
         }
+    }
+    // Do not misread nested generic type closers such as Map<T, List<U>>
+    // as a trailing channel read/write operator.
+    if ["<<", ">>"].into_iter().any(|op| {
+        line.strip_suffix(op)
+            .is_some_and(|left| left.ends_with(char::is_whitespace))
+    }) {
+        return true;
     }
     if line.ends_with("->") || line.ends_with("=>") || line.ends_with("++") || line.ends_with("--")
     {
@@ -3468,6 +3619,20 @@ fn ends_with_continuation_operator(structural: &str) -> bool {
     }
 }
 
+/// Distinguish contextual operator words from local names such as `rpipe`,
+/// `pipe`, `and` or `or` being assigned or called as identifiers.
+/// Allow a standalone operator word followed by its operand on another line.
+fn starts_word_operator_continuation(line: &str, operator: &str) -> bool {
+    if !starts_word(line, operator) {
+        return false;
+    }
+    let rest = &line[operator.len()..];
+    let tail = rest.trim_start();
+    if rest.starts_with('(') || rest.starts_with('.') || rest.starts_with('[') {
+        return false; // callable/member/indexed identifier use
+    }
+    !tail.starts_with('=') && !tail.starts_with(':') && !tail.starts_with(";")
+}
 // Only whole contextual pipeline words may begin a continuation. A
 // non-word immediately after the contiguous bang is required, so identifiers
 // such as pipe!suffix or rpipe!suffix do not receive operator indentation.
@@ -3491,12 +3656,17 @@ fn starts_with_continuation_operator(structural: &str) -> bool {
     let line = structural.trim_start();
     line.starts_with("&&")
         || line.starts_with("||")
+        || line.starts_with("^^")
         || line.starts_with("|>")
+        || line.starts_with("<|")
+        || line.starts_with("<<")
+        || line.starts_with(">>")
         || (line.starts_with('.') && !line.starts_with(".."))
-        || starts_word(line, "and")
-        || starts_word(line, "or")
-        || starts_pipeline_keyword(line, "pipe")
-        || starts_pipeline_keyword(line, "rpipe")
+        || ["and", "or"]
+            .into_iter()
+            .any(|word| starts_word_operator_continuation(line, word))
+        || (starts_word_operator_continuation(line, "pipe") && starts_pipeline_keyword(line, "pipe"))
+        || (starts_word_operator_continuation(line, "rpipe") && starts_pipeline_keyword(line, "rpipe"))
 }
 
 fn set_once(value: &mut bool) -> bool {
@@ -3919,6 +4089,11 @@ fn canonicalize_callable_arrow(line: &str, desired: &str, initial: LexState) -> 
         .unwrap_or(line.len());
     let tail = &line[close_paren + 1..body_at];
     let trimmed = tail.trim_start();
+    // A colon-typed return followed by a body-arrow and brace is already
+    // canonical braced syntax. Rewriting only the first colon is unsafe.
+    if trimmed.starts_with(':') && trimmed.trim_end().ends_with("->") {
+        return line.to_string();
+    }
     let leading_ws = tail.len() - trimmed.len();
     let sep_len = if trimmed.starts_with("=>") || trimmed.starts_with("->") {
         2
@@ -3946,6 +4121,92 @@ fn canonicalize_callable_arrow(line: &str, desired: &str, initial: LexState) -> 
     }
     let after = line[absolute + sep_len..].trim_start();
     format!("{before}{desired} {after}")
+}
+
+/// Out-of-line methods have a receiver group before the actual argument
+/// group: mtd (self: T) method(x: int) -> int. Never run ordinary parameter
+/// canonicalization over the receiver, or self-binding semantics change.
+/// Only recognize an actual named method and its second parenthesis, not
+/// calls or comments containing the spelling.
+fn mtd_method_start(line: &str, initial: LexState) -> Option<usize> {
+    let trimmed = line.trim_start();
+    if !starts_word(trimmed, "mtd") {
+        return None;
+    }
+    let (_, receiver_close) = first_parameter_bounds(line, line.len(), initial)?;
+    let suffix = &line[receiver_close + 1..];
+    let method_offset = suffix.len() - suffix.trim_start().len();
+    let start = receiver_close + 1 + method_offset;
+    let method = &line[start..];
+    let name_len = method
+        .char_indices()
+        .take_while(|(_, ch)| is_ident_char(*ch))
+        .last()
+        .map(|(i, ch)| i + ch.len_utf8())?;
+    let first = method.chars().next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !method[name_len..].starts_with('(')
+    {
+        return None;
+    }
+    Some(start)
+}
+
+/// Keep receiver binding in nominal notation, and format only the method's
+/// own parameter list. Type self becomes self: Type, while Type _ becomes
+/// Type. Mutable self is never inferred, removed, or rewritten.
+fn canonicalize_out_of_line_mtd_header(line: &str, initial: LexState) -> String {
+    let Some(method_start) = mtd_method_start(line, initial) else {
+        return line.to_string();
+    };
+    // The receiver is the first parenthesized group; callable_parameter_bounds
+    // now skips it for explicit-receiver methods, so use the first bounds.
+    let Some((open, close)) = first_parameter_bounds(line, line.len(), initial) else {
+        return line.to_string();
+    };
+    let receiver = &line[open + 1..close];
+    if contains_visible_comment(receiver, LexState::default()) {
+        return line.to_string();
+    }
+    let parts = receiver.split_whitespace().collect::<Vec<_>>();
+    let canonical_receiver = match parts.as_slice() {
+        [ty, name] if *name == "self" && !ty.contains(':') && *ty != "mut" => {
+            format!("self: {ty}")
+        }
+        [ty, name] if *name == "_" && !ty.contains(':') => (*ty).to_owned(),
+        _ => receiver.to_string(),
+    };
+
+    let original_method = &line[method_start..];
+    let method = canonicalize_callable_parameter_order(original_method, LexState::default());
+    // ': T -> {' is a distinct accepted braced callable-body spelling.
+    // Replacing only the first ':' would manufacture '-> T -> {'.
+    let method = if mtd_has_braced_body_arrow(&method) {
+        method
+    } else {
+        canonicalize_callable_arrow(&method, "->", LexState::default())
+    };
+
+    format!(
+        "{}{}{}{}",
+        &line[..open + 1],
+        canonical_receiver,
+        &line[close..method_start],
+        method
+    )
+}
+
+/// The second arrow after a colon-typed return opens a C-style body.
+fn mtd_has_braced_body_arrow(method: &str) -> bool {
+    let Some(close) = callable_parameter_close(method, method.len(), LexState::default()) else {
+        return false;
+    };
+    let tail = &method[close + 1..];
+    let Some(body) = first_visible_char_index(tail, '{', LexState::default()) else {
+        return false;
+    };
+    let return_head = tail[..body].trim();
+    return_head.starts_with(':') && return_head.ends_with("->")
 }
 
 fn canonicalize_callable_parameter_order(line: &str, initial: LexState) -> String {

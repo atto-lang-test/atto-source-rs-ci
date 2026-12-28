@@ -257,7 +257,7 @@ fn inline_return_before(tokens: &[Token<'_>], index: usize) -> bool {
     let statement = &tokens[start..index];
     statement
         .first()
-        .is_some_and(|token| token.text == "return")
+        .is_some_and(|token| matches!(token.text, "return" | "^"))
         && statement.len() >= 2
 }
 
@@ -477,15 +477,16 @@ fn return_expression_is_multiline(tokens: &[Token<'_>], next: &str) -> bool {
                     | "or"
             )
         )
-        || [".", "?.", "(", "[", "+", "-", "*", "/", "&&", "||", "|>"]
+        || [".", "?.", "(", "[", "+", "-", "*", "/", "&&", "||", "^^", "|>", "<|", "<<", ">>"]
             .iter()
             .any(|prefix| next.starts_with(prefix))
         || next.starts_with("/*")
-        || [
-            "on", "when", "case", "default", "as", "is", "with", "over", "and", "or",
-        ]
-        .iter()
-        .any(|word| crate::starts_word(next, word))
+        || ["on", "when", "case", "default", "as", "is", "with", "over"]
+            .iter()
+            .any(|word| crate::starts_word(next, word))
+        || ["and", "or", "pipe", "rpipe"]
+            .into_iter()
+            .any(|word| crate::starts_word_operator_continuation(next, word))
 }
 
 fn split_keyword_blocks(source: &str) -> String {
@@ -635,13 +636,20 @@ fn terminate_simple_returns(source: &str) -> String {
         let code_end = scanned.line_comment.unwrap_or(line.len());
         let code = line[..code_end].trim_end();
 
-        // Add a terminator only when the return is definitely complete on
-        // this line. Bare returns are always complete. Expression returns
+        // Add a terminator only when the return or its ^ shorthand is
+        // definitely complete on this line. Bare returns are complete.
+        // Expression returns
         // fail closed around multiline/block syntax so formatting cannot
         // silently terminate a future match/select/continuation early.
         let is_return = initial.block_comment == 0
             && !scanned.block_comment_seen
-            && tokens.first().is_some_and(|token| token.text == "return")
+            && tokens
+                .first()
+                .is_some_and(|token| matches!(token.text, "return" | "^"))
+            // The merged logical-XOR token is ^^; spaced ^ ^ is also
+            // rejected source, not a return statement to auto-terminate.
+            && !code.starts_with("^^")
+            && !tokens.get(1).is_some_and(|token| token.text == "^")
             && !code.ends_with(';');
         let bare_return = is_return && tokens.len() == 1;
         let simple_expression_return = is_return
@@ -858,6 +866,53 @@ mod tests {
     fn canonicalizes_bare_return_and_preserves_line_comment() {
         assert_eq!(normalize("return"), "return;");
         assert_eq!(normalize("return // done"), "return; // done");
+        assert_eq!(normalize("^"), "^;");
+        assert_eq!(normalize("^ // done"), "^; // done");
+        assert_eq!(normalize("^ 42"), "^ 42;");
+        assert_eq!(normalize("^ value // done"), "^ value; // done");
+    }
+
+    #[test]
+    fn caret_return_in_compact_keyword_if_splits_before_fi() {
+        assert_eq!(normalize("if ready then ^ 42 fi"), "if ready then\n ^ 42;\nfi");
+    }
+
+    #[test]
+    fn contextual_operator_identifier_after_return_is_a_new_statement() {
+        for op in ["pipe", "and", "or"] {
+            for keyword in ["return", "^"] {
+                let source = format!("{keyword} result\n{op} = 3;");
+                let expected = format!("{keyword} result;\n{op} = 3;");
+                assert_eq!(normalize(&source), expected, "{source}");
+            }
+        }
+        assert_eq!(
+            normalize("return source\npipe spawn Consumer();"),
+            "return source\npipe spawn Consumer();"
+        );
+    }
+
+    #[test]
+    fn caret_return_keeps_multiline_directional_and_actor_pipelines_open() {
+        for source in [
+            "^ spawn Producer()\npipe spawn Consumer();",
+            "^ future\n|> transform;",
+            "^ source\n>> val result;",
+            "^ sink\n<< payload;",
+            "^ pending\n<| transform_result;",
+            "return sink\nrpipe source;",
+            "return future\n|> transform\n<| finalizer;",
+        ] {
+            let output = normalize(source);
+            assert!(
+                !output.lines().next().unwrap().ends_with(';'),
+                "shorthand return was terminated before the next operator: {output}"
+            );
+        }
+        assert_eq!(normalize("\"^ 42\" // ^ 3"), "\"^ 42\" // ^ 3");
+        assert_eq!(normalize("^^ value"), "^^ value");
+        assert_eq!(normalize("^ ^ value"), "^ ^ value");
+        assert_eq!(normalize("^ 42 ^^ 1"), "^ 42 ^^ 1;");
     }
 
     #[test]

@@ -761,18 +761,99 @@ const questions = [
     ],
     "PL stands for programming language. Atto PL identifies the Atto programming language, distinguishing it from other projects in the broader Atto ecosystem.",
     "Think about what kind of software Atto itself is."
+  ],
+  [
+    "Which potential benefits follow from Atto's actor-owned heaps and strict typed message boundaries?",
+    [
+      "Local ownership, borrow and lifetime analysis",
+      "Actor-level incremental compilation alongside packages and namespaces",
+      "Parallel compilation of independent actor units",
+      "Early cutoff when a private edit leaves interface fingerprints unchanged",
+      "Actor-scoped verification with reusable certificates",
+      "Independent actor upgrades with compatibility checks",
+      "Automatic elimination of all data races, including host code",
+      "Guaranteed faster cold builds than every other language",
+      "Reduced cross-actor mutable aliasing",
+      "No need to validate message schemas or effects"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      8
+    ],
+    "Isolation partitions ownership and alias analysis. Typed interfaces can also define compilation dependencies, proof contracts and deployment boundaries. A private implementation edit can potentially rebuild only its actor while unchanged contracts permit reuse of dependent results. This requires compiler, proof and loader support; heap isolation alone does not guarantee speed, safety of host code or independent upgrades.",
+    "Think of memory, compilation, verification and deployment as four boundaries that could align."
+  ],
+  [
+    "What must hold for actor-granular compilation, verification and hot deployment to be sound?",
+    [
+      "No mutable references into another actor heap",
+      "Owned transfers, frozen immutable values or explicit capability handles",
+      "Typed and versioned message protocols",
+      "Separate interface, implementation and proof fingerprints",
+      "Dependency cycles handled as strongly connected components where necessary",
+      "Explicit versioned shared dependencies and foreign-code boundaries",
+      "Composable proofs keyed to code, contracts and trusted base",
+      "Protocol and state compatibility, migration and generation fencing",
+      "Unrestricted cross-actor specialization without dependency tracking",
+      "Treat every private edit as a guaranteed zero-cost rebuild"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "Separate heaps are necessary but not sufficient. The compiler must enforce sendability and track protocol, effects, capabilities, ABI, target and shared dependencies. Cyclic dependencies may require joint analysis. Proof reuse requires valid assumptions, and upgrades require compatible protocols and state plus fencing. Actor-local specialization is useful; cross-boundary specialization must not silently defeat invalidation.",
+    "Look for enforceable boundaries and explicit dependencies, not unconditional performance promises."
+  ],
+  [
+    "Which measurements would substantiate the claim that isolation is the build system?",
+    [
+      "Number of actors recompiled after one private handler edit",
+      "Number of downstream actors re-typechecked",
+      "Proof certificates reused and rechecked",
+      "Incremental rebuild latency at p50 and p95",
+      "Live upgrade latency and message loss under a defined workload",
+      "Exact affected protocol dependencies after a schema change",
+      "Cold-build time and binary size alongside incremental results",
+      "Reproducible comparison against relevant language and runtime baselines",
+      "A claim that every actor is always independently deployable",
+      "Counting repository stars as proof of compiler speed"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "A useful benchmark would use a large typed actor graph, change one private handler, and measure whether only that actor rebuilds and re-verifies while other results are reused. Then change a schema and measure the actual invalidation set. Include cold builds, linking, runtime versions, workload, delivery guarantees and reproducible baselines. The one-actor rebuild and zero-message-loss upgrade are targets to demonstrate, not established results.",
+    "Prefer reproducible measurements of the actual edit-to-deployment path."
   ]
 ];
 const $ = id => document.getElementById(id);
 let i=0, score=0, answered=false;
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n<33?'Fundamentals':([34,35,36,39,40,47,48,49].includes(n)?'Advanced':'Intermediate')]));
 shuffle(questions);
 function show(){
  answered=false;
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=i;
- $("question").textContent=question; $("difficulty").textContent=i<33?"Fundamentals":([34,35,36,39,40].includes(i)?"Advanced":"Intermediate");
+ $("question").textContent=question; $("difficulty").textContent=difficultyByQuestion.get(question);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  $("clue").textContent=hint; $("hint-box").open=false;
  $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;

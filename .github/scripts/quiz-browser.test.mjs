@@ -14,13 +14,15 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count>=46,'question count');
+ check(count===50,'question count');
+ check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');
  for(let n=0;n<count;n++){
   check($('progress').textContent==='Question '+(n+1)+' of '+count,'progress');
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
   const inputs=[...$('options').querySelectorAll('input')];
-  check(inputs.length>1,'options');
+  check(inputs.length===questions[n][1].length,'all options rendered');
+  if(questions[n][1].length===10)check($('difficulty').textContent==='Advanced','advanced difficulty follows question');
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');

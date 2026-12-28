@@ -682,6 +682,70 @@ const questions = [
     ],
     "Atto's infrastructure vision allows application and infrastructure actors within a process or fleet. Independently supervised actors can manage sessions, workflows, routing, storage replication and reconciliation. Shared runtime infrastructure may reduce overhead, but distributed fault domains, external storage and stronger isolation remain necessary where appropriate.",
     "What if infrastructure is itself part of the actor system?"
+  ],
+  [
+    "Why does the Atto ecosystem use many repositories? Select all that apply.",
+    [
+      "Different AGENTS.md instructions for different contexts",
+      "Different permissions, security boundaries and ownership",
+      "Independent deployment and release schedules",
+      "Large monorepos can become cumbersome to navigate and build",
+      "AI agents and automation can reduce multi-repository coordination costs",
+      "Decouple components that should evolve independently",
+      "Every source file needs its own repository",
+      "Multiple repositories automatically eliminate dependency problems"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "Repository boundaries can align with ownership, security, release cadence and architectural interfaces. Focused AGENTS.md files help agents work within the relevant context, although monorepos can also use nested instructions. AI agents can help coordinate cross-repository changes, but do not remove the need for integration tests and dependency management. Independent repositories are useful when independence is real, not merely organizational.",
+    "Think about ownership, deployment, context and coupling."
+  ],
+  [
+    "What are the downsides of managing many repositories? Select all that apply.",
+    [
+      "Cross-repository changes may require coordinated pull requests and releases",
+      "Dependency version skew and incompatible interfaces",
+      "Duplicated CI, configuration and governance maintenance",
+      "Harder cross-repository refactoring, discovery and integration testing",
+      "More administrative overhead and potential policy drift",
+      "Multiple repositories make independent deployment impossible",
+      "Every multi-repository system necessarily performs worse at runtime"
+    ],
+    [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "Multi-repository architectures trade local autonomy for coordination costs. A change spanning a compiler, runtime and conformance suite may need compatible versions, ordered merges and integration evidence. Automation can mitigate these costs but cannot make separate commits atomic. Repository layout alone does not determine runtime performance.",
+    "Consider a change that must land consistently in several repositories."
+  ],
+  [
+    "Which Atto components are reasonable candidates for consolidation into focused monorepos? Select all that apply.",
+    [
+      "Compiler-internal crates and helpers that always change and release together",
+      "Tightly coupled scheduler/runtime modules with the same ownership and release lifecycle",
+      "Closely related SDK modules for the same language that share a build and version",
+      "Small infrastructure modules with frequent atomic changes and identical access requirements",
+      "Public and private infrastructure implementations regardless of access policy",
+      "All independent compiler backends simply because they implement Atto",
+      "Unrelated services with different owners and deployment schedules"
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Consolidation candidates should be identified from actual co-change history, dependency cycles, shared build graphs, ownership, access policy and release cadence. For example, compiler-internal helpers, tightly coupled runtime modules, same-language SDK packages and closely related infrastructure modules may benefit from a focused monorepo. Independent compiler backends and cross-backend conformance suites can retain separate ownership and qualification boundaries; public and private infrastructure must not be combined in ways that expose private source. These are candidate categories, not approved repository migrations. Nested AGENTS.md and path-scoped CI can preserve local context inside a monorepo.",
+    "Look for components that must change atomically and share security and release boundaries."
   ]
 ];
 const $ = id => document.getElementById(id);

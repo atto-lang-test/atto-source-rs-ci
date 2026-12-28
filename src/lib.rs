@@ -3460,15 +3460,21 @@ fn define_kind(line: &str) -> Option<DefineKind> {
         // Nested types omit `define` canonically, including end-delimited
         // class/interface/trait/contract bodies. Do not interpret an arbitrary
         // use of `class` or `module` in an expression as a declaration.
-        // A `define` anywhere else (e.g. `static interface define Bad`)
+        // A `define` anywhere other than immediately after an optional
+        // leading `pub`/`private` (e.g. `static interface define Bad`)
         // is malformed ordering, not a nested declaration: fail closed.
-        if header.iter().any(|word| *word == "define") {
-            return None;
+        let define_at = header.iter().position(|word| *word == "define");
+        if let Some(at) = define_at {
+            let leading_ok = at == 1 && matches!(header.first(), Some(&"pub") | Some(&"private"));
+            if !leading_ok {
+                return None;
+            }
         }
         let mut found_kind = None;
         for word in &header {
             match *word {
                 "pub" | "private" | "abstract" | "shared" | "untrusted" | "static" => {}
+                "define" => {}
                 "class" => { found_kind = Some(DefineKind::Class); break; }
                 "module" => { found_kind = Some(DefineKind::Module); break; }
                 "interface" => { found_kind = Some(DefineKind::Interface); break; }

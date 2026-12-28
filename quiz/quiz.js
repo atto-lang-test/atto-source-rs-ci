@@ -993,15 +993,15 @@ function formatCode(node,text){
 
 
 const hintSamples=[
- [/What does copy!!/, "let a = [10, 20, 30];\nlet b = copy!! a;\n// What relationship do a and b have?"],
- [/What does copy!(?!\!)/, "let a = [10, 20, 30];\nlet b = copy! a;\n// What relationship do a and b have?"],
- [/What does rebind/, "// Illustrative parameter binding\nrebind Person p\nset p = bob;"],
+ [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
+ [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
+ [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p = bob; }\n    return p.value;\n}"],
  [/What does define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;

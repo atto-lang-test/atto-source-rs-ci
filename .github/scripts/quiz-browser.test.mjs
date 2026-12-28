@@ -16,11 +16,16 @@ try {
  const count=Number($('bar').max);
  check(count===54,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
+ for(const q of questions){check(q.length===5&&q[2].length>0&&new Set(q[2]).size===q[2].length&&q[2].every(x=>Number.isInteger(x)&&x>=0&&x<q[1].length),'valid answer indices');}
+ for(const key of Object.keys(explanationDiagrams))check(questions.some(q=>q[0]===key),'diagram has question');
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');
  check($('back').disabled,'first back disabled');
  for(let n=0;n<count;n++){
   check($('progress').textContent==='Question '+(n+1)+' of '+count,'progress');
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
+  const sample=hintSamples.find(([pattern])=>pattern.test(questions[n][0]))?.[1];
+  check($('hint-code').hidden===!sample,'hint sample visibility');
+  if(sample){check($('hint-code').textContent===sample,'hint sample content');check($('hint-code').querySelector('.syntax-keyword'),'hint syntax highlighting');}
   const inputs=[...$('options').querySelectorAll('input')];
   if(questions[n][0].includes('checkpoint!'))check([...$('question').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
   check(inputs.length===questions[n][1].length,'all options rendered');

@@ -825,6 +825,11 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
     // end-delimited callables when the return/body suffix is on the closing line.
     let mut pending_callable_parameter_depth = 0usize;
     let mut pending_explicit_callable_parameters = false;
+    // A type-first signature (T <- name() / T• name()) defers ownership
+    // of its end-delimited body until the next visible line. When that line
+    // is 'begin', the marker stays aligned with the signature; otherwise
+    // the first statement opens the same checked indentation frame.
+    let mut pending_type_first_callable = false;
     // Expression continuation: unclosed `(`/`[` across lines and trailing
     // binary operators indent the following lines one level. This is purely
     // presentational and is derived only from visible (non-literal,
@@ -909,6 +914,12 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         content = canonicalize_export_line(&content);
         let instance_member =
             keyword_stack.is_empty() && in_direct_instance_container(&define_stack, &brace_stack);
+        let type_first_header = is_type_first_callable_header(&content, lex);
+        if type_first_header && instance_member {
+            // Canonical new-style instance methods use 'mtd', not 'fnc'.
+            // Never change a top-level function or static fnc in this pass.
+            content = canonicalize_type_first_instance_method(&content, lex);
+        }
         if !generator_header
             && keyword_stack.is_empty()
             && pending_callable_parameter_depth == 0
@@ -918,6 +929,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         {
             let allow_types = in_direct_module_container(&define_stack, &brace_stack);
             content = canonicalize_nested_define_member(&content, lex, allow_types);
+
         }
         // Interface and trait signatures, and struct instance members, are
         // also methods. Do not broaden executable class/actor detection or
@@ -931,7 +943,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         {
             return Err(FormatError::new(line_no, "obsolete method introducer; use mtd"));
         }
-        if !generator_header {
+        if !generator_header && !type_first_header {
             content = canonicalize_declaration_line(
                 &content,
                 lex,
@@ -978,7 +990,32 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         }
         let using_body_braces = using_body_braces(structural, &mut pending_using_header);
 
-        let starts_end = starts_block_keyword(structural, "end");
+        let type_first_callable_header =
+            is_type_first_callable_header(structural, LexState::default())
+                && end_delimited_callable_allowed(&define_stack, &brace_stack);
+        let begin_opener = pending_type_first_callable && structural.trim() == "begin";
+        if pending_type_first_callable && !structural.trim().is_empty() {
+            pending_type_first_callable = false;
+            if !begin_opener {
+                // No explicit begin: this first statement belongs to the
+                // preceding callable and must indent before it is rendered.
+                next_order += 1;
+                define_stack.push(DefineFrame {
+                    kind: DefineKind::Callable,
+                    order: next_order,
+                    brace_depth: brace_stack.len(),
+                    keyword_depth: keyword_stack.len(),
+                });
+                indent += 1;
+            }
+        }
+
+        // The generic block-keyword detector excludes 'end.' because
+        // 'object.end()' must not look like a closer. Here an exact 'end.'
+        // line is expressly a callable or container closer.
+        let starts_end = starts_block_keyword(structural, "end") || structural.trim() == "end.";
+        // Brace-form conditionals still close with `fi` (Java parseIf:
+        // "every if closes with fi"); the idiomatic spelling is `} fi`.
         // A completed braced conditional does not own a following outer fi.
         // Keep a legacy explicit fi only when no enclosing keyword-if owns it.
         while let Some(KeywordTerminator::FiBraced(depth)) = keyword_stack.last().copied() {
@@ -996,6 +1033,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             keyword_stack.pop();
         }
         // Explicit legacy `} fi` is retained when it belongs to the braced form.
+
         let brace_fi = {
             let after_braces =
                 structural.trim_start_matches(|c: char| c == '}' || c.is_whitespace());
@@ -1450,7 +1488,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
             indent += 1;
         }
 
-        if end_delimited_callable {
+        if end_delimited_callable || begin_opener {
             next_order += 1;
             define_stack.push(DefineFrame {
                 kind: DefineKind::Callable,
@@ -1459,6 +1497,9 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
                 keyword_depth: keyword_stack.len(),
             });
             indent += 1;
+        }
+        if type_first_callable_header {
+            pending_type_first_callable = true;
         }
 
         if let Some(kind) = guard_header {
@@ -1587,6 +1628,12 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         }
     }
 
+    if pending_type_first_callable {
+        return Err(FormatError::new(
+            normalized.lines().count().max(1),
+            "type-first callable header has no body (expected 'begin' or a statement and 'end')",
+        ));
+    }
     if pending_callable_parameter_depth != 0 {
         return Err(FormatError::new(
             normalized.lines().count().max(1),
@@ -1862,6 +1909,7 @@ fn leading_closing_braces(line: &str) -> usize {
 fn is_closer_line(line: &str) -> bool {
     line.starts_with('}')
         || starts_block_keyword(line, "end")
+        || line.trim() == "end."
         || starts_block_keyword(line, "fi")
         || starts_block_keyword(line, "done")
 }
@@ -2692,6 +2740,95 @@ fn canonicalize_defined_type_alias(line: &str, words: &[WordSpan]) -> Option<Str
     Some(rewrite_word_prefix(line, prefix, &canonical))
 }
 
+// Only declarations ending at their parameter list qualify. Preserve
+// expression 'x<-1', member calls, comments/strings, and unrelated fnc/mtd
+// forms. The delimiter has to be exactly U+2022 or contiguous ASCII '<-'.
+fn is_type_first_callable_header(line: &str, initial: LexState) -> bool {
+    let mut state = initial;
+    let visible: String = scan_visible(line, &mut state).into_iter().collect();
+    let source = visible.trim();
+    if !source.ends_with(')')
+        || source.contains('{')
+        || source.contains(';')
+        || source.contains('=')
+        || source.starts_with("return ")
+    {
+        return false;
+    }
+    let Some(open) = source.rfind('(') else {
+        return false;
+    };
+    if open == 0 || !source[open..].ends_with(')') {
+        return false;
+    }
+    let prefix = source[..open].trim_end();
+    let delim = if let Some(i) = prefix.find('•') {
+        (i, "•")
+    } else if let Some(i) = prefix.find("<-") {
+        (i, "<-")
+    } else {
+        return false;
+    };
+    let result_type = prefix[..delim.0].trim();
+    let function_name = prefix[delim.0 + delim.1.len()..].trim();
+    if result_type.is_empty()
+        || function_name.is_empty()
+        || !function_name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        || !function_name.chars().all(is_ident_char)
+    {
+        return false;
+    }
+    let first = result_type.split_whitespace().next().unwrap_or("");
+    if matches!(
+        first,
+        "if" | "while"
+            | "for"
+            | "return"
+            | "val"
+            | "let"
+            | "const"
+            | "new"
+            | "else"
+            | "match"
+            | "switch"
+            | "select"
+    ) {
+        return false;
+    }
+    // Literal '< -' or '< /*comment*/ -' are not valid return delimiters.
+    // Requiring the contiguous '<-' string prevents this false positive.
+    true
+}
+
+// Scoped canonicalization: only direct class/actor instance members with
+// a type-first return delimiter. Existing legacy bare-method formatting,
+// static fnc, and top-level fnc retain their established behavior.
+fn canonicalize_type_first_instance_method(line: &str, initial: LexState) -> String {
+    let spans = visible_word_spans(line, initial);
+    let word = |span: WordSpan| &line[span.start..span.end];
+    if spans.iter().take(3).any(|span| word(*span) == "static") {
+        return line.to_owned();
+    }
+    let Some(index) = spans.iter().position(|span| word(*span) == "fnc") else {
+        return line.to_owned();
+    };
+    if index > 1
+        || (index == 1 && !matches!(word(spans[0]), "pub" | "private"))
+        || !is_type_first_callable_header(line, initial)
+    {
+        return line.to_owned();
+    }
+    let mut formatted = line.to_owned();
+    formatted.replace_range(spans[index].start..spans[index].end, "mtd");
+    formatted
+}
+
+// Legacy "fnc name(...)" inside a class or actor is an instance method,
+// not a static, reifiable function. Drop only that declaration marker.
+// In particular never touch static fnc, comments, strings or nested callables.
 // Diagnose only a contextual obsolete introducer, not an identifier named
 // method(), a type field, a comment or a nested callable.
 fn obsolete_method_introducer(line: &str, initial: LexState) -> bool {
@@ -2717,6 +2854,7 @@ fn obsolete_method_introducer(line: &str, initial: LexState) -> bool {
 // In a direct nominal method scope, legacy fnc becomes a bare declaration.
 // Keep explicit mtd, statics, names, comments and nested bodies unchanged.
 fn canonicalize_instance_method_prefix(line: &str, words: &[WordSpan]) -> Option<String> {
+
     let is_modifier = |word: &str| {
         matches!(
             word,

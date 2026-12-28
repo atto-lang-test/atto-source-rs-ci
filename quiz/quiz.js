@@ -766,6 +766,7 @@ const questions = [
 const $ = id => document.getElementById(id);
 let i=0, score=0, answered=false;
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
+shuffle(questions);
 function show(){
  answered=false;
  const [question,options,correct,explanation,hint]=questions[i];
@@ -795,4 +796,4 @@ $("check").addEventListener("click",()=>{
  $("bar").value=i+1;$("check").disabled=true;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
 });
 $("next").addEventListener("click",()=>{if(!answered)return;if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
-$("retry").addEventListener("click",()=>{i=0;score=0;$("result").hidden=true;$("game").hidden=false;show();});show();
+$("retry").addEventListener("click",()=>{i=0;score=0;shuffle(questions);$("result").hidden=true;$("game").hidden=false;show();});show();

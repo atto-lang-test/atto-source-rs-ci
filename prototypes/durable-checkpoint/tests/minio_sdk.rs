@@ -6,7 +6,7 @@ use atto_durable_checkpoint_poc::{
     s3::{ConditionalTransport, Create, S3Chunks},
     s3_sdk::SdkTransport,
 };
-use aws_sdk_s3::{Client, config::{BehaviorVersion, Credentials, Region, RetryConfig}, primitives::ByteStream};
+use aws_sdk_s3::{Client, config::{BehaviorVersion, Credentials, Region, retry::RetryConfig}, primitives::ByteStream};
 use std::{sync::atomic::AtomicBool, time::{Duration, Instant}};
 
 fn request(c: &AtomicBool) -> Request<'_> {

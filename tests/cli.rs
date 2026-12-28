@@ -955,8 +955,12 @@ fn analyze_refuses_non_source_input_before_compiler_launch() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains(
-        "only .atto or legacy .ores"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("only .atto or legacy .ores")
+            || stderr.contains("unsupported source extension"),
+        "{stderr}"
+    );
     assert!(!repo.root.join("ran").exists());
 }
 

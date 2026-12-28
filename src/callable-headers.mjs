@@ -113,6 +113,10 @@ export function normalize_callable_headers(source) {
     // a complete result, and cannot declare a second result after params.
     if (!returnFirst && !arrowType && !colonType) return -1;
     if (returnFirst && (is(j, '->') || is(j, ':'))) return -1;
+    // Return-first effects bounds (e.g. `int <- f(x)\nraises Foo ::`) sit
+    // directly after params. Same bounded-lexical fail-closed rule as the
+    // colon-type path below: an unproved effects list never loses its prefix.
+    if (returnFirst && ['throws', 'raises', 'panics'].some(k => is(j, k))) return -1;
     if (!returnFirst) {
       j = skipType(j + 1);
       if (j < 0) return -1;

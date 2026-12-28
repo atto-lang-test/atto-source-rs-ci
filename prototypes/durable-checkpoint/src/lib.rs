@@ -42,3 +42,6 @@ pub mod state;
 pub mod s3;
 
 pub mod remote_manifest;
+
+#[cfg(feature = "s3-sdk")]
+pub mod s3_sdk;

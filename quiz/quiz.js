@@ -746,6 +746,21 @@ const questions = [
     ],
     "Consolidation candidates should be identified from actual co-change history, dependency cycles, shared build graphs, ownership, access policy and release cadence. For example, compiler-internal helpers, tightly coupled runtime modules, same-language SDK packages and closely related infrastructure modules may benefit from a focused monorepo. Independent compiler backends and cross-backend conformance suites can retain separate ownership and qualification boundaries; public and private infrastructure must not be combined in ways that expose private source. These are candidate categories, not approved repository migrations. Nested AGENTS.md and path-scoped CI can preserve local context inside a monorepo.",
     "Look for components that must change atomically and share security and release boundaries."
+  ],
+  [
+    "In \"Atto PL\" or \"AttoPL\", what does PL stand for?",
+    [
+      "Programming language",
+      "Partial limitation",
+      "Parametric lineage",
+      "Panda lambda",
+      "Privileged loanshark"
+    ],
+    [
+      0
+    ],
+    "PL stands for programming language. Atto PL identifies the Atto programming language, distinguishing it from other projects in the broader Atto ecosystem.",
+    "Think about what kind of software Atto itself is."
   ]
 ];
 const $ = id => document.getElementById(id);

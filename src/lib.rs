@@ -909,6 +909,16 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
         content = canonicalize_export_line(&content);
         let instance_member =
             keyword_stack.is_empty() && in_direct_instance_container(&define_stack, &brace_stack);
+        if !generator_header
+            && keyword_stack.is_empty()
+            && pending_callable_parameter_depth == 0
+            && lambda_expr_continuation.is_none()
+            && !pending_assignment_continuation
+            && in_direct_declaration_container(&define_stack, &brace_stack)
+        {
+            let allow_types = in_direct_module_container(&define_stack, &brace_stack);
+            content = canonicalize_nested_define_member(&content, lex, allow_types);
+        }
         // Interface and trait signatures, and struct instance members, are
         // also methods. Do not broaden executable class/actor detection or
         // the opt-in --insert-mtd behavior in other contexts.
@@ -930,6 +940,7 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
                     && in_direct_storage_container(&define_stack, &brace_stack),
             );
         }
+
         if keyword_stack.is_empty()
             && in_direct_storage_container(&define_stack, &brace_stack)
             && pending_callable_parameter_depth == 0
@@ -1892,6 +1903,91 @@ fn nearest_signature_context(defines: &[DefineFrame], braces: &[BraceFrame]) -> 
     newest
         .map(|(_, is_signature)| is_signature)
         .unwrap_or(false)
+}
+
+// Members of immediate declaration containers omit the file-root `define`.
+// A callable or expression body is not a declaration container.
+fn in_direct_declaration_container(defines: &[DefineFrame], braces: &[BraceFrame]) -> bool {
+    let latest_define = defines.last().map(|frame| (
+        frame.order,
+        matches!(frame.kind, DefineKind::Module | DefineKind::Class
+            | DefineKind::Actor | DefineKind::Interface | DefineKind::Contract
+            | DefineKind::Trait | DefineKind::Struct)
+    ));
+    let latest_brace = braces.last().map(|frame| (
+        frame.order,
+        matches!(frame.kind, BraceKind::Module | BraceKind::Class
+            | BraceKind::Actor | BraceKind::Interface | BraceKind::Contract
+            | BraceKind::Trait | BraceKind::Struct)
+    ));
+    match (latest_define, latest_brace) {
+        (Some((a, value)), Some((b, other))) => if a > b { value } else { other },
+        (Some((_, value)), None) | (None, Some((_, value))) => value,
+        (None, None) => false,
+    }
+}
+
+// Nested type declarations belong at module scope, never in a class or
+// actor body. Preserve unsupported nested heads for compiler diagnostics.
+fn in_direct_module_container(defines: &[DefineFrame], braces: &[BraceFrame]) -> bool {
+    let latest_define = defines.last().map(|frame| {
+        (frame.order, frame.kind == DefineKind::Module)
+    });
+    let latest_brace = braces.last().map(|frame| {
+        (frame.order, frame.kind == BraceKind::Module)
+    });
+    match (latest_define, latest_brace) {
+        (Some((a, value)), Some((b, other))) => if a > b { value } else { other },
+        (Some((_, value)), None) | (None, Some((_, value))) => value,
+        (None, None) => false,
+    }
+}
+
+// Remove nested `define` only in an unambiguous, plain-word declaration
+// prefix. Comments and malformed prefixes are preserved for diagnostics.
+fn canonicalize_nested_define_member(line: &str, initial: LexState, allow_types: bool) -> String {
+    let words = visible_word_spans(line, initial);
+    if words.len() < 3 {
+        return line.to_owned();
+    }
+    let word = |i: usize| &line[words[i].start..words[i].end];
+    let define_index = if word(0) == "define" {
+        0
+    } else if matches!(word(0), "pub" | "private") && word(1) == "define" {
+        1
+    } else {
+        return line.to_owned();
+    };
+    let mut head = define_index + 1;
+    while head < words.len() && matches!(word(head),
+        "pub" | "private" | "static" | "async" | "suspends"
+            | "suspend" | "abstract" | "pure" | "nlex" | "structural"
+    ) {
+        head += 1;
+    }
+    if head >= words.len()
+        || !matches!(word(head), "fnc" | "routine" | "class" | "actor"
+            | "isoactor" | "interface" | "contract"
+            | "trait" | "mtd" | "method" | "constructor"
+            | "let" | "val" | "const")
+        || (matches!(word(head), "class" | "actor" | "isoactor"
+            | "interface" | "contract" | "trait") && !allow_types)
+        // Module members keep an explicit `define` before type kinds
+        // (main's preservation contract); callable members still drop it.
+        || (allow_types && matches!(word(head), "class" | "actor" | "isoactor"
+            | "interface" | "contract" | "trait"))
+        || !plain_word_prefix(line, &words[..=head])
+    {
+        return line.to_owned();
+    }
+    let define = words[define_index];
+    let mut normalized = String::with_capacity(line.len());
+    normalized.push_str(line[..define.start].trim_end());
+    if define_index == 1 {
+        normalized.push(' ');
+    }
+    normalized.push_str(line[define.end..].trim_start());
+    normalized
 }
 
 // Only class/actor immediate members can use implicit receivers. Nested
@@ -2985,6 +3081,7 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
                 | "structural"
                 | "abstract"
                 | "quantum"
+                | "define"
                 | "fnc"
                 | "routine"
         )
@@ -3016,6 +3113,7 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
         }
     }
 
+    let mut saw_define = false;
     let mut visibility: Option<&str> = None;
     let mut is_static = false;
     let mut is_async = false;
@@ -3036,6 +3134,7 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
     for span in prefix {
         let word = &line[span.start..span.end];
         let duplicate = match word {
+            "define" => set_once(&mut saw_define),
             "pub" | "private" => {
                 if visibility.is_some() {
                     true
@@ -3086,6 +3185,9 @@ fn canonicalize_callable_declaration(line: &str, words: &[WordSpan]) -> Option<S
     }
 
     let mut canonical = Vec::new();
+    if saw_define {
+        canonical.push("define");
+    }
     if let Some(visibility) = visibility {
         canonical.push(visibility);
     }
@@ -3344,21 +3446,41 @@ fn define_kind(line: &str) -> Option<DefineKind> {
         };
     }
 
-    let mut words = line.split_whitespace().peekable();
-    // Compatibility order `pub define trait ...` is accepted by Java; only
-    // some kinds are reordered to `define pub ...`, so tolerate either.
-    if words
-        .next_if(|word| matches!(*word, "pub" | "private"))
-        .is_some()
-        && words.peek() != Some(&"define")
-    {
-        return None;
-    }
-    if words.next()? != "define" {
-        return None;
+    let header: Vec<&str> = line.split_whitespace().collect();
+    let has_define = header.first() == Some(&"define");
+    if !has_define {
+        // Nested types omit `define` canonically, including end-delimited
+        // class/interface/trait/contract bodies. Do not interpret an arbitrary
+        // use of `class` or `module` in an expression as a declaration.
+        // A `define` anywhere other than immediately after an optional
+        // leading `pub`/`private` (e.g. `static interface define Bad`)
+        // is malformed ordering, not a nested declaration: fail closed.
+        let define_at = header.iter().position(|word| *word == "define");
+        if let Some(at) = define_at {
+            let leading_ok = at == 1 && matches!(header.first(), Some(&"pub") | Some(&"private"));
+            if !leading_ok {
+                return None;
+            }
+        }
+        let mut found_kind = None;
+        for word in &header {
+            match *word {
+                "pub" | "private" | "abstract" | "shared" | "untrusted" | "static" => {}
+                "define" => {}
+                "class" => { found_kind = Some(DefineKind::Class); break; }
+                "module" => { found_kind = Some(DefineKind::Module); break; }
+                "interface" => { found_kind = Some(DefineKind::Interface); break; }
+                "contract" => { found_kind = Some(DefineKind::Contract); break; }
+                "trait" => { found_kind = Some(DefineKind::Trait); break; }
+                "struct" => { found_kind = Some(DefineKind::Struct); break; }
+                _ => return None,
+            }
+        }
+        return if header.last() == Some(&"as") { found_kind } else { None };
+
     }
 
-    for word in words {
+    for word in header.iter().skip(1).copied() {
         match word {
             "pub" | "private" | "abstract" | "shared" | "untrusted" | "static" => continue,
             "module" => return Some(DefineKind::Module),
@@ -3369,6 +3491,10 @@ fn define_kind(line: &str) -> Option<DefineKind> {
             "contract" => return Some(DefineKind::Contract),
             "trait" => return Some(DefineKind::Trait),
             "struct" => return Some(DefineKind::Struct),
+            // A callable ending in `end` is tracked by its own Callable
+            // frame. Treating `define fnc` as a type frame would leave a
+            // phantom frame after the function closes.
+            "fnc" | "routine" => return None,
             _ => return Some(DefineKind::Other),
         }
     }

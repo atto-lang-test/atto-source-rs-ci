@@ -63,10 +63,15 @@ jobs:
           node .github/scripts/package-playground.mjs
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:e2e
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:project
+          ATTO_QUIZ_STATIC_ROOT="$PWD/_site" node --test .github/scripts/quiz-browser.test.mjs
           cmp play/public/atto_compiler.wasm _site/play/public/atto_compiler.wasm
           test -s _site/whitepapers/index.html
           test -s _site/whitepapers/11-async-programming-and-structured-concurrency.html
           test -s _site/whitepapers/assets/11-structured-concurrency.svg
+          test -s _site/whitepapers/71-actor-boundary-law.html
+          test -s _site/whitepapers/assets/71-actor-boundary-law.svg
+          test -s _site/whitepapers/assets/71-invalidation-boundaries.svg
+          grep -q 'The Actor Boundary Law: Isolation as the Build System' _site/whitepapers/71-actor-boundary-law.html
           test -s _site/index.html
           test -s _site/atto-the-pl/index.html
           test -s _site/assets/site.css
@@ -128,6 +133,7 @@ jobs:
           node .github/scripts/package-playground.mjs
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:e2e
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:project
+          ATTO_QUIZ_STATIC_ROOT="$PWD/_site" node --test .github/scripts/quiz-browser.test.mjs
           node .github/scripts/verify-staged-release.mjs
   # Compatibility check: the active no-bypass main ruleset still requires
   # "verify-public-artifact". Until an administrator migrates that required

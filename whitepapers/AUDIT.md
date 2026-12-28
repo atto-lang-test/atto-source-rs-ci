@@ -93,3 +93,7 @@ Paper 69 (v0.2) describes the proposed `atto deploy` command: documented prior a
 ## Candidate extension: paper 70
 
 Paper 70 proposes protocol-typed actors inspired by Par, with two accessible SVG diagrams, primary references, formal proof obligations and backend acceptance fixtures. It is included in source and rendered validation inventories and the explicit documentation packaging allowlist. No deployment, proof or implementation receipt is claimed.
+
+## Series 0.7 candidate addendum (28 December 2026)
+
+Paper 71 (v0.1) states the actor boundary law: actor isolation as the unit of ownership, compilation, compositional verification and live upgrade. It distinguishes interface, ABI, implementation and proof identities, describes protocol-SCC invalidation, separates properties that compose from those that do not, and proposes a falsifiable evaluation plan. It adds two accessible SVG diagrams and is included in source and rendered validation inventories and the explicit packaging allowlist. No compiler, proof-cache, benchmark, deployment, security or backend-qualification receipt is claimed.

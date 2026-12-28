@@ -568,6 +568,7 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'whitepapers/68-vs-ray.html',
   'whitepapers/69-rapid-actor-deployment.html',
   'whitepapers/70-par-inspired-actor-protocols.html',
+  'whitepapers/71-actor-boundary-law.html',
   'whitepapers/assets/12-standard-library.svg',
   'whitepapers/assets/13-compile-time-programming.svg',
   'whitepapers/assets/14-browser-execution.svg',
@@ -627,6 +628,8 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'whitepapers/assets/69-rapid-actor-deployment.svg',
   'whitepapers/assets/70-par-inspired-actor-protocols.svg',
   'whitepapers/assets/70-par-progress-boundary.svg',
+  'whitepapers/assets/71-actor-boundary-law.svg',
+  'whitepapers/assets/71-invalidation-boundaries.svg',
   // Owner-supplied wordmark gallery: one reviewed index, one stylesheet and the
   // 16 square + 16 landscape PNGs, each pinned by validateLogoPng.
   'logos/index.html',

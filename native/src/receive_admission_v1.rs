@@ -5,6 +5,16 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_GATE: AtomicU64 = AtomicU64::new(1);
+fn next_gate(counter: &AtomicU64) -> Result<u64, Error> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(Error::Exhausted)?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(current),
+            Err(actual) => current = actual,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Data, Method }
@@ -41,8 +51,7 @@ impl<const N: usize> Admission<N> {
             || data_limit.checked_add(method_limit).filter(|n| *n <= N).is_none() {
             return Err(Error::InvalidConfig);
         }
-        let gate = NEXT_GATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-            |value| value.checked_add(1)).map_err(|_| Error::Exhausted)?;
+        let gate = next_gate(&NEXT_GATE)?;
         Ok(Self { gate, actor, incarnation, mode, data_limit, method_limit,
             next: 0, fenced: false, slots: [None; N] })
     }
@@ -233,6 +242,35 @@ mod tests {
         assert_eq!(g.live(Kind::Data), 1);
         assert!(!g.checkpoint_ready());
         assert_eq!(g.admit(Kind::Data), Err(Error::Fenced));
+    }
+    #[test]
+    fn cancellation_after_early_wake_and_running_return_drains_once() {
+        let mut g = Admission::<1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
+        let t = g.admit(Kind::Data).unwrap();
+        let turn = g.begin(t).unwrap();
+        let w = g.prepare_wait(turn).unwrap();
+        g.wake(w).unwrap();
+        g.cancel(t).unwrap();
+        g.confirm_park_returned(turn).unwrap();
+        assert_eq!(g.begin(t), Err(Error::WrongPhase));
+        assert_eq!(g.wake(w), Err(Error::WrongPhase));
+        assert_eq!(g.admit(Kind::Data), Err(Error::Capacity));
+        drain(&mut g, t);
+        let t2 = g.admit(Kind::Data).unwrap();
+        let turn2 = g.begin(t2).unwrap();
+        g.cancel(t2).unwrap();
+        assert_eq!(g.begin_cleanup(t2), Err(Error::WrongPhase));
+        g.finish_turn(turn2).unwrap();
+        drain(&mut g, t2);
+        g.fence();
+        assert!(g.checkpoint_ready());
+    }
+    #[test]
+    fn gate_counter_exhaustion_is_nonwrapping() {
+        let local = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(next_gate(&local), Ok(u64::MAX - 1));
+        assert_eq!(next_gate(&local), Err(Error::Exhausted));
+        assert_eq!(local.load(Ordering::Relaxed), u64::MAX);
     }
     #[test]
     fn checked_exhaustion_and_foreign_gate() {

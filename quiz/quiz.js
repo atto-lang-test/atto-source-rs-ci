@@ -209,7 +209,7 @@ const questions = [
     [
       0
     ],
-    "A serial actor processes one message at a time, including across suspension under the intended admission contract. This is distinct from thread affinity: an actor can also be configured so only one selected pool thread executes its work. A serial actor need not be permanently pinned, and pinning alone does not establish message serialization.",
+    "A serial actor processes one message at a time, including across suspension under the intended admission contract. This is distinct from thread affinity: an actor can also be configured so only one selected pool thread executes its work. A serial actor need not permanently execute on the same worker thread, and thread affinity alone does not establish message serialization.",
     "Think about the number of messages admitted for processing at once."
   ],
   [
@@ -457,15 +457,15 @@ const questions = [
       "Serial execution admits one message at a time",
       "Thread affinity restricts execution to one selected worker thread",
       "They are independent scheduling constraints",
-      "A pinned actor automatically processes only one message at a time",
-      "Every serial actor must be pinned permanently"
+      "An actor restricted to one worker thread automatically processes only one message at a time",
+      "Every serial actor must permanently execute on the same worker thread"
     ],
     [
       0,
       1,
       2
     ],
-    "Serial admission limits logical message processing to one invocation at a time. Thread affinity restricts which physical pool worker may execute the actor. A serial actor may move between workers when allowed, while a pinned actor could interleave multiple suspended invocations unless serial admission is also enabled. The two policies can be combined.",
+    "Serial admission limits logical message processing to one invocation at a time. Thread affinity restricts which physical pool worker may execute the actor. A serial actor may move between workers when allowed, while an actor restricted to one worker thread could interleave multiple message invocations across suspension points unless serial admission is also enabled. The two policies can be combined.",
     "Separate logical message admission from physical worker selection."
   ],
   [
@@ -489,7 +489,7 @@ const questions = [
     "Distinguish a logical tenant boundary from an OS process, a hardware VM and a source interpreter."
   ],
   [
-    "How does Atto differ from Rust, and what do they have in common?",
+    "How does Atto differ from Rust, and what do they have in common? (Pick true statements)",
     [
       "Actor-native primitives and separate actor heaps",
       "Object parameters borrowed by default",

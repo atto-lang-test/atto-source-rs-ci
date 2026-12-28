@@ -310,7 +310,7 @@ const questions = [
   [
     "What is the intended compilation model?",
     [
-      "Ahead-of-time compilation across qualified backends",
+      "Ahead-of-time compilation across qualified backends, with optional JIT compilation for optimizations, instrumentation and metadata operations",
       "Mandatory interpretation",
       "Mandatory runtime source parsing",
       "Tracing GC as compilation"
@@ -318,7 +318,7 @@ const questions = [
     [
       0
     ],
-    "Atto targets AOT compilation before application execution across qualified backends. Runtime scheduling and dynamic dispatch are compatible with AOT. Full backend parity is a goal, not a claim that every backend already meets it.",
+    "Atto targets AOT compilation before application execution across qualified backends, with optional JIT compilation for optimizations, instrumentation and metadata operations. JIT is not required for ordinary application execution and does not replace the AOT model. Runtime scheduling and dynamic dispatch are compatible with AOT. Full backend parity is a goal, not a claim that every backend already meets it.",
     "Think about when executable instructions are produced."
   ],
   [
@@ -857,7 +857,7 @@ const explanationDiagrams = {
   "What does migrate! aim to support?": "Source actor --> checkpoint / transfer --> Target actor\n     |                                          |\n     +------ fence old generation --------------+\n                      then activate",
   "What is the purpose of incarnation fencing?": "Generation 7 --> rejected after fence\nAuthority: current generation = 8\nGeneration 8 --> accepted",
   "Does Atto require one OS process per tenant?": "One OS process\n  +-- Shared runtime\n  +-- TenantVM A --> private actor heaps\n  +-- TenantVM B --> private actor heaps\n  +-- TenantVM C --> private actor heaps",
-  "What is the intended compilation model?": "Atto source --> Compiler --> Target executable\n                  AOT          |\n                               v\n                          Native execution",
+  "What is the intended compilation model?": "Atto source --> AOT compiler --> Target executable\n                                      |\n                                      v\n                                Execution\n                                      |\n                              Optional JIT for\n                       optimization / instrumentation\n                            / metadata operations",
   "Which are useful incremental compilation boundaries?": "Package\n  +-- Namespace\n        +-- Actor A [build unit]\n        +-- Actor B [build unit]\n        +-- Actor C [build unit]",
   "What does shard! tensor over a mesh aim to express?": "Tensor --> shard across mesh\n          +------+------+ \n          | A    | B    |\n          +------+------+ \n          | C    | D    |\n          +------+------+",
   "What does atto build do?": "atto build --> attoc --> executable artifact",

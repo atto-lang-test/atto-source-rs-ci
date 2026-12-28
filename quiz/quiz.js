@@ -878,7 +878,7 @@ const explanationDiagrams = {
   "Which measurements would substantiate the claim that isolation is the build system?": "Private edit --> Build A --> Verify A --> Deploy A\n                    |           |           |\n                count/time   proof reuse   loss/latency\nSchema edit --> Measure affected protocol edges"
 };
 const $ = id => document.getElementById(id);
-let i=0, score=0, const state=current();answered=state.graded;
+let i=0, score=0, answered=false;
 const history=new Map();
 function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][1].map((_,n)=>n)),selected:[],graded:false,hint:false,explanation:false});return history.get(i);}
 function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
@@ -886,7 +886,7 @@ function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random
 const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n<33?'Fundamentals':([34,35,36,39,40,47,48,49].includes(n)?'Advanced':'Intermediate')]));
 shuffle(questions);
 function show(){
- answered=false;
+ const state=current();answered=state.graded;
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
@@ -901,7 +901,7 @@ function show(){
   input.type=correct.length>1?"checkbox":"radio";input.name="answer";input.value=n;
   input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";choice.textContent=options[n];label.append(input,choice);field.append(label);
  }
- $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
+ $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("edit").hidden=true;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
 }
 function renderFeedback(selected){
  const [,options,correct]=questions[i];
@@ -913,13 +913,19 @@ function renderFeedback(selected){
   input.disabled=true;const right=correct.includes(Number(input.value));
   if(right||input.checked){const label=input.parentElement;label.classList.add(right?(input.checked?"choice-right":"choice-missed"):"choice-wrong");const marker=document.createElement("span");marker.className=right?(input.checked?"right":"missed"):"wrong";marker.textContent=right?(input.checked?"Correct choice":"Missed correct choice"):"Incorrect choice";label.append(marker);}
  }
- $("bar").value=[...history.values()].filter(s=>s.graded).length;$("check").disabled=true;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
+ $("bar").value=[...history.values()].filter(s=>s.graded).length;$("check").disabled=true;$("edit").hidden=false;$("explanation-box").hidden=false;$("next").hidden=false;$("next").textContent=i===questions.length-1?"See results":"Next question";
 }
 $("check").addEventListener("click",()=>{
  if(answered)return;saveView();const state=current(),selected=state.selected;
  if(!selected.length){$("feedback").textContent="Choose an answer first.";return;}
  answered=true;state.graded=true;const correct=questions[i][2];if(selected.length===correct.length&&correct.every(n=>selected.includes(n)))score++;
  renderFeedback(selected);
+});
+$("edit").addEventListener("click",()=>{
+ if(!answered)return;
+ saveView();const state=current(),correct=questions[i][2];
+ if(state.selected.length===correct.length&&correct.every(n=>state.selected.includes(n)))score--;
+ state.graded=false;state.explanation=false;show();
 });
 $("back").addEventListener("click",()=>{if(i>0){saveView();i--;show();}});
 $("next").addEventListener("click",()=>{if(!answered)return;saveView();if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});

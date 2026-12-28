@@ -30,6 +30,7 @@ try {
   if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
   $('explanation-box').open=true;const diagram=explanationDiagrams[questions[n][0]];check($('text-diagram').hidden===!diagram,'diagram visibility');if(diagram)check($('text-diagram').textContent===diagram,'diagram content');
   if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
+  if(n===0){check(!$('edit').hidden,'edit available');$('edit').click();check(!$('check').disabled&&$('edit').hidden&&$('next').hidden,'editing unlocks');check([...$('options').querySelectorAll('input:checked')].length===questions[n][2].length,'edit preserves selections');$('check').click();check($('feedback').textContent.startsWith('Correct!'),'recheck correct');}
   const order=inputs.map(x=>x.value).join(',');
   $('next').click();
   if(n===0){$('back').click();check($('feedback').textContent.startsWith('Correct!'),'back restores feedback');check([...$('options').querySelectorAll('input')].map(x=>x.value).join(',')===order,'back preserves order');check($('check').disabled,'no double scoring');$('next').click();}
@@ -38,7 +39,7 @@ try {
  $('retry').click();check(!$('game').hidden&&$('bar').value===0,'restart');
  const partial=questions.findIndex(q=>q[2].length>=2&&q[2].length<q[1].length);
  check(partial>=0,'partial fixture');
- for(let n=0;n<=partial;n++){const inputs=[...$('options').querySelectorAll('input')],correct=questions[n][2];if(n===partial){inputs.find(x=>correct.includes(Number(x.value))).click();inputs.find(x=>!correct.includes(Number(x.value))).click();$('check').click();check($('feedback').classList.contains('feedback-partial'),'orange partial');check($('options').querySelector('.choice-wrong .choice-text'),'wrong squiggle target');check($('options').querySelector('.choice-missed'),'missed answer');break;}for(const x of inputs)if(correct.includes(Number(x.value)))x.click();$('check').click();$('next').click();}
+ for(let n=0;n<=partial;n++){const inputs=[...$('options').querySelectorAll('input')],correct=questions[n][2];if(n===partial){inputs.find(x=>correct.includes(Number(x.value))).click();inputs.find(x=>!correct.includes(Number(x.value))).click();$('check').click();check($('feedback').classList.contains('feedback-partial'),'orange partial');check($('options').querySelector('.choice-wrong .choice-text'),'wrong squiggle target');check($('options').querySelector('.choice-missed'),'missed answer');$('edit').click();for(const x of $('options').querySelectorAll('input'))if(x.checked!==correct.includes(Number(x.value)))x.click();$('check').click();check($('feedback').textContent.startsWith('Correct!'),'partial corrected');break;}for(const x of inputs)if(correct.includes(Number(x.value)))x.click();$('check').click();$('next').click();}
  document.body.dataset.quizTest='PASS';
 }catch(e){document.body.dataset.quizTest='FAIL';document.body.append(document.createTextNode(e.stack));}
 `;

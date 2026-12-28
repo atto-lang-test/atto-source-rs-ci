@@ -586,7 +586,7 @@ const questions = [
     "Automatic memory management need not mean tracing garbage collection."
   ],
   [
-    "Why distinguish tasks, actors and native threads?",
+    "How do tasks, actors and native threads differ in Atto? (Pick true statements)",
     [
       "Tasks represent units of computation",
       "Actors provide identity, message handling and isolated state",
@@ -868,7 +868,7 @@ const explanationDiagrams = {
   "How do Rust Send and Sync relate to Atto actor ownership?": "Rust threads:  Thread A -- Send/Sync -- Thread B\nAtto actors:   Heap A ---- typed send ---> Heap B\n               Local ownership            Local ownership",
   "Why might Atto potentially compile faster than Rust?": "Actor A edit --> Local ownership check --> Codegen A\n                      |\n               stable interface\n                      |\n               reuse B and C (target)",
   "What does zero-GC mean in Atto?": "Allocate --> Own / borrow --> Lifetime ends\n                                  |\n                                  v\n                          Compiler-planned reclaim",
-  "Why distinguish tasks, actors and native threads?": "Actor identity / state\n  +-- Task A\n  +-- Task B\n       |\n       v\nRuntime scheduler --> OS worker threads",
+  "How do tasks, actors and native threads differ in Atto? (Pick true statements)": "Actor identity / state\n  +-- Task A\n  +-- Task B\n       |\n       v\nRuntime scheduler --> OS worker threads",
   "Why distinguish suspending and non-suspending functions?": "Invocation --> work --> suspend --> resume --> finish\n                         |\n                   worker can run other work",
   "Why support callback invocation cardinality contracts?": "Callback contract --> allowed invocation count\n                       0 / 1 / multiple\n                              |\n                       capture lifetime checks",
   "What are potential benefits of hot-loading actors and supervisors?": "Actor image v1 --> compatibility check --> Actor image v2\n                          |\n                   state migration / fencing\n                   rollback if needed",

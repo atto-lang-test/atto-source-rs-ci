@@ -843,6 +843,40 @@ const questions = [
     "Prefer reproducible measurements of the actual edit-to-deployment path."
   ]
 ];
+const explanationDiagrams = {
+  "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
+  "Do all actors have a supervisor in Atto?": "Root supervisor\n  +-- Supervisor A\n  |     +-- Actor A1\n  |     +-- Actor A2\n  +-- Actor B",
+  "Can an actor also be a supervisor?": "Supervisor\n  +-- Actor / supervisor\n        +-- Child actor",
+  "What should happen when a mailbox or stdio channel is full?": "Sender --> [ bounded channel ] --> Receiver\n                    FULL\n                     |\n           suspend / capacity error\n           (according to send contract)",
+  "What is the intended role of OresVM?": "OS process\n  OresVM (host)\n    +-- Scheduler and host capabilities\n    +-- TenantVM A --> Actors\n    +-- TenantVM B --> Actors",
+  "What does copy! represent?": "Owner ----> [ object ] <---- Read view\n                     <---- Read view\n             No writer while shared",
+  "What does copy!! represent?": "Original owner --> [ object A ]\n                         | deep copy\n                         v\nNew owner -------> [ object B ]\n                   Independent storage",
+  "Which ownership arrangements are allowed?": "Exclusive phase:   Writer --> [ value ]\nShared phase:      Reader --> [ value ]\n                   Reader --> [ value ]\n                   No concurrent writer",
+  "Why use separate actor heaps?": "[ Actor A heap ] -- typed transfer --> [ Actor B heap ]\n   local analysis                         local analysis\n                no mutable alias edge",
+  "What does checkpoint! aim to support?": "Actor state --> Consistent checkpoint\n                       |\n                       v\n                 Durable storage\n                       |\n                       v\n                 Restore actor",
+  "What does migrate! aim to support?": "Source actor --> checkpoint / transfer --> Target actor\n     |                                          |\n     +------ fence old generation --------------+\n                      then activate",
+  "What is the purpose of incarnation fencing?": "Generation 7 --> rejected after fence\nAuthority: current generation = 8\nGeneration 8 --> accepted",
+  "Does Atto require one OS process per tenant?": "One OS process\n  +-- Shared runtime\n  +-- TenantVM A --> private actor heaps\n  +-- TenantVM B --> private actor heaps\n  +-- TenantVM C --> private actor heaps",
+  "What is the intended compilation model?": "Atto source --> Compiler --> Target executable\n                  AOT          |\n                               v\n                          Native execution",
+  "Which are useful incremental compilation boundaries?": "Package\n  +-- Namespace\n        +-- Actor A [build unit]\n        +-- Actor B [build unit]\n        +-- Actor C [build unit]",
+  "What does shard! tensor over a mesh aim to express?": "Tensor --> shard across mesh\n          +------+------+ \n          | A    | B    |\n          +------+------+ \n          | C    | D    |\n          +------+------+",
+  "What does atto build do?": "atto build --> attoc --> executable artifact",
+  "How is incremental compilation intended to work in Atto?": "Edit Actor A --> Recompile A --> Interface hash\n                                    |\n                     unchanged -----+----- changed\n                         |                    |\n                     reuse B,C          invalidate dependents",
+  "How does Atto's borrow checking address shallow-copy aliasing problems familiar from Go?": "Shared read views: A --> [ value ] <-- B\n                    no writer\nDeep copy:         A --> [ value A ]\n                   B --> [ value B ]",
+  "What does atto run do?": "atto run --> attoc --> executable --> launch",
+  "What is a TenantVM in Atto?": "OresVM host\n  +-- TenantVM A [capabilities / lifecycle]\n  |     +-- Actor A [heap]\n  |     +-- Actor B [heap]\n  +-- TenantVM B [capabilities / lifecycle]",
+  "How do Rust Send and Sync relate to Atto actor ownership?": "Rust threads:  Thread A -- Send/Sync -- Thread B\nAtto actors:   Heap A ---- typed send ---> Heap B\n               Local ownership            Local ownership",
+  "Why might Atto potentially compile faster than Rust?": "Actor A edit --> Local ownership check --> Codegen A\n                      |\n               stable interface\n                      |\n               reuse B and C (target)",
+  "What does zero-GC mean in Atto?": "Allocate --> Own / borrow --> Lifetime ends\n                                  |\n                                  v\n                          Compiler-planned reclaim",
+  "Why distinguish tasks, actors and native threads?": "Actor identity / state\n  +-- Task A\n  +-- Task B\n       |\n       v\nRuntime scheduler --> OS worker threads",
+  "Why distinguish suspending and non-suspending functions?": "Invocation --> work --> suspend --> resume --> finish\n                         |\n                   worker can run other work",
+  "Why support callback invocation cardinality contracts?": "Callback contract --> allowed invocation count\n                       0 / 1 / multiple\n                              |\n                       capture lifetime checks",
+  "What are potential benefits of hot-loading actors and supervisors?": "Actor image v1 --> compatibility check --> Actor image v2\n                          |\n                   state migration / fencing\n                   rollback if needed",
+  "Why can a long-running Atto process contain application and infrastructure actors?": "One Atto process\n  +-- Application actors\n  +-- Infrastructure actors\n  +-- Runtime / supervision\n       External services where required",
+  "Which potential benefits follow from Atto's actor-owned heaps and strict typed message boundaries?": "Actor-owned heap + typed protocol\n          |\n          +-- Local ownership analysis\n          +-- Incremental compilation\n          +-- Composable verification\n          +-- Compatible live upgrade",
+  "What must hold for actor-granular compilation, verification and hot deployment to be sound?": "Actor A <-- typed protocol --> Actor B\n   |                              |\nCode + contract              Code + contract\n   |                              |\nProof certificate            Proof certificate\n   +-------- composition ---------+\n       Versioned dependencies / trusted base",
+  "Which measurements would substantiate the claim that isolation is the build system?": "Private edit --> Build A --> Verify A --> Deploy A\n                    |           |           |\n                count/time   proof reuse   loss/latency\nSchema edit --> Measure affected protocol edges"
+};
 const $ = id => document.getElementById(id);
 let i=0, score=0, const state=current();answered=state.graded;
 const history=new Map();
@@ -859,7 +893,7 @@ function show(){
  $("question").textContent=question; $("difficulty").textContent=difficultyByQuestion.get(question);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  $("clue").textContent=hint; $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); $("explanation").textContent=explanation;const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){

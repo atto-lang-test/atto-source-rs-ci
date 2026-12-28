@@ -28,6 +28,7 @@ try {
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');
   if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
+  $('explanation-box').open=true;const diagram=explanationDiagrams[questions[n][0]];check($('text-diagram').hidden===!diagram,'diagram visibility');if(diagram)check($('text-diagram').textContent===diagram,'diagram content');
   if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
   const order=inputs.map(x=>x.value).join(',');
   $('next').click();

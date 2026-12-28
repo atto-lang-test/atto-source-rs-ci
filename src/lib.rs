@@ -9,6 +9,8 @@ pub mod actor_slab_heap;
 pub mod actor_slab_temporal_heap;
 /// Trusted host terminal drain gate; not guest scheduling or release authority.
 pub mod actor_terminal_drain;
+/// Trusted-host logical invocation admission, not guest scheduling.
+pub mod receive_admission_v1;
 pub mod backend;
 /// Pinned public Rust finite ontology host candidate; no guest lowering or authority.
 pub mod finite_ontology_v1;

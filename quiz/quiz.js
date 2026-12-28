@@ -553,7 +553,7 @@ const questions = [
       "Actor boundaries can localize borrow checking",
       "Separate heaps restrict cross-actor mutable aliasing",
       "Stable message contracts can reduce incremental invalidation",
-      "Independent compilation units can potentially be analyzed in parallel",
+      "Atto's isolated actor heaps and typed message boundaries provide additional actor-level units for parallel ownership analysis, beyond conventional package and module boundaries",
       "Atto does not need type checking",
       "Atto can ignore lifetime safety"
     ],

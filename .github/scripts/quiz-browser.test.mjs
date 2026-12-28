@@ -24,7 +24,7 @@ try {
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');
-  if(n===14||n===31)check(!$('actor-diagram').hidden,'actor diagram');
+  if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
   if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
   $('next').click();
  }

@@ -1980,9 +1980,10 @@ fn canonicalize_nested_define_member(line: &str, initial: LexState, allow_types:
             | "let" | "val" | "const")
         || (matches!(word(head), "class" | "actor" | "isoactor"
             | "interface" | "contract" | "trait") && !allow_types)
-        // Module members keep an explicit `define` (main's preservation
-        // contract); only non-module nested declarations drop it.
-        || allow_types
+        // Module members keep an explicit `define` before type kinds
+        // (main's preservation contract); callable members still drop it.
+        || (allow_types && matches!(word(head), "class" | "actor" | "isoactor"
+            | "interface" | "contract" | "trait"))
         || !plain_word_prefix(line, &words[..=head])
     {
         return line.to_owned();

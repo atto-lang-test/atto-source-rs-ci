@@ -38,7 +38,10 @@ fn fold_reference_vectors_not_compiled_guest() {
 #[test]
 fn pure_policy_never_grants_cell_mutability() {
     // Check the actual predicate bodies, independently of explanatory prose.
-    assert_predicate("can_borrow_read", "readers>=0&&readers<65535&&!writer_active");
+    assert_predicate(
+        "can_borrow_read",
+        "readers>=0&&readers<65535&&!writer_active",
+    );
     assert_predicate("can_borrow_write", "readers==0&&!writer_active");
 }
 
@@ -89,7 +92,10 @@ fn no_core_policy_predicate_is_a_borrow_capability_or_guest_proof() {
         "valid_loan_state",
         "readers>=0&&readers<=65535&&(!writer_active||readers==0)",
     );
-    assert_predicate("can_owner_read", "readers>=0&&readers<=65535&&!writer_active");
+    assert_predicate(
+        "can_owner_read",
+        "readers>=0&&readers<=65535&&!writer_active",
+    );
     for method in ["can_owner_write", "can_move_owner", "can_suspend_unpinned"] {
         assert_predicate(method, "readers==0&&!writer_active");
     }

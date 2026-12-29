@@ -33,6 +33,7 @@ mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
+mod inheritance;
 
 /// Conservative proof over a closed typed tree; no calls, locals, casts,
 /// refinement checks, state reads or other potentially effectful nodes.
@@ -726,6 +727,11 @@ struct FnCx<'a> {
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
     nll_fuel: usize,
+    /// Source-local frozen shared handles in the bounded leaf-class profile.
+    /// These are still ordinary Wasm i32 object offsets. The existing guest
+    /// bump heap does not have reference counting or deterministic class drop;
+    /// no general Shared<T>, nested graph or cross-actor sharing is admitted.
+    shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: BTreeMap<u32, ScopedLoan>,
     /// Proven typed compile-time scalar bindings only; ordinary locals never enter.
@@ -1100,9 +1106,10 @@ fn validate_unlowered_nominal_types(p: &Program) -> R<()> {
         if p.classes.iter().any(|x| x.name == decl.name)
             || p.enums.iter().any(|x| x.name == decl.name)
             || p.actors.iter().any(|x| x.name == decl.name)
+            || p.contracts.iter().any(|x| x.name == decl.name)
         {
             return Err(Diagnostic::new(decl.pos, "E_DUPLICATE",
-                "newtype identity collides with a nominal class/enum/actor"));
+                "newtype identity collides with a nominal class/enum/actor/contract"));
         }
         if !names.insert(decl.name.as_str()) {
             return Err(Diagnostic::new(decl.pos, "E_DUPLICATE",
@@ -1182,6 +1189,11 @@ fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::
     origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
     *origin = None;
     validate_unlowered_nominal_types(p)?;
+    let flattened;
+    let p=if !p.contracts.is_empty() || p.classes.iter().any(|c| !c.bases.is_empty() || !c.implements.is_empty() || c.methods.iter().any(|m|m.override_member)) {
+        flattened=inheritance::lower(p)?;
+        &flattened
+    }else{p};
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
@@ -3606,6 +3618,7 @@ impl<'a> FnCx<'a> {
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
             nll_fuel: NLL_WORK_BUDGET,
+            shared_handles: BTreeSet::new(),
             loans: BTreeMap::new(),
             const_scalars: BTreeMap::new(),
             state_write_scope: false,
@@ -3701,6 +3714,7 @@ impl<'a> FnCx<'a> {
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
+        let shared_handles = std::mem::take(&mut self.shared_handles);
         let fresh_class_roots = std::mem::take(&mut self.fresh_class_roots);
         let borrowed_slots = std::mem::take(&mut self.borrowed_slots);
         let loans = std::mem::take(&mut self.loans);
@@ -3712,6 +3726,7 @@ impl<'a> FnCx<'a> {
         self.recover_cursor = prev_cursor;
         self.recover_error = prev_error;
         self.loans = loans;
+        self.shared_handles = shared_handles;
         self.moved = moved;
         self.fresh_class_roots = fresh_class_roots;
         self.borrowed_slots = borrowed_slots;
@@ -3910,6 +3925,7 @@ impl<'a> FnCx<'a> {
             }
             for l in ended {
                 self.loans.remove(&l.slot);
+                self.shared_handles.remove(&l.slot);
                 self.moved.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
                 self.borrowed_slots.remove(&l.slot);
@@ -4276,6 +4292,16 @@ impl<'a> FnCx<'a> {
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
                 }
+                if let ExprKind::Ownership(OwnershipOp::Share, false, inner) = &init.kind {
+                    // A narrow *class* path, separate from the existing scalar
+                    // identity share! expression. The source must be a named,
+                    // live owner or an existing tracked frozen handle.
+                    if let ExprKind::Var(source) = &inner.kind {
+                        if matches!(self.lookup(source).map(|l| l.ty), Some(Type::Class(_))) {
+                            return self.share_leaf_class_binding(*kind, name, *ty, inner, *pos);
+                        }
+                    }
+                }
                 let want = match ty {
                     Some(t) => Some(self.resolve(*t, *pos)?),
                     None => None,
@@ -4355,6 +4381,10 @@ impl<'a> FnCx<'a> {
                     Some(l) => (l.slot, l.ty, l.permissions.can_rebind(), l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
                 };
+                if self.shared_handles.contains(&slot) {
+                    return Err(Diagnostic::new(*pos, "E_SHARED_MUTATION",
+                        "frozen shared handle cannot be rebound without a verified shared-owner drop"));
+                }
                 if !mutable || mail {
                     return Err(Diagnostic::new(
                         *pos,
@@ -5366,6 +5396,10 @@ impl<'a> FnCx<'a> {
         }
         if let ExprKind::Var(name) = &target.kind {
             if let Some(local) = self.lookup(name) {
+                if self.shared_handles.contains(&local.slot) {
+                    return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
+                        "cannot write through a frozen shared handle"));
+                }
                 if self.borrowed_slots.contains(&local.slot) && !self.loans.contains_key(&local.slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot mutate through an expired borrowed class alias"));
@@ -5662,6 +5696,72 @@ impl<'a> FnCx<'a> {
         Ok(v)
     }
 
+    /// First executable sharing slice: readonly leaf-class handles in a
+    /// single guest Wasm allocation domain. No heap/refcount change is made:
+    /// the existing bump-allocated class instance is intentionally never freed.
+    /// A future Shared<T> implementation must add tracked retain/release/drop,
+    /// deep graph freezing, checked runtime identity, and actor domain gates.
+    fn share_leaf_class_binding(&mut self, kind: BindKind, name: &str,
+        annotation: Option<Type>, inner: &Expr, pos: Pos) -> R<TStmt> {
+        let ExprKind::Var(source) = &inner.kind else {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "first frozen-class share! profile requires a named local"));
+        };
+        let (source_slot, source_ty) = match self.lookup(source) {
+            Some(l) => (l.slot, l.ty),
+            None => return Err(Diagnostic::new(pos, "E_UNBOUND",
+                format!("unknown share! owner '{source}'"))),
+        };
+        let Type::Class(c) = source_ty else {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "frozen-class share! needs a class-typed owned local"));
+        };
+        let class = &self.g.classes[c as usize];
+        // No reachable nested mutable graph or external method that could
+        // manufacture/retain a writable alias. Scalars, enums and immutable
+        // strings can be safely read from the frozen object.
+        if class.state_container || !class.methods.is_empty()
+            || class.fields.iter().any(|f| !matches!(f.ty,
+                Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "frozen-class share! currently admits only leaf classes with scalar fields and no instance methods"));
+        }
+        if self.borrowed_slots.contains(&source_slot)
+            || self.loans.values().any(|loan| loan.owner == source_slot)
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE_ALIAS",
+                "cannot freeze or duplicate a handle with outstanding lexical loans"));
+        }
+        if let Some(tr) = self.trace.as_mut() { tr.unavailable("shared handles require frozen provenance"); }
+        let existing_shared = self.shared_handles.contains(&source_slot);
+        if !existing_shared
+            && self.loop_floors.last().is_some_and(|floor| source_slot < *floor)
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "cannot repeatedly freeze an owner declared outside a loop"));
+        }
+        let value = self.value(inner)?;
+        if let Some(t) = annotation {
+            let expected = self.resolve(t, pos)?;
+            if expected != value.ty {
+                return Err(type_err(pos, format!(
+                    "frozen shared binding '{name}' expects {}, found {}",
+                    self.tn(expected), self.tn(value.ty))));
+            }
+        }
+        // Only the already-tracked shared handle may be duplicated. A fresh
+        // freeze consumes the original exclusive ownership capability.
+        let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
+        if !existing_shared {
+            self.moved.insert(source_slot, Some(inner.pos));
+        }
+        // A frozen alias cannot be certified as an exclusive class loan.
+        if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
+        self.shared_handles.insert(slot);
+        Ok(TStmt::Set(slot, value))
+    }
+
     /// Class loans are bound to lexical locals; no owner transfer or escape.
     fn borrow_binding(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
                       inner: &Expr, mutable: bool, pos: Pos) -> R<TStmt> {
@@ -5683,6 +5783,10 @@ impl<'a> FnCx<'a> {
             Some(l) => (l.slot, l.ty),
             None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
         };
+        if self.shared_handles.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "loaning a frozen shared class handle needs typed shared-borrow provenance (not yet supported)"));
+        }
         // The whole-owner straight-line exporter cannot represent projected
         // places. Never emit a whole-root graph as proof of field authority.
         let predicted_loan_slot = self.nparams + self.locals.len() as u32;
@@ -5950,6 +6054,10 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a local, not a computed value"));
                 };
                 let slot = *slot_ref;
+                if self.shared_handles.contains(&slot) {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "take! of a shared class handle requires verified unique-owner recovery"));
+                }
                 if let Some(tr) = self.trace.as_mut() {
                     if tr.is_loan_binder(slot) { tr.escape_binder(slot); } else { tr.moved(slot, pos); }
                 }
@@ -5971,6 +6079,10 @@ impl<'a> FnCx<'a> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
+            if self.shared_handles.contains(&slot) {
+                return Err(Diagnostic::new(e.pos, "E_SHARE",
+                    format!("frozen shared handle '{name}' cannot be moved, returned, or passed as an owned class; use a verified shared formal")));
+            }
             if let Some(tr) = self.trace.as_mut() {
                 if tr.is_loan_binder(slot) { tr.escape_binder(slot); } else { tr.moved(slot, e.pos); }
             }
@@ -7248,6 +7360,22 @@ impl<'a> FnCx<'a> {
                 };
                 return Ok(TE { e: TExpr::ErrorSameIdentity(slot, other_slot), ty: Type::Bool });
             }
+            // std.async Future composition (atto-spec language/std-async-composition-v1).
+            // The browser task ABI (atto.task.v1) has one Future<int> token per AWAIT
+            // and no list values, cancellation or wait-any step, so none of these can
+            // be lowered. Reject with the exact operation before emitting any Wasm,
+            // instead of misreporting the language namespace as an unknown name.
+            if n == "Future" && self.lookup("Future").is_none()
+                && !self.g.names.contains_key("Future") && self.g.class("Future").is_none()
+                && self.g.actor("Future").is_none() && self.g.enum_("Future").is_none() {
+                return Err(match name {
+                    "all" | "race" | "first" | "all_settled" | "any"
+                    | "map_limit" | "parallel_limit" => Diagnostic::new(pos, "E_UNSUPPORTED", format!(
+                        "Future.{name} (std.async composition v1) is not lowered by the browser compiler: \
+                         atto.task.v1 has no list values, task cancellation or wait-any step")),
+                    _ => Diagnostic::new(pos, "E_UNBOUND", format!("unknown Future member '{name}'")),
+                });
+            }
             // The sealed named integer operations are not infix operators or
             // arbitrary static dispatch. A shadowed receiver cannot grant access.
             if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
@@ -7426,6 +7554,10 @@ impl<'a> FnCx<'a> {
         }
         match recv.ty {
             Type::Class(c) => {
+                if matches!(&recv.e, TExpr::Local(slot) if self.shared_handles.contains(slot)) {
+                    return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
+                        "method dispatch through a frozen shared handle is not yet effect-proven"));
+                }
                 // Calls on a loan may only return copyable, lifetime-independent
                 // values. Owned object returns need result-lifetime provenance.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {

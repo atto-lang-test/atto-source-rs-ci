@@ -9,6 +9,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
 pub mod ast;
+pub mod callback_contract;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
@@ -29,6 +30,7 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+mod slab_owned_bytes;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
 /// Trusted logical host escrow ledger; not guest lowering or physical allocation.
@@ -422,7 +424,7 @@ fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec
     }
     if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
     let mut typed=None;let mut declarations=None;
-    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations))?;
+    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations),None)?;
     Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
 }
 fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
@@ -825,7 +827,7 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None)
+    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None,None)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WasmOutput {
@@ -858,7 +860,7 @@ fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> 
     Ok(())
 }
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
-    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -871,6 +873,11 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    // A specialized entry must never bypass the callback contract.
+    if policy.is_some() && (pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
+        return Err(Diagnostic::new(Pos::default(), "E_CALLBACK_PROFILE",
+            "callback verification requires a closed scalar source"));
+    }
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
         return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
@@ -930,7 +937,11 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     } else {
         tokens
     };
-    let input = if local { CompilerInput::Local(tokens) } else { CompilerInput::Linked(tokens) };
+    let input = match policy {
+        Some(contract) => CompilerInput::Contract(tokens, contract),
+        None if local => CompilerInput::Local(tokens),
+        None => CompilerInput::Linked(tokens),
+    };
     compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
 }
 
@@ -1088,17 +1099,19 @@ fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::p
     compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
 // Only an unlinked local source can introduce private nominal identities.
-enum CompilerInput {
+enum CompilerInput<'a> {
+    Contract(Vec<lexer::Token>, &'a callback_contract::Contract<'a>),
     Local(Vec<lexer::Token>),
     Linked(Vec<lexer::Token>),
 }
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)> )
     -> Result<Vec<u8>,Diagnostic>{
-    let (mut tokens, allow_source_local_nominals) = match input {
-        CompilerInput::Local(tokens) => (tokens, true),
-        CompilerInput::Linked(tokens) => (tokens, false),
+    let (mut tokens, allow_source_local_nominals, policy) = match input {
+        CompilerInput::Contract(tokens, contract) => (tokens, false, Some(contract)),
+        CompilerInput::Local(tokens) => (tokens, true, None),
+        CompilerInput::Linked(tokens) => (tokens, false, None),
     };
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
@@ -1454,7 +1467,10 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             lexer::Tok::RBrace => braces = braces.saturating_sub(1),
             lexer::Tok::Ident(word) if braces == 0 => {
                 let next = toks.get(i + 1).map(|token| &token.tok);
-                if word == "declare" ||
+                let grouped_impl = word == "impl" && matches!(next, Some(lexer::Tok::Ident(_)))
+                    && matches!(toks.get(i + 2).map(|token| &token.tok),
+                        Some(lexer::Tok::Ident(name)) if name == "as");
+                if grouped_impl || word == "declare" ||
                     (word == "use" && matches!(next,
                         Some(lexer::Tok::Ident(name)) if name == "namespace")) {
                     explicit_target = true;
@@ -1554,6 +1570,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
+    if let Some(contract) = policy { contract.verify(&program)?; }
     let typed = if let Some(expected)=&direct_expected {
         check::check_with_direct_declarations(&program,expected)?
     } else if let Some((bodies, origin)) = return_origin {

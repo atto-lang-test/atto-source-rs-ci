@@ -117,3 +117,14 @@ fn unsupported_generic_result_with_no_nominal_still_rejected_before_codegen() {
     assert!(matches!(p.funcs[0].ret, Type::GenericResult(0)));
     assert_eq!(check::check(&p).unwrap_err().code, "E_UNSUPPORTED_TYPE");
 }
+
+#[test]
+fn nominal_identity_cannot_shadow_a_contract() {
+    for contract in [
+        "define interface Port as read(): int; end",
+        "define trait Port as read(): int { return 1; } end",
+    ] {
+        let program = parse(&format!("{contract}\n{SOURCE}")).unwrap();
+        assert_eq!(check::check(&program).unwrap_err().code, "E_DUPLICATE");
+    }
+}

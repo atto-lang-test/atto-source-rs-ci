@@ -2161,7 +2161,17 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     section(&mut out, 3, fsec);
 
-    let has_memory = private_scalar_memory || !p.data.is_empty() || p.heap || p.strings || has_actors;
+    // Opt-in isolated core ABI for pure scalar entry modules only. Keep the
+    // internal trap global and ordinary browser export surface otherwise.
+    let core_scalar = cfg!(feature = "isolated-scalar-abi")
+        && !function_coverage && sequence_runner.is_none() && mobile_export.is_none()
+        && !has_tasks && !p.task_main && !host_task && !has_actors
+        && p.imports.is_empty() && p.data.is_empty() && !p.heap && !p.strings
+        && p.generators.is_empty() && !p.catch_depth && guest_error_tag_type.is_none()
+        && p.funcs[p.main as usize].ret == Type::Int
+        && p.funcs[p.main as usize].params.is_empty();
+    let scalar_abi = private_scalar_memory || core_scalar;
+    let has_memory = scalar_abi || !p.data.is_empty() || p.heap || p.strings || has_actors;
     if has_memory && !host_task {
         // Fixed and non-growable: strings, the object heap, or a private
         // 64 KiB actor memory even for scalar-only actors.
@@ -2224,7 +2234,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if private_scalar_memory { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_export.is_some()));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(mobile_export.is_some()));
     if p.task_main {
         for &which in task_runtime::exports(checked_wakes) {
             name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
@@ -2249,7 +2259,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Core i64 host permits only entry and memory exports. Panic still writes
     // the internal global and traps; this profile deliberately omits its
     // diagnostic export (#1597). Ordinary compilation retains it.
-    if !private_scalar_memory {
+    if !scalar_abi {
         name(&mut exp, "panic_code");
         exp.push(0x03);
         uleb(&mut exp, 0);

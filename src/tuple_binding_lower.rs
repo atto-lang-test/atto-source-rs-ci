@@ -202,7 +202,6 @@ fn tuple_items_inner(t: &[Token], signed_alternative: bool) -> Option<Vec<&[Toke
     if crate::parser::bare_direct_operand_start(&t[1..])
         || (t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
-        && t.get(3).is_some_and(|x| word(x, "call"))
         && crate::parser::bare_call_operand_start(&t[3..])
         && !(signed_alternative && signed_group_candidate(t)))
     { return None; }

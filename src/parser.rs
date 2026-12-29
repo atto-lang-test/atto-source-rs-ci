@@ -276,14 +276,15 @@ pub(crate) const SIGNED_BARE_CALL: &str = "$atto_signed_bare_call";
 pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
-    if first.pos.line < member.pos.line
+    let Tok::Ident(name) = &member.tok else { return false; };
+    if is_reserved(name) || name == "do" || first.pos.line < member.pos.line
         || (first.pos.line == member.pos.line
-            && first.pos.col <= member.pos.col.saturating_add(4)) {
+            && first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32)) {
         return false;
     }
     match &first.tok {
         Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_) => true,
-        Tok::Minus | Tok::Plus => first.pos.line == member.pos.line,
+        Tok::Minus | Tok::Plus => name == "call" && first.pos.line == member.pos.line,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
             "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
             || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
@@ -6763,6 +6764,7 @@ impl Parser {
     fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
         let pos = self.pos();
         let receiver = match self.peek() {
+            Tok::Ident(name) if name == "self" && *self.peek_at(1) == Tok::Dot => name.clone(),
             // Fused bang keywords (`trap!`) are operators, never bare callees.
             Tok::Ident(name) if !is_reserved(name) && !name.ends_with('!') => name.clone(),
             _ => return self.parse_expr(),
@@ -6774,7 +6776,6 @@ impl Parser {
             return Ok(e);
         }
         let callable_value = *self.peek_at(1) == Tok::Dot
-            && self.word_at(2) == Some("call")
             && bare_call_operand_start(&self.toks[self.i + 2..]);
         let direct = bare_direct_operand_start(&self.toks[self.i..]);
         if !callable_value && !direct {
@@ -6840,16 +6841,20 @@ impl Parser {
                 if grouped { "grouped bare call requires ')'" }
                 else { "bare call statement requires an explicit ';'" }));
         }
-        let mut marker = "$atto_bare_call";
+        let mut marker = if callable_value {
+            match &self.toks[root + 2].tok {
+                Tok::Ident(name) => name.clone(), _ => unreachable!("checked member"),
+            }
+        } else { String::new() };
         if signed && args.len() == 1 {
             if let Some(ordinary) = self.signed_member_alternative(root, self.i, None) {
                 args.insert(0, ordinary);
-                marker = SIGNED_BARE_CALL;
+                marker = SIGNED_BARE_CALL.into();
             }
         }
         let kind = if callable_value {
-            ExprKind::MethodCall(Box::new(Expr { kind: ExprKind::Var(receiver), pos }),
-                marker.into(), args)
+            let kind = if receiver == "self" { ExprKind::SelfRef } else { ExprKind::Var(receiver) };
+            ExprKind::MethodCall(Box::new(Expr { kind, pos }), marker, args)
         } else {
             ExprKind::Call(receiver, args)
         };

@@ -950,3 +950,360 @@ mod lifecycle_tests {
         assert!(matches!(poll(&mut f, &Arc::default()), Poll::Ready(Ok(_))));
     }
 }
+
+/// Host checkpoint transport. The supervisor owns the worker thread and
+/// supplies the validated state codec. No guest frames or heap pointers cross.
+pub mod checkpoint {
+    use super::{Error, FrameDispatcher, Wait};
+    use std::io;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::task::{Poll, Waker};
+
+    pub const MAX_BYTES: usize = 65_536;
+
+    /// Version comes from the committed actor state, never a process clock.
+    /// The external owner must ensure incarnation uniqueness across restarts.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct Key {
+        pub actor: u64,
+        pub incarnation: u64,
+        pub version: u64,
+    }
+
+    #[derive(Debug)]
+    pub enum Failure {
+        Admission(Error),
+        Capture(io::Error),
+        InvalidSize,
+        Busy,
+        Offline,
+        /// A write may have reached storage. Reconcile by key before retrying.
+        Unconfirmed(io::Error),
+    }
+
+    #[derive(Default)]
+    struct Response {
+        result: Option<io::Result<()>>,
+        waiter: Option<Waker>,
+    }
+
+    struct Receipt(Arc<Mutex<Response>>);
+    impl Drop for Receipt {
+        fn drop(&mut self) {
+            let waiter = self.0.lock().unwrap().waiter.take();
+            drop(waiter);
+        }
+    }
+
+    impl Receipt {
+        async fn wait(self) -> Result<(), Failure> {
+            std::future::poll_fn(|cx| {
+                let next = cx.waker().clone();
+                let mut r = self.0.lock().unwrap();
+                if let Some(result) = r.result.take() {
+                    return Poll::Ready(result.map_err(Failure::Unconfirmed));
+                }
+                let old = r.waiter.replace(next);
+                drop(r);
+                drop(old);
+                Poll::Pending
+            })
+            .await
+        }
+    }
+
+    struct Job {
+        key: Key,
+        bytes: Box<[u8]>,
+        reply: Option<Arc<Mutex<Response>>>,
+    }
+    impl Job {
+        fn complete(&mut self, result: io::Result<()>) {
+            if let Some(reply) = self.reply.take() {
+                let mut r = reply.lock().unwrap();
+                r.result = Some(result);
+                let waiter = r.waiter.take();
+                drop(r);
+                if let Some(w) = waiter {
+                    w.wake();
+                }
+            }
+        }
+    }
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // Includes a worker panic or a dropped queue with outstanding jobs.
+            self.complete(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Queue(mpsc::SyncSender<Job>);
+    pub struct Worker(mpsc::Receiver<Job>);
+
+    /// Shared across actors. One additional job may be in flight.
+    pub fn queue(capacity: usize) -> io::Result<(Queue, Worker)> {
+        if !(1..=1024).contains(&capacity) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        Ok((Queue(tx), Worker(rx)))
+    }
+
+    impl Worker {
+        /// Blocking dedicated storage thread only. The sink must return Ok
+        /// only after its durability policy is met. Drop all senders to drain.
+        pub fn run(self, mut persist: impl FnMut(Key, &[u8]) -> io::Result<()>) {
+            for mut job in self.0 {
+                let result = persist(job.key, &job.bytes);
+                job.complete(result);
+            }
+        }
+    }
+
+    impl<F, const N: usize> FrameDispatcher<F, N> {
+        /// The trusted capture callback synchronously detaches committed state
+        /// and its version at the same boundary. It must enforce codec limits
+        /// while encoding and perform no I/O. The admission window ends before
+        /// enqueue. Cancellation after enqueue does not revoke an accepted write.
+        /// The supervisor owns self-wake and must reconcile uncertain outcomes.
+        pub async fn checkpoint(
+            &self,
+            queue: &Queue,
+            requester: Option<Wait>,
+            capture: impl FnOnce() -> io::Result<(u64, Vec<u8>)>,
+        ) -> Result<Key, Failure> {
+            let window = self
+                .snapshot_window(requester)
+                .await
+                .map_err(Failure::Admission)?;
+            let (actor, incarnation) = {
+                let s = self.state.lock().unwrap();
+                (s.gate.actor, s.gate.incarnation)
+            };
+            let (version, bytes) = capture().map_err(Failure::Capture)?;
+            drop(window);
+            if bytes.is_empty() || bytes.len() > MAX_BYTES {
+                return Err(Failure::InvalidSize);
+            }
+            let key = Key {
+                actor,
+                incarnation,
+                version,
+            };
+            let receipt = Receipt(Arc::default());
+            let job = Job {
+                key,
+                bytes: bytes.into_boxed_slice(),
+                reply: Some(receipt.0.clone()),
+            };
+            queue.0.try_send(job).map_err(|err| match err {
+                mpsc::TrySendError::Full(_) => Failure::Busy,
+                mpsc::TrySendError::Disconnected(_) => Failure::Offline,
+            })?;
+            receipt.wait().await?;
+            Ok(key)
+        }
+    }
+
+    /// Local Unix sink for a trusted, private, pre-provisioned directory.
+    /// Each key is immutable. Recovery ignores staging files and must validate
+    /// codec and ownership independently. No latest pointer or distributed CAS.
+    #[cfg(unix)]
+    pub fn persist_local(root: &std::path::Path, key: Key, bytes: &[u8]) -> io::Result<()> {
+        use std::fs::{self, File, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let dir = File::open(root)?;
+        let name = format!("{}-{}-{}", key.actor, key.incarnation, key.version);
+        let staging = root.join(format!(".{name}.pending"));
+        let final_path = root.join(format!("{name}.snapshot"));
+        // A stale pending file closes this key until supervisor reconciliation.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staging)?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::hard_link(&staging, final_path)?;
+            Ok::<_, io::Error>(())
+        })();
+        let cleanup = fs::remove_file(staging);
+        result?;
+        cleanup?;
+        dir.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::checkpoint::*;
+    use super::*;
+    use std::future::Future;
+    use std::io;
+    use std::sync::{mpsc, Arc};
+    use std::task::{Context, Wake};
+    use std::time::Duration;
+
+    const LIMIT: Duration = Duration::from_secs(3);
+    struct Signal(mpsc::Sender<()>);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+
+    fn signal() -> (Waker, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        (Arc::new(Signal(tx)).into(), rx)
+    }
+
+    fn finish<T>(f: impl Future<Output = T>) -> T {
+        let (w, rx) = signal();
+        let mut f = Box::pin(f);
+        loop {
+            match f.as_mut().poll(&mut Context::from_waker(&w)) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => rx.recv_timeout(LIMIT).unwrap(),
+            }
+        }
+    }
+
+    fn actor() -> FrameDispatcher<(), 1> {
+        FrameDispatcher::new(7, 2, Mode::Serial, 1, 0).unwrap()
+    }
+
+    #[test]
+    fn slow_storage_does_not_hold_actor_or_ack_early() {
+        let d = actor();
+        let (q, worker) = queue(1).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            worker.run(|key, bytes| {
+                entered.send(key).unwrap();
+                resume.recv_timeout(LIMIT).unwrap();
+                assert_eq!(bytes, b"before");
+                Ok(())
+            })
+        });
+        let state = std::cell::RefCell::new(b"before".to_vec());
+        let (w, rx) = signal();
+        let mut f = Box::pin(d.checkpoint(&q, None, || {
+            assert_eq!(d.submit(Kind::Data, ()), Err((Error::Capacity, ())));
+            Ok((42, state.borrow().clone()))
+        }));
+        let mut cx = Context::from_waker(&w);
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+        let key = started.recv_timeout(LIMIT).unwrap();
+        assert_eq!(
+            key,
+            Key {
+                actor: 7,
+                incarnation: 2,
+                version: 42
+            }
+        );
+        let t = d.submit(Kind::Data, ()).unwrap();
+        d.dispatch(t, |_| {
+            state.borrow_mut().clear();
+            false
+        })
+        .unwrap();
+        d.retire(t).unwrap();
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+        release.send(()).unwrap();
+        rx.recv_timeout(LIMIT).unwrap();
+        assert!(matches!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(k)) if k == key));
+        drop(f);
+        drop(q);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn dropped_worker_and_backpressure_never_ack() {
+        let d = actor();
+        let (q, worker) = queue(1).unwrap();
+        let (w, rx) = signal();
+        let mut f = Box::pin(d.checkpoint(&q, None, || Ok((1, vec![1]))));
+        assert!(f.as_mut().poll(&mut Context::from_waker(&w)).is_pending());
+        assert!(matches!(
+            finish(d.checkpoint(&q, None, || Ok((2, vec![2])))),
+            Err(Failure::Busy)
+        ));
+        drop(worker);
+        rx.recv_timeout(LIMIT).unwrap();
+        assert!(matches!(finish(f), Err(Failure::Unconfirmed(_))));
+        assert!(matches!(
+            finish(d.checkpoint(&q, None, || Ok((3, vec![3])))),
+            Err(Failure::Offline)
+        ));
+        assert!(d.submit(Kind::Data, ()).is_ok());
+    }
+
+    #[test]
+    fn capture_and_storage_failures_release_admission() {
+        let d = actor();
+        let (q, worker) = queue(1).unwrap();
+        let thread = std::thread::spawn(move || {
+            worker.run(|_, _| Err(io::ErrorKind::PermissionDenied.into()))
+        });
+        assert!(matches!(
+            finish(d.checkpoint(&q, None, || Err(io::ErrorKind::InvalidData.into()))),
+            Err(Failure::Capture(_))
+        ));
+        for n in [0, MAX_BYTES + 1] {
+            assert!(matches!(
+                finish(d.checkpoint(&q, None, || Ok((1, vec![0; n])))),
+                Err(Failure::InvalidSize)
+            ));
+        }
+        assert!(
+            matches!(finish(d.checkpoint(&q, None, || Ok((1, vec![0; MAX_BYTES])))), Err(Failure::Unconfirmed(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert!(d.submit(Kind::Data, ()).is_ok());
+        drop(q);
+        thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_receipt_still_publishes_once_and_duplicate_cannot_overwrite() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!(
+            "atto-snapshot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let d = actor();
+        let (q, worker) = queue(2).unwrap();
+        let mut f = Box::pin(d.checkpoint(&q, None, || Ok((8, b"original".to_vec()))));
+        let (w, rx) = signal();
+        assert!(f.as_mut().poll(&mut Context::from_waker(&w)).is_pending());
+        drop(f);
+        let root = dir.clone();
+        let thread =
+            std::thread::spawn(move || worker.run(|key, bytes| persist_local(&root, key, bytes)));
+        assert!(
+            matches!(finish(d.checkpoint(&q, None, || Ok((8, b"overwrite".to_vec())))),
+            Err(Failure::Unconfirmed(e)) if e.kind() == io::ErrorKind::AlreadyExists)
+        );
+        finish(d.checkpoint(&q, None, || Ok((9, b"next".to_vec())))).unwrap();
+        drop(q);
+        thread.join().unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(fs::read(dir.join("7-2-8.snapshot")).unwrap(), b"original");
+        assert_eq!(fs::read(dir.join("7-2-9.snapshot")).unwrap(), b"next");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

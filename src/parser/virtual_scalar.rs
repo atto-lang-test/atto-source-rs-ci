@@ -82,7 +82,7 @@ impl Parser {
             if !adjacent(&self.toks[self.i-1],&self.toks[self.i],op.len() as u32)||
                !adjacent(&self.toks[self.i],&self.toks[self.i+1],2){return Err(err(pos))}
             via_call=self.word_at(1)==Some("call");
-            self.i+=2;marker=!via_call;
+            self.i += 2; marker = !via_call;
         }
         if (via_call || marker) && *self.peek()==Tok::ColonColon && self.word_at(1).is_some() {
             return Err(Diagnostic::new(self.pos(),"E_VIRTUAL_CHAIN","invocation marker must be terminal"))

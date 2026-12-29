@@ -23,9 +23,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/sequence_index_guest.rs)" = c6957771ba5ce4da75f66ebe9bc30792bba59ca2
-          test "$(git hash-object src/lib.rs)" = 57a0882a451bca396e58f1984b3c679c3c215148
-          test "$(git hash-object src/bin/attoc.rs)" = 8ac7f452c8ccf54b7a42e056318060e098c44658
+          test "$(git hash-object src/sequence_index_guest.rs)" = 9a38fa7b5e831b3dfc6f2c6408cb2348741afcbb
+          test "$(git hash-object src/lib.rs)" = 1df5054844d50d7161e398c0a3d318001472d972
+          test "$(git hash-object src/bin/attoc.rs)" = dd1852b22a69cc7f659dec29722ea9124e9703d7
           cargo test --locked --test growing_array_host_backed_guest --test growing_array_heap32_guest -- --nocapture | tee "$RUNNER_TEMP/guest.log"
           grep -Fx 'HOST_BACKED_GUEST_PASS runs=48' "$RUNNER_TEMP/guest.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"

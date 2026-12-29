@@ -222,3 +222,62 @@ echo '../invalid' >>native.lock
 if "$CC_ATTO" --use-locked consumer.atto rejected native.lock cache 2>err; then exit 1; fi
 grep -q 'invalid or unsorted' err
 test ! -e rejected
+
+# Zed Store::cached_artifact names both formats by archive digest.
+cache_pair "$pp" parser
+echo 'version = 1' >.zpkg.lock
+zed_package() {
+    local name=$1 package=$2 format=$3 digest
+    shift 3
+    if test "$format" = zip; then
+        (cd cache && zip -q ../bundle.zip "$@")
+        mv bundle.zip bundle
+    else
+        tar -czf bundle -C cache "$@"
+    fi
+    digest=$(sha256sum bundle | cut -d' ' -f1)
+    cat >>.zpkg.lock <<LOCK
+[[package]]
+org = "acme"
+name = "$name"
+version = "1.0.0"
+source = "https://registry.zpkg.net"
+vcs_tag = "v1.0.0"
+vcs_commit = "artifact-sha256:$digest"
+format = "$format"
+size = $(wc -c <bundle)
+sha256 = "$digest"
+LOCK
+    cat >>bindings.toml <<MAP
+[[binding]]
+org = "acme"
+name = "$name"
+version = "1.0.0"
+source = "https://registry.zpkg.net"
+package = "$package"
+MAP
+    mv bundle "cache/$digest.tar.gz"
+}
+zed_package core "$core" tar.gz "$lp.atto.h" "$lp.o" "$pp.atto.h" "$pp.o"
+zed_package driver @acme.tools.driver zip "$dp.atto.h" "$dp.o"
+zed_package wrapper @acme.tools.wrapper tar.gz "$wp.atto.h" "$wp.o"
+"$CC_ATTO" --use-zed-lock consumer.atto frozen .zpkg.lock bindings.toml .
+cmp frozen/app.o final/app.o
+cc -Wl,-z,text frozen/*.o -o zedapp
+result=0
+./zedapp || result=$?
+test "$result" = 42
+deny_zed() {
+    if "$CC_ATTO" --use-zed-lock consumer.atto rejected .zpkg.lock test.toml . 2>err; then exit 1; fi
+    test ! -e rejected
+    grep -q "$1" err
+}
+sed s/registry/other/ bindings.toml >test.toml
+deny_zed 'registry mismatch'
+sed s/1.0.0/1.0.1/ bindings.toml >test.toml
+deny_zed 'version or registry'
+sed s/compiler.core/compiler.fake/ bindings.toml >test.toml
+deny_zed 'package mismatch'
+cp bindings.toml test.toml
+for file in cache/*.tar.gz; do printf 'X' | dd of="$file" conv=notrunc status=none; done
+deny_zed 'archive integrity'

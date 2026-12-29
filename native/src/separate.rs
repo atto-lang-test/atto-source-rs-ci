@@ -260,6 +260,15 @@ pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Resul
     )
 }
 
+/// Require a canonical native module for the explicitly mapped Zed identity.
+pub fn check_zed_module(header: &str, package: &str) -> Result<(), String> {
+    let h = decode(header)?;
+    if h.abi != V3 || h.provider != "zed" || h.package != package {
+        return Err("Zed module package mismatch".into());
+    }
+    Ok(())
+}
+
 fn decode(header: &str) -> Result<Header, String> {
     if header.len() > 32768 {
         return Err("header exceeds budget".into());

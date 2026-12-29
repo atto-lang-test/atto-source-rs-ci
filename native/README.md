@@ -206,3 +206,40 @@ This local input format does not resolve versions, authenticate publishers,
 download artifacts or parse the Zed-Pkg registry lockfile. Trust the lock
 independently of the cache. The Linux integration test covers three packages,
 four modules, deleted sources and an altered cache object.
+
+### Offline Zed-Pkg v1 archives
+
+```sh
+oresc --use-zed-lock app.atto selected .zpkg.lock bindings.toml "$HOME/.zpkg"
+cc -Wl,-z,text selected/*.o -o app
+```
+
+This mode consumes a trusted, already resolved package-only TOML lock and
+a trusted local mapping. Give each locked organization/name pair exactly
+one binding. The version and source must match literally. For example,
+
+```toml
+[[binding]]
+org = "acme"
+name = "core"
+version = "1.0.0"
+source = "https://registry.zpkg.net"
+package = "@acme.compiler.core"
+```
+
+The reader follows the [Zed lock schema](https://github.com/zed-pkg/zed-cli/blob/2dd7ef73412d1de9975806cc110b817fc7f2b7f4/schemas/zed-interfaces/lockfile.json)
+and [cache naming](https://github.com/zed-pkg/zed-cli/blob/2dd7ef73412d1de9975806cc110b817fc7f2b7f4/src/store.rs).
+The cache path is `cache/<archive-sha256>.tar.gz` for either locked format.
+The native pilot expects a specific payload layout. Each ZIP or tar.gz
+archive contains only regular root-level `<pair-pin>.atto.h` and
+`<pair-pin>.o` files for one or more v3 modules of the mapped Zed package.
+Use the pair pin printed by `--emit-library`. Other assets, directories,
+mirrors, native-dependency and nix-adapter records are unsupported.
+
+The reader checks archive size and digest before decoding in memory. It
+limits total compressed and expanded input to 65 MiB each. The usual
+16-module, 64 MiB object and graph checks still apply. Use trusted cache
+parents. A trusted driver must verify publishers and lock provenance before
+invocation. A signed_by field alone confers no trust. This command neither
+contacts a registry nor resolves ranges. The Linux test uses local fixtures
+and requires zip, tar, sha256sum and a C toolchain.

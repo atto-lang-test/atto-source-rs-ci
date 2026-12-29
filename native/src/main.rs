@@ -1,3 +1,4 @@
+mod zed;
 use oreslang_source_rs::{
     cfg, codegen, effects, flow, frontend, mir,
     profile::{self, BuildProfile},
@@ -159,35 +160,41 @@ fn compile_locked(args: &[String]) -> Result<(), String> {
 }
 
 fn compile_packages(args: &[String]) -> Result<(), String> {
-    use oreslang_source_rs::separate;
     let [source, out, triples @ ..] = args else {
         return Err("missing package inputs".into());
     };
     if triples.is_empty() {
         return Err("missing package inputs".into());
     }
-    with_inputs(triples, |inputs| {
-        let app = separate::packages(inputs, &bounded_read(source)?)?;
-        let dir = Path::new(out);
-        fs::create_dir(dir).map_err(|e| e.to_string())?;
-        let mut published = Vec::new();
-        for (name, bytes) in inputs
-            .iter()
-            .map(|s| (format!("dep-{}.o", s.pin), s.object))
-            .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
-        {
-            let path = dir.join(name);
-            if let Err(e) = new_output(&path, bytes) {
-                for old in published {
-                    let _ = fs::remove_file(old);
-                }
-                let _ = fs::remove_dir(dir);
-                return Err(e);
+    with_inputs(triples, |inputs| publish_packages(source, out, inputs))
+}
+
+fn publish_packages(
+    source: &str,
+    out: &str,
+    inputs: &[oreslang_source_rs::separate::PackageInput<'_>],
+) -> Result<(), String> {
+    use oreslang_source_rs::separate;
+    let app = separate::packages(inputs, &bounded_read(source)?)?;
+    let dir = Path::new(out);
+    fs::create_dir(dir).map_err(|e| e.to_string())?;
+    let mut published = Vec::new();
+    for (name, bytes) in inputs
+        .iter()
+        .map(|s| (format!("dep-{}.o", s.pin), s.object))
+        .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
+    {
+        let path = dir.join(name);
+        if let Err(e) = new_output(&path, bytes) {
+            for old in published {
+                let _ = fs::remove_file(old);
             }
-            published.push(path);
+            let _ = fs::remove_dir(dir);
+            return Err(e);
         }
-        Ok(())
-    })
+        published.push(path);
+    }
+    Ok(())
 }
 
 fn separate(args: &[String]) -> Result<(), String> {
@@ -263,6 +270,9 @@ fn separate(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        if raw_args.get(1).is_some_and(|s| s == "--use-zed-lock") {
+            return zed::compile(&raw_args[2..]);
+        }
         if raw_args.get(1).is_some_and(|s| s == "--use-locked") {
             return compile_locked(&raw_args[2..]);
         }

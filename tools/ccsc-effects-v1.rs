@@ -934,6 +934,9 @@ mod durable {
     const MAGIC: &[u8;8]=b"CCSCD001";
     const MAX_BYTES: usize=4*1024*1024;
     const MAX_ITEMS: usize=1024;
+    // Original D001 writers admitted up to MAX_ITEMS pending plus MAX_ITEMS
+    // terminal records. Preserve their recovery envelope while draining.
+    const RECOVERY_LIMIT: usize = 2 * MAX_ITEMS;
     const MAX_PAYLOAD: usize=4096;
     fn invalid(msg:&str)->io::Error {io::Error::new(io::ErrorKind::InvalidData,msg)}
     fn denied(msg:&str)->io::Error {io::Error::new(io::ErrorKind::PermissionDenied,msg)}
@@ -976,7 +979,7 @@ mod durable {
         fn validate(&self)->Result<()> {
             if self.namespace==0 || self.floor>self.transfer_seq ||
                 self.resources.len()>MAX_ITEMS || self.pending.len()>MAX_ITEMS ||
-                self.terminal.len()>MAX_ITEMS || self.pending.len()+self.terminal.len()>MAX_ITEMS {
+                self.pending.len()+self.terminal.len()>RECOVERY_LIMIT {
                 return Err(invalid("invalid snapshot bounds"));
             }
             if self.reclaimed.checked_add(self.resources.len() as u64)!=Some(self.resource_seq) {
@@ -1134,7 +1137,7 @@ mod durable {
                 let p=Pending{resource:r.number()?,source:r.domain()?,destination:r.domain()?};
                 if s.pending.insert(id,p).is_some() {return Err(invalid("duplicate pending"));}
             }
-            for _ in 0..r.count(MAX_ITEMS)? {
+            for _ in 0..r.count(RECOVERY_LIMIT)? {
                 let id=r.number()?;
                 let o=match r.byte()? {0=>Settlement::Accepted,1=>Settlement::Returned,2=>Settlement::Reclaimed,
                     _=>return Err(invalid("outcome tag"))};
@@ -1308,6 +1311,25 @@ mod durable {
             recovered.compact(limit).unwrap();
             recovered.commit(limit + 1, 2, &a(), &b()).unwrap();
             recovered.validate().unwrap();
+        }
+
+        #[test]
+        fn legacy_full_suffix_can_settle_and_compact_after_upgrade() {
+            // A D001 snapshot produced before admission reserved terminal
+            // capacity. Its oldest ID is pending behind a full terminal set.
+            let mut s = State::new(99);
+            s.allocate(1, a(), 7, vec![1]).unwrap();
+            s.commit(1, 1, &a(), &b()).unwrap();
+            s.transfer_seq = MAX_ITEMS as u64 + 1;
+            for id in 2..=s.transfer_seq {
+                s.terminal.insert(id, Settlement::Returned);
+            }
+            let mut recovering = State::decode(&s.encode().unwrap()).unwrap();
+            recovering.settle(1, &b(), Settlement::Returned).unwrap();
+            let mut drained = State::decode(&recovering.encode().unwrap()).unwrap();
+            drained.compact(s.transfer_seq).unwrap();
+            drained.commit(s.transfer_seq + 1, 1, &a(), &b()).unwrap();
+            drained.validate().unwrap();
         }
 
         #[test]

@@ -33,8 +33,8 @@ try {
    const others=questions.filter(q=>!chosen.includes(q)).sort((a,b)=>Number(explanationDiagrams[a[0]]?.startsWith("| ")??false)-Number(explanationDiagrams[b[0]]?.startsWith("| ")??false));
    questions.splice(0,questions.length,chosen[0],others.shift(),chosen[1],...others);
   });
-  assert.equal(await page.evaluate(()=>questions.length),177);
-  assert.match(await page.innerText('#welcome'),/177 questions/);
+  assert.equal(await page.evaluate(()=>questions.length),178);
+  assert.match(await page.innerText('#welcome'),/178 questions/);
   await page.click('#start');
   for(const prefix of ['How do shard!', 'Two tenants run']){
    assert.ok((await page.textContent('#question')).startsWith(prefix));
@@ -58,7 +58,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait','A cart actor saves','Why does the Atto ecosystem']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait','A cart actor saves','Why does the Atto ecosystem','What does ::']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -80,8 +80,14 @@ try {
     await page.click('#hint-box summary');
     assert.match(await page.innerText('#clue'),/same items/);
    }
+   const colon=prefix==='What does ::';
+   if(colon){
+    await page.click('#hint-box summary');
+    const code=await page.innerText('#hint-code');
+    for(const sample of ['Cart::new()', 'Point::make(2, 3)', '-> int ::', 'Point.diagonal(2)', 'shop.pricing.total(cart)', 'shop::pricing::total(cart)'])assert.ok(code.includes(sample));
+   }
    const repos=prefix==='Why does the Atto ecosystem';
-   const correctCount=repos?7:ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
+   const correctCount=repos?7:colon||ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
    const multi=correctCount>1;
    assert.equal(await page.locator('#options input[type=checkbox]').count(),repos?10:multi?6:0);
    await page.check('#options input[value="0"]');

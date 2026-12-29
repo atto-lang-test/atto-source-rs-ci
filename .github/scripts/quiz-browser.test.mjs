@@ -14,9 +14,10 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count===82,'question count');
+ check(count>=174&&count===questions.length,'question count');
+ check(document.querySelector('main > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
- const tiers=['Fundamentals','Intermediate','Advanced'];
+ const tiers=['Easy','Intermediate','Advanced'];
  const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=difficultyByQuestion.get(q[0]),rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>difficultyByQuestion.get(q[0]))).size===tiers.length,'all difficulty tiers present');};
  checkTierOrder();
  check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
@@ -36,7 +37,8 @@ try {
   if(questions[n][1].some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
   if(questions[n][1].some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
   check(inputs.length===questions[n][1].length,'all options rendered');
-  if(questions[n][1].length===10)check($('difficulty').textContent==='Advanced','advanced difficulty follows question');
+  check($('difficulty').textContent==='Level: '+difficultyByQuestion.get(questions[n][0]),'difficulty follows question');
+  if(questions[n][1].length===10)check($('difficulty').textContent==='Level: Advanced','advanced difficulty follows question');
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');

@@ -222,6 +222,14 @@ pub mod actor_scalar_signature;
 pub mod v2;
 /// Parse and reject unsupported top-level type declaration contracts before guest emission.
 pub mod type_declarations;
+/// Exact-i64 nominal interval and fixed-array dimension admission; no guest ABI yet.
+pub mod newtype_const_generic_admission;
+/// A closed, nominally checked source-local scalar i64 guest profile.
+pub mod newtype_scalar_guest;
+/// Bounded private Result<newtype,RangeError> runtime check guest lowering.
+pub mod newtype_typed_ir;
+pub mod newtype_runtime_guest;
+
 pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
@@ -647,6 +655,11 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
     *origin = None;
+    if source_local_nominals(&lexical) && lexical.windows(2).any(|pair| matches!(
+        (&pair[0].tok, &pair[1].tok), (lexer::Tok::Ident(a), lexer::Tok::Ident(b))
+        if a == "define" && b == "newtype")) {
+        return compile_inner(source, Some(logical_path));
+    }
     // Named stage lowering is closed-file only; bypass the cross-file linker.
     if parser::Parser::has_named_stage(&lexical) {
         return compile_inner(source, Some(logical_path));
@@ -860,7 +873,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     parser::Parser::check_named_stage_profile(&tokens)?;
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(tokens, logical_path, javascript, output, capture, None, None);
+        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
     }
     if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -898,6 +911,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
             _ => return Err(Diagnostic::new(pos, "E_VERIFY_UNSUPPORTED", "scalar contract did not produce a typed program")),
         }
     }
+    let local = source_local_nominals(&tokens);
     let tokens = if matches!(
         tokens.first(),
         Some(lexer::Token { tok: lexer::Tok::Ident(name), .. }) if name == "import"
@@ -916,7 +930,8 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     } else {
         tokens
     };
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
+    let input = if local { CompilerInput::Local(tokens) } else { CompilerInput::Linked(tokens) };
+    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1051,6 +1066,11 @@ fn normalize_define_pub_class(tokens: &mut [lexer::Token]) -> Result<(), Diagnos
     Ok(())
 }
 
+fn source_local_nominals(tokens: &[lexer::Token]) -> bool {
+    !tokens.iter().any(|t| matches!(&t.tok, lexer::Tok::Ident(w)
+        if matches!(w.as_str(), "use" | "import" | "module" | "namespace")))
+}
+
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
     compile_prelexed_target(tokens, logical_path, false)
@@ -1065,12 +1085,21 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
+    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
-fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+// Only an unlinked local source can introduce private nominal identities.
+enum CompilerInput {
+    Local(Vec<lexer::Token>),
+    Linked(Vec<lexer::Token>),
+}
+fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
+    let (mut tokens, allow_source_local_nominals) = match input {
+        CompilerInput::Local(tokens) => (tokens, true),
+        CompilerInput::Linked(tokens) => (tokens, false),
+    };
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     normalize_define_pub_class(&mut tokens)?;
@@ -1121,6 +1150,23 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
     // Affine Future-family violations are diagnosed before any lowerer/emitter.
     // Valid candidates still fail closed until typed await/actor runtime exists.
     core_future_ownership::preflight(&original_tokens)?;
+    // Source-local immutable i64 newtypes are checked for nominal identity
+    // before lowering to the existing typed scalar guest backend. Anything
+    // requiring runtime checking, generic layouts or external nominal ABI
+    // remains behind the original fail-closed gate.
+    let lowered_nominals = if allow_source_local_nominals {
+        if let Some(proven) = newtype_runtime_guest::try_lower(&original_tokens)? {
+            Some(proven)
+        } else {
+            newtype_scalar_guest::try_lower(&original_tokens)?
+        }
+    } else { None };
+    let original_tokens = if let Some(proven) = lowered_nominals {
+        proven
+    } else {
+        newtype_const_generic_admission::preflight(&original_tokens)?;
+        original_tokens
+    };
     let original_tokens = named_aggregate_lower::lower(original_tokens)?;
     // The browser has a bounded Generator<int> guest ABI but not a general
     // Iterator<T>, AsyncIterator<T> or Stream<T> runtime. Validate nominal

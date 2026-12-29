@@ -873,7 +873,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     parser::Parser::check_named_stage_profile(&tokens)?;
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(tokens, logical_path, javascript, output, capture, None, None, false);
+        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
     }
     if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -930,7 +930,8 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     } else {
         tokens
     };
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),local)
+    let input = if local { CompilerInput::Local(tokens) } else { CompilerInput::Linked(tokens) };
+    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1084,12 +1085,21 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,false)
+    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
 }
-fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
+// Only an unlinked local source can introduce private nominal identities.
+enum CompilerInput {
+    Local(Vec<lexer::Token>),
+    Linked(Vec<lexer::Token>),
+}
+fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>, allow_source_local_nominals:bool)
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
     -> Result<Vec<u8>,Diagnostic>{
+    let (mut tokens, allow_source_local_nominals) = match input {
+        CompilerInput::Local(tokens) => (tokens, true),
+        CompilerInput::Linked(tokens) => (tokens, false),
+    };
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     normalize_define_pub_class(&mut tokens)?;

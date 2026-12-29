@@ -357,15 +357,17 @@ const questions = [
   [
     "What does the atto run entry point do, and what is its implementation status?",
     [
-      "Build and launch the program through the toolchain; the launcher is reported implemented, while scheduler-policy configuration is proposed and not consumed by the built CLI",
-      "Interpret each .atto statement directly without compilation",
-      "Only generate native headers and never execute code",
-      "Always deploy to a remote cluster and skip local build steps"
+      "It is a developer-facing build-and-run launcher that coordinates compilation through the toolchain (attoc where supported) and launches the resulting program; not every proposed CLI option is implemented.",
+      "It launches an existing AOT executable only; developers must always invoke attoc separately before using atto run.",
+      "It builds and launches the program through attoc, and the current CLI already applies the proposed scheduler-policy configuration and debugger options.",
+      "It compiles the program to an AOT artifact but leaves execution to a separate launcher, making atto run equivalent to a compile-only command."
     ],
-    [0],
-    "The contributing CLI table lists atto run as a build/run entry point implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler policy schema exists but is not consumed by the built CLI, and atto run --debugger is proposed rather than shipped behavior. It is not an interpreter; the driver builds/launches through the toolchain, and exact launch mechanics may vary by target. Do not confuse this with illustrative atto build --aot or atto deploy steps.",
-    "Think of a build step followed by a launch step, with proposed flags distinct from implemented ones."
-  ],
+    [
+      0
+    ],
+    "atto is the developer-facing driver; attoc is the compiler command where implemented. The atto run entry point coordinates the build and launches the resulting program through the selected toolchain. It is reported implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler-policy schema is proposed and is not consumed by the built CLI; atto run --debugger is also proposed, not shipped. Exact compiler invocation and launch mechanics can vary by target. This is AOT build-and-run, not source interpretation.",
+    "Distinguish the developer-facing driver from the compiler, and implemented launcher behavior from proposed CLI options."
+  ]
   [
     "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?",
     [
@@ -1316,7 +1318,7 @@ const explanationDiagrams = {
   "What is the role of the atto build command in the illustrative CLI workflow?": "Illustrative CLI (proposed):\n  atto build --aot --> compile AOT artifacts\n\nBuild/compile is distinct from deploy/run.\nAtto run launcher is reported implemented;\nnot every illustrative flag is shipped.",
   "How is incremental compilation intended to work in Atto? (Pick true statements.)": "Edit implementation --> parse/check changed unit\n                       |\n          public interface unchanged? --- no --> invalidate importers\n                       | yes\n                 reuse dependents\n\nContracts: API/ABI/effects/ownership/proofs.\nActor-level boundaries remain proposal-level.",
   "How does Atto's ownership model address shallow-copy aliasing problems familiar from Go? (Pick true statements.)": "GO: shallow slice descriptor copy shares backing array\n\n  a ----+\n        +----> [ 10 | 20 | 30 ]\n  b ----+             ^\n                 b[1] = 99 also visible via a\n\nATTO candidate:\n  copy!  fresh root + verified read-only sharing;\n         unproved mutable sharing -> E_COPY_SHALLOW_ALIAS\n  copy!! explicit fresh mutable graph (DeepCopyable)\n\nTracing GC alone does not enforce access rules.",
-  "What does the atto run entry point do, and what is its implementation status?": "atto run (build/run entry point)\n   |\n   +--> build/compile via toolchain\n   +--> launch resulting program\n\nReported implemented as launcher;\nscheduler policy schema not consumed by built CLI.\nNot an interpreter.",
+  "What does the atto run entry point do, and what is its implementation status?": "Developer\n    │ atto run\n    ▼\n┌─────────────────────────┐\n│ atto — CLI driver       │\n│ coordinate build + run  │\n└───────────┬─────────────┘\n            ▼\n attoc / selected compiler\n            │ AOT compilation\n            ▼\n     [target artifact]\n            │ launch\n            ▼\n      Running program\n\nReported: launcher + compiler-arg passthrough\nProposed: scheduler policy consumption, debugger\nExact mechanics vary by target.",
   "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?": "atto-source.mini\n  Cranelift AOT, actor-free (just tasks)\n  intended for serverless lambdas and CLI tools\n  actors rejected pre-IR\n  restricted Linux x86_64 scalar bootstrap\n  no full-language AOT certified",
   "Which are suitable use cases for long-running actors? (Pick all that apply.)": "Long-lived logical actor identity/state\n  +-- persistent connections and sessions\n  +-- durable workflows and recovery\n  +-- agents, devices, multiplayer state\n  +-- recovery/replay with recorded events\n\nNot guaranteed by lifetime alone:\nexactly-once external effects without protocol/idempotency.",
   "What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)": "Serial policy (proposed)         Affinity policy (separate)\n one live DATA receive            none / sticky / pinned / dedicated\n Fixed(1) carrier cap             worker placement preference/constraint\n suspended receive:              pinned = one shared nominated worker\n  carrier released,              dedicated = exclusive reserved carrier\n  stack/quota retained\n\nAffinity is not OS CPU pinning or hard real-time.\nPinned worker does not make actor semantically serial.",

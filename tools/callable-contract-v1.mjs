@@ -113,12 +113,32 @@ function widen(prev, next) {
   }
   return out;
 }
+// A collection event is the normal edge of one serial, eager stage.
+// The trusted frontend supplies a fixed input length. Exceptional edges
+// must instead expose the completed prefix and failing attempt explicitly.
+export function collectionBounds(operation, length) {
+  if (!Number.isSafeInteger(length) || length < 0) throw new RangeError('invalid collection length');
+  switch (operation) {
+    case 'map': case 'filter': return [length, length];
+    case 'find': return [length === 0 ? 0 : 1, length];
+    default: throw new TypeError('unknown collection operation');
+  }
+}
+
 function transfer(state, block) {
   const out = structuredClone(state);
   for (const call of block.calls ?? []) {
     if (call.effect === 'publish' || call.target === 'unknown') continue; // handled as unknown below
     const c = out[call.instance];
     if (!Object.hasOwn(out, call.instance)) throw new Error('unknown callable');
+    if (call.effect === 'collection') {
+      const [lo, hi] = collectionBounds(call.operation, call.length);
+      for (const range of [c.starts, c.completions, c.successes]) {
+        range[0] += lo;
+        range[1] += hi;
+      }
+      continue;
+    }
     c.activeMax = Math.max(0, c.activeMax + (call.effect === 'start' ? 1 : -1));
     c.activeMin = Math.max(0, c.activeMin + (call.effect === 'start' ? 1 : -1));
     if (call.effect === 'start') { c.starts[0] += 1; c.starts[1] += 1; }
@@ -240,20 +260,23 @@ export function analyzeProgram(program, contracts) {
       for (const [index, c] of (block.calls ?? []).entries()) {
         if (c.effect === 'publish') { seen.add(c.event); continue; }
         if (c.instance !== id) continue;
-        if (st[id].closed && (c.effect === 'start' || c.target === 'unknown'))
+        const stage = c.effect === 'collection';
+        if (stage && c.length === 0) continue;
+        if (st[id].closed && (stage || c.effect === 'start' || c.target === 'unknown'))
           violations.push({ code: 'admission-closed', instance: id, block: bid, index });
         if (c.target === 'unknown') {
           if (!isExactlyOnce(iv) && (iv.max !== INF || iv.min || after[id]?.length))
             violations.push({ code: 'unproved-indirect-call', instance: id, block: bid, index });
           continue;
         }
-        if (c.effect !== 'start') {
+        if (!stage && c.effect !== 'start') {
           if (!active) violations.push({ code: 'completion-without-start', instance: id, block: bid, index });
           else active--;
           continue;
         }
-        active++;
-        if (++hi > iv.max) violations.push({ code: 'permission-exceeded', instance: id, block: bid, index, startsHi: hi, max: iv.max });
+        if (!stage) active++;
+        hi += stage ? c.length : 1;
+        if (hi > iv.max) violations.push({ code: 'permission-exceeded', instance: id, block: bid, index, startsHi: hi, max: iv.max });
         for (const event of Object.hasOwn(after, id) ? after[id] : []) {
           if (!seen.has(event)) violations.push({ code: 'missing-prerequisite', instance: id, block: bid, index, event, path: bypass(program, bid, event) });
         }
@@ -515,15 +538,22 @@ export function checkedLowering(program, contracts, layouts) {
   for (const requirements of Object.values(graph.after ?? {}))
     for (const event of requirements)
       if (!producers.has(event)) throw new TypeError('undeclared prerequisite');
-  for (const block of Object.values(graph.blocks)) {
-    block.calls = block.calls.flatMap(c => {
+  const origin = new Map();
+  for (const [bid, block] of Object.entries(graph.blocks)) {
+    const indices = [];
+    origin.set(bid, indices);
+    block.calls = block.calls.flatMap((c, index) => {
+      if (Object.hasOwn(c, 'count')) throw new TypeError('use a checked collection effect');
+      const stage = c.effect === 'collection';
+      if (stage) collectionBounds(c.operation, c.length);
       if (c.effect === 'publish') throw new TypeError('manual publication');
       if (c.target === 'unknown') throw new TypeError('unresolved producer or consumer');
       const events = [c];
-      if (c.effect === 'success') {
+      if (c.effect === 'success' || (stage && c.length > 0)) {
         for (const [event, id] of producers)
           if (id === c.instance) events.push({ effect: 'publish', event });
       }
+      for (const _ of events) indices.push(index);
       return events;
     });
   }
@@ -548,15 +578,27 @@ export function checkedLowering(program, contracts, layouts) {
       let live = state[id].activeMax;
       for (const [index, c] of block.calls.entries()) {
         if (c.instance !== id) continue;
-        if (c.effect === 'start') {
+        if (c.effect === 'collection' && c.length === 0) continue;
+        if (c.effect === 'start' || c.effect === 'collection') {
           if (live && layout.concurrency === 'serial')
             violations.push({code:'serial-overlap', instance:id, block:bid, index});
-          live++;
+          if (c.effect === 'start') live++;
         } else live = Math.max(0, live - 1);
       }
       if (block.exit && layout.noescape === true && live)
         violations.push({code:'live-at-scope-exit', instance:id, block:bid});
     }
+  }
+  // Compiler-injected publications have no separate source position.
+  for (const v of violations) {
+    if (!origin.has(v.block)) continue;
+    const block = program.blocks[v.block];
+    if (v.index !== undefined) {
+      v.index = origin.get(v.block)[v.index];
+      const source = block.calls[v.index];
+      if (source.instance !== v.instance) v.reference = source.instance;
+      if (source.span !== undefined) v.span = source.span;
+    } else if (block.exitSpan !== undefined) v.span = block.exitSpan;
   }
   if (violations.length) return { violations, plans: null };
   const plans = Object.create(null);

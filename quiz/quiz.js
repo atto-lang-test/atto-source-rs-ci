@@ -1,16 +1,18 @@
 "use strict";
 const questions = [
   [
-    "What does AttoLang's branding migration contract say about its former name and legacy identifiers?",
+    "You’re contributing to AttoLang and find ores and oreslang in older files. Where did those names come from?",
     [
-      "AttoLang was formerly Oreslang / ores-lang; legacy .ores sources and historical ABI, wire or fixture identifiers are preserved, not silently renamed",
-      "AttoLang was formerly OresVM; all .ores files and historical ABI identifiers must be renamed to .atto immediately",
-      "AttoLang was formerly Lima; only the organization name changed and command names are unaffected",
-      "AttoLang was formerly Oreslang; the contract certifies that every backend already exposes the atto and attoc commands"
+      "AttoLang started as Oreslang. Names like ores and ores-lang still appear in older project files.",
+      "Oreslang is a separate language that AttoLang uses to build its compiler.",
+      "Ores and Oreslang are the names of two optional AttoLang backends.",
+      "Oreslang is the current name for AttoLang programs that run on OresVM."
     ],
-    [0],
-    "AttoLang was formerly Oreslang / ores-lang. The organization is atto-lang, the developer CLI is atto, the compiler CLI is attoc where implemented, the formatter project is atto-format, and new source uses .atto. This is a naming contract, not certification that every backend exposes those commands. Historical identifiers (H), ABI/wire compatibility identifiers (B) and pinned fixtures (P) are label-preserved; legacy .ores and historical identifiers must not be silently renamed. OresVM remains the runtime root name.",
-    "Separate the naming contract from compatibility-preserved historical artifacts."
+    [
+      0
+    ],
+    "Before the project became AttoLang, it was called Oreslang (also written ores-lang). That’s why you may see ores in an old path, oreslang in a comment or a source file ending in .ores.\n\nUse AttoLang and .atto for new examples. If an old README uses Oreslang to describe the current language, update the wording. If a test checks that a legacy .ores file still loads, keep the original filename. Other programs may also depend on old names in binary interfaces or network messages.\n\nOresVM is still the runtime’s name. Check what a reference means before renaming it.",
+    "Look at when the file was written. What might an old README and a .ores example tell you about the project’s history?"
   ],
   [
     "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?",
@@ -87,7 +89,7 @@ const questions = [
       "Child failure notices are ordinary DATA messages delivered to the parent actor's mailbox"
     ],
     [0, 1, 2],
-    "Chapter 13 defines a runtime-minted root per governed domain, exactly one parent for each non-root supervisor, and exactly one owning supervisor for each managed actor incarnation. The current chapter permits inherited supervision, but the owner-directed amendment in atto-spec PR #1131 proposes explicit selection instead. Spawning does not make the spawning actor the supervisor automatically. The control-ownership graph is a bounded acyclic tree, and source-defined child relations require a compiler-recognized, runtime-authorized spawn operation rather than guest-supplied IDs. Membership and watch roles are not supervision authority; SupervisorRef and CONTROL authority cannot be minted by casting an ActorRef. Terminal failure is published on the immediate supervisor's reserved CONTROL lane, never as DATA. Status is proposed normative contract, not compiled guest evidence.",
+    "Chapter 13 defines a runtime-minted root per governed domain, exactly one parent for each non-root supervisor, and exactly one owning supervisor for each managed actor incarnation. Chapter 13 requires an explicitly selected supervisor or authorized scope. Spawning does not make the spawning actor the supervisor automatically. The control-ownership graph is a bounded acyclic tree, and source-defined child relations require a compiler-recognized, runtime-authorized spawn operation rather than guest-supplied IDs. Membership and watch roles are not supervision authority; SupervisorRef and CONTROL authority cannot be minted by casting an ActorRef. Terminal failure is published on the immediate supervisor's reserved CONTROL lane, never as DATA. Status is proposed normative contract, not compiled guest evidence.",
     "Who owns the supervision edge, and which channel carries terminal failure?"
   ],
   [
@@ -165,41 +167,59 @@ const questions = [
     "Think about one fresh graph with one identity memo and rollback."
   ],
   [
-    "Which access arrangements does Atto's intended ownership model allow?",
+    "A cart owns a mutable list of items. Under Atto’s intended borrowing rules, which ways of reading or updating that list are allowed? (Pick all that apply.)",
     [
-      "One exclusive writer with no other access",
-      "Multiple shared readers with no writer",
-      "A writer together with an immutable shared view of the same mutable storage",
-      "Mutation through a shared immutable view",
-      "Unvalidated sharing of a mutable reference into another actor's heap"
+      "Two functions read the same list through separate read-only views at the same time.",
+      "After all shared views end, one function borrows the list exclusively, reads its length and adds an item.",
+      "One function reads the original list while another edits an independent deep copy made earlier.",
+      "The cart owns the list, so it can add an item while a reader still holds a view it will use again.",
+      "Two functions can keep separate writable views of the same list as long as they take turns writing on one thread.",
+      "A shallow copy of the cart still points to the original list. The copy can edit that list while another function holds a live read-only view of it."
     ],
-    [0, 1],
-    "The ownership model supports exclusive writable access or multiple shared read-only access, never conflicting writers with readers. These rules apply transitively to aliases, aggregates and borrowed views, not merely variable names. Under the candidate copy contract, read-only sharing of mutable descendants requires verified transactional conversion across every alias; otherwise the operation is rejected. Separate actor heaps restrict arbitrary cross-actor aliasing, and unvalidated mutable cross-actor sharing is not allowed.",
-    "Separate reading from writing and check aliases beyond the outer variable."
+    [
+      0,
+      1,
+      2
+    ],
+    "For the same data, allow many shared readers or one exclusive borrower. The exclusive borrower can both read and write. Even the owner cannot change the list while a shared view is still in use. A borrow checker can reject that code before it runs. You fix it by ending the shared borrow before the edit or by editing independent data.\n\nImagine a receipt preview reads three items and will read the list again to calculate a total. A second reader can check the item names. If the cart could remove an item between those reads, the receipt might show three items but charge for two. This can happen on one thread. Once both views end, the cart can edit the list again.\n\nFollow the data through each name. Two names that reach the same list are aliases. With copy!, a new cart can still refer to the original list. Atto’s proposed rules require safe read-only sharing of that list or rejection of the shallow copy. With copy!!, a supported deep copy creates an independent list. Editing it leaves the preview’s list alone.\n\nRust expresses the same basic rule for ordinary data with shared references (&T) and an exclusive mutable reference (&mut T). SPARK calls read-only sharing observation and gives a borrower exclusive access. Swift’s related exclusivity rule prevents conflicting access to a variable during an inout call. The languages differ in how they enforce these rules.",
+    "Trace each view back to its list. Do two names lead to the same items? When the edit begins, will anyone still use an earlier view of those items?"
   ],
   [
-    "What does define serial actor request under the proposed scheduling contract?",
+    "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)",
     [
-      "One live DATA receive gate, including while suspended, and at most a Fixed(1) physical carrier ceiling for the actor's guest work",
-      "One message admitted globally across the whole TenantVM",
-      "Permanent pinning to one OS thread for the actor's entire lifetime",
-      "A dedicated OS process that cannot run concurrently with other actors"
+      "B can wait in the mailbox, but its handler cannot start until A’s handler finishes.",
+      "The worker that ran A can run other eligible work while A waits.",
+      "A can resume on a different worker, but at most one worker at a time can run this actor’s code.",
+      "B can start immediately because A is no longer using a worker.",
+      "The worker that ran A must stay idle until A resumes.",
+      "While A waits, two workers can run this actor’s child tasks in parallel."
     ],
-    [0],
-    "Actor scheduling policy v1 is proposed and NOT compiler-implemented or guest-verified. define serial actor has a hard Fixed(1) physical execution cap and a separate one-live-DATA-receive gate, including suspended receives; max_parallelism other than 1 is rejected. When a receive suspends, the actor's non-receive methods and child Tasks may interleave on that one carrier, but they never execute simultaneously on another carrier. Suspend/await releases the physical carrier but retains the logical stack, receive permit and quota. Serial is independent of affinity and does not confer confinement; the policy is not a dedicated worker guarantee or OS thread pin.",
-    "Distinguish one live receive gate from physical carrier ceiling and affinity."
+    [
+      0,
+      1,
+      2
+    ],
+    "Suppose A asks a payment service to confirm an order and B asks to cancel it. Under the proposed serial policy, the actor can queue B while it waits for the payment reply. It must finish handling A before it starts handling B.\n\nTwo limits apply. First, only one ordinary message handler (a DATA receive) can be in progress. At await, A keeps its place, local values and permission to finish. It still counts toward the actor’s quota.\n\nSecond, at most one worker thread can execute this actor’s code at any instant. That is what Fixed(1) means. While A waits, the worker can run another actor. An eligible child task or other method of this actor can also run during the pause, one at a time. A can later resume on any eligible worker.",
+    "At await, the worker becomes available. Has the actor finished handling A? Think about what B is waiting for."
   ],
   [
-    "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?",
+    "One ordinary Atto actor receives two messages. Without a serial restriction, when can their handlers run at the same time, and which worker threads can run them? (Pick true statements.)",
     [
-      "Yes — ordinary actors default to a PoolSize ceiling over their authorized execution-domain pool (shared, isolated or untrusted), with bounded quotas, multiple live receives on separate stacks and checked state access",
-      "No — every ordinary actor is semantically serial by default and must opt into parallelism",
-      "Yes — all actors share one global PoolSize thread pool, including isolated and untrusted tenant actors",
-      "No — parallelism is forbidden inside one TenantVM"
+      "Both handlers can run in parallel if the actor’s pool has enough eligible workers and its limits allow it.",
+      "Each handler has its own call stack. The runtime still checks access to the actor’s mutable state.",
+      "Shared actors use a common trusted pool. Each isolated actor gets a private pool. Untrusted actors use their tenant’s separate pool.",
+      "With only one worker, the second handler can run while the first is suspended.",
+      "The actor can borrow idle workers from any tenant’s pool when its own pool is busy.",
+      "Each new message gets a dedicated OS thread for the entire handler call."
     ],
-    [0],
-    "Actor scheduling policy v1 is a PROPOSED target, not compiler-implemented or guest-verified. Ordinary actors are parallel-executable by default with a PoolSize ceiling: PoolSize requests the current eligible healthy carrier count of the actor's authorized execution-domain pool, not the configured target, process thread count or a spawn-time snapshot, capped by actor, tenant and scheduler-global budgets and recalculated on admission or pool resize/retirement. Execution domains use distinct pools: trusted shared actors use the bounded VM-wide trusted shared pool, each isolated actor gets a lazily created private pool under a global cap, and untrusted actors use a distinct tenant-scoped pool and TenantVM per tenant generation; the host trust floor overrides declared domains. The runtime may admit several DATA receives at once, each on its own invocation stack with runtime-verified invocation identity, and mutable state access is protected by checked state-loan arbitration — subject to bounded queue, live-invocation, stack and tenant quotas. Only define serial actor has a Fixed(1) physical carrier cap and a separate one-live-DATA-receive gate. Suspend/await releases the physical carrier but retains the logical stack and quota; a one-worker pool gives sequential physical execution without rewriting an ordinary actor as serial.",
-    "Think default parallelism, PoolSize over each actor's execution-domain pool, and explicit serial actors."
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Imagine two requests to the same catalog actor. Under Atto’s proposed default, the second can start before the first finishes. With two eligible workers, both can execute at once. With one, they can take turns when one suspends. A serial actor would make the second message wait until the first handler finished.\n\nWhich workers count? Shared actors use a bounded, VM-wide trusted pool. Each isolated actor gets its own private pool when it first needs one. Untrusted actors run in a sandboxed TenantVM with a separate pool for that tenant generation. Idle threads in another pool do not count.\n\nPoolSize is an upper limit, not a reservation. It tracks the healthy workers currently eligible in that pool. If the pool has eight workers but the actor’s budget allows two, at most two can run its code at once. Tenant and system limits can lower that further. Each active handler uses its own stack and quota, and conflicting updates to actor state must wait for safe access.",
+    "Suppose the first handler is waiting for a database reply. Could the second make progress with just one worker? What would it take for both to execute at exactly the same instant?"
   ],
   [
     "What does the suspends fnc effect communicate?",
@@ -236,7 +256,7 @@ const questions = [
       "Disable supervision during deployment"
     ],
     [0],
-    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery. Restoring or migrating from a checkpoint still requires generation fencing and ownership settlement. This is a design target whose implementation details and backend support must be qualified separately.",
+    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery. Atto's target durable actor architecture can serialize a versioned actor image (recoverable state and required recovery metadata) to local durable storage, such as SQLite, and persist or replicate it to object-storage buckets such as Amazon S3, S3-compatible storage, Cloudflare R2 or Google Cloud Storage. A supervisor can later retrieve a committed image to restore a crashed or hibernated actor, or recover it on another host. Background uploads must not be confused with confirmed remote durability: the checkpoint is remotely durable only after the required objects and commit metadata have been persisted and verified. Actor images require integrity checks, access controls and compatible code/schema versions; they are not raw process-memory dumps. Restoring or migrating from a checkpoint still requires generation fencing and ownership settlement. This is a design target whose implementation details and backend support must be qualified separately.",
     "Think about recovery after a process stops."
   ],
   [
@@ -278,14 +298,14 @@ const questions = [
   [
     "What is Atto's intended compilation model?",
     [
-      "AOT compilation before application execution across qualified backends, with optional host-side JIT for optimization, instrumentation or metadata operations and no guest runtime compilation fallback",
+      "AOT compilation before application execution across qualified backends; JVM/.NET host JIT may optimize or instrument execution, but Atto correctness never depends on JIT features or guest runtime compilation fallback",
       "Mandatory interpretation of source and runtime parsing",
       "Mandatory JIT compilation of every guest function before first call",
       "Tracing garbage collection as the primary compilation strategy"
     ],
     [0],
-    "Atto targets full AOT compilation: ordinary guest instructions are produced ahead of execution, with no mandatory interpreter, eval, runtime source parsing or guest JIT as a fallback. Optional host-side JIT tooling may optimize analytics, instrumentation or metadata, and must be labeled as such; it does not certify AOT or zero-GC support. Runtime scheduling and dynamic dispatch are compatible with AOT. Five-backend parity is a goal, not a claim that every backend currently qualifies.",
-    "When are ordinary guest instructions produced, and where is optional JIT allowed?"
+    "Atto targets full AOT compilation, with no mandatory interpreter, eval, runtime source parsing or guest runtime compilation fallback. For JVM and .NET targets, Atto permits the host JIT to optimize already compiled guest code, including inlining, specialization and instrumentation, or support optional metadata tooling. No Atto language correctness property may depend on JIT-specific optimization, speculative assumptions, runtime code generation or a particular JIT tier: ownership, lifetime, effects, actor isolation and observable semantics must hold without those optimizations. A JVM bytecode or .NET IL artifact alone does not establish native AOT qualification: if the host requires JIT compilation to execute it, report that dependency explicitly and do not certify strict native AOT until a supported ahead-of-time execution path is demonstrated. Runtime scheduling and dynamic dispatch are compatible with AOT. AOT and zero-GC qualification are separate, and each backend must supply evidence.",
+    "Distinguish ahead-of-time compilation, optional host optimization and dependence on JIT for correctness or execution."
   ],
   [
     "Which are plausible incremental compilation boundaries in Atto?",
@@ -315,16 +335,18 @@ const questions = [
     "Separate coordination from numerical storage and execution."
   ],
   [
-    "What is the role of the atto build command in the illustrative CLI workflow?",
+    "When you run atto build, what does the driver do, and where does attoc fit in?",
     [
-      "Build project artifacts through the compiler toolchain ahead of time, without interpreting or launching the program; atto build --aot is an illustrative/proposed CLI form",
-      "Interpret each source statement directly without compiling",
-      "Only launch an existing executable without considering compilation",
-      "Start an actor supervisor without building artifacts"
+      "atto build coordinates the build and can invoke attoc to compile the program ahead of time. It creates artifacts without starting the app.",
+      "atto build compiles and immediately launches the app. attoc runs only if the app fails to start.",
+      "atto build only prepares project files. You must always run attoc yourself to produce an artifact.",
+      "atto build deploys an existing artifact. attoc compiles the source when the first actor starts."
     ],
-    [0],
-    "The open-infrastructure slideshow shows atto build --aot as an illustrative, proposed CLI step that compiles AOT artifacts before deployment or activation. The contributing CLI status table reports an implemented atto run launcher while some scheduler/debugger configuration remains proposed, so do not treat every illustrative command as shipped or uniform across backends. The driver can coordinate backend tools; it does not replace the compiler with an interpreter, and building is distinct from deploying or running.",
-    "Distinguish compilation from deployment and from runtime execution."
+    [
+      0
+    ],
+    "Think of atto build as a wrapper around the build tools. You ask the atto driver to build your project. On a toolchain that uses attoc, the driver can call that compiler for you. The compiler turns source into an artifact, such as a Wasm module, before your program runs.\n\nFor example, the documented Wasm coverage workflow lets you select attoc with the --compiler option. Other backends can use different tools. The spelling atto build --aot is illustrative. Check the selected toolchain for supported flags.\n\nBuilding stops at the artifact. Use atto run when you want the driver to build and launch the program.",
+    "Which tool do you ask to manage the build? Which tool turns source into compiled code?"
   ],
   [
     "How is incremental compilation intended to work in Atto? (Pick true statements.)",
@@ -357,14 +379,16 @@ const questions = [
   [
     "What does the atto run entry point do, and what is its implementation status?",
     [
-      "Build and launch the program through the toolchain; the launcher is reported implemented, while scheduler-policy configuration is proposed and not consumed by the built CLI",
-      "Interpret each .atto statement directly without compilation",
-      "Only generate native headers and never execute code",
-      "Always deploy to a remote cluster and skip local build steps"
+      "It is a developer-facing build-and-run launcher that coordinates compilation through the toolchain (attoc where supported) and launches the resulting program; not every proposed CLI option is implemented.",
+      "It launches an existing AOT executable only; developers must always invoke attoc separately before using atto run.",
+      "It builds and launches the program through attoc, and the current CLI already applies the proposed scheduler-policy configuration and debugger options.",
+      "It compiles the program to an AOT artifact but leaves execution to a separate launcher, making atto run equivalent to a compile-only command."
     ],
-    [0],
-    "The contributing CLI table lists atto run as a build/run entry point implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler policy schema exists but is not consumed by the built CLI, and atto run --debugger is proposed rather than shipped behavior. It is not an interpreter; the driver builds/launches through the toolchain, and exact launch mechanics may vary by target. Do not confuse this with illustrative atto build --aot or atto deploy steps.",
-    "Think of a build step followed by a launch step, with proposed flags distinct from implemented ones."
+    [
+      0
+    ],
+    "atto is the developer-facing driver; attoc is the compiler command where implemented. The atto run entry point coordinates the build and launches the resulting program through the selected toolchain. It is reported implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler-policy schema is proposed and is not consumed by the built CLI; atto run --debugger is also proposed, not shipped. Exact compiler invocation and launch mechanics can vary by target. This is AOT build-and-run, not source interpretation.",
+    "Distinguish the developer-facing driver from the compiler, and implemented launcher behavior from proposed CLI options."
   ],
   [
     "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?",
@@ -488,15 +512,18 @@ const questions = [
     "What does zero-GC mean in Atto's target design? (Pick true statements.)",
     [
       "The intended model reclaims guest-owned memory through compiler-planned ownership, lifetimes, drops and actor heap lifecycle without requiring a tracing GC",
-      "Backends may still use host-managed GC for facades or metadata, or run tracing GC on managed hosts; zero-GC or guest-AOT claims require exact backend qualification",
+      "The target is to eliminate dependence on garbage collection across all backends, including JVM, .NET and any OCaml-based backend, using compiler-managed reclamation and qualifying each backend independently",
       "Every allocation must be manually freed by the programmer",
       "Memory leaks are impossible in every program",
-      "Actor heap retirement after physical quiescence and payload scrubbing is part of the target reclamation lifecycle",
-      "Zero-GC is already certified identically on Java, .NET and every backend"
+      "Actor heap retirement after physical quiescence and payload scrubbing is part of the target reclamation lifecycle"
     ],
-    [0, 1, 4],
-    "Atto targets automatic compiler-managed reclamation without requiring a tracing GC, using ownership/lifetime analysis, compiler-emitted drops, bounded arenas and actor heap lifecycle. Oversized heaps, loans, pins and retirement quiescence still matter; the target does not promise leak-freedom for every program or manual freeing. Managed hosts complicate the claim: Java/GraalVM uses JVM-managed facades and metadata (minimum GC, not zero GC), and .NET NativeAOT still has managed GC; backend bookkeeping may be managed while heap payload bytes may not. Zero-GC/guest AOT support must be qualified per backend and is not universal parity.",
-    "Automatic reclamation without tracing GC has backend caveats and no leak-proof guarantee."
+    [
+      0,
+      1,
+      4
+    ],
+    "Atto targets automatic compiler-managed reclamation without dependence on garbage collection, including for runtime bookkeeping and metadata. Ownership and lifetime analysis, compiler-emitted drops, bounded arenas and actor heap retirement provide the intended reclamation mechanisms. JVM and .NET targets must avoid reliance on managed GC and use a supported GC-disabled or equivalent non-collecting execution configuration with bounded, explicitly reclaimed storage. Disabling collection alone is insufficient: allocations must remain safely reclaimable and the runtime must not depend on collector services. An Atto compiler written in OCaml can likewise emit zero-GC AOT programs: OCaml's own compiler-process garbage collector does not imply that generated Atto executables require GC. If a backend instead emits OCaml code or links the OCaml managed runtime, it must eliminate runtime GC dependencies and provide safe alternative reclamation before claiming zero-GC. Existing JVM and .NET implementations may still rely on managed GC; the zero-GC target is not a claim of current backend certification. Each backend must demonstrate the required behavior independently. Zero-GC does not mean manual freeing or guaranteed absence of leaks.",
+    "Distinguish automatic compiler-managed reclamation from tracing garbage collection and from manual memory management."
   ],
   [
     "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)",
@@ -580,11 +607,13 @@ const questions = [
       "Avoiding unwieldy monorepo navigation and builds",
       "AI agents and automation can reduce cross-repository coordination costs",
       "Decoupling components that should evolve independently",
+      "A shared conformance suite can evolve independently of any one compiler and test several backends against the same examples",
       "Every source file needs its own repository",
-      "Multiple repositories automatically eliminate dependency-management problems"
+      "Multiple repositories automatically eliminate dependency-management problems",
+      "If each repository passes its own tests, releases from those repositories are guaranteed to work together"
     ],
-    [0, 1, 2, 3, 4, 5],
-    "Repository boundaries can align with ownership, security, release cadence and architectural interfaces. Focused AGENTS.md files help agents work within relevant context, although monorepos can also use nested instructions. AI agents and automation can lower coordination costs but do not remove integration tests, version compatibility or dependency management. Independent repositories are useful when independence is real; they do not solve dependency problems automatically and one file per repository is not the rationale.",
+    [0, 1, 2, 3, 4, 5, 6],
+    "Focused repositories let teams manage permissions, builds, releases and AGENTS.md guidance separately. For example, atto-platform-conformance can publish one test for several compilers. Independent tests can miss a mismatch if a compiler expects a newer runtime. Automation helps coordinate versions and integration tests.",
     "Think about ownership, deployment, context and coupling."
   ],
   [
@@ -1098,7 +1127,7 @@ const questions = [
       "CONTROL priority permits an unbounded series of supervisor turns without service bounds, and the supervisor internal selection need not check CONTROL before DATA"
     ],
     [0, 1, 2, 3],
-    "The target contracts keep lanes and queues distinct. Mailboxes and channels are bounded, typed admission paths: backpressure may suspend or park a logical caller, nonblocking operations fail explicitly, and capacity zero rendezvous has one atomic matched pair. Channel close settles pending operations while draining values already accepted rather than dropping them. Reserved supervisor CONTROL has separate capacity, wake behavior and overload handling, so DATA saturation cannot consume it or starve a panic notice; high-priority delivery still has bounded fairness and does not mean an unbounded CONTROL series. Actor-to-supervisor traffic is runtime-owned memory, not NIO: kernel readiness belongs to pollers/reactors and appears under a mailman only when crossing a process or host boundary. A common implementation of Channel, Mailman and mailbox primitives does not entitle them to one queue, one capacity pool or a backend-specific queue class, and the language does not define a general guest-controlled priority order for ordinary DATA. Invalid or unsupported policy must fail closed; all of this is proposed target semantics, not backend parity.",
+    "The target contracts keep lanes and queues distinct. Mailboxes and channels are bounded, typed admission paths: backpressure may suspend or park a logical caller, nonblocking operations fail explicitly, and capacity zero rendezvous has one atomic matched pair. Channel close settles pending operations while draining values already accepted rather than dropping them. Reserved supervisor CONTROL has separate capacity, wake behavior and overload handling, so DATA saturation cannot consume it or starve a panic notice; high-priority delivery still has bounded fairness and does not mean an unbounded CONTROL series. Mailmen handle mailbox I/O in memory for local messages. NIO reactors monitor transport events when a message crosses a network. A common implementation of Channel, Mailman and mailbox primitives does not entitle them to one queue, one capacity pool or a backend-specific queue class, and the language does not define a general guest-controlled priority order for ordinary DATA. Invalid or unsupported policy must fail closed; all of this is proposed target semantics, not backend parity.",
     "Separate bounded DATA admission, channel close/rendezvous, reserved CONTROL capacity, and bounded fairness from any specific queue implementation."
   ],
   [
@@ -1122,7 +1151,7 @@ const questions = [
     [
       "ActorGroup is scoped membership and routing metadata: joining grants discovery or multicast membership only, not a topic subscription, publication authority, supervision parenthood or access to actor state",
       "Mailboxes are per-actor bounded DATA inboxes with separately reserved CONTROL and WAKE handling; pub/sub delivers through dedicated bounded Subscription queues and never implicitly injects a topic event into an actor's ordinary DATA mailbox",
-      "Mailman is the proof-gated DATA delivery layer for ticket redemption, admission, safe graph construction and lease release; it is not an NIO readiness reactor, a second scheduler or a lifecycle/CONTROL owner",
+      "A Mailman is a mailbox I/O reactor. It checks delivery rights and handles message serialization, deserialization and safe delivery between actors, including supervisors with actor mailboxes.",
       "Supervisors own lifecycle policy such as restart, stop and escalation and receive authenticated child failure notices on the priority CONTROL lane; they do not copy DATA payloads in the CONTROL lane, and subscription or group membership never grants supervision authority",
       "Mailman is an NIO reactor that owns socket readiness, executes guest delivery callbacks under mailbox locks and decides supervisor restart policy",
       "Joining an ActorGroup automatically subscribes the actor to the group's topics, while that membership becomes the actor's supervision parent",
@@ -1130,7 +1159,7 @@ const questions = [
       "Supervisors own each actor's DATA mailbox and payload bytes, Mailman owns restart and escalation policy, and Topic or Subscription identities are ordinary Sendable DATA payloads"
     ],
     [0, 1, 2, 3],
-    "The proposed contracts assign distinct boundaries. ActorRef addresses one actor incarnation's bounded DATA mailbox; ActorGroup is a multi-membership routing registry whose join alone gives no subscription, publication, supervision or CONTROL authority. Mailman is a candidate delivery layer: compiler proof establishes authority and graph eligibility, while runtime Mailman redeems tickets, enforces admission, constructs safe copies or tracked leases and releases them exactly once; it never infers uniqueness from raw pointers or reference counts. NIO reactors and pollers handle kernel readiness and completions and must not run arbitrary guest code or privileged CONTROL under coordination locks; NIO appears under a mailman only when crossing a process or host boundary, after which the decoded message is admitted like any in-process message. Supervisors manage lifecycle and receive authenticated child failure notices over the reserved CONTROL lane; they never carry or copy DATA payloads in that lane. Pub/sub is explicit via Topic and revocable bounded Subscription queues; publication does not inject into a normal actor's DATA receive mailbox without a separately admitted forwarder. Implementations are proposed or candidate, not compiler or runtime parity.",
+    "The proposed contracts assign distinct boundaries. ActorRef addresses one actor incarnation's bounded DATA mailbox; ActorGroup is a multi-membership routing registry whose join alone gives no subscription, publication, supervision or CONTROL authority. Mailmen react to mailbox work. For a serialized message they encode the sender’s data and reconstruct it for the recipient. They redeem delivery tickets, check admission and manage safe copies or tracked leases. A local message can stay in memory. A remote message can also involve an NIO reactor, which monitors socket readiness and I/O completion. Neither reactor runs guest handlers under mailbox locks. Supervisors manage lifecycle and receive authenticated child failure notices over the reserved CONTROL lane; they never carry or copy DATA payloads in that lane. Pub/sub is explicit via Topic and revocable bounded Subscription queues; publication does not inject into a normal actor's DATA receive mailbox without a separately admitted forwarder. Implementations are proposed or candidate, not compiler or runtime parity.",
     "Map each concept to one responsibility: membership, DATA inbox, DATA ownership and delivery proof, lifecycle CONTROL, or explicit typed subscription."
   ],
   [
@@ -1182,100 +1211,206 @@ const questions = [
     "Separate no ambient filesystem/syscall access from no residual speculative side-channel risk."
   ],
   [
-  "In Atto's intended AOT architecture, where should host infrastructure and tenant application instructions reside when many actors execute the same code?",
+  "Two tenants run 1,000 counter actors in one OresVM process. Their app was compiled ahead of time (AOT), and both tenants can use the same approved version. What can they share, and what stays private?",
   [
-    "Protected shareable executable images, with separate actor heaps and tenant mutable state",
-    "A separate executable image inside every actor heap",
-    "A complete copy of the host executable for every TenantVM",
-    "One shared writable heap for instructions and tenant state"
+    "They can share the compiled instructions. Each actor keeps its own count and mailbox, and each tenant keeps its own settings.",
+    "Each actor needs its own copy of the compiled instructions to keep its count private.",
+    "Actors in one TenantVM share a single count because they run the same instructions.",
+    "Each TenantVM needs a full copy of OresVM to keep its settings private."
   ],
   [
     0
   ],
-  "Host infrastructure and the OresVM root supervisor can execute AOT host code or authorized native modules. Tenant applications can use validated, versioned AOT images shared by compatible authorized instances. Native instruction pages should be readable and executable (RX), not writable; immutable constants may be read-only. Actor heaps, mailboxes, stacks, tenant globals and capabilities remain separately controlled. Sharing instructions does not grant access to other tenants' data. Different versions or security domains may require separate images. Hot replacement retains old code until live and suspended invocations retire. This is a design target, not certification of backend implementation. No interpreter or JIT is required.",
-  "Consider creating thousands of instances of one compiled class: what changes, the methods or the instance state?"
+  "Suppose Alice’s counter is 7 and Bob’s is 42. Alice sends an increment message. The handler reads 7 from Alice’s actor heap and writes back 8. Bob’s count stays 42. The instruction to add one stays exactly the same.\n\nOresVM runs the host code for scheduling and supervision. The actors run the app’s compiled handler. Both kinds of instructions can live on protected memory pages that workers can execute but cannot modify. Adding an actor allocates private state and a mailbox without copying the program.\n\nEach TenantVM controls its own settings and permissions. Sharing code gives no access to another tenant’s data. Different app versions or isolation rules may require separate code images. During upgrades, old code stays available until all calls using it finish, including suspended calls.",
+  "Alice and Bob each have a counter. Only Alice clicks “+1”. What changes when Alice clicks again — the instruction that adds one, or the number it acts on?"],
+[
+  "When Atto starts another actor from the same compiled program, does it need to copy the program into the new actor’s heap?",
+  [
+    "No. Compatible actors can run the same protected instructions while each keeps its own heap.",
+    "Yes. Each actor needs a private copy of every method so its local variables stay private.",
+    "No. Actors share the program by letting each other read and write the same heap.",
+    "Yes. Two actors can use one copy of a method only if they take turns running it."
+  ],
+  [
+    0
+  ],
+  "Imagine starting 10,000 shopping cart actors. The compiler has already turned the original program into executable instructions. In Atto’s AOT design, the loader can map one approved version of the add-item handler into protected memory outside the actor heaps. Workers can read and execute those pages (RX), but actors cannot overwrite them.\n\nTwo carts can run that handler at the same time. Each invocation has its own execution state and works on its own cart’s items. Starting another cart adds a heap and mailbox without copying the handler or the original source. Sharing code gives neither cart access to the other’s items.\n\nErlang uses a similar separation. The BEAM loads module code that many Erlang processes can call. Each process has its own heap, which Erlang garbage-collects. Atto targets ahead-of-time compilation and compiler-managed reclamation. Both designs let many independent instances use one loaded version of a function.",
+  "Two carts add different items at the same time. Which part differs between them — the steps for adding an item or the list of items?"
 ],
-["Can actors execute identical instructions while retaining separate heaps?",["Yes; compatible actors can share immutable code","No; separate heaps require separate code","Only if their heaps are merged","Only with an interpreter"],[0],"Code identity and mutable-state ownership are independent.","Consider the distinction shown by the question: Can actors execute identical instructions while retaining separate heaps."],
-["What happens to shared instructions when one actor terminates?",["They remain available while other invocations need them","They are always immediately freed","They move into the terminating heap","All other actors must restart"],[0],"Code lifetime is independent of any single actor; retirement requires no remaining references.","Consider the distinction shown by the question: What happens to shared instructions when one actor terminates."],
-["Why distinguish actor heaps from TenantVM memory?",["Ownership boundaries and tenant security boundaries serve different purposes","Every heap is a complete security sandbox","All tenants must share mutable heaps","TenantVMs contain only instructions"],[0],"A heap constrains ownership; tenant confinement additionally needs validated execution and capabilities.","Consider the distinction shown by the question: Why distinguish actor heaps from TenantVM memory."],
-["Can an actor directly dereference another actor's private heap pointer?",["Not under the isolated-heap target","Always","Only when the other actor is sleeping","Only if the pointer is copied"],[0],"Private heap references are not cross-actor communication capabilities.","Consider the distinction shown by the question: Can an actor directly dereference another actor's private heap pointer."],
-["How can Atto reclaim memory without tracing GC?",["Compiler-managed ownership and lifetime reclamation","Never free allocations","Trace every heap periodically","Copy every allocation to disk"],[0],"The target uses ownership and lifetime analysis plus appropriate runtime reclamation, not mandatory tracing.","Consider the distinction shown by the question: How can Atto reclaim memory without tracing GC."],
-["When is zero-copy ownership transfer possible?",["When ownership, allocator lifetime and transfer authority permit it","Whenever a pointer is available","Whenever both actors are concurrent","Only after copying every byte"],[0],"Transfer must invalidate sender access and preserve allocation lifetime; not every representation permits it.","Consider the distinction shown by the question: When is zero-copy ownership transfer possible."],
-["Why is zero-copy transfer across TenantVMs harder?",["Allocator provenance and security-domain constraints must be preserved","TenantVMs cannot communicate","All transfers require tracing GC","Pointers automatically grant authority"],[0],"Cross-domain transfer may require validation or copying rather than exposing raw memory.","Consider the distinction shown by the question: Why is zero-copy transfer across TenantVMs harder."],
-["What must happen if a sender terminates during ownership transfer?",["Settlement must preserve exactly one owner or safe reclamation","Both parties free the allocation","Neither party tracks the allocation","Receiver always assumes success"],[0],"Cancellation-safe settlement is a target; pending transfer must not leak or double-free resources.","Consider the distinction shown by the question: What must happen if a sender terminates during ownership transfer."],
-["Why can immutable shared data coexist with exclusive ownership?",["Multiple readers are compatible when no writer can mutate the shared value","Readers always own mutable copies","Any reader can write","Immutable data needs no lifetime"],[0],"Shared read access excludes conflicting writers and still requires lifetime tracking.","Consider the distinction shown by the question: Why can immutable shared data coexist with exclusive ownership."],
-["Why might actor boundaries improve incremental compilation?",["They can constrain ownership analysis to local state and validated protocols","They eliminate ownership analysis","They force global recompilation","They require runtime-only checking"],[0],"Separate heaps and typed contracts may reduce invalidation scope; benchmark before claiming speedups.","Consider the distinction shown by the question: Why might actor boundaries improve incremental compilation."],
-["Which three boundaries may support incremental compilation?",["Packages, namespaces and actors","Threads, CPUs and disks","Files, sockets and timers only","Tenants, browsers and databases only"],[0],"These are candidate compilation boundaries; dependencies still need validation.","Consider the distinction shown by the question: Which three boundaries may support incremental compilation."],
-["Does dynamic linking contradict AOT compilation?",["No; already compiled code can be linked or loaded dynamically","Yes; dynamic linking is interpretation","Yes; all AOT must be static","Only if source is interpreted"],[0],"AOT concerns when instructions are generated, not when symbols are linked.","Consider the distinction shown by the question: Does dynamic linking contradict AOT compilation."],
-["Does dynamically loading actors require an interpreter?",["No; validated AOT modules can be loaded","Yes, always","Only on multicore systems","Only with separate heaps"],[0],"Native or target-appropriate AOT loading is distinct from interpreting source or bytecode.","Consider the distinction shown by the question: Does dynamically loading actors require an interpreter."],
-["When may an old executable image be unloaded?",["After all live and suspended references have safely retired","As soon as a new version is loaded","When any actor exits","When its filename changes"],[0],"Version retirement must account for active frames, suspended tasks and callbacks.","Consider the distinction shown by the question: When may an old executable image be unloaded."],
-["Can two versions of an actor implementation coexist?",["Yes, if versioned code and state contracts support it","No, never","Only by sharing writable instructions","Only by disabling supervision"],[0],"Version coexistence enables staged upgrades but requires compatibility and lifecycle checks.","Consider the distinction shown by the question: Can two versions of an actor implementation coexist."],
-["What must cross an independently compiled actor boundary?",["Validated protocol, representation, ownership and effect contracts","The entire private heap","Every source file","Only a method name"],[0],"Independent compilation still requires compatible communication and ABI contracts.","Consider the distinction shown by the question: What must cross an independently compiled actor boundary."],
-["Why maintain multiple compiler implementations?",["Platform coverage and independent conformance evidence","To intentionally change language semantics","To avoid tests","To require all users to install every compiler"],[0],"Multiple implementations can expose inconsistencies; parity must be tested.","Consider the distinction shown by the question: Why maintain multiple compiler implementations."],
-["Can different backends emit different instructions with identical semantics?",["Yes; observable behavior must satisfy the same contract","No; bytes must match","Only if neither is AOT","Only for integer literals"],[0],"Backend instructions can differ while preserving specified behavior.","Consider the distinction shown by the question: Can different backends emit different instructions with identical semantics."],
-["How does OresVM differ from a traditional interpreter?",["It is intended to host runtime services and compiled execution","It must interpret every source statement","It is only a garbage collector","It is a source formatter"],[0],"OresVM hosts scheduling and capabilities; ordinary execution targets AOT.","Consider the distinction shown by the question: How does OresVM differ from a traditional interpreter."],
-["How do OS threads, tasks and actors differ?",["Threads execute; tasks represent work; actors own state and communicate","They are identical","Every task is an OS process","Every actor requires a dedicated thread"],[0],"These are distinct abstractions; scheduling may multiplex tasks and actors.","Consider the distinction shown by the question: How do OS threads, tasks and actors differ."],
-["How do Rust Send and Sync differ from actor transfer semantics?",["Rust traits describe thread safety; actor transfers additionally respect heap ownership and protocols","Rust traits imply separate actor heaps","Actors make every pointer thread-safe","Atto never needs thread safety"],[0],"Separate-heap communication is not equivalent to shared-memory thread safety.","Consider the distinction shown by the question: How do Rust Send and Sync differ from actor transfer semantics."],
-["Can a concurrent actor have multiple suspended invocations?",["Yes, subject to scheduling and ownership contracts","No, all actors are serial","Only if each has an OS process","Only if ownership checks are disabled"],[0],"Logical invocation concurrency is distinct from physical worker execution.","Consider the distinction shown by the question: Can a concurrent actor have multiple suspended invocations."],
-["Does define serial actor require a dedicated OS thread?",["No; serialization is distinct from thread affinity","Yes, always","Only on Linux","It requires a dedicated process"],[0],"Serial execution restricts overlap under its contract, not worker identity.","Consider the distinction shown by the question: Does define serial actor require a dedicated OS thread."],
-["Why isolate blocking filesystem work from scheduler workers?",["To avoid blocking unrelated runnable work","To eliminate file permissions","To make all I/O synchronous","To share actor heaps"],[0],"Dedicated blocking pools can preserve scheduler responsiveness.","Consider the distinction shown by the question: Why isolate blocking filesystem work from scheduler workers."],
-["What happens when an actor invocation awaits network I/O?",["It may suspend and later resume when ready","Its heap must be destroyed","It always blocks the whole process","It must migrate"],[0],"Suspension allows workers to run other eligible work.","Consider the distinction shown by the question: What happens when an actor invocation awaits network I/O."],
-["How does a single-threaded guest differ from a single-threaded host?",["Guest execution can be restricted while host services use multiple threads","They are always identical","The guest owns all host threads","The host cannot perform I/O"],[0],"Guest policy and runtime worker topology are independent.","Consider the distinction shown by the question: How does a single-threaded guest differ from a single-threaded host."],
-["Why protect wake-up identities against replay?",["To prevent stale completions from resuming retired or unrelated invocations","To increase mailbox size","To avoid compiling code","To make every message durable"],[0],"Wake identity must bind to the correct invocation and suspension generation.","Consider the distinction shown by the question: Why protect wake-up identities against replay."],
-["Can an exclusive mutable borrow survive suspension?",["Only when lifetime, exclusivity and suspension rules establish safety","Always","Never in any possible design","Only if converted to an integer"],[0],"Suspension can expose interference; the compiler must enforce the relevant contract.","Consider the distinction shown by the question: Can an exclusive mutable borrow survive suspension."],
-["How do checkpoint!, fork! and migrate! differ?",["Save state, create a derived instance, and relocate execution respectively","All mean terminate","All mean copy executable instructions","All mean spawn a thread"],[0],"These are intended durable actor operations with distinct lifecycle contracts.","Consider the distinction shown by the question: How do checkpoint!, fork! and migrate! differ."],
-["Does an actor checkpoint need a copy of its executable instructions?",["Not necessarily; it can reference a compatible versioned artifact","Yes, every checkpoint","No, it never needs code identity","Only if the actor has a mailbox"],[0],"Restoration requires compatible code identity and state representation, not necessarily embedded instructions.","Consider the distinction shown by the question: Does an actor checkpoint need a copy of its executable instructions."],
-["Why can hibernating actors use few active execution resources?",["Their state can be persisted while execution resources are released","They continuously poll","They retain dedicated threads","They discard all state"],[0],"Hibernation targets inactive resource release; metadata and storage still cost resources.","Consider the distinction shown by the question: Why can hibernating actors use few active execution resources."],
-["What should happen when a message targets a hibernating actor?",["Durable routing can trigger safe reactivation","The message must always be lost","A second owner starts without fencing","The sender executes its private heap"],[0],"Reactivation must restore compatible state and respect admission and delivery contracts.","Consider the distinction shown by the question: What should happen when a message targets a hibernating actor."],
-["Why might an actor have a local SQLite database?",["To keep transactional persistent state near its owner","To share unrestricted pointers","To replace executable code","To guarantee global consensus automatically"],[0],"Object-local storage can simplify state locality; durability and replication need explicit contracts.","Consider the distinction shown by the question: Why might an actor have a local SQLite database."],
-["How might local SQLite state be replicated to object storage?",["Through a background service using consistent snapshots or log segments","By copying arbitrary live database bytes without coordination","By sharing raw heap pointers","By disabling transactions"],[0],"Replication must preserve consistency and recovery semantics.","Consider the distinction shown by the question: How might local SQLite state be replicated to object storage."],
-["What prevents two hosts from owning a migrated actor simultaneously?",["A fencing authority and checked ownership epochs","A shared actor name alone","A local mutex on one host","A timestamp with no validation"],[0],"Distributed fencing rejects stale owners at authoritative boundaries.","Consider the distinction shown by the question: What prevents two hosts from owning a migrated actor simultaneously."],
-["Why does a durable mailbox need deduplication?",["Retries and recovery can replay messages","Messages never repeat","It eliminates all network failures","It replaces authorization"],[0],"Stable identities and settlement records can prevent duplicate processing within defined guarantees.","Consider the distinction shown by the question: Why does a durable mailbox need deduplication."],
-["Does durability automatically guarantee exactly-once external effects?",["No; external effects need appropriate idempotency or transactional protocols","Yes, always","Yes, if using SQLite","Yes, if the actor is serial"],[0],"A crash between external effect and local recording can cause retries.","Consider the distinction shown by the question: Does durability automatically guarantee exactly-once external effects."],
-["How does Atto's durable actor target compare with Cloudflare Durable Objects?",["Atto aims for language-native portable actor contracts; Durable Objects are a platform service","They are identical implementations","Durable Objects have no state","Atto requires Cloudflare"],[0],"Both address stateful computing but their deployment and language contracts differ.","Consider the distinction shown by the question: How does Atto's durable actor target compare with Cloudflare Durable Objects."],
-["What does it mean for an Atto process to contain infrastructure?",["Infrastructure services can be supervised actors alongside application actors","All infrastructure must be external","Every actor is a container","No runtime services are needed"],[0],"The proposed architecture brings eligible infrastructure into the supervision tree.","Consider the distinction shown by the question: What does it mean for an Atto process to contain infrastructure."],
-["Why might 1000 TenantVMs use less RAM than 1000 OS processes?",["They may share runtime structures and code while isolating mutable state","They have no state","OS processes cannot share any pages","They never need security checks"],[0],"Savings are workload-dependent; OS processes also share some executable pages.","Consider the distinction shown by the question: Why might 1000 TenantVMs use less RAM than 1000 OS processes."],
-["Can conventional OS processes share executable memory?",["Yes; operating systems can share eligible file-backed code pages","No, never","Only if they share writable heaps","Only if they are threads"],[0],"Do not attribute all executable bytes to each process; measure private and proportional memory.","Consider the distinction shown by the question: Can conventional OS processes share executable memory."],
-["Why might Atto still deploy multiple OS processes?",["Stronger isolation, fault containment or scaling","AOT requires one process per actor","Shared code is impossible","Supervisors cannot run in one process"],[0],"In-process hosting is not a universal substitute for stronger boundaries.","Consider the distinction shown by the question: Why might Atto still deploy multiple OS processes."],
-["What does local hosting is the first shard mean?",["Start with local ownership and extend placement across hosts","Every app must start distributed","Local actors cannot persist","A shard is a CPU instruction"],[0],"The design aims for a progression from local to distributed placement.","Consider the distinction shown by the question: What does local hosting is the first shard mean."],
-["How could infrastructure actors be upgraded independently?",["With versioned lifecycle transitions and validated compatibility","By overwriting executing instructions","By restarting every tenant unconditionally","By ignoring in-flight work"],[0],"Safe hot upgrades require draining, migration or compatible coexistence.","Consider the distinction shown by the question: How could infrastructure actors be upgraded independently."],
-["How does a supervisor differ from an infrastructure reconciler?",["Supervisor manages lifecycle; reconciler drives actual state toward desired state","They are always identical","A reconciler is a compiler","A supervisor is a database"],[0],"Roles can cooperate without conflating lifecycle and desired-state control.","Consider the distinction shown by the question: How does a supervisor differ from an infrastructure reconciler."],
-["How could applications declare infrastructure requirements?",["Through typed declarations or validated configuration","By hardcoding unrestricted host access","By writing raw pointers","By disabling reconciliation"],[0],"Declarative contracts can describe dependencies and constraints; implementation remains a target.","Consider the distinction shown by the question: How could applications declare infrastructure requirements."],
-["Why use infrastructure ontologies?",["To represent resources and relationships in machine-readable form","To replace all runtime code","To remove security policy","To make every resource identical"],[0],"Structured relationships support planning, validation and reconciliation.","Consider the distinction shown by the question: Why use infrastructure ontologies."],
-["How does Atto infrastructure differ from Kubernetes?",["It targets in-process actor supervision alongside optional external orchestration","Kubernetes is an actor language","Atto cannot use containers","Both require one process per actor"],[0],"The approaches can coexist; they operate at different abstraction boundaries.","Consider the distinction shown by the question: How does Atto infrastructure differ from Kubernetes."],
-["Is a separate actor heap by itself a security sandbox?",["No; security also needs confinement and authority enforcement","Yes, always","Only if the heap is large","Only if the actor is serial"],[0],"Ownership isolation alone does not prove adversarial security.","Consider the distinction shown by the question: Is a separate actor heap by itself a security sandbox."],
-["Why restrict arbitrary native FFI in untrusted TenantVMs?",["It could bypass sandbox and capability checks","It always makes code slower","It prevents compilation","It requires a database"],[0],"Native calls must be restricted or mediated according to trust policy.","Consider the distinction shown by the question: Why restrict arbitrary native FFI in untrusted TenantVMs."],
-["Can an actor grant itself extra capabilities?",["No; authority must come from authorized delegation","Yes, by naming a capability","Yes, by spawning a task","Yes, by copying a pointer"],[0],"Self-grants cannot exceed the effective authority ceiling.","Consider the distinction shown by the question: Can an actor grant itself extra capabilities."],
-["Why use a separate secret broker process?",["To keep secrets behind a stronger boundary and scoped operations","To share secrets with all actors","To eliminate authentication","To store executable instructions"],[0],"A broker can mediate access without exposing raw secrets; its security still needs verification.","Consider the distinction shown by the question: Why use a separate secret broker process."],
-["Why avoid simultaneously writable and executable pages?",["W^X reduces opportunities to modify executable instructions","It guarantees all side-channel safety","It eliminates memory allocation","It makes code mutable across tenants"],[0],"W^X is a hardening measure, not a complete security proof.","Consider the distinction shown by the question: Why avoid simultaneously writable and executable pages."],
-["Does read-only executable memory prevent Spectre?",["No; speculative side channels need separate mitigations","Yes, always","Yes, if the actor is serial","Yes, if code is AOT"],[0],"Instruction immutability does not prevent speculative leakage.","Consider the distinction shown by the question: Does read-only executable memory prevent Spectre."],
-["Why might different trust domains require separate CPU placement?",["To reduce exposure to shared microarchitectural resources","To make every actor serial","To eliminate ownership checking","To share secrets faster"],[0],"Placement is one possible mitigation; hardware and OS guarantees need verification.","Consider the distinction shown by the question: Why might different trust domains require separate CPU placement."],
-["What if a host cannot meet required tenant security policy?",["Reject admission or use an authorized stronger fallback","Silently weaken policy","Allow arbitrary FFI","Ignore the tenant configuration"],[0],"Fail-closed admission must not silently downgrade security.","Consider the distinction shown by the question: What if a host cannot meet required tenant security policy."],
-["Why configure tenant security policy externally?",["Operators can enforce policy independently of untrusted application code","Applications should self-grant authority","External policy eliminates all risks","Policy must be embedded in every actor"],[0],"Trusted configuration or a broker can supply policy; application declarations cannot override ceilings.","Consider the distinction shown by the question: Why configure tenant security policy externally."],
-["What are the five correctness-by-construction pillars?",["Representation, construction, transition, capability and verification","Syntax, formatting, logging, storage and networking","Threads, processes, sockets, disks and CPUs","Parsing, linking, loading, running and exiting"],[0],"These pillars organize the intended correctness program.","Consider the distinction shown by the question: What are the five correctness-by-construction pillars."],
-["Why distinguish fnc, mtd and routine contracts?",["To preserve explicit execution and effect information","To hide suspension","To make all declarations identical","To eliminate types"],[0],"Declaration forms must preserve their semantic execution contracts.","Consider the distinction shown by the question: Why distinguish fnc, mtd and routine contracts."],
-["Why reject completely colorless functions?",["Suspension, blocking and relevant effects should remain visible","All functions must block","All functions must suspend","Effects are irrelevant"],[0],"Execution polymorphism must not hide semantic effects.","Consider the distinction shown by the question: Why reject completely colorless functions."],
-["What does exactly-once callback cardinality mean?",["The declared invocation contract requires one invocation","It may run any number of times","It must never run","It guarantees exactly-once distributed effects"],[0],"Invocation cardinality describes calls under the specified contract, not arbitrary external effects.","Consider the distinction shown by the question: What does exactly-once callback cardinality mean."],
-["How can callback cardinality help reclamation?",["It can constrain capture lifetimes and retirement obligations","It removes all lifetime analysis","It makes all captures immortal","It guarantees callbacks never escape"],[0],"Cardinality combines with escape, cancellation and ownership analysis.","Consider the distinction shown by the question: How can callback cardinality help reclamation."],
-["How can types prevent invalid state transitions?",["Represent allowed states and expose only valid transitions","Use unchecked integer casts","Allow every transition","Remove state information"],[0],"Typed state APIs can make invalid transitions unrepresentable or rejected.","Consider the distinction shown by the question: How can types prevent invalid state transitions."],
-["How does formal verification differ from testing?",["Proof establishes a property under assumptions; tests exercise cases","They are identical","Tests prove every possible execution","Proof needs no assumptions"],[0],"Both are valuable and neither automatically certifies the entire system.","Consider the distinction shown by the question: How does formal verification differ from testing."],
-["Why use ownership MIR?",["To represent ownership obligations before backend lowering","To store screenshots","To eliminate parsing","To replace all runtime checks"],[0],"A common semantic representation supports analysis and verification across backends.","Consider the distinction shown by the question: Why use ownership MIR."],
-["What is translation validation?",["Checking that a particular transformation preserves specified semantics","Comparing source filenames","Testing only compiler startup","Assuming all optimizations are correct"],[0],"Validation checks transformations under a defined model and assumptions.","Consider the distinction shown by the question: What is translation validation."],
-["What is a package proof receipt?",["Evidence bound to an artifact and stated verification obligations","A package download counter","A guarantee with no assumptions","A replacement for source code"],[0],"The proposed receipt records verifiable evidence and its scope.","Consider the distinction shown by the question: What is a package proof receipt."],
-["Why bind proof receipts to exact dependencies?",["To reject stale or substituted evidence","To permit arbitrary substitutions","To remove version tracking","To make hashes prove publisher identity alone"],[0],"Evidence must match actual artifacts and dependency identities; authentication is separate.","Consider the distinction shown by the question: Why bind proof receipts to exact dependencies."],
-["What does define mesh represent in the ML proposal?",["A logical device topology","An actor mailbox","A file format","A garbage collector"],[0],"A mesh describes logical placement axes for distributed computation.","Consider the distinction shown by the question: What does define mesh represent in the ML proposal."],
-["How do shard! and replicate! differ?",["Partition data across devices versus place copies on devices","Both always delete tensors","Both always create threads","They are identical"],[0],"Sharding and replication describe different tensor placement strategies.","Consider the distinction shown by the question: How do shard! and replicate! differ."],
-["Why is tensor ownership important on GPUs?",["Device allocations and asynchronous operations need safe lifetimes","GPU memory never needs freeing","All GPU operations are synchronous","Tensors cannot alias"],[0],"Resource lifetime must account for outstanding device work.","Consider the distinction shown by the question: Why is tensor ownership important on GPUs."],
-["Can an actor own GPU memory?",["The target can model device allocations as owned resources","No resource can be owned","Only if GPU memory is copied to CPU","Only if all actors share pointers"],[0],"Device ownership requires backend and capability support; not a universal implementation claim.","Consider the distinction shown by the question: Can an actor own GPU memory."],
-["How could Atto distribute ML across machines?",["Through typed actor communication and device-aware placement","By sharing raw pointers over networks","By requiring one global heap","By ignoring network failures"],[0],"Distributed execution needs transport, placement, synchronization and recovery contracts.","Consider the distinction shown by the question: How could Atto distribute ML across machines."],
-["How can MPI relate to Atto actors?",["MPI can provide interoperable distributed communication where supported","MPI is a replacement for ownership","MPI automatically makes actors durable","MPI is a compiler backend"],[0],"MPI interop needs explicit buffer ownership and completion contracts.","Consider the distinction shown by the question: How can MPI relate to Atto actors."],
-["Why budget VRAM, RAM and SSD separately?",["They have different capacity, latency and transfer characteristics","They are identical resources","SSD is always faster than VRAM","Only RAM has capacity limits"],[0],"Placement should respect device budgets and transfer costs.","Consider the distinction shown by the question: Why budget VRAM, RAM and SSD separately."],
-["Why might an MLIR backend benefit Atto?",["It can support multi-level lowering for heterogeneous computation","It guarantees every optimization is correct","It replaces actor semantics","It requires interpretation"],[0],"MLIR is a candidate compiler infrastructure; semantic and backend qualification remain necessary.","Consider the distinction shown by the question: Why might an MLIR backend benefit Atto."],
-["What makes Atto truly special as a programming language? (Pick the core architectural differentiators.)",["Ahead-of-time (AOT) compilation of an actor-native programming model","Actors having separate heaps and their own execution stacks","Borrow checking, ownership enforcement and static analysis","The Atto Indexer","Atto macros","Optional JIT optimizations and instrumentation"],[0,1,2],"Atto's distinctive design target combines AOT compilation, separate actor heaps and invocation stacks, and static ownership and borrow analysis with compiler-managed reclamation. Erlang provides separate process heaps but uses garbage collection; Rust provides AOT and borrow checking but does not require separate actor heaps. The combination is the differentiator, not a claim that individual features are unprecedented or that all backends are qualified. The indexer and macros are supporting features. Optional JIT optimization and instrumentation do not replace ordinary AOT execution. Separate stacks do not imply dedicated OS threads or exactly one stack per concurrent actor.","Distinguish the foundational execution and memory model from supporting tools and optional optimizations."],
-["Can an application actor exist without an owning supervisor under the explicit-assignment proposal?",["No; every admitted actor incarnation has one owner","Yes, if serial","Yes, if durable","Yes, if AOT"],[0],"The runtime root is a supervisor bootstrap exception, not an orphan application actor.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
-["Who creates the parentless root supervisor?",["The trusted runtime during domain initialization","Any application actor","The indexer","The first mailbox sender"],[0],"Each independently governed domain has a runtime-minted root.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
-["Is a spawning actor automatically its child's supervisor?",["No; spawning and supervision authority are distinct","Yes, always","Only if concurrent","Only if durable"],[0],"An actor cannot mint supervision authority by spawning.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
-["Should bare actor spawn silently inherit a supervisor under the new proposal?",["No; explicitly select an authorized supervisor or explicit scope","Yes, always","Only when no root exists","Only across tenants"],[0],"Chapter 13 currently permits inheritance; the amendment in atto-spec PR #1131 proposes rejecting it. Exact lexical syntax remains open.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
+["What happens to shared instructions when one actor terminates?",["They remain available while other invocations need them","They are always immediately freed","They move into the terminating heap","All other actors must restart"],[0],"Code lifetime is independent of any single actor; retirement requires no remaining references.",null],
+["Why distinguish actor heaps from TenantVM memory?",["Ownership boundaries and tenant security boundaries serve different purposes","Every heap is a complete security sandbox","All tenants must share mutable heaps","TenantVMs contain only instructions"],[0],"A heap constrains ownership; tenant confinement additionally needs validated execution and capabilities.",null],
+[
+  "A checkout actor has an ActorRef for a cart actor. How can checkout find out how many items are in the cart?",
+  [
+    "Send a request to the cart’s mailbox. The cart reads its own state and replies with the item count.",
+    "Use the ActorRef to look up the cart’s memory address and read the item count directly.",
+    "Ask the cart to send a pointer to its private item list in a read-only message.",
+    "Wait until both actors run on the same worker thread, then read the cart’s item list."
+  ],
+  [
+    0
+  ],
+  "An ActorRef tells checkout where to send a message. It gives checkout no memory address for the cart’s private data. In Atto’s design, the cart also cannot put a raw pointer to its private list in an ordinary typed message. Marking the message read-only or sharing a worker thread does not change that rule.\n\nSuppose the cart’s message protocol supports an item-count request. Checkout sends the request, the cart counts its items and replies with the number 3. Only the cart touches its list. If a shopper adds another item, checkout’s earlier reply still says 3. It can ask again for an updated count.",
+  "If the cart adds a fourth item after replying “3”, would checkout’s earlier reply change?"
+],
+["How can Atto reclaim memory without tracing GC?",["Compiler-managed ownership and lifetime reclamation","Never free allocations","Trace every heap periodically","Copy every allocation to disk"],[0],"The target uses ownership and lifetime analysis plus appropriate runtime reclamation, not mandatory tracing.",null],
+["When is zero-copy ownership transfer possible?",["When ownership, allocator lifetime and transfer authority permit it","Whenever a pointer is available","Whenever both actors are concurrent","Only after copying every byte"],[0],"Transfer must invalidate sender access and preserve allocation lifetime; not every representation permits it.",null],
+["Why is zero-copy transfer across TenantVMs harder?",["Allocator provenance and security-domain constraints must be preserved","TenantVMs cannot communicate","All transfers require tracing GC","Pointers automatically grant authority"],[0],"Cross-domain transfer may require validation or copying rather than exposing raw memory.",null],
+["What must happen if a sender terminates during ownership transfer?",["Settlement must preserve exactly one owner or safe reclamation","Both parties free the allocation","Neither party tracks the allocation","Receiver always assumes success"],[0],"Cancellation-safe settlement is a target; pending transfer must not leak or double-free resources.",null],
+["Why can immutable shared data coexist with exclusive ownership?",["Multiple readers are compatible when no writer can mutate the shared value","Readers always own mutable copies","Any reader can write","Immutable data needs no lifetime"],[0],"Shared read access excludes conflicting writers and still requires lifetime tracking.",null],
+["Why might actor boundaries improve incremental compilation?",["They can constrain ownership analysis to local state and validated protocols","They eliminate ownership analysis","They force global recompilation","They require runtime-only checking"],[0],"Separate heaps and typed contracts may reduce invalidation scope; benchmark before claiming speedups.",null],
+["Which three boundaries may support incremental compilation?",["Packages, namespaces and actors","Threads, CPUs and disks","Files, sockets and timers only","Tenants, browsers and databases only"],[0],"These are candidate compilation boundaries; dependencies still need validation.",null],
+["Does dynamic linking contradict AOT compilation?",["No; already compiled code can be linked or loaded dynamically","Yes; dynamic linking is interpretation","Yes; all AOT must be static","Only if source is interpreted"],[0],"AOT concerns when instructions are generated, not when symbols are linked.",null],
+["Does dynamically loading actors require an interpreter?",["No; validated AOT modules can be loaded","Yes, always","Only on multicore systems","Only with separate heaps"],[0],"Native or target-appropriate AOT loading is distinct from interpreting source or bytecode.",null],
+["When may an old executable image be unloaded?",["After all live and suspended references have safely retired","As soon as a new version is loaded","When any actor exits","When its filename changes"],[0],"Version retirement must account for active frames, suspended tasks and callbacks.",null],
+["Can two versions of an actor implementation coexist?",["Yes, if versioned code and state contracts support it","No, never","Only by sharing writable instructions","Only by disabling supervision"],[0],"Version coexistence enables staged upgrades but requires compatibility and lifecycle checks.",null],
+["What must cross an independently compiled actor boundary?",["Validated protocol, representation, ownership and effect contracts","The entire private heap","Every source file","Only a method name"],[0],"Independent compilation still requires compatible communication and ABI contracts.",null],
+["Why maintain multiple compiler implementations?",["Platform coverage and independent conformance evidence","To intentionally change language semantics","To avoid tests","To require all users to install every compiler"],[0],"Multiple implementations can expose inconsistencies; parity must be tested.",null],
+["Can different backends emit different instructions with identical semantics?",["Yes; observable behavior must satisfy the same contract","No; bytes must match","Only if neither is AOT","Only for integer literals"],[0],"Backend instructions can differ while preserving specified behavior.",null],
+["What is OresVM's role in Atto's AOT runtime architecture?",["It is the trusted runtime manager: it bootstraps and owns root supervision, hosts the scheduler and manages capabilities, isolation and the lifecycle of AOT-compiled actors and tasks","It is a bytecode interpreter that must dispatch each guest instruction to implement Atto language semantics","It is a runtime compiler that generates actor machine code on demand whenever an actor receives a message","It is only an executable loader; scheduling, root supervision and capability enforcement are entirely the responsibility of application actors"],[0],"OresVM is the coordinating brain of the Atto runtime. It creates and owns each domain's root supervisor before the first actor is admitted. That setup can happen at startup or on the first spawn request. Each actor still answers to its own supervisor in the tree.\n\nAtto Theatre is the framework for building fault-tolerant actor applications. For example, when an actor fails, Atto Director lets the application specify whether to restart it or escalate the failure. OresVM provides the supervision and lifecycle operations that carry out that policy. Theatre uses the same scheduler as the rest of the runtime.\n\nAtto compilers produce executable code ahead of time. OresVM hosts ores-scheduler, which assigns work to OS threads that run the compiled code. OresVM also enforces capabilities and TenantVM isolation, tracks resource usage and coordinates shutdown. Atto requires no guest interpreter or runtime compilation fallback. Host JIT optimizations are optional for correctness. These are design goals, and backend support varies.","Separate the component that produces executable instructions, the workers that execute them, and the trusted runtime that coordinates execution and supervision."],
+["In Atto, how do OS threads, tasks and actors differ?",["OS threads actually execute instructions; tasks are multiplexed onto threads and may share memory within their ownership domain, while actors are multiplexed onto threads but have separate heaps and do not share mutable actor state.","Tasks and actors can suspend and resume on scheduler workers without each requiring a dedicated OS thread.","Tasks have separate heaps by default, while actors share a common mutable heap protected by locks.","An actor's serial execution contract requires a dedicated OS thread for its entire lifetime.","Tasks sharing memory remain subject to ownership and borrowing rules; actors communicate through messages and checked ownership transfers."],[0,1,4],"OS threads execute machine instructions. Tasks are units of scheduled work multiplexed onto threads and may share memory within an ownership domain under borrowing rules. Actors are also multiplexed onto threads, but own separate heaps and communicate through messages rather than shared mutable actor state. Serial actor execution does not imply thread affinity. These are target design contracts, not implementation certification.","Distinguish the physical execution resource from scheduled work and isolated state ownership."],
+["How do Rust Send and Sync differ from actor transfer semantics?",["Rust traits describe thread safety; actor transfers additionally respect heap ownership and protocols","Rust traits imply separate actor heaps","Actors make every pointer thread-safe","Atto never needs thread safety"],[0],"Separate-heap communication is not equivalent to shared-memory thread safety.",null],
+["Can a concurrent actor have multiple suspended invocations?",["Yes, subject to scheduling and ownership contracts","No, all actors are serial","Only if each has an OS process","Only if ownership checks are disabled"],[0],"Logical invocation concurrency is distinct from physical worker execution.",null],
+["Does define serial actor require a dedicated OS thread?",["No; it restricts overlapping message/event handling, but eligible work can run on shared scheduler threads","Yes; every serial actor must have its own OS thread for its entire lifetime","Yes; all messages for a serial actor must be handled by the same OS thread, even if that thread is shared","No; serial actors may handle multiple messages simultaneously without execution restrictions"],[0],"A serial actor restricts overlap in message/event handling according to its execution contract. This is about scheduling actor work, not converting data into bytes or strings. A serial actor does not require a dedicated OS thread or permanent thread affinity: eligible work can be scheduled on shared workers, and later execution may occur on a different worker where permitted. The scheduler must preserve the serial execution contract, including its suspension and resumption rules. Serial execution does not by itself imply FIFO ordering across senders.","Distinguish restrictions on overlapping message handling from restrictions on which OS thread executes the work."],
+["Why isolate blocking filesystem work from scheduler workers?",["To avoid blocking unrelated runnable work","To eliminate file permissions","To make all I/O synchronous","To share actor heaps"],[0],"Dedicated blocking pools can preserve scheduler responsiveness.",null],
+[
+  "An actor awaits a network reply. What can happen to the invocation and its worker thread? (Pick true statements.)",
+  [
+    "If the reply is already available, the invocation can continue without suspending.",
+    "While the reply is pending, the invocation can suspend and free the worker to run other work.",
+    "A continuation preserves where to resume and the local values the invocation still needs.",
+    "When the reply arrives, an eligible worker can resume the same invocation, even on a different thread if scheduling rules allow.",
+    "The worker must stay blocked until the reply arrives so the invocation keeps its local variables.",
+    "Resuming starts the handler from the beginning and sends the network request again."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Suppose a checkout handler sends a payment request and awaits the reply. The suspends fnc effect tells callers that a function may pause. At an await point, a ready result lets execution continue immediately.\n\nIf the reply is pending, the invocation can suspend. Its continuation records the next step and keeps the values needed there, such as the order ID. The worker is free to handle other eligible work while the order waits.\n\nWhen the reply arrives, the scheduler can make the continuation runnable. A worker resumes the same logical invocation at the await point with the result. It can now update the right order without sending a second payment request. A different worker may resume it when the scheduling policy permits.",
+  "While a payment is pending, what must survive so the handler can finish the right order? Does the worker thread itself have to wait?"
+],
+["How does a single-threaded guest differ from a single-threaded host?",["Guest execution can be restricted while host services use multiple threads","They are always identical","The guest owns all host threads","The host cannot perform I/O"],[0],"Guest policy and runtime worker topology are independent.",null],
+["Why protect wake-up identities against replay?",["To prevent stale completions from resuming retired or unrelated invocations","To increase mailbox size","To avoid compiling code","To make every message durable"],[0],"Wake identity must bind to the correct invocation and suspension generation.",null],
+["Can an exclusive mutable borrow survive suspension?",["Only when lifetime, exclusivity and suspension rules establish safety","Always","Never in any possible design","Only if converted to an integer"],[0],"Suspension can expose interference; the compiler must enforce the relevant contract.",null],
+["How do checkpoint!, fork! and migrate! differ?",["Save state, create a derived instance, and relocate execution respectively","All mean terminate","All mean copy executable instructions","All mean spawn a thread"],[0],"These are intended durable actor operations with distinct lifecycle contracts.",null],
+["Does an actor checkpoint need a copy of its executable instructions?",["Not necessarily; it can reference a compatible versioned artifact","Yes, every checkpoint","No, it never needs code identity","Only if the actor has a mailbox"],[0],"Restoration requires compatible code identity and state representation, not necessarily embedded instructions.",null],
+["Why can hibernating actors use few active execution resources?",["Their state can be persisted while execution resources are released","They continuously poll","They retain dedicated threads","They discard all state"],[0],"Hibernation targets inactive resource release; metadata and storage still cost resources.",null],
+["A cart actor saves two items and hibernates. A shopper adds one more. How can Atto handle the message safely?",["Wake the cart under one authorized owner, restore its saved state, then apply the message.","Start an empty cart, apply the message, then overwrite it with the saved cart.","Let each incoming message wake its own writable copy of the cart.","Confirm the update as soon as the message reaches the inbox."],[0],"The cart keeps its identity while its worker and heap can be released. Routing by that identity can trigger reactivation. The runtime prevents older instances from writing, checks that the saved state is compatible and restores the two items. Only then can the handler add the third. Delivery rules still govern ordering and retries.","If two messages arrive together, which instance may update the saved cart?"],
+["Why might an actor have a local SQLite database?",["To keep transactional persistent state near its owner","To share unrestricted pointers","To replace executable code","To guarantee global consensus automatically"],[0],"Object-local storage can simplify state locality; durability and replication need explicit contracts.",null],
+["How might local SQLite state be replicated to object storage?",["Through a background service using consistent snapshots or log segments","By copying arbitrary live database bytes without coordination","By sharing raw heap pointers","By disabling transactions"],[0],"Replication must preserve consistency and recovery semantics.",null],
+["What prevents two hosts from owning a migrated actor simultaneously?",["A fencing authority and checked ownership epochs","A shared actor name alone","A local mutex on one host","A timestamp with no validation"],[0],"Distributed fencing rejects stale owners at authoritative boundaries.",null],
+["Why does a durable mailbox need deduplication?",["Retries and recovery can replay messages","Messages never repeat","It eliminates all network failures","It replaces authorization"],[0],"Stable identities and settlement records can prevent duplicate processing within defined guarantees.",null],
+["Does durability automatically guarantee exactly-once external effects?",["No; external effects need appropriate idempotency or transactional protocols","Yes, always","Yes, if using SQLite","Yes, if the actor is serial"],[0],"A crash between external effect and local recording can cause retries.",null],
+["How does Atto's durable actor target compare with Cloudflare Durable Objects?",["Atto aims for language-native portable actor contracts; Durable Objects are a platform service","They are identical implementations","Durable Objects have no state","Atto requires Cloudflare"],[0],"Both address stateful computing but their deployment and language contracts differ.",null],
+[
+  "In a typical Atto supervision tree, where do application actors sit relative to infrastructure services in the same process?",
+  [
+    "Usually below infrastructure supervisors, often in a branch with its own application supervisor.",
+    "Every application actor reports directly to the root as a sibling of every infrastructure service.",
+    "An application actor must report to each infrastructure service it calls.",
+    "Infrastructure and application actors must run in different OS processes."
+  ],
+  [
+    0
+  ],
+  "OresVM creates and owns the root supervisor. In this example, a platform supervisor manages a storage service and an application supervisor. The application supervisor manages the cart and checkout actors.\n\nFollow the branches. Cart and checkout are siblings because they have the same immediate supervisor. They are children of the application supervisor, grandchildren of the platform supervisor and nieces or nephews of the storage actor.\n\nAn infrastructure supervisor can also supervise an application actor directly. Application actors and infrastructure services rarely sit side by side as siblings in the intended layout. Calling storage sends a request. It changes nothing about who supervises the caller.",
+  "If the cart actor fails after calling storage, who handles its failure? Trace its parent in the supervision tree."
+],
+["Why might 1000 TenantVMs use less RAM than 1000 OS processes?",["They may share runtime structures and code while isolating mutable state","They have no state","OS processes cannot share any pages","They never need security checks"],[0],"Savings are workload-dependent; OS processes also share some executable pages.",null],
+["Can conventional OS processes share executable memory?",["Yes; operating systems can share eligible file-backed code pages","No, never","Only if they share writable heaps","Only if they are threads"],[0],"Do not attribute all executable bytes to each process; measure private and proportional memory.",null],
+["Why might Atto still deploy multiple OS processes?",["Stronger isolation, fault containment or scaling","AOT requires one process per actor","Shared code is impossible","Supervisors cannot run in one process"],[0],"In-process hosting is not a universal substitute for stronger boundaries.",null],
+["What does local hosting is the first shard mean?",["Start with local ownership and extend placement across hosts","Every app must start distributed","Local actors cannot persist","A shard is a CPU instruction"],[0],"The design aims for a progression from local to distributed placement.",null],
+["How could infrastructure actors be upgraded independently?",["With versioned lifecycle transitions and validated compatibility","By overwriting executing instructions","By restarting every tenant unconditionally","By ignoring in-flight work"],[0],"Safe hot upgrades require draining, migration or compatible coexistence.",null],
+["How does a supervisor differ from an infrastructure reconciler?",["Supervisor manages lifecycle; reconciler drives actual state toward desired state","They are always identical","A reconciler is a compiler","A supervisor is a database"],[0],"Roles can cooperate without conflating lifecycle and desired-state control.",null],
+["How could applications declare infrastructure requirements?",["Through typed declarations or validated configuration","By hardcoding unrestricted host access","By writing raw pointers","By disabling reconciliation"],[0],"Declarative contracts can describe dependencies and constraints; implementation remains a target.",null],
+["Why use infrastructure ontologies?",["To represent resources and relationships in machine-readable form","To replace all runtime code","To remove security policy","To make every resource identical"],[0],"Structured relationships support planning, validation and reconciliation.",null],
+["How does Atto infrastructure differ from Kubernetes?",["It targets in-process actor supervision alongside optional external orchestration","Kubernetes is an actor language","Atto cannot use containers","Both require one process per actor"],[0],"The approaches can coexist; they operate at different abstraction boundaries.",null],
+["Is a separate actor heap by itself a security sandbox?",["No; separate actor heaps provide ownership isolation, while untrusted code requires a TenantVM with enforced security boundaries and capabilities","Yes, always","For shared actors no, for isolated actors yes","Only if the actor is serial"],[0],"Separate actor heaps prevent arbitrary cross-actor mutable aliasing under Atto's ownership contract, but do not by themselves provide an adversarial security sandbox. Both shared and isolated actors are trusted execution classes; isolated actors have private execution pools, not automatically a security sandbox. Untrusted actors require a TenantVM with validated execution, memory confinement, capability enforcement and mediated host access, with stronger process isolation when required by policy. These are target security contracts, not implementation certification.","Distinguish actor heap isolation, execution-pool isolation and TenantVM security isolation."],
+["Why restrict arbitrary native FFI in untrusted TenantVMs?",["It could bypass sandbox and capability checks","It always makes code slower","It prevents compilation","It requires a database"],[0],"Native calls must be restricted or mediated according to trust policy.",null],
+  [
+    "An actor needs to read a file but lacks permission. Can it grant itself access? Who can authorize it?",
+    [
+      "No. Its supervisor can pass on permission it is allowed to delegate, or the trusted host can grant access under policy.",
+      "Yes. Importing the filesystem package gives the actor permission to read files.",
+      "No. Only the root supervisor can grant file access, even when a child supervisor has permission to delegate it.",
+      "Yes. The actor can spawn a task with broader file permissions than its own."
+    ],
+    [
+      0
+    ],
+    "A supervisor is a natural place to give an actor the permissions it needs when it starts. Suppose a report supervisor can delegate read access to the reports folder. It can give a child actor permission to read one report. That does not give the child permission to edit it or read unrelated files.\n\nThe trusted host can also authorize access through an explicit launch grant. The runtime checks that the operation fits every applicable limit, including the artifact and TenantVM policies. A supervisor cannot override a denial or pass on a permission it merely holds without the right to delegate it.\n\nA broker can perform a permitted operation on the actor’s behalf without giving the actor direct filesystem access. Asking for a file does not create permission to read it.",
+    "A supervisor may be allowed to read a report. Does that automatically let it give the same access to a child actor?"
+  ],
+["Why use a separate secret broker process?",["To keep secrets behind a stronger boundary and scoped operations","To share secrets with all actors","To eliminate authentication","To store executable instructions"],[0],"A broker can mediate access without exposing raw secrets; its security still needs verification.",null],
+["Why avoid simultaneously writable and executable pages?",["W^X reduces opportunities to modify executable instructions","It guarantees all side-channel safety","It eliminates memory allocation","It makes code mutable across tenants"],[0],"W^X is a hardening measure, not a complete security proof.",null],
+["Does read-only executable memory prevent Spectre?",["No; speculative side channels need separate mitigations","Yes, always","Yes, if the actor is serial","Yes, if code is AOT"],[0],"Instruction immutability does not prevent speculative leakage.",null],
+["Why might different trust domains require separate CPU placement?",["To reduce exposure to shared microarchitectural resources","To make every actor serial","To eliminate ownership checking","To share secrets faster"],[0],"Placement is one possible mitigation; hardware and OS guarantees need verification.",null],
+["What if a host cannot meet required tenant security policy?",["Reject admission or use an authorized stronger fallback","Silently weaken policy","Allow arbitrary FFI","Ignore the tenant configuration"],[0],"Fail-closed admission must not silently downgrade security.",null],
+["Why configure tenant security policy externally?",["Operators can enforce policy independently of untrusted application code","Applications should self-grant authority","External policy eliminates all risks","Policy must be embedded in every actor"],[0],"Trusted configuration or a broker can supply policy; application declarations cannot override ceilings.",null],
+["What are the five correctness-by-construction pillars?",["Representation, construction, transition, capability and verification (see explanation)","Syntax, formatting, logging, storage and networking","Threads, processes, sockets, disks and CPUs","Parsing, linking, loading, running and exiting"],[0],"Imagine a store with one rule. Every order must be paid before it ships. The five pillars address different parts of enforcing that rule. They work together throughout the design.\n\nFor example, even a caller with shipping authority must wait for payment. And a paid order still requires an authorized caller. The diagram shows how to design and check both conditions.","Think about valid states, how they begin and change, who can change them and how you check the rules."],
+["Why distinguish fnc, mtd and routine contracts?",["To preserve explicit execution and effect information","To hide suspension","To make all declarations identical","To eliminate types"],[0],"Declaration forms must preserve their semantic execution contracts.",null],
+[
+  "Two helpers each wait one second. One suspends the task and the other blocks its worker thread. Why does Atto reject “colorless” functions that hide this difference?",
+  [
+    "Callers and the compiler need to know whether the worker can run other tasks during the wait (see explanation).",
+    "Both helpers return the same result, so the scheduler can safely swap them without checking how they wait.",
+    "Calling either helper from an async function automatically frees the worker during the wait.",
+    "Marking a function as suspending guarantees that every call yields to another task."
+  ],
+  [
+    0
+  ],
+  "Imagine two tasks on one worker. A waits one second before retrying a request. B is ready to answer a customer. If A suspends, B can run during that second. If A blocks the thread, B has to wait too.\n\nRust already distinguishes async fn from ordinary functions. The gap is that an ordinary helper can call std::thread::sleep, and its signature gives no warning that it blocks. Calling it inside async code still ties up the worker. In Tokio, awaiting tokio::time::sleep lets the executor run B while the timer is pending.\n\nAtto calls this information a function’s “color”. Its design keeps suspension and blocking visible to callers, even through wrappers. That lets the compiler check whether a call is allowed in a given context. A suspends fnc may pause, but a result that is ready immediately needs no pause.",
+  "There is only one worker. A timer starts, then a customer request arrives. Does the request have to wait for the timer?"
+],
+["What does exactly-once callback cardinality mean?",["The declared invocation contract requires one invocation","It may run any number of times","It must never run","It guarantees exactly-once distributed effects"],[0],"Invocation cardinality describes calls under the specified contract, not arbitrary external effects.",null],
+["How can callback cardinality help reclamation?",["It can constrain capture lifetimes and retirement obligations","It removes all lifetime analysis","It makes all captures immortal","It guarantees callbacks never escape"],[0],"Cardinality combines with escape, cancellation and ownership analysis.",null],
+["How can types prevent invalid state transitions?",["Represent allowed states and expose only valid transitions","Use unchecked integer casts","Allow every transition","Remove state information"],[0],"Typed state APIs can make invalid transitions unrepresentable or rejected.",null],
+["How does formal verification differ from testing?",["Proof establishes a property under assumptions; tests exercise cases","They are identical","Tests prove every possible execution","Proof needs no assumptions"],[0],"Both are valuable and neither automatically certifies the entire system.",null],
+["Why use ownership MIR?",["To represent ownership obligations before backend lowering","To store screenshots","To eliminate parsing","To replace all runtime checks"],[0],"A common semantic representation supports analysis and verification across backends.",null],
+["What is translation validation?",["Checking that a particular transformation preserves specified semantics","Comparing source filenames","Testing only compiler startup","Assuming all optimizations are correct"],[0],"Validation checks transformations under a defined model and assumptions.",null],
+["What is a package proof receipt?",["Evidence bound to an artifact and stated verification obligations","A package download counter","A guarantee with no assumptions","A replacement for source code"],[0],"The proposed receipt records verifiable evidence and its scope.",null],
+["Why bind proof receipts to exact dependencies?",["To reject stale or substituted evidence","To permit arbitrary substitutions","To remove version tracking","To make hashes prove publisher identity alone"],[0],"Evidence must match actual artifacts and dependency identities; authentication is separate.",null],
+["What does define mesh represent in the ML proposal?",["A logical device topology","An actor mailbox","A file format","A garbage collector"],[0],"A mesh describes logical placement axes for distributed computation.",null],
+["How do shard! and replicate! place a tensor on two GPUs, and how do the same ideas apply to actors?",
+  [
+    "Sharding splits the work or data by key or slice. Replication keeps copies of the same data.",
+    "Sharding keeps a full copy on each GPU. Replication splits the tensor into slices.",
+    "Sharding moves all actors to one host. Replication divides their IDs between hosts.",
+    "Both strategies give every host an independent writer for every actor."
+  ],
+  [
+    0
+  ],
+  "In the ML proposal, shard! can put rows 1–4 of an eight-row tensor on GPU 1 and rows 5–8 on GPU 2. With replicate!, both GPUs hold all eight rows. Splitting saves memory per GPU. Copies let both GPUs read locally, but updates need coordination.\n\nThe same ideas apply to actors. Route accounts 1–50 to host A and 51–100 to host B. That splits the load. For recovery, each host can also keep a backup of the other shard’s state. If A fails, B can take over after the system verifies the backup is current and prevents A from writing again. Each account still has one active writer.\n\nThe actor example illustrates a placement policy. The two ML operators describe tensor placement.",
+  "If GPU 1 disappears, does GPU 2 still have every row? Now ask the same question about a host and its account records."],
+["Why is tensor ownership important on GPUs?",["Device allocations and asynchronous operations need safe lifetimes","GPU memory never needs freeing","All GPU operations are synchronous","Tensors cannot alias"],[0],"Resource lifetime must account for outstanding device work.",null],
+["Can an actor own GPU memory?",["The target can model device allocations as owned resources","No resource can be owned","Only if GPU memory is copied to CPU","Only if all actors share pointers"],[0],"Device ownership requires backend and capability support; not a universal implementation claim.",null],
+["How could Atto distribute ML across machines?",["Through typed actor communication and device-aware placement","By sharing raw pointers over networks","By requiring one global heap","By ignoring network failures"],[0],"Distributed execution needs transport, placement, synchronization and recovery contracts.",null],
+["How can MPI relate to Atto actors?",["MPI can provide interoperable distributed communication where supported","MPI is a replacement for ownership","MPI automatically makes actors durable","MPI is a compiler backend"],[0],"MPI interop needs explicit buffer ownership and completion contracts.",null],
+["Why budget VRAM, RAM and SSD separately?",["They have different capacity, latency and transfer characteristics","They are identical resources","SSD is always faster than VRAM","Only RAM has capacity limits"],[0],"Placement should respect device budgets and transfer costs.",null],
+["Why might an MLIR backend benefit Atto?",["It can support multi-level lowering for heterogeneous computation","It guarantees every optimization is correct","It replaces actor semantics","It requires interpretation"],[0],"MLIR is a candidate compiler infrastructure; semantic and backend qualification remain necessary.",null],
+["What makes Atto truly special as a programming language? (Pick one.)",["Ahead-of-time (AOT) compilation of an actor-native programming model","Actors having separate heaps and their own execution stacks","Borrow checking, ownership enforcement and static analysis","The Atto Indexer","Atto macros","Optional JIT optimizations and instrumentation"],[1],"The defining architectural feature emphasized here is actors having separate heaps and their own execution stacks. Actor-local heaps establish ownership boundaries, while logical invocation stacks allow work to suspend and resume independently of OS threads. Concurrent actors may have multiple live invocation stacks. AOT compilation and static ownership and borrow analysis are essential complementary features, but are not the single answer sought here. Erlang also uses separate process heaps, so this is not a claim that Atto invented the concept. The target combines these boundaries with AOT and compiler-managed reclamation.","Focus on the actor's memory and execution architecture rather than compiler techniques or supporting tools."],
+["Can an application actor exist without an owning supervisor under the explicit-assignment proposal?",["No; every admitted actor incarnation has one owner (one supervisor)","Yes, if serial","Yes, if durable","Yes, if AOT"],[0],"The runtime root is a supervisor bootstrap exception, not an orphan application actor.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
+["Who creates the parentless root supervisor?",["The trusted runtime (OresVM or the qualified host runtime), during domain initialization and before admitting the first application actor","The first application actor, after it begins handling messages","The compiler indexer when it discovers an actor declaration","The first mailbox sender, which automatically gains supervision authority"],[0],"Each independently governed domain has a runtime-minted root supervisor. Domain initialization may be eager at startup or, if supported by the runtime, lazy when the first actor creation request triggers domain initialization. In the lazy case OresVM or the qualified host runtime must establish the root and its authority before admitting the first application actor; the actor never creates its own root. Concurrent first-spawn requests must converge on one root per domain, and initialization failure must prevent actor admission. Other supervisors may be created on demand through authorized lifecycle operations, but are not automatically created for every actor. Explicit supervisor assignment remains distinct from root bootstrap. Lazy initialization is a possible implementation strategy, not a claim that it is currently implemented or mandated.","Distinguish when the runtime initializes a domain from when an application actor is admitted."],
+[
+  "If a checkout actor spawns a payment actor, does checkout automatically become its supervisor?",
+  [
+    "No. Requesting a spawn does not give checkout the authority to supervise payment (see explanation).",
+    "Yes. The actor that requests a spawn always decides when the new actor restarts.",
+    "Yes, if checkout keeps the ActorRef returned by the spawn.",
+    "Only until payment handles its first message. Then the root supervisor takes over."
+  ],
+  [
+    0
+  ],
+  "Spawning answers “Who asked for this actor to be created?” Supervision answers “Who is responsible if this actor fails?” Those can be different roles.\n\nSuppose checkout requests a payment actor and explicitly selects the authorized Orders supervisor. Orders already supervises checkout. The two actors are now siblings in the supervision tree, even though checkout requested the spawn.\n\nIf payment crashes, Orders receives the failure notice and applies its policy. It might restart payment or escalate the failure. Checkout can send messages through an ActorRef, but that reference gives it no power to restart payment.\n\nAn actor can also serve as a supervisor if it has that separate role and authority. It must be selected as the owning supervisor. Each managed actor has exactly one.",
+  "If payment crashes, who receives the failure notice and applies the restart policy?"
+],
+["Should bare actor spawn silently inherit a supervisor under the new proposal?",["No; explicitly select an authorized supervisor or explicit scope","Yes, always","Only when no root exists","Only across tenants"],[0],"Chapter 13 requires an explicit supervisor or authorized scope. The compiler must reject a missing or ambiguous selection. The exact syntax remains open.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
 ["Can an actor have two owning supervisors?",["No; monitoring and group membership do not confer ownership","Yes, if both agree","Yes, across tenants","Yes, if both are serial"],[0],"Each incarnation has one owning supervisor; observers do not own its lifecycle.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
 ["How should migration and hot replacement preserve supervision?",["Use authorized lifecycle transitions and generation fencing","Silently choose a new default owner","Publish two active owners","Reuse stale authority"],[0],"Preserve logical supervision authority or explicitly authorize a compatible transition; cross-domain adoption remains prohibited unless separately specified.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
 ["Why are the Java/JVM and .NET compiler targets strategically valuable to Atto?",["Reach JVM and .NET developers","Explore reuse of mature JVM and .NET libraries","Create potential opportunities for Oracle and Microsoft ecosystem support or sponsorship","Exercise Atto runtime portability and interoperability","Require all Atto programs to use a tracing GC","Guarantee corporate sponsorship"],[0,1,2,3],"These are strategic objectives, not existing sponsorship commitments or proof of library compatibility. JVM and .NET targets can broaden adoption and expose runtime assumptions.","Think about developer communities, libraries, portability and ecosystem partnerships."],
@@ -1285,10 +1420,93 @@ const questions = [
 ["Does importing a garbage-collected JVM or .NET library necessarily violate Atto's zero-GC objective?",["Not necessarily: foreign managed objects can remain in an explicitly bounded foreign runtime","Yes, any foreign GC is forbidden by definition","No, foreign references can freely escape into any actor","It proves Atto itself requires tracing GC"],[0],"Atto's compiler-managed reclamation target is distinct from a foreign runtime's internal GC. Foreign handles, lifetime, retention and pause effects require explicit contracts; strict profiles may reject such imports.","Separate Atto-owned memory from foreign managed memory."],
 ["What must be checked before exposing a foreign mutable object to multiple actors?",["Ownership, aliasing, thread safety, capability and lifetime contracts","Only its class name","Only whether it is garbage collected","Nothing if it is a Java or C# object"],[0],"A managed reference is not automatically safe to transfer. Reject unchecked mutable aliases; use qualified copying, immutable sharing or capability-mediated services.","Managed memory safety does not imply actor isolation."],
 ["How should blocking foreign library calls and callbacks interact with Atto actors?",["Use declared effects, qualified execution lanes and generation-fenced callback admission","Block any scheduler carrier without limits","Invoke callbacks after actor retirement","Hide blocking and suspension from static analysis"],[0],"Foreign blocking, reentrancy, cancellation and callback lifetime must be explicit. Unsupported contracts fail closed; callbacks cannot revive retired incarnations.","Consider scheduler starvation and stale callbacks."],
-["What does successful JVM or .NET library interoperability prove about Atto's other backends?",["Only the tested backend, library, profile and contract are qualified","All native backends automatically support the library","Every TenantVM can import arbitrary code","AOT and isolation are automatically verified everywhere"],[0],"Interop evidence is scoped to exact artifacts, backend and trust profile. Native AOT, JVM/CLR hosting and restricted guests need independent qualification.","Separate a passing interoperability test from universal portability."]
+["What does successful JVM or .NET library interoperability prove about Atto's other backends?",["Only the tested backend, library, profile and contract are qualified","All native backends automatically support the library","Every TenantVM can import arbitrary code","AOT and isolation are automatically verified everywhere"],[0],"Interop evidence is scoped to exact artifacts, backend and trust profile. Native AOT, JVM/CLR hosting and restricted guests need independent qualification.","Separate a passing interoperability test from universal portability."],
+[
+  "You build the same Atto program for the JVM, .NET and WebAssembly. What can differ across compiler backends? (Pick true statements.)",
+  [
+    "The Java backend targets the JVM and GraalVM Native Image. The .NET backend targets CIL and .NET Native AOT.",
+    "The Rust-based compiler can target WebAssembly. Running the resulting module requires a compatible host.",
+    "Calling a Java library on the JVM can work even when that library has no supported binding on another backend.",
+    "A backend can reject an unsupported feature even when another compiler accepts it.",
+    "Once the JVM backend passes an actor test, the .NET and WebAssembly backends have passed that test too.",
+    "A backend may silently drop Atto’s borrowing rules if its host has a garbage collector."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Imagine a report generator that uses a Java PDF library. Its Atto calculations may be portable, but a .NET or WebAssembly build needs a supported way to generate that PDF. The compiler should diagnose an unsupported dependency.\n\nBackends can differ in code generation, host libraries, platform services and feature coverage. For a supported feature, the same Atto ownership and actor rules apply. Test each backend and configuration independently. Producing JVM bytecode, CIL or Wasm alone does not establish that all guest code was compiled ahead of time.",
+  "Which parts of a PDF generator belong to the language, and which depend on the target machine or its libraries?"
+],
+[
+  "A server runs Atto guest code on one worker instead of several. While an actor awaits a network reply, what can the NIO reactor, Mailmen and scheduler do? (Pick true statements.)",
+  [
+    "The host’s NIO reactor can detect socket readiness or I/O completion while the guest invocation is suspended.",
+    "Mailmen act as mailbox I/O reactors. They can serialize outgoing messages and deserialize incoming messages without running guest handlers.",
+    "The scheduler can run another eligible actor on the guest worker while the first invocation waits.",
+    "In the usual multithreaded guest mode, eligible handlers can also execute in parallel on different workers.",
+    "Single-threaded guest execution requires every host service to run on the guest worker.",
+    "The NIO reactor must run the actor’s handler itself as soon as a socket is readable."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Atto’s primary design uses multiple guest workers. The single-threaded alternative allows one worker at a time to run guest code in that domain. Several invocations can still be in progress.\n\nSuppose actor A awaits a reply. Its continuation keeps its place while the worker runs actor B. The host’s nonblocking I/O (NIO) reactor watches for I/O events. Once the result is ready, the scheduler can resume A on the guest worker.\n\nMailmen handle mailbox I/O. For example, an actor sends a status update to a supervisor that also has an actor mailbox. A Mailman serializes the outgoing message into a form the mailbox can carry, checks admission and deserializes it for the receiver. A reply travels the other way. Local delivery can use a checked copy or lease without sending bytes over a socket. The scheduler runs the receiver’s handler. Supervisor failure notices use the separate CONTROL lane.",
+  "If actor A is waiting and actor B is ready, who watches the socket, who delivers mailbox messages and who runs B?"
+],
+[
+  "You call choose(alice, bob) with two Person objects. How does Atto pass them without requiring C-style & and * at the call site, and what does rebind change? (Pick true statements.)",
+  [
+    "An ordinary object argument is borrowed for the call by default. The caller keeps ownership.",
+    "The compiler can reuse the incoming reference without creating a separate local copy of the pointer.",
+    "With rebind Person p, the function can use set p <- bob; to make its local p refer to Bob. The caller’s alice still refers to Alice.",
+    "Changing which object p refers to does not by itself grant permission to modify either object.",
+    "Because the call looks like Java, Atto must allocate a new reference slot for every object argument.",
+    "After set p <- bob; the caller’s alice variable also refers to Bob."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "In C you might write &x to take an address and *p to access the value there. For ordinary Atto object calls, write choose(alice, bob) and use p.value inside the function. The compiler checks the borrow.\n\nJava passes an object reference by value. Reassigning the parameter changes the local reference. Atto’s intended default is a scoped read-only borrow for ordinary nonprimitive arguments. A parameter starts fixed. The compiler may reuse the reference directly, even avoiding a separate copy of the reference itself. A calling convention can still require a copy. Neither language needs to clone the object just to call the function.\n\nWith rebind, only the local name switches objects. The example returns Bob’s value, and the caller’s alice still refers to Alice. A compiler can defer creating a new local value until set executes. Use mut for permission to modify the borrowed object. Primitive values keep their value semantics.",
+  "Trace p before and after set p <- bob; in the example. Which name belongs to the caller? Which name exists only inside choose?"
+],
+[
+  "What does :: mean in Atto, and when do you use a single dot instead? (Pick true statements.)",
+  [
+    "Cart::new() and Point::make(2, 3) call compiler-provided virtual construction methods for a class and a struct.",
+    "In fnc square(int x) -> int :: the double colon marks the start of the function body.",
+    "Use a dot for ordinary static members and nested names, as in Point.diagonal(2) and shop.pricing.total(cart).",
+    "Every Atto function needs :: before its body, even when the body uses braces.",
+    "Any static factory can use :: in place of a dot, so Point::diagonal(2) and Point.diagonal(2) are interchangeable.",
+    "Atto uses :: between every pair of module and namespace names, just like a Rust path."
+  ],
+  [
+    0,
+    1,
+    2
+  ],
+  "Look at what sits on either side of ::. After a type name, ::new and ::make select special construction operations supplied by the compiler. Cart::new() constructs a class instance. Point::make(2, 3) constructs a struct value. Here “virtual” describes a compiler-provided operation. An ordinary static factory like Point.diagonal(2) uses a dot.\n\nAfter the return type in the square example, :: ends the header. The body returns x * x and ends at end. A brace-style function can omit ::.\n\nCompare Rust’s shop::pricing::total(cart) with Atto’s shop.pricing.total(cart). Follow the dots to find the module and then its function. These examples illustrate the intended syntax. Support varies by compiler.",
+  "Look at the token after each ::. Is it a construction operation, or are you about to read the body of a function?"
+]
 ];
+// Expand repeated fallback hints once, before grading or shuffling.
+for(const q of questions){
+ if(q[4]===null)q[4]="Consider the distinction shown by the question: "+q[0].replace(/\?$/,".");
+}
 const explanationDiagrams = {
-  "What does AttoLang's branding migration contract say about its former name and legacy identifiers?": "BRANDING CONTRACT\n\nAttoLang (formerly Oreslang / ores-lang)\n organization: atto-lang\n driver: atto\n compiler: attoc where implemented\n formatter project: atto-format\n new source: .atto\n\nHistorical / ABI / fixture identifiers\n are label-preserved, not silently renamed.",
+  "What does :: mean in Atto, and when do you use a single dot instead? (Pick true statements.)": "| Context | Atto | Meaning |\n| --- | --- | --- |\n| Class | ::new | Construct |\n| Struct | ::make | Construct |\n| After result type | :: | Body starts |\n| Static member | . | Select |\n| Nested name | . | Select |",
+"You build the same Atto program for the JVM, .NET and WebAssembly. What can differ across compiler backends? (Pick true statements.)": "| Compiler | Target example | Check separately |\n| --- | --- | --- |\n| atto-source.java | JVM | Java library |\n| atto-source.net | .NET | CIL or Native AOT |\n| atto-source.rs | Wasm | Host imports |",
+"A server runs Atto guest code on one worker instead of several. While an actor awaits a network reply, what can the NIO reactor, Mailmen and scheduler do? (Pick true statements.)": "| Work | One guest worker | Multiple guest workers |\n| --- | --- | --- |\n| NIO reactor | Socket I/O | Socket I/O |\n| Mailmen | Mailbox I/O | Mailbox I/O |\n| Guest code | A pauses, B runs | A and B can run together |",
+"You call choose(alice, bob) with two Person objects. How does Atto pass them without requiring C-style & and * at the call site, and what does rebind change? (Pick true statements.)": "| Name | Before set | After set |\n| --- | --- | --- |\n| Caller’s alice | Alice | Alice |\n| Local p | Alice | Bob |\n| Caller’s bob | Bob | Bob |",
+  "You’re contributing to AttoLang and find ores and oreslang in older files. Where did those names come from?": "| Found in | Example | Contributor action |\n| --- | --- | --- |\n| Current guide | Oreslang | Use AttoLang |\n| Legacy test | demo.ores | Keep filename |\n| Runtime docs | OresVM | Keep name |",
   "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?": "CLI ROLES (naming contract)\n\n atto        developer / driver CLI\n attoc       compiler CLI where implemented\n atto-format formatter project\n\nNaming contract does not certify that every\nbackend exposes every command.",
   "What does the draft native-header separate-compilation proposal require for consuming a .atto.h interface?": "CLIENT --(generated or validated .atto.h)--> PROVIDER ABI\n\nInterface must include:\n target triple, data layout, calling convention,\n runtime ABI version, qualified symbols,\n parameter/result representations, ownership and borrow\n lifetimes, effects, error convention, actor protocols.\n\nUnknown schema or unsupported types -> fail closed.\nDigest = integrity identifier, not publisher authentication.\nAll tests/proofs NOT_EXECUTED until recorded.",
   "How should a compiler generate native headers for an Atto library under the proposed contract?": "VALIDATED DECLARATIONS + ABI CONTRACT\n                |\n                v\n         native header (.atto.h)\n\nNot copied machine code.\nNot documentation guesses.\nNot symbol names without layouts/ownership/effects.",
@@ -1301,9 +1519,9 @@ const explanationDiagrams = {
   "What is OresVM's role in the target runtime architecture?": "OS process\n  OresVM (trusted runtime root)\n    +-- supervision / capability brokering / carrier pools\n    +-- TenantVM A --> actors (private state)\n    +-- TenantVM B --> actors (private state)\n\nNot a source interpreter or hardware VM by default.",
   "What does copy! represent under the candidate copy and ownership contract?": "copy! on a:\n  fresh concrete root b\n  immediate fields copied; embedded values by value\n  immutable refs may be reused\n  mutable descendants: read-only sharing only when verified\n\nIf sharing cannot be verified -> reject (E_COPY_SHALLOW_ALIAS).\nNo implicit deep copy or copy-on-write.",
   "What does copy!! represent under the candidate copy and ownership contract?": "copy!! on a:\n  fresh mutable graph b\n  explored with one memo/context per invocation\n  internal repeated refs and cycles preserved where supported\n  failure -> rollback unpublished allocations\n\nRequires DeepCopyable; separate from Copyable.\nNot implicit on send.",
-  "Which access arrangements does Atto's intended ownership model allow?": "Allowed phases:\n  Exclusive:  Writer --> [ value ]\n  Shared:     Reader --> [ value ]\n              Reader --> [ value ]\n              (no writer)\n\nNot allowed: writer + shared reader,\nor mutation through a shared view.",
-  "What does define serial actor request under the proposed scheduling contract?": "define serial actor\n  one live DATA receive (including suspended)\n  at most Fixed(1) physically executing carrier\n\nSuspended receive releases carrier but retains\nlogical stack, receive permit and quota.\nNon-receive methods/Tasks may interleave on that carrier,\nnever run simultaneously on another carrier.\nAffinity and confinement are separate. PROPOSED target.",
-  "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?": "ORDINARY ACTOR DEFAULT (PROPOSED)\n  max_parallelism = PoolSize (elastic ceiling)\n  PoolSize = eligible healthy carriers in the actor's\n             authorized execution-domain pool, capped by\n             actor / tenant / global budgets, recalculated\n             at admission and pool resize/retirement\n  domain pools:\n    shared    -> bounded VM-wide trusted shared pool\n    isolated  -> lazy private pool per actor instance\n    untrusted -> tenant-scoped pool + TenantVM\n  bounded queue/live/stack/tenant quotas\n  several receives may be live at once, each on its own stack\n  with runtime-verified identity; state access is guarded\n  by checked state loans (no shared mutable state access)\n\nOnly serial actor has Fixed(1) + one-live-receive gate.\nSuspension releases carrier, not stack/quota.\nPROPOSED target; NOT compiler/guest verified.",
+  "A cart owns a mutable list of items. Under Atto’s intended borrowing rules, which ways of reading or updating that list are allowed? (Pick all that apply.)": "| List access | Other access | Result |\n| --- | --- | --- |\n| Read | Read | Allowed |\n| Read | Write same list | Conflict |\n| Write | Write same list | Conflict |\n| Read ends | Then write | Allowed |\n| Read | Edit deep copy | Allowed |",
+  "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)": "| Stage | Message A | Message B |\n| --- | --- | --- |\n| B arrives | Waiting for reply | Queued |\n| A resumes | Uses reply | Queued |\n| A finishes | Done | Can start |",
+  "One ordinary Atto actor receives two messages. Without a serial restriction, when can their handlers run at the same time, and which worker threads can run them? (Pick true statements.)": "| Actor class | Worker pool | Who uses it? |\n| --- | --- | --- |\n| Shared | VM-wide | Trusted shared actors |\n| Isolated | Private | One isolated actor |\n| Untrusted | Tenant pool | Actors in that TenantVM |",
   "What does the suspends fnc effect communicate?": "suspends fnc\n  may suspend 0..N times\n  not a must-suspend marker\n  no artificial yield or thread required\n\nStatic effect still travels with the callable\nso callers reason about lifetimes and cancellation.",
   "Why give actors separate heaps? (Pick true statements.)": "[ Actor A heap ] -- typed transfer ---> [ Actor B heap ]\n   local ownership analysis                  local ownership analysis\n\nNo arbitrary mutable alias edge.\nNot a guarantee of deadlock freedom or\nelimination of message/effect/capability checks.",
   "What does checkpoint! aim to support?": "Actor state --> consistent checkpoint --> durable storage\n                      |\n                      v\n              later restore/recovery\n\nRequires consistency, message settlement,\nschema compatibility and generation fencing.",
@@ -1313,10 +1531,10 @@ const explanationDiagrams = {
   "What is Atto's intended compilation model?": "Atto source --> AOT compiler --> target executable\n                                     |\n                                     v\n                                 execution\n\nOptional host-side JIT for optimization,\ninstrumentation or metadata only.\nNo mandatory runtime guest JIT/interpreter.",
   "Which are plausible incremental compilation boundaries in Atto?": "Package\n  +-- Namespace scope\n        +-- Actor interface / unit [proposed boundary]\n        +-- Actor interface / unit\n\nPackages and namespaces have explicit invalidation;\nactor boundaries are proposed additional units.\nChanged contracts invalidate dependents.",
   "What does the deep-learning computation proposal say about actors, tensors, graphs and kernels?": "Actors coordinate coarse-grained work\n  e.g. expert workers, routing, batching, supervision\n\nTensors hold numerical data (shape, dtype, placement)\nGraphs represent mathematical dependencies\nKernels execute numerical operations\n\nNo actor per neuron/tensor element/kernel launch.\nDesign proposal; backends NOT_VERIFIED.",
-  "What is the role of the atto build command in the illustrative CLI workflow?": "Illustrative CLI (proposed):\n  atto build --aot --> compile AOT artifacts\n\nBuild/compile is distinct from deploy/run.\nAtto run launcher is reported implemented;\nnot every illustrative flag is shipped.",
+  "When you run atto build, what does the driver do, and where does attoc fit in?": "| Step | Tool | Job |\n| --- | --- | --- |\n| 1 | atto build | Coordinate build |\n| 2 | attoc where supported | Compile source |\n| 3 | Output | Artifact ready to run |",
   "How is incremental compilation intended to work in Atto? (Pick true statements.)": "Edit implementation --> parse/check changed unit\n                       |\n          public interface unchanged? --- no --> invalidate importers\n                       | yes\n                 reuse dependents\n\nContracts: API/ABI/effects/ownership/proofs.\nActor-level boundaries remain proposal-level.",
   "How does Atto's ownership model address shallow-copy aliasing problems familiar from Go? (Pick true statements.)": "GO: shallow slice descriptor copy shares backing array\n\n  a ----+\n        +----> [ 10 | 20 | 30 ]\n  b ----+             ^\n                 b[1] = 99 also visible via a\n\nATTO candidate:\n  copy!  fresh root + verified read-only sharing;\n         unproved mutable sharing -> E_COPY_SHALLOW_ALIAS\n  copy!! explicit fresh mutable graph (DeepCopyable)\n\nTracing GC alone does not enforce access rules.",
-  "What does the atto run entry point do, and what is its implementation status?": "atto run (build/run entry point)\n   |\n   +--> build/compile via toolchain\n   +--> launch resulting program\n\nReported implemented as launcher;\nscheduler policy schema not consumed by built CLI.\nNot an interpreter.",
+  "What does the atto run entry point do, and what is its implementation status?": "Developer\n    │ atto run\n    ▼\n┌─────────────────────────┐\n│ atto — CLI driver       │\n│ coordinate build + run  │\n└───────────┬─────────────┘\n            ▼\n attoc / selected compiler\n            │ AOT compilation\n            ▼\n     [target artifact]\n            │ launch\n            ▼\n      Running program\n\nReported: launcher + compiler-arg passthrough\nProposed: scheduler policy consumption, debugger\nExact mechanics vary by target.",
   "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?": "atto-source.mini\n  Cranelift AOT, actor-free (just tasks)\n  intended for serverless lambdas and CLI tools\n  actors rejected pre-IR\n  restricted Linux x86_64 scalar bootstrap\n  no full-language AOT certified",
   "Which are suitable use cases for long-running actors? (Pick all that apply.)": "Long-lived logical actor identity/state\n  +-- persistent connections and sessions\n  +-- durable workflows and recovery\n  +-- agents, devices, multiplayer state\n  +-- recovery/replay with recorded events\n\nNot guaranteed by lifetime alone:\nexactly-once external effects without protocol/idempotency.",
   "What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)": "Serial policy (proposed)         Affinity policy (separate)\n one live DATA receive            none / sticky / pinned / dedicated\n Fixed(1) carrier cap             worker placement preference/constraint\n suspended receive:              pinned = one shared nominated worker\n  carrier released,              dedicated = exclusive reserved carrier\n  stack/quota retained\n\nAffinity is not OS CPU pinning or hard real-time.\nPinned worker does not make actor semantically serial.",
@@ -1325,13 +1543,13 @@ const explanationDiagrams = {
   "What does rebind permit in Atto's opt-in borrow-default profile? (Pick true statements.)": "Caller binding ----------> Object A\n                              ^\n                              |\nBorrowed formal p ------------+  (no local rebinding by default)\n\nWith rebind:\n  set p <- bob;   // changes only local binding\n                  // caller still holds original\n\nrebind != caller write-back, != field mutation,\n!= deep copy, != overload selection.\nTarget profile; guest execution unverified.",
   "How do Rust Send and Sync compare with Atto actor ownership? (Pick true statements.)": "RUST THREADS              ATTO ACTOR / TENANT MODEL\nSend: transfer ownership    same-tenant: take! / share! / safe copy\nSync: shared refs safe       actor heap isolation + typed messages\n                              Sendable != Serializable\n\nCross-tenant: trusted broker only,\nbounded versioned wire payloads, no pointers/aliases/handles/callbacks.\nNative threads still need synchronization.",
   "Why might Atto potentially compile faster than Rust? (Pick plausible architectural reasons, not measured results.)": "Actor A edit --> local ownership check --> codegen A\n                      |\n             stable interface/digest\n                      |\n              reuse B and C (target)\n\nPotential architectural benefit only.\nRust also supports incremental/parallel builds.\nRequires reproducible benchmarks before any speed claim.",
-  "What does zero-GC mean in Atto's target design? (Pick true statements.)": "Allocate --> ownership/lifetime --> compiler-emitted drop\n                                          or actor heap retirement\n\nNo required tracing GC for guest-owned memory.\nCaveats: managed host facades/metadata may use GC;\nJava/.NET zero-GC or guest-AOT claims need qualification.\nNo guarantee that every program is leak-free.",
+  "What does zero-GC mean in Atto's target design? (Pick true statements.)": "Allocation → ownership / lifetime analysis\n                       │\n                       ▼\n             compiler-emitted cleanup\n                       │\n                       ▼\n              reclaimed storage\n\nActor retirement → quiesce → scrub → reclaim\n\nALL BACKENDS (target)\n Native / JVM / .NET / OCaml-based → no GC dependency\n                       │\n              independent qualification\n\nDisabling GC alone ≠ safe reclamation.",
   "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)": "Logical concurrency\n  Task: computation / suspend-resume\n  Actor: identity + mailbox + sealed state + supervision\n        |\n        v\nRuntime carrier pools --> OS native threads\n\nActors/tasks do not own a thread each.\nSerialization, affinity and one-heap-per-incarnation\nare distinct constraints.",
   "Why distinguish suspending and non-suspending functions? (Pick true statements.)": "Invocation --> work --> may suspend 0..N times --> finish\n                         (not mandatory; no artificial yield)\n\nCompiler tracks effect for:\n  resource retention, borrow validity across await,\n  cancellation, cleanup and scheduler behavior.\n\nA possibly suspending closure cannot fill a\nnonsuspending callback slot.",
   "Why support callback invocation cardinality contracts? (Pick true statements.)": "Callback contract --> allowed invocation count\n                        0 / 1 / multiple\n                              |\n                 capture ownership + cleanup analysis\n\nPossibly-never-called callback needs cleanup path.\nLinear/owned capture cannot be consumed twice.\nExactly-once is not automatic; check normal,\nfailure and cancellation paths.",
   "What are potential benefits and requirements of hot-upgrading actor implementations and actor-supervisors? (Pick true statements.)": "Actor incarnation, generation N\n  freeze new admission\n  drain running/suspended stacks ON generation N (no rewrite)\n  keep heap OR run bounded migrate(N -> N+1) CONTROL turn\n       (total, no I/O/await, new heap, copy-then-switch)\n  atomically publish code + heap + epoch\n  compatible/migrated mail proceeds; unconvertible -> typed reject\n  failure -> rollback to N, retire new heap\n\nOnly actor implementations / actor-supervisors eligible.\nRestart is different: new incarnation, new heap, old refs fenced.",
   "Why can a long-running Atto process contain application and infrastructure actors? (Pick true statements.)": "One Atto process / fleet\n  +-- application actors\n  +-- infrastructure actors (routing, storage, placement, rollout)\n  +-- runtime supervision / TenantVM isolation\n\nDesign target; may share immutable runtime infrastructure.\nExternal durable storage and stronger isolation remain\nwhere required. Shared process is not automatic security guarantee.",
-  "Why does the Atto ecosystem use many repositories? Select all that apply.": "Focus repositories by:\n  ownership / permissions / security boundaries\n  AGENTS.md context\n  release cadence and independent evolution\n  manageable build/navigation\n\nAutomation helps coordination but does not\nreplace integration tests or dependency management.",
+  "Why does the Atto ecosystem use many repositories? Select all that apply.": "| Shared test | Compiler | Check |\n| --- | --- | --- |\n| Same input | JVM | Result |\n| Same input | .NET | Result |",
   "What are downsides of managing many repositories? Select all that apply.": "Multiple repositories trade autonomy for coordination:\n  coordinated PRs and versions\n  dependency skew / incompatible interfaces\n  duplicated CI / config / governance\n  cross-repo refactoring and integration testing\n\nLayout does not determine runtime performance.",
   "Which components are reasonable candidates for consolidation into a focused monorepo? Select all that apply.": "Consolidation candidates: evidence of co-change\n  shared build/version/release/ownership/access\n  e.g. compiler-internal helpers, coupled runtime modules,\n       same-language SDKs, closely related infra modules\n\nKeep independent backends/conformance boundaries\nand public/private access separation.\nCandidate categories, not approved migrations.",
   "In 'Atto PL' or 'AttoPL', what does PL stand for?": "Atto PL = Atto Programming Language\n\nDistinguishes the language from other\nprojects in the broader Atto ecosystem.",
@@ -1366,21 +1584,21 @@ const explanationDiagrams = {
   "Where may Left-Right synchronization be used under Atto's proposals, and what are its limits? (Pick true statements.)": "LEFT-RIGHT: PLACEMENT + USE (PROPOSED)\n\ncore   scalar atomics + ordering policy\nalloc  Arc / owning atomic refs / heap-backed Left-Right\nstd    scheduler-aware waiting + OS integration\nlater  caller-provided fixed replica storage (maybe core)\n\nCurrent native snapshot substrate = HOST-ONLY candidate\n  self-contained value snapshots, fixed runtime reader slots\n  serialized writer -> publish -> drain/repair old replica\n  SC baseline; no guest lowering / compiler library\n\nGood fit: read-mostly published snapshots, copyable values\nCosts: 2 replicas, drain/copy/repair time\nLimits: writers not wait-free/fair; not general object graph,\n        callback log, unbounded queue, or fair writer lock\nNot a substitute for mailboxes or critical-read/write guards.",
   "Which statements correctly describe actor mailboxes, channels, capacity and priority delivery under Atto's target contracts? (Pick true statements.)": "MAILBOX / CHANNEL / CONTROL LANES (TARGET)\n\n  DATA mailbox  bounded, typed admission\n  Channel<T>    runtime-managed endpoint\n                capacity 0 = rendezvous\n                close -> drain accepted values\n\n  CONTROL       reserved capacity / wake / overload\n                priority with bounded fairness\n                never shares DATA capacity pool\n\n  WAKE          completion / readiness resumption\n\nFull DATA -> suspend or explicit failure;\nnever drop silently, never unbounded growth.\nActor-to-supervisor traffic is not NIO.\nBackend queue class is not the contract.",
   "Which statements correctly distinguish throw, raise and panic under Atto's proposed failure contract? (Pick true statements.)": "FAILURE LADDER (PROPOSED NORMATIVE)\n\nthrow --catch/trap?--> handled (ordinary)\n  | no handler\n  v\nraise --one-shot recover?--> handled if eligible\n  | unrecovered\n  v\npanic --> immediate priority supervisor CONTROL\n  never catch/trap/recover; on_panic is supervisor-owned\n\nunhandled throw -> raise -> panic preserves\norigin, cause and logical fault stack\n\nchecked arithmetic/resource panic, cancellation,\nhost fatal: distinct origins, never caught/recovered",
-  "How do ActorGroup, mailboxes, Mailman, supervisors and pub/sub differ under Atto's proposed architecture? (Pick true statements.)": "RESPONSIBILITY MAP (PROPOSED)\n\nActorGroup    scoped membership / routing metadata\n              NOT subscription, supervision or CONTROL\nMailbox       per-actor bounded DATA inbox\n              + separate reserved CONTROL / WAKE\nMailman       DATA delivery proof: tickets, admission,\n              safe copies/leases, release; NOT NIO/reactor,\n              NOT scheduler, NOT lifecycle/CONTROL owner\nSupervisor    lifecycle/restart/escalation; child failures\n              on priority CONTROL; never copies DATA\nTopic/Sub     explicit typed pub/sub; dedicated bounded\n              Subscription queue; not implicit DATA injection\n\nReactor/poller: I/O readiness/completions only;\nno guest callbacks or privileged CONTROL under locks.",
+  "How do ActorGroup, mailboxes, Mailman, supervisors and pub/sub differ under Atto's proposed architecture? (Pick true statements.)": "RESPONSIBILITY MAP (PROPOSED)\n\nActorGroup    scoped membership / routing metadata\n              NOT subscription, supervision or CONTROL\nMailbox       per-actor bounded DATA inbox\n              + separate reserved CONTROL / WAKE\nMailman       mailbox I/O reactor for DATA\n              serialize / deserialize, check admission,\n              deliver safe copies or tracked leases\nSupervisor    lifecycle/restart/escalation; child failures\n              on priority CONTROL; never copies DATA\nTopic/Sub     explicit typed pub/sub; dedicated bounded\n              Subscription queue; not implicit DATA injection\n\nNIO reactor: socket readiness and I/O completions;\nno guest callbacks or privileged CONTROL under locks.",
   "What does Atto Theater mean in relation to Erlang/OTP under the accepted architecture? (Pick true statements.)": "ATTO THEATER (ACCEPTED DESIGN/NAMING)\n\nAtto Theater  umbrella: fault-tolerant actor apps\n  |            analogous to Erlang/OTP in ROLE only\n  +-- Atto Director   supervision/lifecycle policy:\n  |                   trees, restart, escalation, upgrade\n  +-- Atto Ensemble   groups, registries, typed topics,\n  |                   subscriptions, bounded pub/sub fanout\n  +-- Atto Runtime    ONE engine: scheduler, bounded\n                      mailboxes, isolation, CONTROL/DATA\n\nstd.theatre = target standard-library layout\n17 namespace paths; no standalone framework repo\nNo second scheduler/engine, no runtime dependency cycle\n\nPreserves Supervisor, ActorGroup, Topic<T>, Subscription<T>\nDesign decision only: no new keywords/API/wire ratification,\nno OTP-equivalent maturity or guest-implementation claim.",
   "In Atto's proposed Open Infra model, how is application/user code placed in the supervision tree when infrastructure shares its OS process? (Pick true statements.)": "IN-PROCESS INFRA + USER CODE (PROPOSED)\n\nOne OS process\n  OresVM runtime root supervisor (runtime-minted)\n    +-- tenant / hosted application root policy\n          +-- user/application actors (rooms, carts, agents)\n          +-- infrastructure actors (sync, routing, queues)\n          +-- nested supervisors / children (one owner each)\n\nUser code is inside the supervision tree, not beside it.\nSharing the process != sharing heaps or failure domains.\nSeparate processes remain available for stronger boundaries.",
   "Under Atto's proposed TenantVM security contract, what access can an untrusted tenant have, and how are speculative side channels such as Spectre handled? (Pick true statements.)": "UNTRUSTED TenantVM (PROPOSED TARGET)\n  no ambient FS / env / process / FFI / syscalls /\n  sockets / descriptors\n\n  actor -> scoped capability request -> trusted host broker\n            (generation + destination + operation checks)\n                 |\n                 v\n            granted resource\n\nShared OS process:\n  memory/capability confinement -> target, NOT certified\n  Spectre / timing side channels -> NOT ADDRESSED\n  stronger boundary: separate process/VM or verified mitigations",
-  "In Atto's intended AOT architecture, where should host infrastructure and tenant application instructions reside when many actors execute the same code?": "ONE OS PROCESS / OresVM (TARGET)\n  RX: [Host code] [App A v1] [App B v1]\n          ^          ^   ^       ^\n      Host actors   T1   T2      T3\n      own heaps    own heaps per actor\n\nT1 and T2 share compatible code, not mutable state.\nOld code survives until its last invocation retires.",
-"Can actors execute identical instructions while retaining separate heaps?": "RX code -> actor A heap / actor B heap",
+  "Two tenants run 1,000 counter actors in one OresVM process. Their app was compiled ahead of time (AOT), and both tenants can use the same approved version. What can they share, and what stays private?": "| One process | Used by | Shared image |\n| --- | --- | --- |\n| Host code | OresVM | Scheduler |\n| App code | All 1,000 actors | Increment handler |\n\n| Private state | Alice · Tenant A | Bob · Tenant B |\n| --- | --- | --- |\n| Mailbox | Receives +1 | No message |\n| Actor count | 7 → 8 | 42 → 42 |\n| Tenant settings | Alice’s | Bob’s |",
+"When Atto starts another actor from the same compiled program, does it need to copy the program into the new actor’s heap?": "| Add-item handler | Cart A | Cart B |\n| --- | --- | --- |\n| Shared code | Same RX pages | Same RX pages |\n\n| Private heap | Cart A | Cart B |\n| --- | --- | --- |\n| Before | Empty | Empty |\n| After | Apples | Bread |",
 "What happens to shared instructions when one actor terminates?": "Actor A exits -> code remains -> actor B",
 "Why distinguish actor heaps from TenantVM memory?": "TenantVM -> actor A heap | actor B heap",
-"Can an actor directly dereference another actor's private heap pointer?": "Actor A -> message -> Actor B",
-"How can Atto reclaim memory without tracing GC?": "Ownership ends -> reclamation",
-"When is zero-copy ownership transfer possible?": "Sender owns -> transfer -> receiver owns",
+"A checkout actor has an ActorRef for a cart actor. How can checkout find out how many items are in the cart?": "| Step | Checkout actor | Cart actor |\n| --- | --- | --- |\n| Request | Asks for count | Receives request |\n| Local read | Waits for reply | Counts 3 items |\n| Reply | Receives 3 | Sends 3 |",
+"How can Atto reclaim memory without tracing GC?": "┌──────────┐   ┌──────────────────┐\n│ Allocate │ → │ Owned value live │\n└──────────┘   └────────┬─────────┘\n                        │ lifetime ends\n                        ▼\n               ┌──────────────────┐\n               │ Compiler cleanup │\n               └────────┬─────────┘\n                        ▼\n                  Storage reclaimed",
+"When is zero-copy ownership transfer possible?": " BEFORE                 AFTER ACCEPTANCE\n┌────────────┐          ┌────────────┐\n│ Sender     │          │ Receiver   │\n│ owns value │          │ owns value │\n└─────┬──────┘          └─────┬──────┘\n      │    checked transfer   │\n      └──────► [payload] ◄────┘\n Sender loses access; no second mutable owner.",
 "Why is zero-copy transfer across TenantVMs harder?": "Domain A -> validated transfer -> Domain B",
 "What must happen if a sender terminates during ownership transfer?": "Owned -> pending -> accepted OR reclaimed",
 "Why can immutable shared data coexist with exclusive ownership?": "Readers A+B -> immutable value; writer excluded",
-"Why might actor boundaries improve incremental compilation?": "Package -> namespace -> actor -> local analysis",
+"Why might actor boundaries improve incremental compilation?": "┌──────────────────┐     ┌──────────────────┐\n│ Actor A changed  │     │ Actor B unchanged│\n│ Recheck + codegen│     │ Reuse artifact   │\n└────────┬─────────┘     └────────▲─────────┘\n         └── stable typed contract ┘\n Contract change? Invalidate affected dependents.",
 "Which three boundaries may support incremental compilation?": "Package -> namespace -> actor",
 "Does dynamic linking contradict AOT compilation?": "Source -> AOT artifact -> dynamic loader",
 "Does dynamically loading actors require an interpreter?": "AOT module -> loader -> actor",
@@ -1389,27 +1607,27 @@ const explanationDiagrams = {
 "What must cross an independently compiled actor boundary?": "Actor A -> typed protocol -> Actor B",
 "Why maintain multiple compiler implementations?": "Spec -> compiler A/B -> conformance",
 "Can different backends emit different instructions with identical semantics?": "Spec -> x86 / ARM / other target",
-"How does OresVM differ from a traditional interpreter?": "AOT code -> OresVM runtime services",
-"How do OS threads, tasks and actors differ?": "Threads -> tasks -> actor work",
+"What is OresVM's role in Atto's AOT runtime architecture?": "Atto source ── AOT compiler ──► Compiled code\n                                     │\n                                     ▼\n                              OS worker threads\n                                     ▲\n                           schedule / dispatch\n                                     │\n┌──────────────────────────────────────────┐\n│ OresVM — trusted runtime manager         │\n│  ├─ Root supervisor bootstrap / ownership│\n│  ├─ ores-scheduler                       │\n│  ├─ Actor / task lifecycle               │\n│  └─ Capabilities / TenantVM isolation    │\n└──────────────────────────────────────────┘\nNo source or guest instruction interpreter.",
+"In Atto, how do OS threads, tasks and actors differ?": "          ┌────────────────────────┐\n          │ OS threads: execution  │\n          └──────┬─────────┬───────┘\n                 │         │ multiplex\n        ┌────────▼───┐ ┌───▼──────────┐\n        │ Task A / B │ │ Actor A / B  │\n        └──────┬─────┘ └────┬─────────┘\n               ▼            ▼\n        [Shared memory] [Heap A] [Heap B]\n        checked access     ◄─ mail ─►\n                         separate heaps",
 "How do Rust Send and Sync differ from actor transfer semantics?": "Rust threads -> shared value | actors -> messages",
-"Can a concurrent actor have multiple suspended invocations?": "Invocation A suspended | B running",
-"Does define serial actor require a dedicated OS thread?": "Actor turns -> shared worker pool",
-"Why isolate blocking filesystem work from scheduler workers?": "Scheduler -> blocking pool -> completion",
-"What happens when an actor invocation awaits network I/O?": "Run -> suspend -> ready -> resume",
-"How does a single-threaded guest differ from a single-threaded host?": "Single guest lane -> multithreaded host",
-"Why protect wake-up identities against replay?": "Wake token -> generation check -> resume or reject",
-"Can an exclusive mutable borrow survive suspension?": "Borrow -> suspend -> verify exclusivity -> resume",
-"How do checkpoint!, fork! and migrate! differ?": "Actor -> checkpoint / fork / migrate",
-"Does an actor checkpoint need a copy of its executable instructions?": "Checkpoint state + code identity -> restore",
-"Why can hibernating actors use few active execution resources?": "Active -> persist -> inactive",
-"What should happen when a message targets a hibernating actor?": "Message -> route -> restore -> deliver",
-"Why might an actor have a local SQLite database?": "Actor -> SQLite -> durable storage",
-"How might local SQLite state be replicated to object storage?": "SQLite -> consistent snapshot/log -> remote bucket",
-"What prevents two hosts from owning a migrated actor simultaneously?": "Epoch 1 fenced -> epoch 2 active",
-"Why does a durable mailbox need deduplication?": "Retry -> identity check -> accept or dedupe",
-"Does durability automatically guarantee exactly-once external effects?": "Effect -> crash -> retry -> idempotency check",
+"Can a concurrent actor have multiple suspended invocations?": "Time ───────────────────────────────►\nA:   [run] ── suspended ── [resume]\nB:         [run] ── suspended ── [resume]\nC:               [run] [finish]\n\nEach live invocation retains its own stack.\nWorkers may execute other eligible work.",
+"Does define serial actor require a dedicated OS thread?": "TIME ─────────────────────────────────►\nWorker 1   [A: receive 1]   [other work]\nWorker 2                    [A: receive 2]\n\nActor A    ├── receive 1 ──┤├─ receive 2 ─┤\n           No overlapping live receives.\n           Worker identity may change.\nSerial ≠ pinned ≠ dedicated.",
+"Why isolate blocking filesystem work from scheduler workers?": "Scheduler workers        Blocking pool\n┌─────────────────┐      ┌──────────────┐\n│ runnable tasks  ├─────►│ blocking I/O │\n│ other actors    │      │ waits on OS  │\n│ keep executing  │◄─────┤ completion   │\n└─────────────────┘      └──────────────┘\nBounded submission + completion notification.",
+"An actor awaits a network reply. What can happen to the invocation and its worker thread? (Pick true statements.)": "| Pending reply | Invocation | Worker |\n| --- | --- | --- |\n| Send | Await reply | Runs handler |\n| Suspend | Save order ID and next step | Runs other work |\n| Resume | Use reply | Runs next step |",
+"How does a single-threaded guest differ from a single-threaded host?": "┌────────────── OresVM host ──────────────┐\n│ Worker 1     Worker 2      Worker 3     │\n│     │            │             │       │\n│ [Guest A]    [Guest B]    [host work]   │\n│ one lane     one lane                  │\n└────────────────────────────────────────┘\nGuest concurrency limits ≠ host thread count.",
+"Why protect wake-up identities against replay?": "Wake token {invocation, generation, identity}\n                     │\n               ┌─────▼─────┐\n               │ Validate  │\n               └──┬─────┬──┘\n          current │     │ stale / consumed\n                  ▼     ▼\n               Resume  Reject\nNever resume a retired invocation.",
+"Can an exclusive mutable borrow survive suspension?": "Owner ── exclusive loan ──► invocation\n                              │ await\n                              ▼\n                      [suspended stack]\nOther access ────── × ─────► borrowed value\n                              │ resume\n                              ▼\n                       loan ends / returns\nAllowed only if exclusivity and lifetime remain valid.",
+"How do checkpoint!, fork! and migrate! differ?": "                     Actor A\n                        │\n       ┌────────────────┼────────────────┐\n       ▼                ▼                ▼\n checkpoint!          fork!           migrate!\n [saved state]    [A] + [new B]    Host 1 → Host 2\n recovery point    distinct identity  same logical ID\n                                      fenced authority\nEach operation has its own consistency contract.",
+"Does an actor checkpoint need a copy of its executable instructions?": "┌──────────── Checkpoint ────────────┐\n│ State + schema + code identity     │\n└────────────────┬───────────────────┘\n                 │ restore with compatible code\n                 ▼\n       [AOT artifact] + [restored heap]\nExecutable bytes need not be duplicated per checkpoint.",
+"Why can hibernating actors use few active execution resources?": "ACTIVE                 HIBERNATING\n[heap + live work]     [durable state]\n       │                     ▲\n       └── settle / persist ─┘\n       ◄──── restore on demand ────┘\nNo continuously occupied worker required.\nDurable storage and routing metadata still cost resources.",
+"A cart actor saves two items and hibernates. A shopper adds one more. How can Atto handle the message safely?": "| Step | Action | Items |\n| --- | --- | --- |\n| Sleep | Save | 2 |\n| Wake | Restore | 2 |\n| Handle | Add one | 3 |",
+"Why might an actor have a local SQLite database?": "┌──────────── Actor ────────────┐\n│ Owned state / message handler │\n│              │ transaction    │\n│              ▼                │\n│         SQLite database       │\n└──────────────┬────────────────┘\n               ▼\n        Durable local storage\nReplication and recovery require separate protocols.",
+"How might local SQLite state be replicated to object storage?": "[SQLite live DB]\n       │ consistent snapshot / log capture\n       ▼\n[Versioned replication artifact]\n       │ background upload\n       ▼\n[Remote object bucket] ── verify ──► restore\nDo not blindly copy a changing database file.",
+"What prevents two hosts from owning a migrated actor simultaneously?": "Host A: epoch 7 ─── fence ─── × stale writes\n                         │\n                  authority advances\n                         ▼\nHost B:             epoch 8 ─── active writes\nStorage / routing must reject epoch 7.\nA timeout alone is not a fencing guarantee.",
+"Why does a durable mailbox need deduplication?": "Message ID 42 ──► [durable inbox]\n                       │ unseen\n                       ▼\n                 accept + record ID\nRetry ID 42 ────► [identity lookup]\n                       │ already recorded\n                       ▼\n                   deduplicate\nRetention must respect replay guarantees.",
+"Does durability automatically guarantee exactly-once external effects?": "Actor ── request ──► External service\n                       │ effect succeeds\nActor crashes ◄────────┘ before recording result\n       │ recovery\n       ▼\nRetry ─────────────► duplicate risk\nUse idempotency keys or a settlement protocol.",
 "How does Atto's durable actor target compare with Cloudflare Durable Objects?": "Atto actor contract | Cloudflare platform object",
-"What does it mean for an Atto process to contain infrastructure?": "OresVM -> infrastructure actors + app actors",
+"In a typical Atto supervision tree, where do application actors sit relative to infrastructure services in the same process?": "- Root supervisor · owned by OresVM\n  - Platform supervisor\n    - Storage service actor\n    - Application supervisor\n      - Cart actor\n      - Checkout actor",
 "Why might 1000 TenantVMs use less RAM than 1000 OS processes?": "One runtime -> many tenants | many process runtimes",
 "Can conventional OS processes share executable memory?": "Process A/B -> shared file-backed RX pages",
 "Why might Atto still deploy multiple OS processes?": "Host A | Host B -> separate failure domains",
@@ -1419,41 +1637,41 @@ const explanationDiagrams = {
 "How could applications declare infrastructure requirements?": "Declaration -> validation -> provisioning",
 "Why use infrastructure ontologies?": "Resource graph -> planner -> reconciler",
 "How does Atto infrastructure differ from Kubernetes?": "Atto actor tree | Kubernetes workload orchestration",
-"Is a separate actor heap by itself a security sandbox?": "Heap isolation + capability checks + execution confinement",
-"Why restrict arbitrary native FFI in untrusted TenantVMs?": "Guest -> validated host call -> authorized resource",
-"Can an actor grant itself extra capabilities?": "Host grant -> tenant ceiling -> actor grant",
-"Why use a separate secret broker process?": "Actor -> scoped request -> broker -> secret",
-"Why avoid simultaneously writable and executable pages?": "Load RW -> validate -> RX",
-"Does read-only executable memory prevent Spectre?": "RX code -> speculative execution -> residual risk",
+"Is a separate actor heap by itself a security sandbox?": "TRUSTED ACTORS\n Shared actor   → own heap + shared worker pool\n Isolated actor → own heap + private worker pool\n Neither is automatically a security sandbox.\n\nUNTRUSTED ACTORS\n┌────────────── TenantVM ──────────────┐\n│ Validated execution + memory bounds │\n│  [Actor A heap]    [Actor B heap]   │\n│ Capability checks + mediated calls  │\n└──────────────────┬──────────────────┘\n                   ▼ authorized access\n              Host resources\nStronger process isolation if policy requires.",
+"Why restrict arbitrary native FFI in untrusted TenantVMs?": "Untrusted guest ── arbitrary native FFI ── ×\n       │\n       ▼ typed host request\n┌─────────────────────────────┐\n│ Validate bounds + capability│\n└──────────────┬──────────────┘\n               ▼ authorized operation\n          Host resource\nReject unsupported or unauthorized requests.",
+  "An actor needs to read a file but lacks permission. Can it grant itself access? Who can authorize it?": "| Who | Role | Example |\n| --- | --- | --- |\n| Trusted host | Sets limits and grants | Reports folder |\n| Supervisor | Delegates within limits | One report |\n| Child actor | Uses the grant | Read only |",
+"Why use a separate secret broker process?": "┌──── Application process ────┐\n│ Actor → scoped request       │\n└──────────────┬───────────────┘\n               │ authenticated IPC\n┌──────────────▼───────────────┐\n│ Separate broker process      │\n│ policy check → secret access │\n└──────────────────────────────┘\nReturn only authorized results; audit access.",
+"Why avoid simultaneously writable and executable pages?": "Load / relocate       Validate       Execute\n[ RW, not X ] ───────────►────────► [ RX, not W ]\n                                         │\n                                         × write\nNo simultaneous W+X mapping under the policy.\nThis does not eliminate speculative side channels.",
+"Does read-only executable memory prevent Spectre?": "RX instructions ──► CPU speculative execution\n                              │\n                              ▼\n                     microarchitectural state\n                              │\n                       residual side-channel risk\nW^X protects code integrity, not all confidentiality.\nAdditional isolation and mitigation are required.",
 "Why might different trust domains require separate CPU placement?": "Trust A -> CPU resources A | Trust B -> B",
-"What if a host cannot meet required tenant security policy?": "Policy -> capability check -> admit or reject",
+"What if a host cannot meet required tenant security policy?": "Required policy + detected host capabilities\n                       │\n                ┌──────▼──────┐\n                │ Meets policy?│\n                └──┬───────┬──┘\n               yes │       │ no\n                   ▼       ▼\n                 Admit   Approved fallback?\n                           ├ yes → isolate\n                           └ no  → reject\nNever silently weaken the required policy.",
 "Why configure tenant security policy externally?": "Trusted config -> admission -> tenant",
 "What are the five correctness-by-construction pillars?": "Representation -> construction -> transition -> capability -> verification",
 "Why distinguish fnc, mtd and routine contracts?": "Declaration -> explicit effects -> checked call",
-"Why reject completely colorless functions?": "Caller -> visible effect contract -> callee",
+"Two helpers each wait one second. One suspends the task and the other blocks its worker thread. Why does Atto reject “colorless” functions that hide this difference?": "| A waits | Worker | Task B |\n| --- | --- | --- |\n| Suspends | Available | Can run |\n| Blocks | Tied up | Must wait |",
 "What does exactly-once callback cardinality mean?": "Callback contract -> one invocation",
 "How can callback cardinality help reclamation?": "Capture -> invocation contract -> safe retirement",
 "How can types prevent invalid state transitions?": "Pending -> Accepted; invalid edge rejected",
 "How does formal verification differ from testing?": "Model -> proof | implementation -> tests",
-"Why use ownership MIR?": "Typed HIR -> ownership MIR -> backend",
-"What is translation validation?": "Before IR -> transform -> after IR -> validator",
+"Why use ownership MIR?": "Parsed AST → resolved AST → typed HIR\n                                │\n                                ▼\n                    ┌───────────────────┐\n                    │ Ownership MIR     │\n                    │ loans / moves     │\n                    │ cleanup / effects │\n                    └─────────┬─────────┘\n                              ▼\n                    Verified MIR → backend IR",
+"What is translation validation?": "Before IR ── optimization ──► After IR\n    │                            │\n    └──────────┬─────────────────┘\n               ▼\n       [Semantic validator]\n          ├ equivalent → accept\n          └ failed/unknown → policy rejection\nValidate the transformation, not just its syntax.",
 "What is a package proof receipt?": "Artifact + obligations -> receipt -> verifier",
 "Why bind proof receipts to exact dependencies?": "Receipt -> digest + dependency graph -> check",
 "What does define mesh represent in the ML proposal?": "Mesh -> rows x columns",
-"How do shard! and replicate! differ?": "Tensor -> partitions | tensor -> replicas",
-"Why is tensor ownership important on GPUs?": "Tensor -> async kernel -> completion -> reclaim",
+  "How do shard! and replicate! place a tensor on two GPUs, and how do the same ideas apply to actors?": "| Tensor | GPU 1 | GPU 2 |\n| --- | --- | --- |\n| Sharded | Rows 1–4 | Rows 5–8 |\n| Replicated | Rows 1–8 | Rows 1–8 |\n\n| Accounts | Host A | Host B |\n| --- | --- | --- |\n| 1–50 | Primary | Backup |\n| 51–100 | Backup | Primary |",
+"Why is tensor ownership important on GPUs?": "Actor owns device allocation\n             │ submit kernel\n             ▼\nGPU:     [ asynchronous work ────── ]\nBuffer:  [ must remain live ─────── ]\n                                    │ completion\n                                    ▼\n                              safe reclamation\nHost return does not imply GPU completion.",
 "Can an actor own GPU memory?": "Actor -> device allocation -> kernel",
 "How could Atto distribute ML across machines?": "Host A actors -> transport -> Host B actors",
 "How can MPI relate to Atto actors?": "Actor -> MPI adapter -> peer",
 "Why budget VRAM, RAM and SSD separately?": "VRAM <-> RAM <-> SSD",
 "Why might an MLIR backend benefit Atto?": "Atto IR -> MLIR dialects -> CPU/GPU",
-"What makes Atto truly special as a programming language? (Pick the core architectural differentiators.)": "ATTO CORE DESIGN\n  AOT actor-native execution\n            +\n  Separate actor heaps / invocation stacks\n            +\n  Static ownership and borrow analysis\n            =\n  Integrated actor-native safety model\n\nSupporting: indexer, macros, optional JIT.\nDesign target, not implementation certification.",
-"Can an application actor exist without an owning supervisor under the explicit-assignment proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131.",
-"Who creates the parentless root supervisor?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131.",
-"Is a spawning actor automatically its child's supervisor?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131.",
-"Should bare actor spawn silently inherit a supervisor under the new proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131.",
-"Can an actor have two owning supervisors?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131.",
-"How should migration and hot replacement preserve supervision?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nProposal: atto-spec PR #1131."
+"What makes Atto truly special as a programming language? (Pick one.)": "          Shared AOT instructions / worker pool\n                   │               │\n          ┌────────▼──────┐ ┌──────▼────────┐\n          │ Actor A       │ │ Actor B       │\n          │ Private heap A│ │ Private heap B│\n          │ Stack A1 / A2 │ │ Stack B1      │\n          └────────┬──────┘ └──────▲────────┘\n                   └── typed mail ─┘\n\nSeparate heaps + logical invocation stacks\nare the architectural focus of this question.\nAOT and ownership analysis complement them.\nNo dedicated OS thread required.",
+"Can an application actor exist without an owning supervisor under the explicit-assignment proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
+"Who creates the parentless root supervisor?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
+"If a checkout actor spawns a payment actor, does checkout automatically become its supervisor?": "- Root supervisor\n  - Orders supervisor\n    - Checkout actor · requested spawn\n    - Payment actor · newly created",
+"Should bare actor spawn silently inherit a supervisor under the new proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
+"Can an actor have two owning supervisors?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
+"How should migration and hot replacement preserve supervision?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13."
 };
 const $ = id => document.getElementById(id);
 let i=0, score=0, answered=false;
@@ -1461,14 +1679,18 @@ const history=new Map();
 function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][1].map((_,n)=>n)),selected:[],graded:false,hint:false,explanation:false});return history.get(i);}
 function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
+const difficultyLabels={Easy:"Easy / Fundamentals",Intermediate:"Medium / Intermediate",Advanced:"Hard / Advanced / Difficult"};
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAA"[n]]]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIII"[n]]]));
+difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
+difficultyByQuestion.set("What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",'Advanced');
+difficultyByQuestion.set("Why is tensor ownership important on GPUs?",'Advanced');
 function shuffleQuestions(){const tiers=new Map(difficultyOrder.map(level=>[level,[]]));for(const q of questions)tiers.get(difficultyByQuestion.get(q[0])).push(q);questions.splice(0,questions.length,...difficultyOrder.flatMap(level=>shuffle(tiers.get(level))));}
 shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|\b(?:Cart::new\(\)|Point(?:::make\(2, 3\)|(?:::|\.)diagonal\(2\))|shop(?:::pricing::|\.pricing\.)total\(cart\)|fnc square\(int x\) -> int ::|x \* x)|::(?:new|make)?|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1479,15 +1701,17 @@ function formatCode(node,text){
 
 
 const hintSamples=[
+ [/^What does ::/, "// Atto examples\nval cart = Cart::new();\nval p = Point::make(2, 3);\nval d = Point.diagonal(2);\n\nfnc square(int x) -> int ::\n  return x * x\nend\n\n// Atto\nshop.pricing.total(cart);\n\n// Rust\nshop::pricing::total(cart);"],
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
  [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
+ [/^You call choose/, "fnc choose(rebind Person p, Person bob): int {\n    set p <- bob;\n    return p.value;\n}\n// choose(alice, bob)"],
  [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
- [/What does define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
+ [/An actor declared with define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;
@@ -1499,10 +1723,15 @@ function show(){
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
- formatCode($("question"),question); $("difficulty").textContent="Level: "+difficultyByQuestion.get(question);
+ formatCode($("question"),question); const level=difficultyByQuestion.get(question);const levelValue=document.createElement("span");levelValue.className="level-"+level.toLowerCase();levelValue.textContent=difficultyLabels[level];$("difficulty").replaceChildren(document.createTextNode("Level: "),levelValue);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||"";const spawnMap=question.startsWith("If a checkout actor spawns");
+ $("spawn-map").hidden=!spawnMap;
+ const pillarMap=question==="What are the five correctness-by-construction pillars?";
+ $("pillar-map").hidden=!pillarMap;
+ renderMarkdownDiagram(spawnMap||pillarMap?null:diagram);
+ if(spawnMap||pillarMap)$("text-diagram").hidden=true; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){
@@ -1511,6 +1740,61 @@ function show(){
   input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";formatCode(choice,options[n]);label.append(input,choice);field.append(label);
  }
  $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("edit").hidden=true;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
+}
+// Render the quiz's Markdown tables and nested supervision list without accepting HTML.
+function renderMarkdownDiagram(markdown){
+ const pre=$("text-diagram");
+ $("placement-tables")?.remove();
+ $("supervision-tree")?.remove();
+ if(markdown?.startsWith("- ")){
+  pre.hidden=true;
+  const root=document.createElement("ul");
+  root.id="supervision-tree";
+  root.setAttribute("aria-label","Example supervision tree");
+  const levels=[root];
+  for(const line of markdown.split("\n")){
+   const depth=line.indexOf("- ")/2;
+   if(depth>=levels.length){
+    const children=document.createElement("ul");
+    levels[depth-1].lastElementChild.append(children);
+    levels.push(children);
+   }
+   levels.length=depth+1;
+   const item=document.createElement("li"),label=document.createElement("span");
+   label.textContent=line.trim().slice(2);
+   item.append(label);
+   levels[depth].append(item);
+  }
+  pre.after(root);
+  return;
+ }
+ if(!markdown?.startsWith("| "))return;
+ pre.hidden=true;
+ const figure=document.createElement("figure");
+ figure.id="placement-tables";
+ for(const block of markdown.split("\n\n")){
+  const table=document.createElement("table");
+  const [head,,...rows]=block.split("\n");
+  for(const line of [head,...rows]){
+   const row=table.insertRow();
+   line.slice(1,-1).split("|").forEach((value,index)=>{
+    const cell=document.createElement(line===head||index===0?"th":"td");
+    if(line===head)cell.scope="col";
+    else if(index===0)cell.scope="row";
+    cell.textContent=value.trim();
+    if(cell.tagName==="TD"){
+     const label=cell.textContent;
+     if(label==="Must wait"||label==="Conflict")cell.className="conflict";
+     else if(label==="Mailbox I/O"||label==="Bob"||label==="Construct"||label==="Can run"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     else if(label==="Body starts"||label==="Alice"||label==="Socket I/O"||label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+    }
+    row.append(cell);
+   });
+  }
+  table.setAttribute("aria-label",table.rows[0].cells[0].textContent);
+  figure.append(table);
+ }
+ pre.after(figure);
 }
 function renderFeedback(selected){
  const [,options,correct]=questions[i];
@@ -1538,4 +1822,5 @@ $("edit").addEventListener("click",()=>{
 });
 $("back").addEventListener("click",()=>{if(i>0){saveView();i--;show();}});
 $("next").addEventListener("click",()=>{if(!answered)return;saveView();if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
-$("retry").addEventListener("click",()=>{i=0;score=0;history.clear();shuffleQuestions();$("result").hidden=true;$("game").hidden=false;show();});show();
+$("start").addEventListener("click",()=>{$("welcome").hidden=true;$("game").hidden=false;show();});
+$("retry").addEventListener("click",()=>{i=0;score=0;history.clear();shuffleQuestions();$("result").hidden=true;$("welcome").hidden=false;$("start").focus();});

@@ -42,29 +42,38 @@ pub struct ConstructorSite {
     pub public: bool,
     pub declaration_start: usize,
     pub params_start: usize,
+    pub params_end: usize,
+    pub body_start: usize,
+    pub end: usize,
+}
+
+/// Token spans in the normalized target declaration stream, not byte offsets.
+#[derive(Clone, Debug)]
+pub struct FunctionSite {
+    pub name: String,
+    pub public: bool,
+    pub declaration_start: usize,
     pub body_start: usize,
     pub end: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TargetHeaders {
+    pub function_sites: Vec<FunctionSite>,
     pub namespace: Option<String>,
     /// Local names of static imports. Export paths are not resolved or linked here.
     pub imports: Vec<String>,
-    /// Typed mixed-kind selections, syntax-only until authenticated linking.
     pub mixed_imports: Vec<crate::import_v2::MixedImport>,
-    /// Local aliases from typed `import const` selections; names only, not linked.
     pub const_imports: Vec<String>,
-    /// File-scoped static `define const` declaration names (parse-only).
     pub constants: Vec<String>,
-    /// Recognized direct std.env/os startup-read initializer shapes. This is
-    /// *syntax-only* provenance; linker must validate trusted symbol identity.
+    /// Recognized startup-read syntax only; no privilege or executable admission.
     pub env_const_reads: Vec<String>,
     pub actors: Vec<String>,
     /// Non-instantiating class forward declarations.
     pub class_forwards: Vec<String>,
     /// Token ranges for class forward declarations, omitted after linkage.
     pub class_forward_sites: Vec<(usize, usize)>,
+    pub class_forward_exports: Vec<(String, crate::visibility_lower::Visibility, Pos)>,
     /// Parsed but unsupported protected per-instance class state attachments.
     pub state_owners: Vec<String>,
     /// Parsed but deliberately unlinked struct forwards.
@@ -79,6 +88,8 @@ pub struct TargetHeaders {
     pub class_ends: Vec<usize>,
     /// Receiver declaration and body token offsets, in receivers order.
     pub receiver_sites: Vec<ReceiverSite>,
+    /// Opening impl token and matching closing end, excluding method spans.
+    pub impl_blocks: Vec<(usize, usize)>,
     /// Real concrete actor syntax trees parsed by the production parser.
     /// Bodies are parsed but NOT typechecked for the new out-of-line profile.
     pub definitions: Vec<ActorDecl>,
@@ -116,11 +127,6 @@ impl Cursor<'_> {
             }
             _ => Err(self.err("E_SYNTAX", "expected an identifier")),
         }
-    }
-    // `types` remains reserved for ordinary declarations, but the canonical
-    // core/types file identity is legal in namespace components.
-    fn namespace_ident(&mut self) -> R<String> {
-        if self.take_word("types") { Ok("types".to_owned()) } else { self.ident() }
     }
     /// Parse a comma-separated list of static public export paths.
     /// This stage only records the *local* bindings: it does not resolve
@@ -367,6 +373,11 @@ impl Cursor<'_> {
             (owner, false)
         };
         self.expect(&Tok::RParen, "expected ')' after receiver")?;
+        self.receiver_tail(pos, public, owner, mutable)
+    }
+
+    fn receiver_tail(&mut self, pos: Pos, public: bool, owner: String, mutable: bool)
+        -> R<(ReceiverHeader, usize, usize, usize)> {
         let method_start = self.i;
         let return_first = self.return_first_header();
         let prefix_type = if return_first {
@@ -404,18 +415,22 @@ impl Cursor<'_> {
         self.i = end;
         Ok(decl)
     }
-    fn constructor_site(&mut self, pos: Pos, public: bool, declaration_start: usize) -> R<ConstructorSite> {
+    fn constructor_site(&mut self, pos: Pos, public: bool, declaration_start: usize, v2: bool) -> R<ConstructorSite> {
         self.expect(&Tok::LParen, "expected '(' before constructor owner")?;
         let owner = self.ident()?;
         self.expect(&Tok::RParen, "expected ')' after constructor owner")?;
         let params_start = self.i;
         self.params()?;
-        self.expect(&Tok::Colon, "out-of-line constructor requires ': self'")?;
-        self.expect_word("self")?;
+        let params_end = self.i;
+        if self.take(&Tok::Colon) {
+            self.expect_word("self")?;
+        } else if !v2 {
+            return Err(self.err("E_SYNTAX", "out-of-line constructor requires ': self'"));
+        }
         let body_start = self.i;
         self.body(false, true, false)?;
         Ok(ConstructorSite { owner, pos, public, declaration_start,
-            params_start, body_start, end: self.i })
+            params_start, params_end, body_start, end: self.i })
     }
 
     /// Guarded state syntax is recognized only, never lowered to unprotected fields.
@@ -482,10 +497,10 @@ pub fn parse_target_declarations(toks: &[Token]) -> R<TargetHeaders> {
 pub fn parse_target_declarations_with_path(toks: &[Token], logical_path: Option<&std::path::Path>)
     -> R<TargetHeaders> {
     let normalized = crate::namespace::normalize(toks, logical_path)?;
-    parse_target_declarations_normalized(&normalized)
+    parse_target_declarations_normalized(&normalized, false)
 }
 
-fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
+fn parse_target_declarations_normalized(toks: &[Token], v2: bool) -> R<TargetHeaders> {
     if toks.is_empty() {
         return Err(Diagnostic::new(Pos::default(), "E_EOF", "empty token stream"));
     }
@@ -512,12 +527,12 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
                     "namespace declaration must precede all imports and declarations"));
             }
             c.expect_word("namespace")?;
-            let mut components = vec![c.namespace_ident()?];
+            let mut components = vec![c.ident()?];
             while c.take(&Tok::Dot) {
                 if components.len() >= 32 {
                     return Err(c.err("E_NAMESPACE_DEPTH", "namespace has more than 32 components"));
                 }
-                components.push(c.namespace_ident()?);
+                components.push(c.ident()?);
             }
             out.namespace = Some(components.join("."));
             c.expect(&Tok::Semi, "expected ';' after namespace")?;
@@ -574,58 +589,95 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
             }
             let mut bindings = Vec::new();
             let const_only = c.take_word("const");
-            let legacy_pkg = if const_only {
-                // Typed constant selections may not be namespace-wide or legacy
-                // module imports. Kind checking is deferred to the linker.
-                if !matches!(c.tok(), Tok::Ident(_)) {
-                    return Err(c.err("E_SYNTAX", "import const requires named exports"));
+            // Canonical shorthand is a compile-time package namespace binding.
+            // Parse-only headers have no authority to resolve the package or
+            // allow guest I/O. The executable import linker rejects packages.
+            let package_shorthand = !const_only && c.word() == Some("pkg")
+                && c.toks.get(c.i + 1)
+                    .is_some_and(|t| matches!(&t.tok, Tok::Str(_)));
+            if package_shorthand {
+                c.next(); // pkg
+                let Tok::Str(identity) = c.tok().clone() else { unreachable!() };
+                if identity.is_empty() || identity.len() > 4096
+                    || identity.contains("..") || identity.ends_with('.')
+                    || identity.contains('\\') || identity.starts_with("./")
+                    || identity.starts_with('/')
+                    || identity.contains("//")
+                    || identity.chars().any(|ch| ch.is_control()) {
+                    return Err(c.err("E_SYNTAX", "invalid package identity"));
                 }
-                c.import_names(&mut bindings)?;
-                false
-            } else if c.take_word("module") {
-                // Legacy import module name from "./file.atto" syntax.
-                bindings.push(c.ident()?);
-                false
-            } else if c.take_word("pkg") {
-                // Legacy import pkg name from "+/package" syntax.
-                bindings.push(c.ident()?);
-                true
-            } else if c.take(&Tok::Star) {
-                c.expect_word("as")?;
-                bindings.push(c.ident()?);
-                false
-            } else if matches!(c.tok(), Tok::Ident(_)) {
-                c.import_names(&mut bindings)?;
-                false
+                c.next();
+                let binding = if c.take_word("as") {
+                    c.ident()?
+                } else {
+                    let inferred = identity.rsplit('.').next().unwrap_or("");
+                    let first = inferred.chars().next();
+                    if !first.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                        || !inferred.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                        || is_reserved(inferred)
+                        || matches!(inferred, "declare" | "mtd" | "use" | "pub" | "pkg") {
+                        return Err(c.err("E_SYNTAX",
+                            "package namespace requires an explicit as alias"));
+                    }
+                    inferred.to_owned()
+                };
+                bindings.push(binding);
+                c.expect(&Tok::Semi, "expected ';' after package import")?;
             } else {
-                return Err(c.err("E_SYNTAX", "expected '* as name' or comma-separated import names"));
-            };
-            c.expect_word("from")?;
-            let package = legacy_pkg || c.take_word("pkg");
-            match c.tok().clone() {
-                Tok::Str(path) if !path.is_empty() => {
-                    if package && (path.starts_with("./") || path.starts_with("../")) {
-                        return Err(c.err("E_SYNTAX", "package imports cannot use relative file paths"));
-                    }
-                    // A dotted namespace identity such as "std.http" is an
-                    // unambiguous package selector without the optional `pkg`.
-                    // A bare "math.atto" remains an invalid file import.
-                    let dotted_namespace = !path.ends_with(".atto")
-                        && path.split('.').count() >= 2
-                        && path.split('.').all(|part| {
-                            let mut chars = part.chars();
-                            matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
-                                && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+                let legacy_pkg = if const_only {
+                    c.import_names(&mut bindings)?;
+                    false
+                } else if c.take_word("module") {
+                    // Explicit module namespace import: canonical `import module name from pkg "x"`;
+                    // no class instance or runtime object is created by this header.
+                    bindings.push(c.ident()?);
+                    false
+                } else if c.take_word("pkg") {
+                    // Legacy import pkg name from "+/package" syntax.
+                    bindings.push(c.ident()?);
+                    true
+                } else if c.take(&Tok::Star) {
+                    c.expect_word("as")?;
+                    bindings.push(c.ident()?);
+                    false
+                } else if matches!(c.tok(), Tok::Ident(_)) {
+                    c.import_names(&mut bindings)?;
+                    false
+                } else {
+                    return Err(c.err("E_SYNTAX", "expected '* as name' or comma-separated import names"));
+                };
+                c.expect_word("from")?;
+                let package = legacy_pkg || c.take_word("pkg");
+                match c.tok().clone() {
+                    Tok::Str(path) if !path.is_empty() => {
+                        if package && (path.starts_with("./") || path.starts_with("../")) {
+                            return Err(c.err("E_SYNTAX", "package imports cannot use relative file paths"));
+                        }
+                        // Built-in libraries are reserved compiler module identities:
+                        // "core.*", "alloc.*" and "std.*" never name host files.
+                        // Parsing does not certify the target's built-in linker.
+                        let built_in = ["core", "alloc", "std"].into_iter().any(|root| {
+                            path == *root || path.strip_prefix(root)
+                                .is_some_and(|tail| tail.starts_with('.'))
                         });
-                    if !package && !path.starts_with("./") && !path.starts_with("../")
-                        && !dotted_namespace {
-                        return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                        if !package && !built_in
+                            && !path.starts_with("./") && !path.starts_with("../") {
+                            return Err(c.err("E_SYNTAX",
+                                "file imports need ./ or ../; built-ins use core.*, alloc.*, std.*"));
+                        }
+                        if !package && built_in && path.split('.').any(|part| {
+                            part.is_empty()
+                                || !part.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                                || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        }) {
+                            return Err(c.err("E_SYNTAX", "invalid built-in module identifier"));
+                        }
+                        c.next();
                     }
-                    c.next();
+                    _ => return Err(c.err("E_SYNTAX", "expected a nonempty quoted import path")),
                 }
-                _ => return Err(c.err("E_SYNTAX", "expected a nonempty quoted import path")),
+                c.expect(&Tok::Semi, "expected ';' after import")?;
             }
-            c.expect(&Tok::Semi, "expected ';' after import")?;
             if out.imports.len().saturating_add(bindings.len()) > crate::import_v2::MAX_ITEMS {
                 return Err(c.err("E_SOURCE_LIMIT", "too many file import bindings"));
             }
@@ -639,7 +691,11 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
             }
         } else if c.take_word("define") {
             saw_declaration = true;
-            let public = c.take_word("pub");
+            // Only the exact define pub const prefix is admitted here; do not
+            // broaden visibility for unrelated declaration kinds.
+            if c.word() == Some("pub") && c.toks.get(c.i + 1).is_some_and(|t| matches!(&t.tok, Tok::Ident(s) if s == "const")) {
+                c.next();
+            }
             if c.take_word("const") {
                 let _ty = c.type_name()?;
                 let name = c.ident()?;
@@ -693,12 +749,9 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
                     out.env_const_reads.push(name.clone());
                 }
                 if out.constants.contains(&name) {
-                    return Err(Diagnostic::new(pos, "E_DUPLICATE",
-                        format!("duplicate file constant '{name}'")));
+                    return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate file constant '{name}'")));
                 }
                 out.constants.push(name);
-            } else if public {
-                return Err(c.err("E_SYNTAX", "define pub requires a supported declaration kind"));
             } else if c.take_word("state") {
                 let owner = c.state_attachment()?;
                 if out.state_owners.contains(&owner) {
@@ -734,7 +787,17 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
         } else if c.take_word("declare") {
             saw_declaration = true;
             let start = c.i - 1;
+            let visibility = if v2 && c.take_word("pub") {
+                if c.take(&Tok::LBracket) {
+                    c.expect_word("pkg")?;
+                    c.expect(&Tok::RBracket, "expected ']' after pkg")?;
+                    Some(crate::visibility_lower::Visibility::Package)
+                } else { Some(crate::visibility_lower::Visibility::Public) }
+            } else { None };
             let kind = c.word().map(str::to_owned).unwrap_or_default();
+            if v2 && kind != "class" {
+                return Err(c.err("E_UNSUPPORTED", "v2 file completion currently supports classes only"));
+            }
             if !matches!(kind.as_str(), "actor" | "class" | "struct") {
                 return Err(c.err("E_SYNTAX", "expected actor, class or struct after declare"));
             }
@@ -754,6 +817,9 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
             match kind.as_str() {
                 "actor" => out.actors.push(name),
                 "class" => {
+                    if let Some(visibility) = visibility {
+                        out.class_forward_exports.push((name.clone(), visibility, pos));
+                    }
                     out.class_forwards.push(name);
                     out.class_forward_sites.push((start, c.i));
                 }
@@ -764,20 +830,52 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
             saw_declaration = true;
             let declaration_start = c.i;
             let public = c.take_word("pub");
-            if c.take_word("mtd") {
-                let (method, start, end, method_start) = c.receiver(pos, public)?;
-                if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
-                    && m.name == method.name && m.arity == method.arity) {
-                    return Err(Diagnostic::new(pos, "E_DUPLICATE",
-                        "duplicate receiver signature (owner/name/arity)"));
+            let grouped = !public && c.word() == Some("impl")
+                && matches!(toks.get(c.i + 2).map(|t| &t.tok), Some(Tok::Ident(w)) if w == "as");
+            if grouped || c.word() == Some("mtd") {
+                let owner = if grouped {
+                    c.expect_word("impl")?;
+                    let name = c.ident()?;
+                    c.expect_word("as")?;
+                    Some(name)
+                } else { None };
+                let mut owner_bytes = 0usize;
+                loop {
+                    let (declaration_start, pos, public) = if grouped {
+                        (c.i, c.pos(), c.take_word("pub"))
+                    } else { (declaration_start, pos, public) };
+                    c.expect_word("mtd")?;
+                    let (method, start, end, method_start) = if let Some(name) = &owner {
+                        owner_bytes = owner_bytes.saturating_add(name.len());
+                        if owner_bytes > 1_048_576 {
+                            return Err(c.err("E_SOURCE_LIMIT", "expanded impl owner names exceed 1 MiB"));
+                        }
+                        c.receiver_tail(pos, public, name.clone(), false)?
+                    } else {
+                        c.receiver(pos, public)?
+                    };
+                    if out.receivers.iter().any(|m: &ReceiverHeader| m.owner == method.owner
+                        && m.name == method.name && m.arity == method.arity) {
+                        return Err(Diagnostic::new(pos, "E_DUPLICATE",
+                            "duplicate receiver signature (owner/name/arity)"));
+                    }
+                    spans.push((out.receivers.len(), start, end));
+                    out.receiver_sites.push(ReceiverSite {
+                        declaration_start, method_start, end,
+                    });
+                    out.receivers.push(method);
+                    if !grouped || c.word() == Some("end") { break; }
+                    decls += 1;
+                    if decls >= MAX_FUNCS {
+                        return Err(c.err("E_SOURCE_LIMIT", "too many target declarations"));
+                    }
                 }
-                spans.push((out.receivers.len(), start, end));
-                out.receiver_sites.push(ReceiverSite {
-                    declaration_start, method_start, end,
-                });
-                out.receivers.push(method);
+                if grouped {
+                    out.impl_blocks.push((declaration_start, c.i));
+                    c.expect_word("end")?;
+                }
             } else if c.take_word("constructor") {
-                let site = c.constructor_site(pos, public, declaration_start)?;
+                let site = c.constructor_site(pos, public, declaration_start, v2)?;
                 if out.constructors.iter().any(|prev| prev.owner == site.owner) {
                     return Err(Diagnostic::new(pos, "E_DUPLICATE",
                         "at most one authored constructor per nominal owner in v1"));
@@ -785,12 +883,18 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
                 out.constructors.push(site);
             } else if c.take_word("fnc") || c.take_word("routine") {
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else if c.return_first_header() {
                 // A keyword-free T <- name(...) callable is unambiguous in
                 // declaration scope, and has the same owner/name/arity identity.
                 let (name, start, end) = c.function()?;
+                out.function_sites.push(FunctionSite {
+                    name: name.clone(), public, declaration_start, body_start: start, end,
+                });
                 function_names.push(name);
                 function_spans.push((start, end));
             } else {
@@ -800,23 +904,10 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
         }
         decls += 1;
     }
-    // Constant headers occupy the same file namespace as callables and nominals.
-    // Import aliases are checked separately below against all declaration kinds.
-    for name in &out.constants {
-        if function_names.contains(name) || out.actors.contains(name)
-            || out.classes.contains(name) || out.class_forwards.contains(name)
-            || out.struct_forwards.contains(name)
-            || out.definitions.iter().any(|decl| &decl.name == name) {
-            return Err(Diagnostic::new(Pos::default(), "E_DUPLICATE",
-                format!("file constant '{name}' conflicts with another declaration")));
-        }
-    }
     // Imports are local static bindings, never permissive aliases that can
     // shadow a declared nominal owner or a file-level callable. Detect
     // collisions independent of declaration order, before any lowering.
     for (import_name, import_pos) in &import_sites {
-        // A declared file-local value/callable/nominal cannot also serve
-        // as the root of an explicitly qualified mixed namespace alias.
         let blocked_prefix = import_name.contains('.')
             && function_names.iter().chain(out.constants.iter())
                 .chain(out.actors.iter()).chain(out.classes.iter())
@@ -828,10 +919,18 @@ fn parse_target_declarations_normalized(toks: &[Token]) -> R<TargetHeaders> {
             || out.class_forwards.contains(import_name)
             || out.struct_forwards.contains(import_name)
             || out.definitions.iter().any(|decl| &decl.name == import_name);
-        if blocked_prefix || nominal_collision || function_names.contains(import_name)
-            || out.constants.contains(import_name) {
+        if blocked_prefix || nominal_collision || function_names.contains(import_name) || out.constants.contains(import_name) {
             return Err(Diagnostic::new(*import_pos, "E_DUPLICATE",
                 format!("import binding '{import_name}' conflicts with a local declaration")));
+        }
+    }
+    for &(open, _) in &out.impl_blocks {
+        if let Tok::Ident(owner) = &toks[open + 1].tok {
+            if !out.classes.contains(owner) && !out.class_forwards.contains(owner)
+                && !out.struct_forwards.contains(owner) {
+                return Err(Diagnostic::new(toks[open].pos, "E_UNBOUND",
+                    "impl needs a local class or struct owner"));
+            }
         }
     }
     for receiver in &out.receivers {
@@ -923,6 +1022,18 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
     // Validate *all* source ranges before the first semantic self/effect
     // scan. A forged overlapping ledger must be E_SYNTAX, never be interpreted
     // as a receiver body that can accidentally read another declaration.
+    for &(open, close) in &headers.impl_blocks {
+        let word = |i: usize, name: &str| matches!(toks.get(i).map(|t| &t.tok),
+            Some(Tok::Ident(w)) if w == name);
+        if close >= toks.len() || close.saturating_sub(open) <= 3 ||
+            !word(open, "impl") || !word(open + 2, "as") || !word(close, "end") {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid impl delimiters"));
+        }
+        for i in [open, open + 1, open + 2, close] {
+            if omitted[i] { return Err(Diagnostic::new(pos, "E_SYNTAX", "overlapping impl")); }
+            omitted[i] = true;
+        }
+    }
     for (start, end) in &headers.class_forward_sites {
         if *start >= *end || *end > toks.len() {
             return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid class forward source span"));
@@ -934,7 +1045,7 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
     }
     for site in &headers.constructors {
         if site.declaration_start >= site.params_start ||
-           site.params_start >= site.body_start ||
+           site.params_start >= site.params_end || site.params_end > site.body_start ||
            site.body_start >= site.end || site.end > toks.len() {
             return Err(Diagnostic::new(site.pos, "E_SYNTAX",
                 "invalid constructor source span"));
@@ -1037,7 +1148,7 @@ pub fn lower_class_receivers(toks: &[Token], headers: &TargetHeaders) -> R<Vec<T
             insertions[owner].push(Token { tok: Tok::Ident("pub".to_owned()), pos: site.pos });
         }
         insertions[owner].push(Token { tok: Tok::Ident("constructor".to_owned()), pos: site.pos });
-        insertions[owner].extend_from_slice(&toks[site.params_start..site.body_start - 2]);
+        insertions[owner].extend_from_slice(&toks[site.params_start..site.params_end]);
         insertions[owner].extend_from_slice(&toks[site.body_start..site.end]);
     }
     let mut insert_at = vec![None; toks.len()];
@@ -1292,4 +1403,85 @@ fn validate_spawned_actor_calls(
         }
     }
     Ok(())
+}
+
+/// Complete a bounded v2 file-local class group and reuse the existing checked
+/// class lowering. No source files are flattened, no foreign attachment is
+/// admitted, and no field, contract, or actor layout is guessed. The normal
+/// compiler must still parse, typecheck, enforce ownership and emit the result.
+pub(crate) fn complete_file_classes_v2(toks: &[Token]) -> R<Option<Vec<Token>>> {
+    // The ordinary parser remains responsible for non-proposal programs.
+    // Only a lexer-recognized declaration triggers this restricted route;
+    // even a nested occurrence must pass the full file declaration parser.
+    if !toks.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
+        (Tok::Ident(a), Tok::Ident(b)) if a == "declare" && (b == "class" || b == "pub"))) {
+        return Ok(None);
+    }
+    let mut headers = parse_target_declarations_normalized(toks, true)?;
+    let pos = toks.first().map_or(Pos::default(), |t| t.pos);
+    if headers.class_forwards.is_empty() || headers.namespace.is_some() ||
+        !headers.imports.is_empty() ||
+        !headers.actors.is_empty() || !headers.definitions.is_empty() ||
+        !headers.struct_forwards.is_empty() || !headers.state_owners.is_empty() ||
+        !headers.classes.is_empty() {
+        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+            "v2 file completion supports only declared fieldless classes and local functions; no mixed or shared owners"));
+    }
+    // A concrete constructor or method is an explicit completion witness.
+    // Check every owner, including unused declarations, before lowering.
+    for owner in &headers.class_forwards {
+        if !headers.receivers.iter().any(|m| &m.owner == owner) &&
+            !headers.constructors.iter().any(|c| &c.owner == owner) {
+            return Err(Diagnostic::new(pos, "E_UNLINKED",
+                format!("declared class '{owner}' has no completion witness")));
+        }
+    }
+    let mut augmented = toks[..toks.len()-1].to_vec();
+    // Append internal empty layouts before EOF. The user did not author
+    // these definitions; the existing production class parser validates
+    // nominal names and layout invariants. Original source spans remain intact.
+    for owner in &headers.class_forwards {
+        if augmented.len() + 6 > crate::lexer::MAX_TOKENS {
+            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "completed class token budget exceeded"));
+        }
+        let start = augmented.len();
+        for name in ["define", "class", owner.as_str(), "as", "end"] {
+            augmented.push(Token { tok: Tok::Ident(name.to_owned()), pos });
+        }
+        let mut parse = augmented[start..].to_vec();
+        parse.push(Token { tok: Tok::Eof, pos });
+        let (class, end) = Parser::parse_target_class_at(&parse, 0)?;
+        if end != 5 || !class.fields.is_empty() ||
+            !class.methods.is_empty() || class.ctor.is_some() {
+            return Err(Diagnostic::new(pos, "E_UNLINKED", "invalid synthesized empty class layout"));
+        }
+        headers.classes.push(owner.clone());
+        headers.class_definitions.push(class);
+        headers.class_ends.push(start + end - 1);
+    }
+    augmented.push(toks[toks.len()-1].clone());
+    let mut result = lower_class_receivers(&augmented, &headers)?;
+    // Export only the actual declared owner with its original visibility,
+    // through the existing typed export binder (not an ambient host export).
+    let mut prefix = Vec::new();
+    for (owner, visibility, pos) in &headers.class_forward_exports {
+        for word in ["export", "pub"] {
+            prefix.push(Token { tok: Tok::Ident(word.into()), pos: *pos });
+        }
+        if *visibility == crate::visibility_lower::Visibility::Package {
+            prefix.extend([
+                Token { tok: Tok::LBracket, pos: *pos },
+                Token { tok: Tok::Ident("pkg".into()), pos: *pos },
+                Token { tok: Tok::RBracket, pos: *pos },
+            ]);
+        }
+        prefix.push(Token { tok: Tok::Ident("class".into()), pos: *pos });
+        prefix.push(Token { tok: Tok::Ident(owner.clone()), pos: *pos });
+        prefix.push(Token { tok: Tok::Semi, pos: *pos });
+    }
+    if prefix.len() + result.len() > crate::lexer::MAX_TOKENS {
+        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "completed class token budget exceeded"));
+    }
+    prefix.append(&mut result);
+    Ok(Some(prefix))
 }

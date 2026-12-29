@@ -9,7 +9,7 @@ pub(crate) const MAX_ITEMS: usize = 256;
 const MAX_PATH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface }
+pub enum Kind { Class, Fnc, Module, Const, Namespace, Actor, Enum, Type, Trait, Interface, Impl, Struct }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub kind: Kind,
@@ -62,10 +62,11 @@ impl Cursor<'_> {
     fn kind(&mut self) -> R<Kind> {
         let kind = match self.tok() {
             Tok::Ident(s) => match s.as_str() {
-                "class" => Kind::Class, "fnc" => Kind::Fnc, "module" => Kind::Module,
-                "const" => Kind::Const, "namespace" => Kind::Namespace, "actor" => Kind::Actor,
-                "enum" => Kind::Enum, "type" => Kind::Type, "trait" => Kind::Trait,
-                "interface" => Kind::Interface,
+                "class" | "classes" => Kind::Class, "fnc" | "fncs" => Kind::Fnc, "module" | "modules" => Kind::Module,
+                "const" | "consts" => Kind::Const, "namespace" | "namespaces" => Kind::Namespace, "actor" | "actors" => Kind::Actor,
+                "enum" | "enums" => Kind::Enum, "type" | "types" => Kind::Type, "trait" | "traits" => Kind::Trait,
+                "interface" | "interfaces" => Kind::Interface,
+                "impl" | "impls" => Kind::Impl, "struct" | "structs" => Kind::Struct,
                 _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
             },
             _ => return Err(self.err("E_SYNTAX", "mixed import item needs an explicit kind")),
@@ -121,8 +122,7 @@ impl Cursor<'_> {
         let package = self.word("pkg");
         let text = match self.tok() {
             Tok::Str(s) if !s.is_empty() => { let s = s.clone(); self.i += 1; s }
-            _ if !package => self.path()?.join("."),
-            _ => return Err(self.err("E_SYNTAX", "pkg requires a quoted dependency identity")),
+            _ => self.path()?.join("."),
         };
         // Decoded strings can contain escaped controls even if source bytes
         // have no literal NUL. Never forward such selectors to a resolver.
@@ -130,6 +130,19 @@ impl Cursor<'_> {
             return Err(self.err("E_IMPORT_PATH", "import selector contains control or backslash"));
         }
         if package {
+            // New dotted scoped names are exact identities, never subpaths.
+            // Keep legacy slash spellings unchanged pending explicit migration.
+            if let Some(scoped) = text.strip_prefix('@') {
+                if !scoped.contains('/') {
+                    let parts: Vec<_> = scoped.split('.').collect();
+                    if parts.len() < 2 || parts.len() > MAX_PATH || parts.iter().any(|p|
+                        p.is_empty() || p.len() > 64 ||
+                        !p.as_bytes()[0].is_ascii_alphanumeric() ||
+                        !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+                        return Err(self.err("E_IMPORT_PATH", "invalid dotted scoped package identity"));
+                    }
+                }
+            }
             if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
             }
@@ -162,13 +175,13 @@ impl Cursor<'_> {
 
 fn kind_token(t: Option<&Token>) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
-        "class" | "fnc" | "module" | "const" | "namespace" | "actor" |
-        "enum" | "type" | "trait" | "interface"))
+        "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
+        "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces" | "impl" | "impls" | "struct" | "structs"))
 }
 
 /// Distinguish new mixed syntax from the existing ungrouped homogeneous
 /// and direct-path forms. No source lookup is performed during classification.
-pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+fn has_mixed_grouping(tokens: &[Token], start: usize) -> bool {
     if matches!(tokens.get(start).map(|t| &t.tok), Some(Tok::LParen | Tok::LBracket)) {
         return true;
     }
@@ -179,6 +192,27 @@ pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
             Tok::Semi | Tok::Eof => break,
             Tok::LParen | Tok::LBracket => return true,
             Tok::Comma if kind_token(tokens.get(i + 1)) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Route new dotted package selectors through the same typed parser as groups.
+pub fn is_mixed(tokens: &[Token], start: usize) -> bool {
+    if has_mixed_grouping(tokens, start) { return true; }
+    if !kind_token(tokens.get(start)) { return false; }
+    for i in start + 1..tokens.len() {
+        match &tokens[i].tok {
+            Tok::Semi | Tok::Eof => break,
+            Tok::Ident(s) if s == "from" => {
+                if !matches!(tokens.get(i+1).map(|t| &t.tok), Some(Tok::Ident(p)) if p == "pkg") { return false; }
+                return match tokens.get(i+2).map(|t| &t.tok) {
+                    Some(Tok::Str(p)) => p.starts_with('@') && !p.contains('/') || (!p.contains('/') && p.contains('.')),
+                    Some(Tok::Ident(_)) => true,
+                    _ => false,
+                };
+            }
             _ => {}
         }
     }
@@ -212,6 +246,18 @@ fn parse_list(tokens: &[Token], start: usize, delimited: bool) -> R<(MixedImport
 /// Parse after the import keyword, returning the offset just after ';'.
 /// No mutation or binding is published until the entire list is valid.
 pub fn parse_mixed(tokens: &[Token], start: usize) -> R<(MixedImport, usize)> {
+    // Spec §2.1: the unbracketed homogeneous shorthand `import fnc a, b as c
+    // from source;` keeps one leading kind for every comma item. Only when the
+    // clause has no group delimiter and no second kind; otherwise it is a
+    // mixed list where every item must carry its own kind.
+    if kind_token(tokens.get(start)) && !has_mixed_grouping(tokens, start) {
+        let mut c = Cursor { tokens, i: start };
+        let kind = c.kind()?;
+        let mut selectors = Vec::new();
+        c.selector(kind, &mut selectors)?;
+        while c.take(&Tok::Comma) { c.selector(kind, &mut selectors)?; }
+        return finish(&mut c, selectors);
+    }
     match tokens.get(start).map(|t| &t.tok) {
         Some(Tok::LParen | Tok::LBracket) => {
             // A leading '(' or '[' can be an outer list or the first kind-inside
@@ -248,6 +294,20 @@ pub(crate) fn local_function_group(import: &MixedImport) -> bool {
         s.kind == Kind::Fnc && !s.path.contains('.') && !s.binding.contains('.'))
 }
 
+// One flat namespace view of an explicitly supplied local file can coexist
+// with checked direct-function selections. The file is resolved once and the
+// full binding inventory is validated before loading. Other kinds and dotted
+// aliases remain outside the executable file-function profile.
+pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
+    !import.selectors.is_empty()
+        && (local_function_group(import)
+            || (matches!(&import.source, Source::Local(_))
+                && import.selectors.iter().filter(|s| s.kind == Kind::Namespace).count() == 1
+                && import.selectors.iter().all(|s|
+                    matches!(s.kind, Kind::Fnc | Kind::Namespace)
+                        && !s.path.contains('.') && !s.binding.contains('.'))))
+}
+
 pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
     if !source.contains("import") { return Ok(()); }
     if source.len() > crate::SOURCE_CAP {
@@ -260,7 +320,7 @@ pub(crate) fn preflight_with_local(source: &str, allow_local: bool) -> R<()> {
         let start = i + 1;
         if is_mixed(&tokens, start) {
             let (import, end) = parse_mixed(&tokens, start)?;
-            if allow_local && local_function_group(&import) { i = end; continue; }
+            if allow_local && local_file_view_group(&import) { i = end; continue; }
             return Err(Diagnostic::new(tokens[i].pos, "E_UNSUPPORTED", "mixed import syntax parsed; typed linking is not implemented"));
         }
         // Leave legacy forms to their existing linkers. The builtin

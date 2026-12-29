@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
+use crate::checked_const_i64::{self, Scalar as ConstScalar};
 
 mod generator_lower;
 pub mod lambda_types;
@@ -26,10 +27,14 @@ pub const MAX_LOCALS: usize = 1024;
 pub const GENERATOR_MAX_LIVE_I64_LOCALS: usize = 16;
 pub const MAX_STRING_DATA: usize = 32 * 1024;
 
-// Reuse the compiler-owned prelude identity catalog for spoof prevention.
-// This does not grant unsupported generic storage or import resolution.
+// Canonical collection and loan identities are reserved before guest lowering.
+// This is a name-spoofing guard, not a runtime implementation.
+const RESERVED_COLLECTION_AND_LOAN_NAMES: &[&str] = &[
+    "Option", "Result", "Array", "FixedArray", "List", "FixedList",
+    "Vector", "Slice", "Tuple", "Map", "Set", "ReadLoan", "WriteLoan",
+];
 fn is_reserved_collection_or_loan_name(name: &str) -> bool {
-    crate::prelude::protected_identity(name)
+    RESERVED_COLLECTION_AND_LOAN_NAMES.contains(&name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +60,10 @@ pub enum Import {
     StateRegister,
     StateEnter,
     StateLeave,
-    TraceSpanBegin,
-    TraceSpanEnd,
 }
 
 impl Import {
-    pub const ALL: [Import; 12] = [
+    pub const ALL: [Import; 10] = [
         Import::PrintI64,
         Import::PrintBool,
         Import::PrintStr,
@@ -71,8 +74,6 @@ impl Import {
         Import::StateRegister,
         Import::StateEnter,
         Import::StateLeave,
-        Import::TraceSpanBegin,
-        Import::TraceSpanEnd,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -86,8 +87,6 @@ impl Import {
             Import::StateRegister => "state_register",
             Import::StateEnter => "state_enter",
             Import::StateLeave => "state_leave",
-            Import::TraceSpanBegin => "trace_span_begin",
-            Import::TraceSpanEnd => "trace_span_end",
         }
     }
 }
@@ -118,8 +117,6 @@ pub enum StrOp {
 #[derive(Clone, Debug)]
 pub enum TExpr {
     I64(i64),
-    /// Checked inclusive signed-i64 refinement; evaluate the child exactly once.
-    RefinementCheck(Box<TE>, i64, i64, i32),
     F64(f64),
     Bool(bool),
     /// string value `offset << 32 | len` into the module's string data
@@ -143,9 +140,6 @@ pub enum TExpr {
     Ternary(Box<TE>, Box<TE>, Box<TE>),
     Call(u32, Vec<TE>),
     Builtin(Builtin, Box<TE>, Box<TE>),
-    /// Compiler-owned telemetry span imports. Source cannot refer to the token.
-    TraceSpanBegin { offset: u32, len: u32 },
-    TraceSpanEnd { token: u32 },
     /// `stdio.print` / `stdio.println` of an int or bool value
     Print {
         value: Box<TE>,
@@ -479,8 +473,15 @@ struct FnCx<'a> {
     loop_floors: Vec<u32>,
     /// Class-typed locals whose value has been moved out.
     moved: BTreeSet<u32>,
+    /// Source-local frozen shared handles in the bounded leaf-class profile.
+    /// These are still ordinary Wasm i32 object offsets. The existing guest
+    /// bump heap does not have reference counting or deterministic class drop;
+    /// no general Shared<T>, nested graph or cross-actor sharing is admitted.
+    shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: BTreeMap<u32, ScopedLoan>,
+    /// Proven typed compile-time scalar bindings only; ordinary locals never enter.
+    const_scalars: BTreeMap<u32, ConstScalar>,
     /// Compiler-issued lexical protected state permissions.
     state_write_scope: bool,
     state_read_scope: bool,
@@ -490,14 +491,11 @@ struct FnCx<'a> {
     unwind: Option<(Option<u32>, u32, u32, u32, u32)>,
     /// > 0 while checking an isolated defer/recover body.
     cleanup_depth: u32,
-    telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
     recover_cursor: Option<String>,
     /// Non-escaping error-view binder; only explicitly admitted read-only
     /// properties may be lowered from the compiler-owned unwind slots.
     recover_error: Option<String>,
-    /// Opt-in L3 ownership-event export (`borrow_export`); `None` normally.
-    trace: Option<crate::borrow_export::FnTrace>,
 }
 
 type R<T> = Result<T, Diagnostic>;
@@ -595,7 +593,7 @@ fn isolation(pos: Pos, actor: &str, what: &str, name: &str) -> Diagnostic {
 fn const_init(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => true,
-        ExprKind::Unary(_, a) | ExprKind::Ascribe(a, _, _) => const_init(a),
+        ExprKind::Unary(_, a) => const_init(a),
         ExprKind::Binary(_, a, b) => const_init(a) && const_init(b),
         ExprKind::Ternary(c, a, b) => const_init(c) && const_init(a) && const_init(b),
         ExprKind::Member(base, _) => matches!(base.kind, ExprKind::Var(_)),
@@ -1592,9 +1590,8 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::PrintStr { .. }
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
         | TExpr::CollectionAlloc(_)
-        | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
         | TExpr::Spawn(_) => EscapeEffects::default(),
-        TExpr::RefinementCheck(v, _, _, _) | TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v)
+        TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v)
         | TExpr::Not(v) | TExpr::Print { value: v, .. }
         | TExpr::PrintStrVal { value: v, .. } | TExpr::AdtIs { obj: v, .. }
         | TExpr::AdtPayload(v) | TExpr::AdtPropagate { source: v, .. }
@@ -1840,6 +1837,9 @@ fn field_init(g: &Globals, f: &Field, ty: Type, owner: &str, actor: bool, import
             ),
         ));
     }
+    if !actor && f.binding == FieldBinding::Const {
+        let _ = checked_const_i64::evaluate(&v, &BTreeMap::new(), init.pos)?;
+    }
     Ok(Some(v))
 }
 
@@ -1872,7 +1872,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             Ok(())
         }
         ExprKind::Unary(_, v) | ExprKind::Trap(v) | ExprKind::Propagate(v)
-        | ExprKind::Ownership(_, _, v) | ExprKind::Ascribe(v, _, _) => ctor_init_expr(v, flow, fields),
+        | ExprKind::Ownership(_, _, v) => ctor_init_expr(v, flow, fields),
         ExprKind::Binary(_, a, b) => {
             ctor_init_expr(a, flow, fields)?;
             ctor_init_expr(b, flow, fields)
@@ -2029,11 +2029,6 @@ fn ctor_init_stmts(
                 ctor_init_stmts(body, &mut nested, fields, true)?;
                 true
             }
-            Stmt::UsingTelemetry { body, .. } => {
-                let mut nested = flow.clone();
-                ctor_init_stmts(body, &mut nested, fields, true)?;
-                true
-            }
             Stmt::Try { body, catch, finally, .. } => {
                 // Exception edges / cleanup order are not yet part of the
                 // constructor CFG. Inspect all reads but do not allow
@@ -2106,8 +2101,7 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             Ok(())
         }
         ExprKind::Unary(_, inner) | ExprKind::Trap(inner)
-        | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner)
-        | ExprKind::Ascribe(inner, _, _) =>
+        | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner) =>
             constructor_self_expr(inner, captured),
         ExprKind::Binary(_, left, right) => {
             constructor_self_expr(left, captured)?;
@@ -2151,7 +2145,6 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
             Stmt::Return(Some(expr), _) => constructor_self_expr(expr, captured)?,
             Stmt::Return(None, _) | Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::StateWrite { body, .. } | Stmt::Loop { body, .. }
-            | Stmt::UsingTelemetry { body, .. }
             | Stmt::Block(body) => constructor_self_stmts(body, captured)?,
             Stmt::Try { body, catch, finally, .. } => {
                 constructor_self_stmts(body, captured)?;
@@ -2253,40 +2246,19 @@ fn body_check(
             });
         }
     }
-    // Opt-in L3 conformance export (borrow_export): top-level fnc only.
-    let traced = crate::borrow_export::enabled() && matches!(owner, Owner::TopLevel) && mail.is_none();
-    if traced {
-        let mut trace = crate::borrow_export::FnTrace::new();
-        for (i, (_, t, _)) in named.iter().enumerate() {
-            trace.init(i as u32, is_copy_scalar(*t), pos);
-        }
-        cx.trace = Some(trace);
-    }
     cx.scopes.push(Vec::new());
-    let checked = cx.stmts(body);
-    let unwind = cx.unwind;
-    let checked = checked.and_then(|mut tbody| {
-        if let Some((ret, saved, msg, kind, pending)) = unwind {
-            tbody.insert(0, TStmt::UnwindFrame { ret, saved, msg, kind, pending });
-        }
-        if ret != Type::Void && !returns(&tbody) {
-            let what = if matches!(owner, Owner::TopLevel) { "fnc" } else { "method" };
-            return Err(Diagnostic::new(
-                pos,
-                "E_RETURN",
-                format!("non-void {what} '{label}' must explicitly return on every path"),
-            ));
-        }
-        Ok(tbody)
-    });
-    crate::borrow_export::record(
-        label,
-        cx.trace.take(),
-        "class, actor and constructor bodies are outside straight-line-v1",
-        checked.as_ref().err(),
-        pos,
-    );
-    let tbody = checked?;
+    let mut tbody = cx.stmts(body)?;
+    if let Some((ret, saved, msg, kind, pending)) = cx.unwind {
+        tbody.insert(0, TStmt::UnwindFrame { ret, saved, msg, kind, pending });
+    }
+    if ret != Type::Void && !returns(&tbody) {
+        let what = if matches!(owner, Owner::TopLevel) { "fnc" } else { "method" };
+        return Err(Diagnostic::new(
+            pos,
+            "E_RETURN",
+            format!("non-void {what} '{label}' must explicitly return on every path"),
+        ));
+    }
     Ok((tbody, cx.locals))
 }
 
@@ -2317,7 +2289,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
     match &value.e {
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) |
         TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::EnumVal(_) => true,
-        TExpr::RefinementCheck(a, _, _, _) | TExpr::IntToFloat(a) | TExpr::FNeg(a) |
+        TExpr::IntToFloat(a) | TExpr::FNeg(a) |
         TExpr::Neg(a) | TExpr::Not(a) |
         TExpr::AdtIs { obj: a, .. } | TExpr::AdtPayload(a) =>
             pure_expr(a, pure_indices),
@@ -2367,8 +2339,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
-        TExpr::AdtPropagate { .. } |
-        TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } => false,
+        TExpr::AdtPropagate { .. } => false,
     }
 }
 
@@ -2430,7 +2401,7 @@ fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
     }
     match &e.e {
         TExpr::Trap { value, .. } => any_in(value, f),
-        TExpr::RefinementCheck(a, _, _, _) | TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
+        TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
         TExpr::Str(_, a, b) => any_in(a, f) || b.as_ref().is_some_and(|b| any_in(b, f)),
@@ -2494,17 +2465,17 @@ impl<'a> FnCx<'a> {
             loops: 0,
             loop_floors: Vec::new(),
             moved: BTreeSet::new(),
+            shared_handles: BTreeSet::new(),
             loans: BTreeMap::new(),
+            const_scalars: BTreeMap::new(),
             state_write_scope: false,
             state_read_scope: false,
             imports,
             data,
             unwind: None,
             cleanup_depth: 0,
-            telemetry_aliases: Vec::new(),
             recover_cursor: None,
             recover_error: None,
-            trace: None,
         }
     }
 
@@ -2578,6 +2549,7 @@ impl<'a> FnCx<'a> {
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
         let moved = std::mem::take(&mut self.moved);
+        let shared_handles = std::mem::take(&mut self.shared_handles);
         let loans = std::mem::take(&mut self.loans);
         let prev_cursor = std::mem::replace(&mut self.recover_cursor, cursor);
         let prev_error = std::mem::replace(&mut self.recover_error, error);
@@ -2587,6 +2559,7 @@ impl<'a> FnCx<'a> {
         self.recover_cursor = prev_cursor;
         self.recover_error = prev_error;
         self.loans = loans;
+        self.shared_handles = shared_handles;
         self.moved = moved;
         self.loops = loops;
         self.scopes = scopes;
@@ -2650,10 +2623,6 @@ impl<'a> FnCx<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos) -> R<u32> {
-        if self.telemetry_aliases.iter().any(|alias| alias == name) {
-            return Err(Diagnostic::new(pos, "E_TELEMETRY_ALIAS",
-                format!("opaque span alias '{name}' cannot be shadowed")));
-        }
         if self.scopes.last().unwrap().iter().any(|l| l.name == name) {
             return Err(Diagnostic::new(pos, "E_DUPLICATE", format!("duplicate binding '{name}'")));
         }
@@ -2698,13 +2667,11 @@ impl<'a> FnCx<'a> {
 
     fn pop_scope(&mut self) {
         if let Some(ended) = self.scopes.pop() {
-            if let Some(tr) = self.trace.as_mut() {
-                let slots: Vec<u32> = ended.iter().map(|l| l.slot).collect();
-                tr.scope_ended(&slots, Pos::default());
-            }
             for l in ended {
                 self.loans.remove(&l.slot);
+                self.shared_handles.remove(&l.slot);
                 self.moved.remove(&l.slot);
+                self.const_scalars.remove(&l.slot);
             }
         }
     }
@@ -2753,28 +2720,20 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
-        if let Some(tr) = self.trace.as_mut() {
-            let outside = match s {
-                Stmt::Bind { .. } | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_) => None,
-                Stmt::Assign { .. } => Some("reassignment (no canonical re-initialization op)"),
-                Stmt::FieldAssign { .. } => Some("field assignment"),
-                Stmt::If { .. } | Stmt::Match { .. } => Some("branching control flow (needs canonical joins)"),
-                Stmt::While { .. } | Stmt::Loop { .. } | Stmt::For { .. } | Stmt::ForIn { .. }
-                | Stmt::Break(_) | Stmt::Continue(_) => Some("loops (needs canonical fixed-point analysis)"),
-                Stmt::Try { .. } | Stmt::Defer { .. } | Stmt::Recover { .. }
-                | Stmt::UsingTelemetry { .. }
-                | Stmt::Throw(..) | Stmt::Raise(..) => Some("unwind, cleanup or failure statement"),
-                Stmt::StateWrite { .. } | Stmt::Yield(..) | Stmt::YieldFrom(..) =>
-                    Some("protected state or generator statement"),
-            };
-            if let Some(reason) = outside {
-                tr.unavailable(reason);
-            }
-        }
         Ok(match s {
             Stmt::Bind { kind, name, ty, init, pos } => {
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
+                }
+                if let ExprKind::Ownership(OwnershipOp::Share, false, inner) = &init.kind {
+                    // A narrow *class* path, separate from the existing scalar
+                    // identity share! expression. The source must be a named,
+                    // live owner or an existing tracked frozen handle.
+                    if let ExprKind::Var(source) = &inner.kind {
+                        if matches!(self.lookup(source).map(|l| l.ty), Some(Type::Class(_))) {
+                            return self.share_leaf_class_binding(*kind, name, *ty, inner, *pos);
+                        }
+                    }
                 }
                 let want = match ty {
                     Some(t) => Some(self.resolve(*t, *pos)?),
@@ -2801,17 +2760,17 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(*pos, "E_GENERATOR_OWNERSHIP",
                         "generator handles must be consumed by for-in until owned bindings support close"));
                 }
+                // Only an explicit const context may turn provable arithmetic
+                // overflow into E_CONST_OVERFLOW. Ordinary val/let/return
+                // expressions must compile to the checked Wasm trap helpers.
+                let constant = if *kind == BindKind::Const {
+                    checked_const_i64::evaluate(&v, &self.const_scalars, init.pos)?
+                } else {
+                    None
+                };
                 let slot = self.declare(name, v.ty, *kind == BindKind::Let, *pos)?;
-                if let Some(tr) = self.trace.as_mut() {
-                    // Exactly `x`, `take! x` or `copy!! x`: the binding receives
-                    // that moved/copied value; anything else is a fresh owner.
-                    let retarget = match &init.kind {
-                        ExprKind::Var(_) => true,
-                        ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::DeepCopy, _, inner) =>
-                            matches!(inner.kind, ExprKind::Var(_)),
-                        _ => false,
-                    };
-                    tr.bind(slot, is_copy_scalar(v.ty), retarget, *pos);
+                if let Some(constant) = constant {
+                    self.const_scalars.insert(slot, constant);
                 }
                 TStmt::Set(slot, v)
             }
@@ -2820,6 +2779,10 @@ impl<'a> FnCx<'a> {
                     Some(l) => (l.slot, l.ty, l.mutable, l.mail.is_some()),
                     None => return Err(Diagnostic::new(*pos, "E_UNBOUND", format!("unknown name '{name}'"))),
                 };
+                if self.shared_handles.contains(&slot) {
+                    return Err(Diagnostic::new(*pos, "E_SHARED_MUTATION",
+                        "frozen shared handle cannot be rebound without a verified shared-owner drop"));
+                }
                 if !mutable || mail {
                     return Err(Diagnostic::new(
                         *pos,
@@ -2866,8 +2829,6 @@ impl<'a> FnCx<'a> {
                 let msg = self.guest_error_message(error, "raise", *pos)?;
                 TStmt::Raise(msg)
             }
-            Stmt::UsingTelemetry { operation, alias, body, pos } =>
-                self.telemetry_scope(operation, alias, body, *pos)?,
             Stmt::Try { body, catch, finally, pos } => {
                 self.unwind_frame(*pos, "try")?;
                 let saved = self.temp(Type::Bool, *pos)?;
@@ -2932,7 +2893,6 @@ impl<'a> FnCx<'a> {
                         None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND",
                             format!("unknown name '{name}'"))),
                     };
-                    if let Some(tr) = self.trace.as_mut() { tr.dropped(slot, e.pos); }
                     if self.moved.contains(&slot) {
                         return Err(Diagnostic::new(e.pos, "E_MOVED",
                             "cannot drop an already moved or dropped owner"));
@@ -2998,10 +2958,7 @@ impl<'a> FnCx<'a> {
                     "a defer body cannot return: cleanup must not replace the pending outcome"));
             }
             Stmt::Return(v, pos) => match (v, self.ret) {
-                (None, Type::Void) => {
-                    if let Some(tr) = self.trace.as_mut() { tr.returned(*pos); }
-                    TStmt::Return(None)
-                }
+                (None, Type::Void) => TStmt::Return(None),
                 (None, t) => {
                     return Err(Diagnostic::new(
                         *pos,
@@ -3018,7 +2975,6 @@ impl<'a> FnCx<'a> {
                             format!("return value has type {} but expected {}", self.tn(v.ty), self.tn(t)),
                         ));
                     }
-                    if let Some(tr) = self.trace.as_mut() { tr.returned(*pos); }
                     TStmt::Return(Some(v))
                 }
             },
@@ -3126,43 +3082,6 @@ impl<'a> FnCx<'a> {
         })
     }
 
-    fn telemetry_scope(&mut self, operation: &str, alias: &str, body: &[Stmt], pos: Pos) -> R<TStmt> {
-        self.unwind_frame(pos, "using telemetry.span")?;
-        if self.lookup(alias).is_some() || self.telemetry_aliases.iter().any(|a| a == alias)
-            || alias == "self"
-        {
-            return Err(Diagnostic::new(pos, "E_TELEMETRY_ALIAS",
-                format!("span alias '{alias}' shadows an active binding")));
-        }
-
-        let token = self.temp(Type::Int, pos)?;
-        let saved = self.temp(Type::Bool, pos)?;
-        let (offset, len) = self.string(operation, pos)?;
-        self.imports.extend([Import::TraceSpanBegin, Import::TraceSpanEnd]);
-        // The existing finally lowering cannot branch out of a protected
-        // region to an enclosing loop. Loops inside the scope remain valid.
-        let loops = std::mem::replace(&mut self.loops, 0);
-        self.telemetry_aliases.push(alias.to_owned());
-        let body = self.scoped(body);
-        self.telemetry_aliases.pop();
-        self.loops = loops;
-
-        // Begin before entering the unwind region, then reuse the same
-        // return/throw/raise cleanup path as an ordinary verified finally.
-        Ok(TStmt::Block(vec![
-            TStmt::Set(token, TE { e: TExpr::TraceSpanBegin { offset, len }, ty: Type::Int }),
-            TStmt::Try {
-                saved,
-                body: body?,
-                catch: None,
-                finally: Some(vec![TStmt::Expr(TE {
-                    e: TExpr::TraceSpanEnd { token }, ty: Type::Void,
-                })]),
-                pos,
-            },
-        ]))
-    }
-
     /// `match`: the subject is evaluated once into a temp; arms are tried in
     /// source order; a guard runs only after its pattern matched. The checker
     /// rejects unreachable arms and requires exhaustiveness (Java reference:
@@ -3170,7 +3089,7 @@ impl<'a> FnCx<'a> {
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
-        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -3392,8 +3311,6 @@ impl<'a> FnCx<'a> {
                     let (tag, needed) = match (sty, name.as_str()) {
                         (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
                         (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
-                        (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
-                        (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
                         (Type::OptionInt, "None") => (0, None),
                         (Type::OptionInt, "Some") => (1, Some(Type::Int)),
                         (Type::OptionResultIntStr, "None") => (0, None),
@@ -3496,6 +3413,10 @@ impl<'a> FnCx<'a> {
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
         if let ExprKind::Var(name) = &target.kind {
             if let Some(local) = self.lookup(name) {
+                if self.shared_handles.contains(&local.slot) {
+                    return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
+                        "cannot write through a frozen shared handle"));
+                }
                 if let Some(loan) = self.loans.get(&local.slot).copied() {
                     if !loan.mutable {
                         return Err(Diagnostic::new(pos, "E_BORROW", "shared borrow cannot mutate a field"));
@@ -3643,7 +3564,7 @@ impl<'a> FnCx<'a> {
     /// Neither Null nor a bare payload implicitly converts to an ADT.
     fn consume_expected(&mut self, e: &Expr, want: Type) -> R<TE> {
         let (variant, argument): (&str, Option<&Expr>) = match &e.kind {
-            ExprKind::Call(name, args) if crate::prelude::core_constructor(name) && name != "None" => {
+            ExprKind::Call(name, args) if matches!(name.as_str(), "Ok" | "Err" | "Some") => {
                 if args.len() != 1 {
                     return Err(Diagnostic::new(e.pos, "E_ARITY",
                         format!("{name} requires one payload argument, got {}", args.len())));
@@ -3656,8 +3577,6 @@ impl<'a> FnCx<'a> {
         let (tag, payload_type) = match (want, variant) {
             (Type::ResultIntStr, "Ok") => (0, Some(Type::Int)),
             (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
-            (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
-            (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
             (Type::OptionInt, "None") => (0, None),
             (Type::OptionInt, "Some") => (1, Some(Type::Int)),
             (Type::OptionResultIntStr, "None") => (0, None),
@@ -3692,32 +3611,82 @@ impl<'a> FnCx<'a> {
         Ok(v)
     }
 
+    /// First executable sharing slice: readonly leaf-class handles in a
+    /// single guest Wasm allocation domain. No heap/refcount change is made:
+    /// the existing bump-allocated class instance is intentionally never freed.
+    /// A future Shared<T> implementation must add tracked retain/release/drop,
+    /// deep graph freezing, checked runtime identity, and actor domain gates.
+    fn share_leaf_class_binding(&mut self, kind: BindKind, name: &str,
+        annotation: Option<Type>, inner: &Expr, pos: Pos) -> R<TStmt> {
+        let ExprKind::Var(source) = &inner.kind else {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "first frozen-class share! profile requires a named local"));
+        };
+        let (source_slot, source_ty) = match self.lookup(source) {
+            Some(l) => (l.slot, l.ty),
+            None => return Err(Diagnostic::new(pos, "E_UNBOUND",
+                format!("unknown share! owner '{source}'"))),
+        };
+        let Type::Class(c) = source_ty else {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "frozen-class share! needs a class-typed owned local"));
+        };
+        let class = &self.g.classes[c as usize];
+        // No reachable nested mutable graph or external method that could
+        // manufacture/retain a writable alias. Scalars, enums and immutable
+        // strings can be safely read from the frozen object.
+        if class.state_container || !class.methods.is_empty()
+            || class.fields.iter().any(|f| !matches!(f.ty,
+                Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "frozen-class share! currently admits only leaf classes with scalar fields and no instance methods"));
+        }
+        if self.loans.contains_key(&source_slot)
+            || self.loans.values().any(|loan| loan.owner == source_slot)
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE_ALIAS",
+                "cannot freeze or duplicate a handle with outstanding lexical loans"));
+        }
+        let existing_shared = self.shared_handles.contains(&source_slot);
+        if !existing_shared
+            && self.loop_floors.last().is_some_and(|floor| source_slot < *floor)
+        {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "cannot repeatedly freeze an owner declared outside a loop"));
+        }
+        let value = self.value(inner)?;
+        if let Some(t) = annotation {
+            let expected = self.resolve(t, pos)?;
+            if expected != value.ty {
+                return Err(type_err(pos, format!(
+                    "frozen shared binding '{name}' expects {}, found {}",
+                    self.tn(expected), self.tn(value.ty))));
+            }
+        }
+        // Only the already-tracked shared handle may be duplicated. A fresh
+        // freeze consumes the original exclusive ownership capability.
+        let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
+        if !existing_shared {
+            self.moved.insert(source_slot);
+        }
+        self.shared_handles.insert(slot);
+        Ok(TStmt::Set(slot, value))
+    }
+
     /// Class loans are bound to lexical locals; no owner transfer or escape.
     fn borrow_binding(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
                       inner: &Expr, mutable: bool, pos: Pos) -> R<TStmt> {
         let ExprKind::Var(owner_name) = &inner.kind else {
-            let predicted = self.nparams + self.locals.len() as u32;
-            if let Some(tr) = self.trace.as_mut() { tr.borrow_temporary(predicted, mutable, pos); }
             return Err(Diagnostic::new(inner.pos, "E_BORROW", "borrow! requires a named owner"));
         };
         let (owner, owner_ty) = match self.lookup(owner_name) {
             Some(l) => (l.slot, l.ty),
             None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
         };
-        // The binder's slot is allocated by `declare` below; predict it so the
-        // loan is recorded before the checks that may reject it.
-        let predicted_loan_slot = self.nparams + self.locals.len() as u32;
-        // Immutable scalar "loans" are value copies (bound as Copy owners below).
-        let traced_class_loan = self.trace.is_some() && (matches!(owner_ty, Type::Class(_)) || mutable);
-        if let Some(tr) = self.trace.as_mut() {
-            if tr.is_loan_binder(owner) {
-                tr.unavailable("reborrow of a loan binder (no canonical reborrow op)");
-            }
-        }
-        if traced_class_loan {
-            if let Some(tr) = self.trace.as_mut() {
-                tr.borrow(owner, predicted_loan_slot, mutable, pos);
-            }
+        if self.shared_handles.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "loaning a frozen shared class handle needs typed shared-borrow provenance (not yet supported)"));
         }
         if self.loans.contains_key(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
@@ -3754,15 +3723,9 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_BORROW", "borrowing this type is not supported by the guest Wasm backend"));
             }
             let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
-            if let Some(tr) = self.trace.as_mut() { tr.bind(slot, true, false, pos); }
             return Ok(TStmt::Set(slot, value));
         }
         let slot = self.declare(name, value.ty, false, pos)?;
-        if traced_class_loan && slot != predicted_loan_slot {
-            if let Some(tr) = self.trace.as_mut() {
-                tr.unavailable("loan binder slot prediction mismatch");
-            }
-        }
         self.loans.insert(slot, ScopedLoan { owner, mutable });
         Ok(TStmt::Set(slot, value))
     }
@@ -3773,44 +3736,12 @@ impl<'a> FnCx<'a> {
         }
         match action {
             OwnershipOp::Borrow => {
-                // A loan outside a lexical binding has no lexical end: export
-                // it as an escaping loan before the checker rejects it.
                 if mutable {
-                    if self.trace.is_some() {
-                        let owner = match &inner.kind {
-                            ExprKind::Var(n) => self.lookup(n).map(|l| l.slot),
-                            _ => None,
-                        };
-                        if let Some(tr) = self.trace.as_mut() {
-                            match owner {
-                                Some(slot) => tr.borrow_escaping(slot, true, pos),
-                                None => tr.unavailable("borrow! mut of a temporary expression"),
-                            }
-                        }
-                    }
                     return Err(Diagnostic::new(pos, "E_BORROW", "borrow! mut must initialize a scoped class loan"));
                 }
-                // Borrowed concrete ADTs are only legal in checked call
-                // argument position (see args()). A standalone borrow! must
-                // never become an owned return or a stored carrier handle.
                 let value = self.value(inner)?;
-                // A concrete Copy carrier can be read from a named owner,
-                // not borrowed from a temporary. Do not turn borrow! into
-                // a general expression-copy operator for ADT temporaries.
-                if matches!(value.ty, Type::OptionInt | Type::ResultIntStr
-                    | Type::ResultIntInt | Type::OptionResultIntStr)
-                    && !matches!(&inner.kind, ExprKind::Var(_))
-                {
-                    return Err(Diagnostic::new(pos, "E_BORROW",
-                        "borrow! of a concrete ADT requires a named owner"));
-                }
-                if !is_copy_scalar(value.ty) {
-                    if let (Some(tr), TExpr::Local(slot)) = (self.trace.as_mut(), &value.e) {
-                        tr.borrow_escaping(*slot, false, pos);
-                    }
-                }
-                if !is_copy_scalar(value.ty) {
-                    return Err(Diagnostic::new(pos, "E_BORROW", "borrow! on objects must initialize a lexical binding; unproved ADT payload loans are forbidden"));
+                if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
+                    return Err(Diagnostic::new(pos, "E_BORROW", "borrow! on objects must initialize a lexical binding"));
                 }
                 Ok(value)
             }
@@ -3825,7 +3756,6 @@ impl<'a> FnCx<'a> {
                     if let Type::Class(ci) = value.ty {
                         if let ExprKind::Var(name) = &inner.kind {
                             if let Some(owner_slot) = self.lookup(name).map(|l| l.slot) {
-                                if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
                                 if self.loans.contains_key(&owner_slot)
                                     || self.loans.values().any(|l| l.owner == owner_slot && l.mutable)
                                 {
@@ -3894,8 +3824,9 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a local, not a computed value"));
                 };
                 let slot = *slot_ref;
-                if let Some(tr) = self.trace.as_mut() {
-                    if tr.is_loan_binder(slot) { tr.escape_binder(slot); } else { tr.moved(slot, pos); }
+                if self.shared_handles.contains(&slot) {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "take! of a shared class handle requires verified unique-owner recovery"));
                 }
                 if self.loans.contains_key(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(pos, "E_BORROW", "take! is forbidden while an owner is borrowed"));
@@ -3915,8 +3846,9 @@ impl<'a> FnCx<'a> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
-            if let Some(tr) = self.trace.as_mut() {
-                if tr.is_loan_binder(slot) { tr.escape_binder(slot); } else { tr.moved(slot, e.pos); }
+            if self.shared_handles.contains(&slot) {
+                return Err(Diagnostic::new(e.pos, "E_SHARE",
+                    format!("frozen shared handle '{name}' cannot be moved, returned, or passed as an owned class; use a verified shared formal")));
             }
             if self.loans.contains_key(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                 return Err(Diagnostic::new(e.pos, "E_BORROW", "cannot transfer a borrowed class or owner while a loan is live"));
@@ -3963,6 +3895,11 @@ impl<'a> FnCx<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> R<TE> {
+        if self.ix.is_none() { return self.expr_checked(e); }
+        self.ix_expr(e)
+    }
+
+    fn expr_checked(&mut self, e: &Expr) -> R<TE> {
         let reference = match &e.kind {
             ExprKind::Var(name) | ExprKind::Call(name, _) => Some(name),
             ExprKind::Member(base, _) | ExprKind::MethodCall(base, _, _) => match &base.kind {
@@ -3977,8 +3914,48 @@ impl<'a> FnCx<'a> {
                     format!("opaque span alias '{name}' cannot be used as a guest value")));
             }
         }
+        // A declared file function is a static callable, not a runtime
+        // receiver. Resolve here (after local lambda rewriting and lexical
+        // telemetry checks), then reuse the checked ordinary invocation.
+        // Keep nominal methods, locals and isolated scopes on their existing
+        // paths. In particular, do not resolve a hidden outer local to a
+        // global homonym during cleanup lowering.
+        if let ExprKind::MethodCall(base, member, args) = &e.kind {
+            let signed = member == crate::parser::SIGNED_BARE_CALL;
+            if signed || matches!(member.as_str(), "call" | "$atto_bare_call") {
+                // The alternate AST is syntax only, never an evaluated call
+                // operand. Reject malformed internal marker before indexing.
+                if signed && args.len() < 2 {
+                    return Err(Diagnostic::new(e.pos, "E_SYNTAX", "invalid signed call candidate"));
+                }
+                if let ExprKind::Var(target) = &base.kind {
+                    if self.owner == Owner::TopLevel && self.cleanup_depth == 0
+                        && self.lookup(target).is_none()
+                        && !self.catch_views.iter().any(|(binder, _)| binder == target)
+                        && self.recover_cursor.as_deref() != Some(target.as_str())
+                        && self.recover_error.as_deref() != Some(target.as_str())
+                        && self.g.class(target).is_none()
+                        && self.g.actor(target).is_none()
+                        && self.g.enum_(target).is_none()
+                        && self.g.names.contains_key(target)
+                    {
+                        return self.call(target, if signed { &args[1..] } else { args }, e.pos);
+                    }
+                    // A resolved ordinary local retains the independently
+                    // parsed member arithmetic. Do not attempt it after a
+                    // callable argument/arity/type failure.
+                    if signed && self.lookup(target).is_some() {
+                        return self.expr(&args[0]);
+                    }
+                }
+                if signed || member == "$atto_bare_call" {
+                    return Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
+                        "bare call requires an admitted statically resolved callable"));
+                }
+            }
+        }
         if let Some(tr) = self.trace.as_mut() {
-            // straight-line-v1 allowlist: every other expression form has
+            // structured-cfg-v1 allowlist: every other expression form has
             // ownership effects (receivers, captures, branches, actors) that
             // this exporter does not yet represent, so it fails closed.
             let outside = match &e.kind {
@@ -3991,7 +3968,7 @@ impl<'a> FnCx<'a> {
                 ExprKind::Lambda { .. } => Some("closure capture"),
                 ExprKind::Spawn(_) | ExprKind::SelfRef | ExprKind::StateRead(_) =>
                     Some("actor, self or protected state access"),
-                _ => Some("expression form outside straight-line-v1"),
+                _ => Some("expression form outside structured-cfg-v1"),
             };
             if let Some(reason) = outside {
                 tr.unavailable(reason);
@@ -4007,33 +3984,10 @@ impl<'a> FnCx<'a> {
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.pos),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
-            ExprKind::Ascribe(inner, target, explicit_cast) => {
-                let want = self.resolve(*target, e.pos)?;
-                // A contextual constructor (Some/Ok/Err/None) needs the
-                // expected type before it can be checked and guest-lowered.
-                let result = self.consume_expected(inner, want)?;
-                if *explicit_cast && result.ty == Type::Int && want == Type::Float {
-                    // The backend already lowers IntToFloat to
-                    // f64.convert_i64_s. Explicit as admits binary64
-                    // rounding; : float must not introduce this conversion.
-                    return Ok(TE {
-                        e: TExpr::IntToFloat(Box::new(result)),
-                        ty: Type::Float,
-                    });
-                }
-                if result.ty != want {
-                    let action = if *explicit_cast { "convert" } else { "ascribe" };
-                    let code = if *explicit_cast { "E_UNSUPPORTED_CAST" } else { "E_TYPE" };
-                    return Err(Diagnostic::new(e.pos, code, format!(
-                        "cannot {action} {} to {} in the browser compiler",
-                        self.tn(result.ty), self.tn(want))));
-                }
-                Ok(result)
-            },
             ExprKind::Propagate(inner) => {
                 let value = self.consume(inner)?;
                 let success_tag = match value.ty {
-                    Type::ResultIntStr | Type::ResultIntInt => 0,
+                    Type::ResultIntStr => 0,
                     Type::OptionInt => 1,
                     _ => return Err(type_err(e.pos,
                         format!("postfix '?' requires Option<int> or Result<int,string>, found {}", self.tn(value.ty)))),
@@ -4121,48 +4075,16 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, pos: Pos) -> R<TE> {
-        // The parser bounds tree height, but a left-associated chain still
-        // consumed a large native checker frame per operator. Walk that spine
-        // iteratively, preserving exact source order, per-node types and
-        // checked overflow. Right subtrees use the existing checker.
-        let mut spine = vec![(op, r, pos)];
-        let mut left = l;
-        while let ExprKind::Binary(op, lhs, rhs) = &left.kind {
-            spine.push((*op, rhs.as_ref(), left.pos));
-            left = lhs.as_ref();
-        }
-        let mut value = self.value(left)?;
-        for (op, rhs, pos) in spine.into_iter().rev() {
-            let right = self.value(rhs)?;
-            value = self.binary_values(op, value, right, pos)?;
-        }
-        Ok(value)
-    }
-
-    #[inline(never)]
-    fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
         let op = &op;
         Ok({
+            let a = self.value(l)?;
+            let b = self.value(r)?;
             if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr) {
                 if a.ty != Type::Int || b.ty != Type::Int {
                     return Err(type_err(pos, format!(
                         "bitwise operator '{}' requires two int operands, found {} and {}",
                         op.symbol(), self.tn(a.ty), self.tn(b.ty))));
-                }
-                if matches!(op, BinOp::Shl | BinOp::LShr | BinOp::AShr) {
-                    let literal = match &b.e {
-                        TExpr::I64(n) => Some(*n),
-                        TExpr::Neg(inner) => match &inner.e {
-                            TExpr::I64(n) => n.checked_neg(),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if literal.is_some_and(|n| !(0..64).contains(&n)) {
-                        return Err(Diagnostic::new(pos, "E_SHIFT_DISTANCE",
-                            "shift distance must be in 0..63"));
-                    }
                 }
                 return Ok(TE {
                     e: TExpr::Bin(*op, Box::new(a), Box::new(b)),
@@ -4269,7 +4191,7 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -4397,10 +4319,6 @@ impl<'a> FnCx<'a> {
                     ))
                 }
                 Some(l) => {
-                    let (slot, ty) = (l.slot, l.ty);
-                    if let Some(tr) = self.trace.as_mut() { tr.read(slot, pos); }
-                    let Some(l) = self.lookup(name) else { unreachable!("local '{name}' vanished") };
-                    debug_assert!(l.slot == slot && l.ty == ty);
                     if self.moved.contains(&l.slot) {
                         return Err(Diagnostic::new(pos, "E_MOVED", format!("use of moved value '{name}'")));
                     }
@@ -4429,8 +4347,8 @@ impl<'a> FnCx<'a> {
                 None => return Err(Diagnostic::new(pos, "E_UNBOUND", format!("unknown name '{name}'"))),
             },
             ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
-            | ExprKind::Propagate(..) | ExprKind::Ascribe(..) => unreachable!("handled by expr"),
-            ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
+            | ExprKind::Propagate(..) => unreachable!("handled by expr"),
+            ExprKind::Call(name, _) if matches!(name.as_str(), "Ok" | "Err" | "Some" | "None") =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
             ExprKind::StateRead(field) => {
@@ -4562,10 +4480,6 @@ impl<'a> FnCx<'a> {
     fn args(&mut self, callee: &str, args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let mut out = Vec::new();
         for (i, (a, want)) in args.iter().zip(params).enumerate() {
-            // Option<int> and Result<int,string> are concrete Copy carriers
-            // (their active payload types are themselves Copy). Their normal
-            // consume path therefore preserves a reusable local. This is
-            // deliberately not generic borrowing or affine ownership.
             let v = self.consume_expected(a, *want)?;
             if v.ty != *want {
                 return Err(type_err(
@@ -4870,6 +4784,10 @@ impl<'a> FnCx<'a> {
         }
         match recv.ty {
             Type::Class(c) => {
+                if matches!(&recv.e, TExpr::Local(slot) if self.shared_handles.contains(slot)) {
+                    return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
+                        "method dispatch through a frozen shared handle is not yet effect-proven"));
+                }
                 // Calls on a loan may only return copyable, lifetime-independent
                 // values. Owned object returns need result-lifetime provenance.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
@@ -4957,21 +4875,8 @@ impl<'a> FnCx<'a> {
         }
         let label = format!("{cname}.{name}");
         self.arity(&label, m.params.len(), args.len(), pos)?;
-        // Lowering evaluates the receiver before the arguments, and the
-        // method uses it after all arguments have evaluated. A live local
-        // receiver must therefore survive their evaluation. A receiver
-        // already transferred into a temporary (`(take! x).method(...)`)
-        // owns that value independently of the source local's moved state.
-        let live_receiver = match &recv.e {
-            TExpr::Local(slot) if !self.moved.contains(slot) => Some(*slot),
-            _ => None,
-        };
         let mut targs = vec![recv];
         targs.extend(self.args(&label, args, &m.params)?);
-        if live_receiver.is_some_and(|slot| self.moved.contains(&slot)) {
-            return Err(Diagnostic::new(pos, "E_BORROW",
-                "cannot move a method receiver while evaluating its arguments"));
-        }
         Ok(TE {
             e: TExpr::Call(m.idx, targs),
             ty: m.ret,
@@ -4989,57 +4894,48 @@ impl<'a> FnCx<'a> {
             _ => None,
         } {
             if self.lookup(name).is_none() {
-                // Array syntax is a bounded temporary pack in this profile,
-                // not a general Array<bool> allocation or ownership claim.
-                let pack = args.len() == 1 && matches!(&args[0].kind, ExprKind::Array(_));
-                let values: &[Expr] = if pack {
-                    let ExprKind::Array(items) = &args[0].kind else { unreachable!() };
-                    if items.iter().any(|e| !matches!(&e.kind,
-                        ExprKind::Bool(_) | ExprKind::Var(_))) {
-                        return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                            "boolean array gate pack admits only bool literals or bindings"));
+                // An array literal in this exact builtin position is an
+                // unescaped, read-only scalar argument pack. No general
+                // heap Array<bool> value, indexing, or mutable alias exists.
+                let values: &[Expr] = if args.len() == 1 {
+                    match &args[0].kind {
+                        ExprKind::Array(items) => {
+                            if items.iter().any(|e| !matches!(&e.kind,
+                                ExprKind::Bool(_) | ExprKind::Var(_))) {
+                                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                                    "boolean array gate pack admits only immutable bool literals or bindings"));
+                            }
+                            items
+                        }
+                        _ => return Err(Diagnostic::new(pos, "E_ARITY",
+                            format!("{name} expects at least 2 bool arguments or a scalar array literal"))),
                     }
-                    items
                 } else { args };
-                if !pack && values.len() < 2 {
+                if values.len() < 2 {
                     return Err(Diagnostic::new(pos, "E_ARITY",
-                        format!("{name} expects at least 2 bool arguments or one array literal")));
+                        format!("{name} expects at least 2 bool arguments")));
                 }
                 if values.len() > crate::parser::MAX_PARAMS {
                     return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT",
                         format!("{name} has too many boolean operands")));
                 }
-                // Check every source operand before emitting control flow,
-                // including operands that will be skipped at runtime.
-                let mut checked = Vec::with_capacity(values.len());
-                for arg in values {
+                // Normal functions eagerly evaluate all arguments; nested
+                // typed binary builtins retain exact left-to-right behavior.
+                let mut iter = values.iter();
+                let first = iter.next().expect("checked operand minimum");
+                let mut accumulated = self.value(first)?;
+                if accumulated.ty != Type::Bool {
+                    return Err(type_err(first.pos, format!("{name} needs bool arguments")));
+                }
+                for arg in iter {
                     let next = self.value(arg)?;
                     if next.ty != Type::Bool {
                         return Err(type_err(arg.pos, format!("{name} needs bool arguments")));
                     }
-                    checked.push(next);
-                }
-                let literal = |value| TE { e: TExpr::Bool(value), ty: Type::Bool };
-                let mut iter = checked.into_iter();
-                let Some(mut accumulated) = iter.next() else {
-                    return Ok(literal(b == Builtin::And));
-                };
-                // Scalar And/Or use existing typed conditional lowering.
-                // Array packs and XOR retain eager evaluation in source order.
-                if !pack && b != Builtin::Xor {
-                    if let Some(tr) = self.trace.as_mut() {
-                        tr.unavailable("named Boolean conditional (needs canonical joins)");
-                    }
-                }
-                for next in iter {
-                    let e = match (pack, b) {
-                        (false, Builtin::And) => TExpr::Ternary(
-                            Box::new(accumulated), Box::new(next), Box::new(literal(false))),
-                        (false, Builtin::Or) => TExpr::Ternary(
-                            Box::new(accumulated), Box::new(literal(true)), Box::new(next)),
-                        _ => TExpr::Builtin(b, Box::new(accumulated), Box::new(next)),
+                    accumulated = TE {
+                        e: TExpr::Builtin(b, Box::new(accumulated), Box::new(next)),
+                        ty: Type::Bool,
                     };
-                    accumulated = TE { e, ty: Type::Bool };
                 }
                 return Ok(accumulated);
             }
@@ -5336,5 +5232,258 @@ fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in AttoIndex fact recording (`index_export`). Only reached when
+// `FnCx::ix` is `Some`; the ordinary checker path is the `*_checked` methods.
+// Every name is resolved through the live lexical scope, so the recorded
+// binding is the compiler's own resolution (shadowing is exact).
+// ---------------------------------------------------------------------------
+impl FnCx<'_> {
+    /// Bindings read by `e`, resolved in the current scope, plus coverage gaps.
+    fn ix_slots(&self, e: &Expr) -> (Vec<u32>, Vec<&'static str>) {
+        let (slots, _, gaps) = self.ix_sources(e);
+        (slots, gaps)
+    }
+
+    /// `Owner` name for state-field keys (`Counter.total`).
+    fn ix_owner_name(&self) -> Option<String> {
+        match self.owner {
+            Owner::Class { c, .. } => self.g.classes.get(c as usize).map(|x| x.name.clone()),
+            Owner::Actor { a } => self.g.actors.get(a as usize).map(|x| x.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// Bindings and `self` state fields read by `e`, plus coverage gaps.
+    fn ix_sources(&self, e: &Expr) -> (Vec<u32>, Vec<String>, Vec<&'static str>) {
+        let mut names = Vec::new();
+        let mut gaps = Vec::new();
+        crate::index_export::expr_names(e, &mut names, &mut gaps);
+        let owner = self.ix_owner_name();
+        let mut out = Vec::new();
+        let mut fields = Vec::new();
+        for (n, _) in names {
+            if let Some(f) = n.strip_prefix("self.") {
+                if let Some(o) = &owner {
+                    let k = format!("{o}.{f}");
+                    if !fields.contains(&k) { fields.push(k); }
+                }
+            } else if let Some(l) = self.lookup(&n) {
+                if !out.contains(&l.slot) { out.push(l.slot); }
+            }
+        }
+        (out, fields, gaps)
+    }
+
+    fn ix_callee(&self, e: &Expr, te: &TE) -> Option<crate::index_export::Callee> {
+        use crate::index_export::Callee;
+        let actor = |a: u32| self.g.actors.get(a as usize).map(|x| x.name.clone());
+        Some(match (&e.kind, &te.e) {
+            (ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..), TExpr::Call(i, _)) => Callee::Func(*i),
+            (ExprKind::Spawn(_), TExpr::Spawn(a)) => Callee::Spawn(actor(*a)?),
+            (ExprKind::Spawn(n), _) => Callee::Spawn(n.clone()),
+            (ExprKind::MethodCall(..), TExpr::Send { target, .. }) => Callee::Send(match target.ty {
+                Type::ActorRef(a) => actor(a),
+                _ => None,
+            }),
+            (ExprKind::New(c, _), _) => Callee::Named(format!("{c}.constructor")),
+            (ExprKind::Call(n, _), _) => Callee::Builtin(n.clone()),
+            (ExprKind::MethodCall(base, m, _), _) => {
+                let recv = match &base.kind { ExprKind::Var(v) => v.as_str(), _ => "?" };
+                Callee::Builtin(format!("{recv}.{m}"))
+            }
+            _ => return None,
+        })
+    }
+
+    fn ix_expr(&mut self, e: &Expr) -> R<TE> {
+        // Never export the speculative ordinary AST as an extra call item.
+        // The index profile is explicitly incomplete until it has selected
+        // the same receiver-aware AST before statement provenance analysis.
+        if matches!(&e.kind, ExprKind::MethodCall(_, m, _) if m == crate::parser::SIGNED_BARE_CALL) {
+            if let Some(ix) = self.ix.as_mut() { ix.gap("signed callable candidate provenance is not indexed"); }
+            return self.expr_checked(e);
+        }
+        if let ExprKind::Var(n) = &e.kind {
+            if let Some(slot) = self.lookup(n).map(|l| l.slot) {
+                if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, e.pos); }
+            }
+        }
+        if let ExprKind::Member(base, _) | ExprKind::MethodCall(base, _, _) = &e.kind {
+            if let ExprKind::Var(n) = &base.kind {
+                if let Some(slot) = self.lookup(n).map(|l| l.slot) {
+                    if let Some(ix) = self.ix.as_mut() { ix.reference(slot, false, base.pos); }
+                }
+            }
+        }
+        let field = match &e.kind {
+            ExprKind::Member(base, f) if matches!(base.kind, ExprKind::SelfRef) => Some(f),
+            ExprKind::StateRead(f) => Some(f),
+            _ => None,
+        };
+        if let (Some(f), Some(o)) = (field, self.ix_owner_name()) {
+            if let Some(ix) = self.ix.as_mut() { ix.field_ref(format!("{o}.{f}"), false, e.pos); }
+        }
+        let r = self.expr_checked(e);
+        if let Ok(te) = &r {
+            // Record only successful class constructor resolution, not an
+            // allocation guessed from a name or from a lowered byte size.
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&e.kind, te.ty, &te.e)
+            {
+                if let Some(info) = self.g.classes.get(ci as usize) {
+                    if info.new_idx == *target {
+                        if let Some(ix) = self.ix.as_mut() {
+                            if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
+                                ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
+                                    class: class.clone(), pos: e.pos, direct_return: false,
+                                });
+                            } else {
+                                ix.checked_new_overflow = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(callee) = self.ix_callee(e, te) {
+                let args: &[Expr] = match &e.kind {
+                    ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
+                    _ => &[],
+                };
+                let mut reads = Vec::new();
+                let mut direct = Vec::new();
+                let mut gaps = Vec::new();
+                for a in args {
+                    let (s, g) = self.ix_slots(a);
+                    reads.push(s);
+                    gaps.extend(g);
+                    direct.push(matches!(a.kind, ExprKind::Var(_)));
+                }
+                if let Some(ix) = self.ix.as_mut() {
+                    for g in gaps { ix.gap(g); }
+                    ix.call(callee, e.pos, reads, direct);
+                }
+            }
+        }
+        if let Some(ix) = self.ix.as_mut() {
+            match &e.kind {
+                ExprKind::Lambda { .. } => ix.gap("closure bodies are not indexed"),
+                ExprKind::Task { .. } | ExprKind::SuspLambda { .. } | ExprKind::SpawnTask { .. } =>
+                    ix.gap("task bodies are not indexed"),
+                ExprKind::Ternary(..) => ix.gap("ternary arms are not guard-indexed"),
+                _ => {}
+            }
+        }
+        r
+    }
+
+    fn ix_stmt(&mut self, s: &Stmt) -> R<TStmt> {
+        use crate::index_export::{init_relation, stmt_pos, Callee, Node};
+        if let Some(p) = stmt_pos(s) {
+            if let Some(ix) = self.ix.as_mut() { ix.site(p); }
+        }
+        let pre = match s {
+            Stmt::Bind { init, .. } => Some(self.ix_sources(init)),
+            Stmt::Assign { value, .. } => Some(self.ix_sources(value)),
+            Stmt::Return(Some(e), _) => Some(self.ix_sources(e)),
+            Stmt::FieldAssign { target, value, .. } if matches!(target.kind, ExprKind::SelfRef) =>
+                Some(self.ix_sources(value)),
+            _ => None,
+        };
+        let assigned = match s {
+            Stmt::Assign { name, .. } => self.lookup(name).map(|l| (l.slot, l.ty)),
+            _ => None,
+        };
+        // A match is indexed as one guard on its subject (arms are a gap).
+        let match_guard = if let Stmt::Match { subject, pos, .. } = s {
+            let (reads, _) = self.ix_slots(subject);
+            self.ix.as_mut().map(|ix| {
+                ix.gap("match arms are guarded by the subject only");
+                ix.push_guard("match", *pos, 0, reads, Vec::new())
+            })
+        } else { None };
+        // Limit the evidence join to sites observed while checking THIS
+        // statement. A source position alone is not an allocation identity.
+        let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
+        let r = self.stmt_checked(s);
+        if let (Stmt::Return(Some(src), _), Ok(TStmt::Return(Some(v)))) = (s, &r) {
+            if let (ExprKind::New(class, _), Type::Class(ci), TExpr::Call(target, _)) =
+                (&src.kind, v.ty, &v.e)
+            {
+                if self.g.classes.get(ci as usize).is_some_and(|c| c.new_idx == *target) {
+                    if let Some(ix) = self.ix.as_mut() {
+                        if let Some(sites) = ix.checked_new_sites.get_mut(new_start..) {
+                            // Only a unique observed constructor in this statement
+                            // can be joined to the checked direct return.
+                            let mut matching = sites.iter_mut().filter(|site|
+                                site.class == *class && site.pos == src.pos);
+                            if let Some(site) = matching.next() {
+                                if matching.next().is_none() { site.direct_return = true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if match_guard.is_some() {
+            if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); }
+        }
+        let (Ok(ts), Some((reads, fields, gaps))) = (&r, pre) else { return r };
+        let call_of = |v: &TE, src: &Expr| match (&v.e, &src.kind) {
+            (TExpr::Call(i, _), ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::New(..)) =>
+                Some(Callee::Func(*i)),
+            _ => None,
+        };
+        let target = match (s, ts) {
+            (Stmt::Bind { name, init, pos, .. }, _) =>
+                self.lookup(name).map(|l| (Node::Slot(l.slot), l.slot, l.ty, init, *pos)),
+            (Stmt::Assign { value, pos, .. }, _) =>
+                assigned.map(|(slot, ty)| (Node::Slot(slot), slot, ty, value, *pos)),
+            (Stmt::Return(Some(e), pos), _) => Some((Node::Ret, u32::MAX, self.ret, e, *pos)),
+            (Stmt::FieldAssign { field, value, pos, .. }, _) => {
+                let owner = self.ix_owner_name();
+                owner.map(|o| {
+                    let k = format!("{o}.{field}");
+                    if let Some(ix) = self.ix.as_mut() { ix.field_ref(k.clone(), true, *pos); }
+                    (Node::Field(k), u32::MAX, Type::Int, value, *pos)
+                })
+            }
+            _ => None,
+        };
+        let value = match ts {
+            TStmt::Set(_, v) | TStmt::Return(Some(v)) => Some(v),
+            TStmt::FieldSet { value, .. } | TStmt::StateFieldWrite { value, .. } => Some(value),
+            _ => None,
+        };
+        if let (Some((dst, slot, ty, src, pos)), Some(ix)) = (target, self.ix.as_mut()) {
+            for g in gaps { ix.gap(g); }
+            if slot != u32::MAX { ix.reference(slot, true, pos); }
+            match value.and_then(|v| call_of(v, src)) {
+                Some(callee) => ix.flow(dst, Node::CalleeRet(callee), "RETURNED_FROM", pos),
+                None => {
+                    let rel = init_relation(src, is_copy_scalar(ty));
+                    for r in reads { ix.flow(dst.clone(), Node::Slot(r), rel, pos); }
+                    for f in fields { ix.flow(dst.clone(), Node::Field(f), "DERIVED_FROM", pos); }
+                }
+            }
+        }
+        r
+    }
+}
+
+impl FnCx<'_> {
+    /// Enter a guarded region (no-op unless indexing).
+    fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        self.ix.as_ref()?;
+        let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
+        let pos = cond.map(|c| c.pos).unwrap_or(pos);
+        self.ix.as_mut().map(|ix| ix.push_guard(form, pos, arm, reads, negates.to_vec()))
+    }
+
+    fn ix_unguard(&mut self, g: Option<u32>) {
+        if g.is_some() { if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); } }
+    }
 }

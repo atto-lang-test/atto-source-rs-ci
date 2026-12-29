@@ -211,9 +211,23 @@ export async function observePublicPages({
   });
 }
 
+// Retry only an otherwise clean observation of a valid older source commit.
+export async function observeWithPropagationRetry({observe, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))}) {
+  for (let attempt = 0; ; attempt++) {
+    const result = await observe();
+    const staleOnly = result.findings.length === 1 &&
+      result.findings[0] === 'public manifest does not identify the current source commit' &&
+      validHex(result.manifest_source_commit, 40) &&
+      result.manifest_source_commit !== result.expected_source_commit &&
+      result.exposed_paths === 0;
+    if (!staleOnly || attempt >= 5) return result;
+    await sleep(30000);
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const result = await observePublicPages({expectedCommit: process.env.EXPECTED_SOURCE_SHA});
+    const result = await observeWithPropagationRetry({observe: () => observePublicPages({expectedCommit: process.env.EXPECTED_SOURCE_SHA})});
     console.log(JSON.stringify(result, null, 2));
     if (result.findings.length) process.exitCode = 1;
   } catch (error) {

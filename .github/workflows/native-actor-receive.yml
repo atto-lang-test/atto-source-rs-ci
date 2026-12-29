@@ -27,3 +27,4 @@ jobs:
           cargo test --locked --lib
           bash tests/actor_receive/run.sh
           bash tests/actor_receive/multi.sh
+          bash tests/actor_receive/checkpoint.sh

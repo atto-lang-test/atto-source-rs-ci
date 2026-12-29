@@ -1833,7 +1833,7 @@ function saveView(){const s=current();s.selected=[...$('options').querySelectorA
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyLabels={Easy:"Easy / Fundamentals",Intermediate:"Medium / Intermediate",Advanced:"Hard / Advanced / Difficult"};
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEAIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAAIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIEI"[n]]]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEAIIEIEIEEEEEEEEEEEIEEIAEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAAIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIEI"[n]]]));
 difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
 difficultyByQuestion.set("What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",'Advanced');
 difficultyByQuestion.set("Why is tensor ownership important on GPUs?",'Advanced');

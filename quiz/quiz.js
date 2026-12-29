@@ -190,16 +190,16 @@ const questions = [
     "Distinguish one live receive gate from physical carrier ceiling and affinity."
   ],
   [
-    "Are ordinary Atto actors concurrently executable by default under the proposed scheduling policy?",
+    "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?",
     [
-      "Yes — the default is PoolSize with bounded quotas, separate authenticated turns and checked state access",
-      "No — every actor is semantically serial by default and must opt into concurrency",
-      "Yes — every actor permanently owns one OS thread per concurrent message",
-      "No — concurrency is forbidden inside one TenantVM"
+      "Yes — ordinary actors default to a PoolSize ceiling over their authorized execution-domain pool (shared, isolated or untrusted), with bounded quotas, independently authenticated turns and checked state access",
+      "No — every ordinary actor is semantically serial by default and must opt into parallelism",
+      "Yes — all actors share one global PoolSize thread pool, including isolated and untrusted tenant actors",
+      "No — parallelism is forbidden inside one TenantVM"
     ],
     [0],
-    "Actor scheduling policy v1 states that ordinary actors are concurrently executable by default with a PoolSize ceiling, bounded queue/live-invocation/stack/tenant quotas, independently admitted receive invocations, separately authenticated invocation identity and checked state-loan arbitration. Only define serial actor has a one-live-DATA-receive gate. A suspend releases the physical carrier but retains the logical stack and quota; a one-worker pool causes sequential physical execution without rewriting an ordinary actor declaratively as serial. This is a proposed target, not evidence of compiler or guest verification.",
-    "Think about default parallelism versus the explicit serial declaration."
+    "Actor scheduling policy v1 is a PROPOSED target, not compiler-implemented or guest-verified. Ordinary actors are parallel-executable by default with a PoolSize ceiling: PoolSize requests the current eligible healthy carrier count of the actor's authorized execution-domain pool, not the configured target, process thread count or a spawn-time snapshot, capped by actor, tenant and scheduler-global budgets and recalculated on admission or pool resize/retirement. Execution domains use distinct pools: trusted shared actors use the bounded VM-wide trusted shared pool, each isolated actor gets a lazily created private pool under a global cap, and untrusted actors use a distinct tenant-scoped pool and TenantVM per tenant generation; the host trust floor overrides declared domains. The runtime may admit multiple independently authenticated DATA turns on separate invocation stacks with checked state-loan arbitration, subject to bounded queue/live-invocation/stack/tenant quotas. Only define serial actor has a Fixed(1) physical carrier cap and a separate one-live-DATA-receive gate. Suspend/await releases the physical carrier but retains the logical stack and quota; a one-worker pool gives sequential physical execution without rewriting an ordinary actor as serial.",
+    "Think default parallelism, PoolSize over each actor's execution-domain pool, and explicit serial actors."
   ],
   [
     "What does the suspends fnc effect communicate?",
@@ -1061,7 +1061,7 @@ const explanationDiagrams = {
   "What does copy!! represent under the candidate copy and ownership contract?": "copy!! on a:\n  fresh mutable graph b\n  explored with one memo/context per invocation\n  internal repeated refs and cycles preserved where supported\n  failure -> rollback unpublished allocations\n\nRequires DeepCopyable; separate from Copyable.\nNot implicit on send.",
   "Which access arrangements does Atto's intended ownership model allow?": "Allowed phases:\n  Exclusive:  Writer --> [ value ]\n  Shared:     Reader --> [ value ]\n              Reader --> [ value ]\n              (no writer)\n\nNot allowed: writer + shared reader,\nor mutation through a shared view.",
   "What does define serial actor request under the proposed scheduling contract?": "define serial actor\n  one live DATA receive (including suspended)\n  at most Fixed(1) physically executing carrier\n\nSuspended receive releases carrier but retains\nlogical stack, receive permit and quota.\nNon-receive methods/Tasks may interleave on that carrier,\nnever run simultaneously on another carrier.\nAffinity and confinement are separate. PROPOSED target.",
-  "Are ordinary Atto actors concurrently executable by default under the proposed scheduling policy?": "Ordinary actor default: PoolSize\n  bounded queue/live/stack/tenant quotas\n  multiple admitted receives with separate invocation stacks\n  checked state-loan arbitration\n\nSerial actor is explicit, not the default.\nSuspension releases carrier, not stack/quota.\nPROPOSED target, not guest verification.",
+  "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?": "ORDINARY ACTOR DEFAULT (PROPOSED)\n  max_parallelism = PoolSize (elastic ceiling)\n  PoolSize = eligible healthy carriers in the actor's\n             authorized execution-domain pool, capped by\n             actor / tenant / global budgets, recalculated\n             at admission and pool resize/retirement\n  domain pools:\n    shared    -> bounded VM-wide trusted shared pool\n    isolated  -> lazy private pool per actor instance\n    untrusted -> tenant-scoped pool + TenantVM\n  bounded queue/live/stack/tenant quotas\n  independent authenticated turns + checked state loans\n\nOnly serial actor has Fixed(1) + one-live-receive gate.\nSuspension releases carrier, not stack/quota.\nPROPOSED target; NOT compiler/guest verified.",
   "What does the suspends fnc effect communicate?": "suspends fnc\n  may suspend 0..N times\n  not a must-suspend marker\n  no artificial yield or thread required\n\nStatic effect still travels with the callable\nso callers reason about lifetimes and cancellation.",
   "Why give actors separate heaps? (Pick true statements.)": "[ Actor A heap ] -- typed transfer ---> [ Actor B heap ]\n   local ownership analysis                  local ownership analysis\n\nNo arbitrary mutable alias edge.\nNot a guarantee of deadlock freedom or\nelimination of message/effect/capability checks.",
   "What does checkpoint! aim to support?": "Actor state --> consistent checkpoint --> durable storage\n                      |\n                      v\n              later restore/recovery\n\nRequires consistency, message settlement,\nschema compatibility and generation fencing.",
@@ -1133,7 +1133,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

@@ -48,3 +48,60 @@ for sign in plus minus; do
     "$work/$sign-cranelift" "$work/$sign-llvm.data" verify
 done
 reject "$work/minus-llvm" "$work/plus-cranelift.data" resume
+
+# Commit one turn per process and alternate code generators on every restart.
+a="$work/plus-cranelift"
+b="$work/plus-llvm"
+root="$work/inbox"
+mkdir "$root"
+batch() { timeout 15 "$1" "$root" batch "${@:2}"; }
+check() {
+    local expected=$1
+    shift
+    local actual
+    actual=$(batch "$@")
+    test "$actual" = "$expected"
+}
+reject "$a" "$root" batch 0 turn 2:7
+reject "$a" "$root" batch 0 turn 1:7 2:3 2:4
+reject "$a" "$root" batch 0 turn 1:7 2:3 3:5 4:1 5:2 6:3 7:4 8:5 9:6
+batch "$a" 0 crash 1:7 2:3 2:3 3:5 4:1 5:2 6:3 7:4 8:5 > "$work/lost" && exit 1 || test "$?" = 73
+test ! -s "$work/lost"
+check 'cached 7' "$b" 1 retry 1 7
+check 'pending' "$b" 1 retry 2 3
+reject "$a" "$root" batch 1 retry 1 99
+reject "$b" "$root" batch 1 turn 2:99
+reject "$b" "$root" batch 1 turn 10:1
+reject "$work/minus-llvm" "$root" batch 1 turn
+check '' "$b" 1 cancel
+test ! -e "$root/17-2-2.snapshot"
+check 'committed 2 10' "$b" 1 turn 9:6
+reject "$a" "$root" batch 1 turn
+check 'committed 3 15' "$a" latest turn
+check 'committed 4 16' "$b" latest turn
+check 'committed 5 18' "$a" latest turn
+check 'committed 6 21' "$b" latest turn
+check 'committed 7 25' "$a" latest turn
+check 'committed 8 30' "$b" latest turn
+check 'cached 7' "$a" 8 retry 1 7
+check 'committed 9 36' "$a" latest turn
+reject "$b" "$root" batch 9 retry 1 7
+check 'cached 10' "$b" 9 retry 2 3
+check 'cached 36' "$b" 9 retry 9 6
+reject "$a" "$root" batch 9 turn
+reject "$b" "$root" batch 9 turn 10:9223372036854775807
+test ! -e "$root/17-10-10.snapshot"
+check 'committed 10 32' "$b" latest turn 10:-4
+check 'cached 32' "$a" 10 retry 10 -4
+printf 'PASS ordered mailbox, 10 commits, 2 emitters, final count 32\n'
+reject "$a" "$root" batch 9 retry 9 6
+mv "$root/17-1-1.snapshot" "$work/held"
+reject "$b" "$root" batch latest retry 10 -4
+mv "$work/held" "$root/17-1-1.snapshot"
+touch "$root/.17-11-11.pending"
+reject "$a" "$root" batch latest retry 10 -4
+rm "$root/.17-11-11.pending"
+check 'cached 32' "$b" latest retry 10 -4
+printf x > "$root/17-10-10.snapshot"
+reject "$a" "$root" batch latest retry 9 6
+printf 'PASS latest lookup rejects stale, missing, pending and corrupt snapshots\n'

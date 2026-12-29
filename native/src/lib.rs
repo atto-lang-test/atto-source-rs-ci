@@ -2,6 +2,7 @@
 pub mod cfg;
 mod checked_i32_admission;
 pub mod codegen;
+pub mod durable_inbox;
 pub mod effects;
 pub mod flow;
 pub mod frontend;

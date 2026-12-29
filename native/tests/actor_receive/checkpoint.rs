@@ -1,5 +1,4 @@
-//! Single-owner process-restart fixture. One sequenced input and at most
-//! one pending successor. The supervisor supplies a trusted recovery key.
+//! Single-owner restart fixture with explicit-key and automatic inbox recovery.
 //! The test's blocking event pump is separate from actor and storage workers.
 #[path = "../../src/receive_admission_v1.rs"]
 pub mod admission;
@@ -46,19 +45,31 @@ fn drive<T>(request: impl Future<Output = T>) -> T {
     }
 }
 
+mod batch;
+#[path = "../../src/durable_inbox.rs"]
+pub mod durable_inbox;
+
 fn schema() -> ActorStateSchema {
+    scalar_schema(
+        "CounterEnvelopeV1",
+        [
+            "actor",
+            "incarnation",
+            "sequence",
+            "count",
+            "last_input",
+            "pending",
+            "next_input",
+            "operation",
+        ]
+        .map(String::from)
+        .into(),
+    )
+}
+
+fn scalar_schema(name: &str, names: Vec<String>) -> ActorStateSchema {
     let pos = Pos { line: 1, col: 1 };
-    let fields = [
-        "actor",
-        "incarnation",
-        "sequence",
-        "count",
-        "last_input",
-        "pending",
-        "next_input",
-        "operation",
-    ]
-    .map(|name| Field {
+    let fields = names.into_iter().map(|name| Field {
         name: name.into(),
         pos,
         ty: Type::Int,
@@ -69,7 +80,7 @@ fn schema() -> ActorStateSchema {
         init: None,
     });
     ActorStateSchema::for_actor(&ActorDecl {
-        name: "CounterEnvelopeV1".into(),
+        name: name.into(),
         pos,
         kind: ActorKind::Default,
         persistence: ActorPersistenceMode::Durable,
@@ -78,7 +89,7 @@ fn schema() -> ActorStateSchema {
         sends: None,
         receive: None,
         methods: vec![],
-        fields: fields.into(),
+        fields: fields.collect(),
     })
     .unwrap()
 }
@@ -117,6 +128,7 @@ fn main() -> io::Result<()> {
     assert_eq!(step(2, 0, 0), (-1, 1234));
     assert_eq!(step(0, i64::MAX, op), (-2, 1234));
     let (seq, count, input, next) = match args[2].as_str() {
+        "batch" => return batch::run(root, op, &args[3..]),
         "seed" => (1, 0, 40, 2),
         "resume" => {
             let (value, last, pending, next) = recover(root, 1, op)?;

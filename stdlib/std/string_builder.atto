@@ -1,146 +1,38 @@
-// Candidate shared source. Requires std.buffer, allocator admission and
-// a backend String codec. All lengths and offsets are UTF-8 byte counts.
+// Optional hosted adapter. The alloc unit has no dependency on std.
 import module buffer from "atto.std/buffer";
-import module unicode from "atto.core/unicode";
+import module byte_region from "atto.alloc/byte_region";
 import module byte_bounds from "atto.core/byte_bounds";
+import class StringBuilder from "atto.alloc/string_builder";
 
-// Only the committed prefix is readable, even after clear or a failed append.
-define pub trait Utf8Source as
-  fnc byte_len() => int;
-  fnc read_u8(int offset) => int throws Error;
-end
+pub fnc write_buffer(borrow StringBuilder src, borrow mut buffer.ByteBuffer dest, int offset) -> int throws Error {
+  val int count = src.byte_len();
+  if byte_bounds.byte_range_valid(dest.length(), offset, count) == false then
+    throw BufferBoundsError("short output buffer");
+  fi
+  let mut int i = 0;
+  while i < count do
+    dest.write_u8(offset + i, src.read_u8(i));
+    i = i + 1;
+  done
+  return count;
+}
 
-// The backend must return independent, validated, owned text.
-define pub trait Utf8Decoder as
-  fnc decode(borrow Utf8Source source) => String throws Error;
-end
-
-define pub class StringBuilder implements Utf8Source as
-  private let mut buffer.ByteBuffer storage;
-  private let mut int used = 0;
-
-  pub constructor(int initial_capacity) throws Error {
-    self.storage = buffer.ByteBuffer.allocate(initial_capacity);
-  }
-
-  pub byte_len(): int { return self.used; }
-  pub capacity(): int { return self.storage.length(); }
-
-  pub read_u8(int offset): int throws Error {
-    if byte_bounds.byte_range_valid(self.used, offset, 1) == false then
-      throw BufferBoundsError("outside builder text");
-    fi
-    return self.storage.read_u8(offset);
-  }
-
-  pub to_string(borrow Utf8Decoder codec): String throws Error {
-    return codec.decode(borrow! self);
-  }
-
-  // Useful when the destination is already a packet or an output buffer.
-  pub write_to(borrow mut buffer.ByteBuffer dest, int offset): int throws Error {
-    if byte_bounds.byte_range_valid(dest.length(), offset, self.used) == false then
-      throw BufferBoundsError("short UTF-8 destination");
-    fi
-    let mut int i = 0;
-    while i < self.used do
-      dest.write_u8(offset + i, self.storage.read_u8(i));
-      i = i + 1;
-    done
-    return self.used;
-  }
-
-  pub clear(mut self)(): void {
-    self.used = 0;
-  }
-
-  pub reserve(mut self)(int additional): void throws Error {
-    if additional < 0 || additional > 9223372036854775807 - self.used then
-      throw BufferAllocationError("invalid builder growth");
-    fi
-    val int required = self.used + additional;
-    val int previous = self.capacity();
-    if required > previous then
-      let mut int target = required;
-      if previous <= 4611686018427387903 then
-        if previous * 2 > target then
-          target = previous * 2;
-        fi
-      fi
-      let mut buffer.ByteBuffer next = buffer.ByteBuffer.allocate(target);
-      self.write_to(borrow! mut next, 0);
-      self.storage = take! next;
-    fi
-  }
-
-  private put_scalar(mut self)(int offset, int scalar): int throws Error {
-    val int width = unicode.utf8_scalar_width(scalar);
-    let mut int i = 0;
-    while i < width do
-      self.storage.write_u8(offset + i, unicode.utf8_scalar_octet(scalar, i));
-      i = i + 1;
-    done
-    return offset + width;
-  }
-
-  pub append_scalar(mut self)(int scalar): void throws Error {
-    val int width = unicode.utf8_scalar_width(scalar);
-    if width < 1 then
-      throw BufferValueError("invalid Unicode scalar");
-    fi
-    self.reserve(width);
-    val int end_offset = self.put_scalar(self.used, scalar);
-    self.used = end_offset;
-  }
-
-  pub append(mut self)(borrow String text): void throws Error {
-    val points = text.codepoints();
-    let mut int size = 0;
-    let mut int i = 0;
-    while i < points.size do
-      val int width = unicode.utf8_scalar_width(points.get(i));
-      if width < 1 then
-        throw BufferValueError("invalid Unicode scalar");
-      fi
-      if width > 9223372036854775807 - size then
-        throw BufferAllocationError("string too large");
-      fi
-      size = size + width;
-      i = i + 1;
-    done
-    self.reserve(size);
-    let mut int cursor = self.used;
-    i = 0;
-    while i < points.size do
-      cursor = self.put_scalar(cursor, points.get(i));
-      i = i + 1;
-    done
-    self.used = cursor;
-  }
-
-  // The shared loan must remain stable across validation and copying.
-  pub append_utf8(mut self)(borrow buffer.ByteBuffer src, int offset, int count): void throws Error {
-    if byte_bounds.byte_range_valid(src.length(), offset, count) == false then
-      throw BufferBoundsError("invalid UTF-8 source range");
-    fi
-    let mut int state = 0;
+// ByteBuffer keeps its region private. Stage only the requested slice until
+// the public buffer ABI offers a checked, scoped read loan.
+pub fnc append_buffer(borrow mut StringBuilder dest, borrow buffer.ByteBuffer src, int offset, int count) -> void throws Error {
+  if byte_bounds.byte_range_valid(src.length(), offset, count) == false then
+    throw BufferBoundsError("invalid buffer slice");
+  fi
+  if count > dest.remaining() then
+    throw BufferAllocationError("builder limit exceeded");
+  fi
+  if count > 0 then
+    let mut byte_region.ByteRegion part = byte_region.ByteRegion.allocate_zeroed(count);
     let mut int i = 0;
     while i < count do
-      state = unicode.utf8_step(state, src.read_u8(offset + i));
-      if state < 0 then
-        throw BufferValueError("malformed UTF-8");
-      fi
+      part.write_byte(i, src.read_u8(offset + i));
       i = i + 1;
     done
-    if state != 0 then
-      throw BufferValueError("incomplete UTF-8");
-    fi
-    self.reserve(count);
-    i = 0;
-    while i < count do
-      self.storage.write_u8(self.used + i, src.read_u8(offset + i));
-      i = i + 1;
-    done
-    self.used = self.used + count;
-  }
-end
+    dest.append_utf8(borrow! part, 0, count);
+  fi
+}

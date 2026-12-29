@@ -1,47 +1,63 @@
 # Reusable UTF-8 StringBuilder
 
-Candidate shared unit in `stdlib/std/string_builder.atto`. It uses the public
-`std.buffer` API, so it belongs above alloc. Existing `alloc_string.Utf8String`
-and its staged append semantics stay unchanged.
+Candidate shared source. Pin core/string_growth, core/unicode, core/byte_bounds,
+alloc/byte_region and alloc/string_builder. The optional std/string_builder
+adapter additionally needs std/buffer and its dependencies. The alloc unit
+has no hosted imports. Existing alloc/string semantics are unchanged.
 
 ```atto
-pub fnc write_label(borrow String name, borrow mut buffer.ByteBuffer packet): int throws Error {
-  let mut StringBuilder label = new StringBuilder(64);
-  label.append("name=");
+import class StringBuilder from "atto.alloc/string_builder";
+import module byte_region from "atto.alloc/byte_region";
+
+pub fnc write_label(borrow String name, int id, borrow mut byte_region.ByteRegion packet): int throws Error {
+  let mut StringBuilder label = new StringBuilder(64, 4096);
   label.append(borrow! name);
-  label.append_scalar(10);
+  label.append_scalar(32);
+  label.append_int(id);
   return label.write_to(borrow! mut packet, 0);
 }
 ```
 
-Use an estimated initial byte capacity or zero. For a known additional
-length, call `reserve(n)` before the loop. With unknown lengths, growth
-chooses the larger of twice the capacity and the required length when
-doubling fits signed int. Growth temporarily needs both allocations under
-the same quota. Release the builder to reclaim retained storage.
-`clear()` reuses capacity without erasing previous data.
+Sizes are UTF-8 bytes. The optional second constructor argument limits backing
+capacity. Reserve takes an additional length. Geometric growth doubles capacity
+when useful, capped by the limit. reserve_exact grows only to the required
+length. Neither shrinks. shrink_to_fit requests the committed length. The
+allocator still needs to charge both allocations during a resize. clear
+retains capacity without erasing data. The limit does not bound temporary
+input storage, codec allocations or total actor memory.
 
-- `append` snapshots one input with `String.codepoints()`, sizes it, then
-  encodes into the tail. Large fragments can make that snapshot expensive.
-  Prefer `append_utf8(src, offset, count)` for existing valid byte sequences.
-  Each range must contain complete UTF-8, including at its endpoints.
-- Invalid ranges, invalid scalars, malformed UTF-8 and allocation failures
-  leave the committed text intact. A failed tail write can leave spare
-  capacity or unpublished bytes. Reads check the logical length.
-- `write_to` checks the destination range before copying. It does not roll
-  back destination writes if the runtime interrupts a valid copy.
-- The class implements `Utf8Source`. A backend-supplied `Utf8Decoder` must
-  validate its input and construct independent owned text for
-  `builder.to_string(borrow! codec)`. No borrowed storage may escape.
-  No native decoder ships here. Output to a buffer needs no decoder.
+- append snapshots one input via String.codepoints(). For already encoded
+  input prefer append_source with a stable borrowed Utf8Source, or append_utf8
+  with a borrowed ByteRegion slice. A string view needs a backend adapter.
+  append_source validates bytes as it writes them into unpublished storage.
+  It accepts another builder under a shared loan, never the mutable receiver
+  itself. Neither loan may escape. No suspension is permitted during a write.
+- append_int writes decimal digits directly, including signed i64 minimum.
+- Failed appends preserve committed text. Capacity may change and hidden
+  tail bytes may remain. read_u8 checks committed length on every access.
+- write_to and the hosted write_buffer preflight destination ranges.
+  Interrupted output can leave a partially written destination. append_buffer
+  stages just the requested slice because ByteBuffer keeps its region private.
+- to_string needs a backend Utf8Decoder that returns independent owned text.
+  Consuming storage requires compatible encoding, unique ownership, no live
+  loans and correct allocator provenance. Only the Rust host reference
+  exercises this optimization. There is no guest into_string intrinsic yet.
 
-Run `node --test tests/string-builder.test.mjs`. The host test projects the
-algorithm bodies into JavaScript with a checked buffer double. For 4096
-single-byte appends from zero capacity the expected prefix bytes copied
-are 4095 compared with 8386560 for copying every prefix. This excludes
-input snapshots, allocator costs, zeroing and final output.
+## Reproduction
 
-Before backend adoption, pin the unit and dependencies, qualify the codec,
-compile and run the example, reject mutation through shared loans, and
-verify signed 64-bit overflow, quota failure, cleanup and allocation counts
-on guest targets. Host tests use JS numbers and cannot establish these.
+```sh
+node --test tests/string-builder.test.mjs
+rustc --edition=2021 --test -D warnings verification/native/string_builder.rs -o /tmp/builder-test
+/tmp/builder-test
+```
+
+The JS harness projects source bodies with checked host storage. It measures
+4095 prefix bytes copied over 4096 one-byte appends from zero capacity versus
+8386560 for copying every prefix. Preallocation avoids prefix copies. These
+counts exclude snapshots, zeroing and output. JS numbers cannot establish
+signed i64 safety. The Rust test checks pointer identity on consuming finish,
+borrowed slice appends and failure behavior on the host.
+
+Before compiler admission, run the platform-conformance string-builder-v1
+fixtures and exercise native quotas, allocation failure, unwinding, actor
+termination, cancellation and rejected overlapping loans on each target.

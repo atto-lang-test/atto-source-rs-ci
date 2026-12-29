@@ -16,7 +16,7 @@ The checker exercises the proposed Order example, UTF-8 comment offsets, a forwa
 
 The optional typed.hpp pass accepts one declaration followed by one main with one to four int or distinct int parameters. See consume.atto. Each const binding is a new owner. Only the initial constructor starts a chain. Subsequent state constructors require an adjacent take! prefix followed by whitespace and the current owner. Old bindings are inaccessible. Matching int fields transfer by name. Other destination fields require int arguments in declaration order. Unretained scalar fields need no destructor. A terminal owner must supply the returned field. The compiler rejects unresolved field types, a live nonterminal at exit, a second owner chain, and reuse after transfer.
 
-This profile has no effects, general control flow, external identities, fallible transitions, implicit grants or resource drops. Its typed IR records a predecessor index, state index, field-to-parameter mapping and retention bit per step. Once checked, the result is a parameter projection or a conditional choice between two projections. The target must never use this erasure for effectful or fallible transitions. Order.Paid(...) is pilot syntax, pending language review.
+Outside the guarded pilot below this profile has no effects, general control flow, external identities, fallible transitions, implicit grants or resource drops. Its typed IR records a predecessor index, state index, field-to-parameter mapping and retention bit per step. Once checked, the result is a parameter projection or a conditional choice between two projections. The target must never use this erasure for effectful or fallible transitions. Order.Paid(...) is pilot syntax, pending language review.
 
 Run the Forge CLI with `run-machine-v1 consume.atto 17 42 99` or `emit-machine-asm-v1 x86_64 consume.atto`. Run the following commands from this directory on Linux x86-64.
 
@@ -41,7 +41,7 @@ The portable and solver commands above run in atto-common-source. Forge uses the
 
 ### Recoverable guarded transition pilot
 
-See recover.atto for the experimental guard and match syntax. A named edge can require one destination int field to satisfy `where receipt neq 0`. A guarded edge requires a direct match with Success and Failure arms in that order. The failure reason is implicit in the single nonzero check and must be discarded with an underscore. The pilot does not yet expose a general TransitionResult type or user-defined error payload.
+See recover.atto for the experimental guard and match syntax. A named edge can require one destination int field to satisfy `where receipt neq 0`. A guarded edge requires a direct match with Success and Failure arms in that order. Failure(original, _) discards the error. Failure(original, failure) binds a NonZeroGuardError in that arm alone. Its int field failure.rejected_value can supply a transition argument, as in typed_failure.atto. The error cannot act as an owner. The pilot does not yet expose a general TransitionResult type or user-defined error payload.
 
 The checker stages the successor separately. Success owns only the successor. Failure receives the original state and field slots under a new binding, with the original spelling permanently moved. Both arms must settle the owner before returning. Only the selected path executes. The local actor adapter chooses the valid path from immutable arguments before granting its next edge. A failed guard never grants payment and cancellation requires its own authorization.
 

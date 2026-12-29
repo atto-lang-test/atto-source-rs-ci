@@ -73,7 +73,24 @@ positive.extend([
     (recover,lambda row: row[1] if row[1] else row[0]),
     (recover.replace("cancelled.cart","cancelled.reason"),lambda row: row[1] if row[1] else row[2]),
 ])
+typed_failure = Path(__file__).with_name("typed_failure.atto").read_text(encoding="utf-8")
+positive.append((typed_failure,1))
 def invalid_sources():
+    yield named.replace("transition pay:", "terminal state Bad { ReceiptId cart; } transition reject: Pending -> Bad; transition pay:"), "RETAIN_TYPE"
+    for old,new,code in [
+        ("failure.rejected_value","failure","ERROR_FIELD"),
+        ("failure.rejected_value","failure.unknown","ERROR_FIELD"),
+        ("original, failure)", "original, pending)", "DUPLICATE_BINDING"),
+        ("original, failure)", "original, original)", "DUPLICATE_BINDING"),
+        ("original, failure)", "original, reason)", "DUPLICATE_BINDING"),
+        ("const cancelled", "const failure", "DUPLICATE_BINDING"),
+        ("take! original", "take! failure", "UNKNOWN_OWNER"),
+        ("return paid.receipt", "return failure.rejected_value", "UNKNOWN_OWNER"),
+        ("original, failure)", "original, _)", "PAYLOAD_TYPE"),
+    ]:
+        require(old in typed_failure,old)
+        yield typed_failure.replace(old,new,1),code
+
     for old,new,code in [
         ("take! original", "take! pending", "MOVED"),
         ("paid.receipt", "pending.cart", "MOVED"),

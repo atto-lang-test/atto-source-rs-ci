@@ -1,6 +1,7 @@
 #pragma once
 #include "analyze.hpp"
 #include <algorithm>
+#include <optional>
 
 namespace atto::state_machine_v1 {
 // A slot is a checked int parameter index. No guest identifier is emitted as code.
@@ -12,6 +13,10 @@ struct Owner {
   std::size_t predecessor; // index of previous owner, or no_owner for construction
 };
 inline constexpr std::size_t no_owner = static_cast<std::size_t>(-1);
+struct NonZeroGuardError {
+  Name binding;
+  std::size_t rejected_value;
+};
 struct TypedProgram {
   Machine graph;
   std::vector<Name> parameters, parameter_types;
@@ -21,6 +26,7 @@ struct TypedProgram {
   std::size_t result_parameter;
   std::size_t condition = no_owner, else_result = no_owner;
   std::vector<Owner> else_owners;
+  std::optional<NonZeroGuardError> failure;
 };
 
 class ProgramParser {
@@ -62,7 +68,8 @@ class ProgramParser {
   void bind(bool checked=false) {
     if (ir.owners.size()>=256) reject("LIMIT",p.start);
     const auto dest = checked ? Name{"",p.start} : p.identifier();
-    if (arguments.contains(dest.text) || bindings.contains(dest.text))
+    if (arguments.contains(dest.text) || bindings.contains(dest.text) ||
+        (ir.failure && ir.failure->binding.text==dest.text))
       reject("DUPLICATE_BINDING",dest.offset);
     if (!checked) p.expect("=");
     const auto machine = p.identifier();
@@ -102,6 +109,13 @@ class ProgramParser {
       if (comma && !p.take(",")) reject("PAYLOAD_ARITY",p.start);
       if (p.token == ")") reject("PAYLOAD_ARITY",p.start);
       const auto arg = p.identifier();
+      if (ir.failure && arg.text==ir.failure->binding.text) {
+        if (!p.take(".") || !p.take("rejected_value")) reject("ERROR_FIELD",arg.offset);
+        if (field.type.text!="int") reject("PAYLOAD_TYPE",arg.offset);
+        next.payload.push_back({field.name,ir.failure->rejected_value,false});
+        comma=true;
+        continue;
+      }
       if (!arguments.contains(arg.text) ||
           ir.parameter_types.at(arguments.at(arg.text)).text != field.type.text) reject("PAYLOAD_TYPE",arg.offset);
       next.payload.push_back({field.name,arguments.at(arg.text),false});
@@ -138,6 +152,13 @@ public:
         if (!ir.types.contains(f.type.text)) reject("FIELD_TYPE",f.type.offset);
     }
     for (const auto& e : ir.graph.edges) {
+      // Retention is implicit by field name, even on edges unused by main.
+      const auto& src=ir.graph.states.at(states.at(e.from.text));
+      const auto& dst=ir.graph.states.at(states.at(e.to.text));
+      for (const auto& a : src.fields)
+        for (const auto& b : dst.fields)
+          if (a.name.text==b.name.text && a.type.text!=b.type.text)
+            reject("RETAIN_TYPE",b.name.offset);
       if (!e.nonzero.text.empty()) guards.emplace(e.operation.text,e.nonzero.text);
       const auto to = states.at(e.to.text);
       edges.emplace(std::make_pair(states.at(e.from.text),to),e.operation.text);
@@ -223,7 +244,15 @@ private:
     auto name=p.identifier();
     if (bindings.contains(name.text) || arguments.contains(name.text))
       reject("DUPLICATE_BINDING",name.offset);
-    if (recovery) { p.expect(","); p.expect("_"); }
+    if (recovery) {
+      p.expect(",");
+      if (!p.take("_")) {
+        auto error=p.identifier();
+        if (error.text==name.text || arguments.contains(error.text) || bindings.contains(error.text))
+          reject("DUPLICATE_BINDING",error.offset);
+        ir.failure=NonZeroGuardError{error,ir.condition};
+      }
+    }
     p.expect(")"); p.expect("->"); p.expect("{");
     ir.owners.at(live).binding=name;
     bindings.emplace(name.text,live);
@@ -242,10 +271,10 @@ private:
     // Transfer the original payload under a fresh name. Keep the source
     // binding as a tombstone even though the state and revision are unchanged.
     bindings.at(ir.owners.at(live).binding.text)=no_owner;
+    ir.condition=success.ir.condition;
     arm_binding(true);
     p.expect("end"); p.expect(";");
     // All scalar emitters select owners on zero and else_owners on nonzero.
-    ir.condition=success.ir.condition;
     ir.else_result=success.ir.result_parameter;
     ir.else_owners=std::move(success.ir.owners);
   }

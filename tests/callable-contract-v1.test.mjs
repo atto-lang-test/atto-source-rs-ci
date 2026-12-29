@@ -293,3 +293,34 @@ test('serial admission requires quiescence even when reentrant, synchronous expl
   assert.ok(cb.admit().admitted);
   assert.ok(exploreInterleavings({mode:'single-threaded'}).states < exploreInterleavings().states);
 });
+
+const stage = (operation, length, instance='cb') => ({instance, effect:'collection',operation,length});
+const stages = (calls, bound) => checkedLowering({
+  aliases:{alias:'cb'}, entry:'e', blocks:{e:{calls,exit:'success',exitSpan:{line:20}}}
+}, {cb:bound}, {cb:local});
+test('normal eager edges count attempts without allocating one IR node per element', () => {
+  for (const op of ['map','filter','find']) {
+    assert.deepEqual(stages([stage(op,0)],'never').violations,[]);
+    assert.deepEqual(stages([stage(op,1)],'once').violations,[]);
+    assert.equal(stages([stage(op,2)],'once').violations[0].code,'permission-exceeded');
+    assert.deepEqual(stages([stage(op,3)],'between<1,3>').violations,[]);
+  }
+  assert.deepEqual(stages([stage('map',1000000000)],'exactly<1000000000>').violations,[]);
+  assert.deepEqual(stages([stage('filter',3)],'exactly<3>').violations,[]);
+  assert.equal(stages([stage('find',3)],'exactly<3>').violations[0].span.line,20);
+  assert.equal(stages([stage('map',1,'alias'),start,success],'once').violations[0].index,1);
+  for (const n of [undefined, -1, 1.5, Infinity, 2**53]) assert.throws(()=>stages([stage('map',n)],'many'));
+  assert.throws(()=>stages([stage('flat_map',1)],'many'));
+  assert.throws(()=>stages([{...start,count:8},success],'once'));
+});
+test('publication is conditional on nonempty input and diagnostics retain original alias and position', () => {
+  const p = structuredClone(ordered);
+  p.producers.second = 'commit';
+  p.blocks = {e:{calls:[stage('filter',0,'commit'),call('a','start'),success],exit:'success'}};
+  assert.equal(lower(p).violations[0].code,'missing-prerequisite');
+  p.blocks.e.calls[0].length=1;
+  assert.deepEqual(lower(p).violations,[]);
+  p.blocks.e.calls.push({...call('b','start'),span:{line:9,column:3}},success);
+  const v = lower(p).violations[0];
+  assert.deepEqual([v.code,v.index,v.reference,v.span],['permission-exceeded',3,'b',{line:9,column:3}]);
+});

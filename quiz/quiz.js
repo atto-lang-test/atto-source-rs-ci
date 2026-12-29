@@ -1462,7 +1462,7 @@ function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][
 function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n>=83?({E:'Easy',I:'Intermediate',A:'Advanced'}["EIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAA"[n-83]]):n<33?'Easy':([34,35,36,39,40,47,48,49,73,74,75,76,77,78,79,80,81,82].includes(n)?'Advanced':'Intermediate')]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAA"[n]]]));
 function shuffleQuestions(){const tiers=new Map(difficultyOrder.map(level=>[level,[]]));for(const q of questions)tiers.get(difficultyByQuestion.get(q[0])).push(q);questions.splice(0,questions.length,...difficultyOrder.flatMap(level=>shuffle(tiers.get(level))));}
 shuffleQuestions();
 

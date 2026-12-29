@@ -37,20 +37,22 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
     history.delete(i);
     show();
    },prefix);
-   const multi=prefix.startsWith('An actor');
+   const correctCount=prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto'].includes(prefix)?4:1;
+   const multi=correctCount>1;
+   assert.equal(await page.locator('#options input[type=checkbox]').count(),multi?6:0);
    await page.check('#options input[value="0"]');
    await page.click('#check');
    if(multi){
-    assert.match(await page.textContent('#feedback'),/1 of 4/);
+    assert.ok((await page.textContent('#feedback')).includes('1 of '+correctCount));
     await page.click('#edit');
-    for(const n of [1,2,3])await page.check('#options input[value="'+n+'"]');
+    for(let n=1;n<correctCount;n++)await page.check('#options input[value="'+n+'"]');
     await page.click('#check');
    }
    assert.equal(await page.textContent('#feedback'),'Correct!');
@@ -59,6 +61,8 @@ try {
    const diagram=page.locator(tree?'#supervision-tree':'#placement-tables');
    assert.ok(await diagram.isVisible());
    assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
+   if(prefix==='An actor declared')assert.ok((await diagram.innerText()).includes('Queued'));
+   if(prefix==='One ordinary Atto')assert.deepEqual(await diagram.locator('tr td:first-of-type').allTextContents(),['VM-wide','Private','Tenant pool']);
    if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
    }else assert.equal(await diagram.locator('table').count(),multi?1:2);

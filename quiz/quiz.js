@@ -178,28 +178,41 @@ const questions = [
     "Separate reading from writing and check aliases beyond the outer variable."
   ],
   [
-    "What does define serial actor request under the proposed scheduling contract?",
+    "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)",
     [
-      "One live DATA receive gate, including while suspended, and at most a Fixed(1) physical carrier ceiling for the actor's guest work",
-      "One message admitted globally across the whole TenantVM",
-      "Permanent pinning to one OS thread for the actor's entire lifetime",
-      "A dedicated OS process that cannot run concurrently with other actors"
+      "B can wait in the mailbox, but its handler cannot start until A’s handler finishes.",
+      "The worker that ran A can run other eligible work while A waits.",
+      "A can resume on a different worker, but at most one worker at a time can run this actor’s code.",
+      "B can start immediately because A is no longer using a worker.",
+      "The worker that ran A must stay idle until A resumes.",
+      "While A waits, two workers can run this actor’s child tasks in parallel."
     ],
-    [0],
-    "Actor scheduling policy v1 is proposed and NOT compiler-implemented or guest-verified. define serial actor has a hard Fixed(1) physical execution cap and a separate one-live-DATA-receive gate, including suspended receives; max_parallelism other than 1 is rejected. When a receive suspends, the actor's non-receive methods and child Tasks may interleave on that one carrier, but they never execute simultaneously on another carrier. Suspend/await releases the physical carrier but retains the logical stack, receive permit and quota. Serial is independent of affinity and does not confer confinement; the policy is not a dedicated worker guarantee or OS thread pin.",
-    "Distinguish one live receive gate from physical carrier ceiling and affinity."
+    [
+      0,
+      1,
+      2
+    ],
+    "Suppose A asks a payment service to confirm an order and B asks to cancel it. Under the proposed serial policy, the actor can queue B while it waits for the payment reply. It must finish handling A before it starts handling B.\n\nTwo limits apply. First, only one ordinary message handler (a DATA receive) can be in progress. At await, A keeps its place, local values and permission to finish. It still counts toward the actor’s quota.\n\nSecond, at most one worker thread can execute this actor’s code at any instant. That is what Fixed(1) means. While A waits, the worker can run another actor. An eligible child task or other method of this actor can also run during the pause, one at a time. A can later resume on any eligible worker.",
+    "At await, the worker becomes available. Has the actor finished handling A? Think about what B is waiting for."
   ],
   [
-    "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?",
+    "One ordinary Atto actor receives two messages. Without a serial restriction, when can their handlers run at the same time, and which worker threads can run them? (Pick true statements.)",
     [
-      "Yes — ordinary actors default to a PoolSize ceiling over their authorized execution-domain pool (shared, isolated or untrusted), with bounded quotas, multiple live receives on separate stacks and checked state access",
-      "No — every ordinary actor is semantically serial by default and must opt into parallelism",
-      "Yes — all actors share one global PoolSize thread pool, including isolated and untrusted tenant actors",
-      "No — parallelism is forbidden inside one TenantVM"
+      "Both handlers can run in parallel if the actor’s pool has enough eligible workers and its limits allow it.",
+      "Each handler has its own call stack. The runtime still checks access to the actor’s mutable state.",
+      "Shared actors use a common trusted pool. Each isolated actor gets a private pool. Untrusted actors use their tenant’s separate pool.",
+      "With only one worker, the second handler can run while the first is suspended.",
+      "The actor can borrow idle workers from any tenant’s pool when its own pool is busy.",
+      "Each new message gets a dedicated OS thread for the entire handler call."
     ],
-    [0],
-    "Actor scheduling policy v1 is a PROPOSED target, not compiler-implemented or guest-verified. Ordinary actors are parallel-executable by default with a PoolSize ceiling: PoolSize requests the current eligible healthy carrier count of the actor's authorized execution-domain pool, not the configured target, process thread count or a spawn-time snapshot, capped by actor, tenant and scheduler-global budgets and recalculated on admission or pool resize/retirement. Execution domains use distinct pools: trusted shared actors use the bounded VM-wide trusted shared pool, each isolated actor gets a lazily created private pool under a global cap, and untrusted actors use a distinct tenant-scoped pool and TenantVM per tenant generation; the host trust floor overrides declared domains. The runtime may admit several DATA receives at once, each on its own invocation stack with runtime-verified invocation identity, and mutable state access is protected by checked state-loan arbitration — subject to bounded queue, live-invocation, stack and tenant quotas. Only define serial actor has a Fixed(1) physical carrier cap and a separate one-live-DATA-receive gate. Suspend/await releases the physical carrier but retains the logical stack and quota; a one-worker pool gives sequential physical execution without rewriting an ordinary actor as serial.",
-    "Think default parallelism, PoolSize over each actor's execution-domain pool, and explicit serial actors."
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Imagine two requests to the same catalog actor. Under Atto’s proposed default, the second can start before the first finishes. With two eligible workers, both can execute at once. With one, they can take turns when one suspends. A serial actor would make the second message wait until the first handler finished.\n\nWhich workers count? Shared actors use a bounded, VM-wide trusted pool. Each isolated actor gets its own private pool when it first needs one. Untrusted actors run in a sandboxed TenantVM with a separate pool for that tenant generation. Idle threads in another pool do not count.\n\nPoolSize is an upper limit, not a reservation. It tracks the healthy workers currently eligible in that pool. If the pool has eight workers but the actor’s budget allows two, at most two can run its code at once. Tenant and system limits can lower that further. Each active handler uses its own stack and quota, and conflicting updates to actor state must wait for safe access.",
+    "Suppose the first handler is waiting for a database reply. Could the second make progress with just one worker? What would it take for both to execute at exactly the same instant?"
   ],
   [
     "What does the suspends fnc effect communicate?",
@@ -1361,8 +1374,8 @@ const explanationDiagrams = {
   "What does copy! represent under the candidate copy and ownership contract?": "copy! on a:\n  fresh concrete root b\n  immediate fields copied; embedded values by value\n  immutable refs may be reused\n  mutable descendants: read-only sharing only when verified\n\nIf sharing cannot be verified -> reject (E_COPY_SHALLOW_ALIAS).\nNo implicit deep copy or copy-on-write.",
   "What does copy!! represent under the candidate copy and ownership contract?": "copy!! on a:\n  fresh mutable graph b\n  explored with one memo/context per invocation\n  internal repeated refs and cycles preserved where supported\n  failure -> rollback unpublished allocations\n\nRequires DeepCopyable; separate from Copyable.\nNot implicit on send.",
   "Which access arrangements does Atto's intended ownership model allow?": "Allowed phases:\n  Exclusive:  Writer --> [ value ]\n  Shared:     Reader --> [ value ]\n              Reader --> [ value ]\n              (no writer)\n\nNot allowed: writer + shared reader,\nor mutation through a shared view.",
-  "What does define serial actor request under the proposed scheduling contract?": "define serial actor\n  one live DATA receive (including suspended)\n  at most Fixed(1) physically executing carrier\n\nSuspended receive releases carrier but retains\nlogical stack, receive permit and quota.\nNon-receive methods/Tasks may interleave on that carrier,\nnever run simultaneously on another carrier.\nAffinity and confinement are separate. PROPOSED target.",
-  "Can ordinary Atto actors execute in parallel by default under the proposed scheduling policy?": "ORDINARY ACTOR DEFAULT (PROPOSED)\n  max_parallelism = PoolSize (elastic ceiling)\n  PoolSize = eligible healthy carriers in the actor's\n             authorized execution-domain pool, capped by\n             actor / tenant / global budgets, recalculated\n             at admission and pool resize/retirement\n  domain pools:\n    shared    -> bounded VM-wide trusted shared pool\n    isolated  -> lazy private pool per actor instance\n    untrusted -> tenant-scoped pool + TenantVM\n  bounded queue/live/stack/tenant quotas\n  several receives may be live at once, each on its own stack\n  with runtime-verified identity; state access is guarded\n  by checked state loans (no shared mutable state access)\n\nOnly serial actor has Fixed(1) + one-live-receive gate.\nSuspension releases carrier, not stack/quota.\nPROPOSED target; NOT compiler/guest verified.",
+  "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)": "| Stage | Message A | Message B |\n| --- | --- | --- |\n| B arrives | Waiting for reply | Queued |\n| A resumes | Uses reply | Queued |\n| A finishes | Done | Can start |",
+  "One ordinary Atto actor receives two messages. Without a serial restriction, when can their handlers run at the same time, and which worker threads can run them? (Pick true statements.)": "| Actor class | Worker pool | Who uses it? |\n| --- | --- | --- |\n| Shared | VM-wide | Trusted shared actors |\n| Isolated | Private | One isolated actor |\n| Untrusted | Tenant pool | Actors in that TenantVM |",
   "What does the suspends fnc effect communicate?": "suspends fnc\n  may suspend 0..N times\n  not a must-suspend marker\n  no artificial yield or thread required\n\nStatic effect still travels with the callable\nso callers reason about lifetimes and cancellation.",
   "Why give actors separate heaps? (Pick true statements.)": "[ Actor A heap ] -- typed transfer ---> [ Actor B heap ]\n   local ownership analysis                  local ownership analysis\n\nNo arbitrary mutable alias edge.\nNot a guarantee of deadlock freedom or\nelimination of message/effect/capability checks.",
   "What does checkpoint! aim to support?": "Actor state --> consistent checkpoint --> durable storage\n                      |\n                      v\n              later restore/recovery\n\nRequires consistency, message settlement,\nschema compatibility and generation fencing.",
@@ -1542,7 +1555,7 @@ const hintSamples=[
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
  [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
  [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
- [/What does define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
+ [/An actor declared with define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
@@ -1615,8 +1628,8 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Use reply"||label==="Apples")cell.className="green";
-     else if(label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     else if(label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);
    });

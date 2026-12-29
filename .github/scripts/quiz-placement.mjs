@@ -14,6 +14,8 @@ try {
    const others=questions.filter(q=>!chosen.includes(q)).sort((a,b)=>Number(explanationDiagrams[a[0]]?.startsWith("| ")??false)-Number(explanationDiagrams[b[0]]?.startsWith("| ")??false));
    questions.splice(0,questions.length,chosen[0],others.shift(),chosen[1],...others);
   });
+  assert.equal(await page.evaluate(()=>questions.length),177);
+  assert.match(await page.innerText('#welcome'),/177 questions/);
   await page.click('#start');
   for(const prefix of ['How do shard!', 'Two tenants run']){
    assert.ok((await page.textContent('#question')).startsWith(prefix));
@@ -37,19 +39,24 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
     history.delete(i);
     show();
    },prefix);
+   if(['You build the same','A server runs Atto','You call choose'].includes(prefix)){
+    assert.match(await page.innerText('#difficulty'),/Intermediate/);
+    await page.click('#hint-box summary');
+    if(prefix==='You call choose')assert.match(await page.innerText('#hint-code'),/choose\(rebind Person p, Person bob\): int \{\s+set p <- bob;/);
+   }
    const ownership=prefix==='A cart owns';
    if(ownership){
     await page.click('#hint-box summary');
     assert.match(await page.innerText('#clue'),/same items/);
    }
-   const correctCount=ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto'].includes(prefix)?4:1;
+   const correctCount=ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
    const multi=correctCount>1;
    assert.equal(await page.locator('#options input[type=checkbox]').count(),multi?6:0);
    await page.check('#options input[value="0"]');

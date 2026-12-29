@@ -1405,9 +1405,69 @@ const questions = [
 ["Does importing a garbage-collected JVM or .NET library necessarily violate Atto's zero-GC objective?",["Not necessarily: foreign managed objects can remain in an explicitly bounded foreign runtime","Yes, any foreign GC is forbidden by definition","No, foreign references can freely escape into any actor","It proves Atto itself requires tracing GC"],[0],"Atto's compiler-managed reclamation target is distinct from a foreign runtime's internal GC. Foreign handles, lifetime, retention and pause effects require explicit contracts; strict profiles may reject such imports.","Separate Atto-owned memory from foreign managed memory."],
 ["What must be checked before exposing a foreign mutable object to multiple actors?",["Ownership, aliasing, thread safety, capability and lifetime contracts","Only its class name","Only whether it is garbage collected","Nothing if it is a Java or C# object"],[0],"A managed reference is not automatically safe to transfer. Reject unchecked mutable aliases; use qualified copying, immutable sharing or capability-mediated services.","Managed memory safety does not imply actor isolation."],
 ["How should blocking foreign library calls and callbacks interact with Atto actors?",["Use declared effects, qualified execution lanes and generation-fenced callback admission","Block any scheduler carrier without limits","Invoke callbacks after actor retirement","Hide blocking and suspension from static analysis"],[0],"Foreign blocking, reentrancy, cancellation and callback lifetime must be explicit. Unsupported contracts fail closed; callbacks cannot revive retired incarnations.","Consider scheduler starvation and stale callbacks."],
-["What does successful JVM or .NET library interoperability prove about Atto's other backends?",["Only the tested backend, library, profile and contract are qualified","All native backends automatically support the library","Every TenantVM can import arbitrary code","AOT and isolation are automatically verified everywhere"],[0],"Interop evidence is scoped to exact artifacts, backend and trust profile. Native AOT, JVM/CLR hosting and restricted guests need independent qualification.","Separate a passing interoperability test from universal portability."]
+["What does successful JVM or .NET library interoperability prove about Atto's other backends?",["Only the tested backend, library, profile and contract are qualified","All native backends automatically support the library","Every TenantVM can import arbitrary code","AOT and isolation are automatically verified everywhere"],[0],"Interop evidence is scoped to exact artifacts, backend and trust profile. Native AOT, JVM/CLR hosting and restricted guests need independent qualification.","Separate a passing interoperability test from universal portability."],
+[
+  "You build the same Atto program for the JVM, .NET and WebAssembly. What can differ across compiler backends? (Pick true statements.)",
+  [
+    "The Java backend targets the JVM and GraalVM Native Image. The .NET backend targets CIL and .NET Native AOT.",
+    "The Rust-based compiler can target WebAssembly. Running the resulting module requires a compatible host.",
+    "Calling a Java library on the JVM can work even when that library has no supported binding on another backend.",
+    "A backend can reject an unsupported feature even when another compiler accepts it.",
+    "Once the JVM backend passes an actor test, the .NET and WebAssembly backends have passed that test too.",
+    "A backend may silently drop Atto’s borrowing rules if its host has a garbage collector."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Imagine a report generator that uses a Java PDF library. Its Atto calculations may be portable, but a .NET or WebAssembly build needs a supported way to generate that PDF. The compiler should diagnose an unsupported dependency.\n\nBackends can differ in code generation, host libraries, platform services and feature coverage. For a supported feature, the same Atto ownership and actor rules apply. Test each backend and configuration independently. Producing JVM bytecode, CIL or Wasm alone does not establish that all guest code was compiled ahead of time.",
+  "Which parts of a PDF generator belong to the language, and which depend on the target machine or its libraries?"
+],
+[
+  "A server runs Atto guest code on one worker instead of several. While an actor awaits a network reply, what can the NIO reactor, Mailmen and scheduler do? (Pick true statements.)",
+  [
+    "The host’s NIO reactor can detect socket readiness or I/O completion while the guest invocation is suspended.",
+    "Mailmen can check and deliver eligible messages to bounded actor mailboxes without running the actors’ handlers.",
+    "The scheduler can run another eligible actor on the guest worker while the first invocation waits.",
+    "In the usual multithreaded guest mode, eligible handlers can also execute in parallel on different workers.",
+    "Single-threaded guest execution requires every host service to run on the guest worker.",
+    "The NIO reactor must run the actor’s handler itself as soon as a socket is readable."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Atto’s primary design uses multiple guest workers. The single-threaded alternative allows one worker at a time to run guest code in that domain. Several invocations can still be in progress.\n\nSuppose actor A awaits a reply. Its continuation keeps its place while the worker runs actor B. The host’s nonblocking I/O (NIO) reactor watches for I/O events. Once the result is ready, the scheduler can resume A on the guest worker.\n\nThink of a Mailmen reactor as a delivery loop for actor messages. It serves a different purpose from the NIO reactor. A Mailman checks admission and delivers a message to a mailbox. The scheduler decides when guest code handles it. Local messages need no socket, and an I/O completion can wake a continuation directly. Separate host threads can keep these services moving in either guest mode.",
+  "If actor A is waiting and actor B is ready, who watches the socket, who delivers mailbox messages and who runs B?"
+],
+[
+  "You call choose(alice, bob) with two Person objects. How does Atto pass them without requiring C-style & and * at the call site, and what does rebind change? (Pick true statements.)",
+  [
+    "An ordinary object argument is borrowed for the call by default. The caller keeps ownership.",
+    "The compiler can reuse the incoming reference without creating a separate local copy of the pointer.",
+    "With rebind Person p, the function can use set p <- bob; to make its local p refer to Bob. The caller’s alice still refers to Alice.",
+    "Changing which object p refers to does not by itself grant permission to modify either object.",
+    "Because the call looks like Java, Atto must allocate a new reference slot for every object argument.",
+    "After set p <- bob; the caller’s alice variable also refers to Bob."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "In C you might write &x to take an address and *p to access the value there. For ordinary Atto object calls, write choose(alice, bob) and use p.value inside the function. The compiler checks the borrow.\n\nJava passes an object reference by value. Reassigning the parameter changes the local reference. Atto’s intended default is a scoped read-only borrow for ordinary nonprimitive arguments. A parameter starts fixed. The compiler may reuse the reference directly, even avoiding a separate copy of the reference itself. A calling convention can still require a copy. Neither language needs to clone the object just to call the function.\n\nWith rebind, only the local name switches objects. The example returns Bob’s value, and the caller’s alice still refers to Alice. A compiler can defer creating a new local value until set executes. Use mut for permission to modify the borrowed object. Primitive values keep their value semantics.",
+  "Trace p before and after set p <- bob; in the example. Which name belongs to the caller? Which name exists only inside choose?"
+]
 ];
 const explanationDiagrams = {
+"You build the same Atto program for the JVM, .NET and WebAssembly. What can differ across compiler backends? (Pick true statements.)": "| Compiler | Target example | Check separately |\n| --- | --- | --- |\n| atto-source.java | JVM | Java library |\n| atto-source.net | .NET | CIL or Native AOT |\n| atto-source.rs | Wasm | Host imports |",
+"A server runs Atto guest code on one worker instead of several. While an actor awaits a network reply, what can the NIO reactor, Mailmen and scheduler do? (Pick true statements.)": "| Work | One guest worker | Multiple guest workers |\n| --- | --- | --- |\n| NIO reactor | Host I/O | Host I/O |\n| Mailmen | Delivery | Delivery |\n| Guest code | A pauses, B runs | A and B can run together |",
+"You call choose(alice, bob) with two Person objects. How does Atto pass them without requiring C-style & and * at the call site, and what does rebind change? (Pick true statements.)": "| Name | Before set | After set |\n| --- | --- | --- |\n| Caller’s alice | Alice | Alice |\n| Local p | Alice | Bob |\n| Caller’s bob | Bob | Bob |",
   "You’re contributing to AttoLang and find ores and oreslang in older files. Where did those names come from?": "| Found in | Example | Contributor action |\n| --- | --- | --- |\n| Current guide | Oreslang | Use AttoLang |\n| Legacy test | demo.ores | Keep filename |\n| Runtime docs | OresVM | Keep name |",
   "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?": "CLI ROLES (naming contract)\n\n atto        developer / driver CLI\n attoc       compiler CLI where implemented\n atto-format formatter project\n\nNaming contract does not certify that every\nbackend exposes every command.",
   "What does the draft native-header separate-compilation proposal require for consuming a .atto.h interface?": "CLIENT --(generated or validated .atto.h)--> PROVIDER ABI\n\nInterface must include:\n target triple, data layout, calling convention,\n runtime ABI version, qualified symbols,\n parameter/result representations, ownership and borrow\n lifetimes, effects, error convention, actor protocols.\n\nUnknown schema or unsupported types -> fail closed.\nDigest = integrity identifier, not publisher authentication.\nAll tests/proofs NOT_EXECUTED until recorded.",
@@ -1582,14 +1642,14 @@ function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][
 function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAA"[n]]]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIII"[n]]]));
 difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
 function shuffleQuestions(){const tiers=new Map(difficultyOrder.map(level=>[level,[]]));for(const q of questions)tiers.get(difficultyByQuestion.get(q[0])).push(q);questions.splice(0,questions.length,...difficultyOrder.flatMap(level=>shuffle(tiers.get(level))));}
 shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1602,6 +1662,7 @@ function formatCode(node,text){
 const hintSamples=[
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
  [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
+ [/^You call choose/, "fnc choose(rebind Person p, Person bob): int {\n    set p <- bob;\n    return p.value;\n}\n// choose(alice, bob)"],
  [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
  [/An actor declared with define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
@@ -1682,8 +1743,8 @@ function renderMarkdownDiagram(markdown){
     if(cell.tagName==="TD"){
      const label=cell.textContent;
      if(label==="Conflict")cell.className="conflict";
-     else if(label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
-     else if(label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+     else if(label==="Delivery"||label==="Bob"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     else if(label==="Alice"||label==="Host I/O"||label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);
    });

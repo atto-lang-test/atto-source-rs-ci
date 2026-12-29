@@ -37,7 +37,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -67,13 +67,18 @@ try {
    const build=prefix==='When you run atto build', grant=prefix==='An actor needs to read';
    if(build)assert.deepEqual(await page.locator('#question code').allTextContents(),['atto build','attoc']);
    if(grant)assert.deepEqual(await diagram.locator('th[scope=row]').allTextContents(),['Trusted host','Supervisor','Child actor']);
+   const cart=prefix==='A checkout actor has';
+   if(cart){
+    assert.equal(await page.locator('#question code').textContent(),'ActorRef');
+    assert.deepEqual(await diagram.locator('tr:last-child td').allTextContents(),['Receives 3','Sends 3']);
+   }
    if(branding){
     assert.deepEqual(await page.locator('#question code').allTextContents(),['ores','oreslang']);
     assert.deepEqual(await diagram.locator('tr td:last-child').allTextContents(),['Use AttoLang','Keep filename','Keep name']);
    }
    if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
-   }else assert.equal(await diagram.locator('table').count(),multi||branding||build||grant?1:2);
+   }else assert.equal(await diagram.locator('table').count(),multi||branding||build||grant||cart?1:2);
    if(await page.isEnabled('#back')){
     await page.click('#back');
     if(tree)assert.equal(await page.locator('#supervision-tree').count(),0);

@@ -1232,7 +1232,20 @@ const questions = [
 ],
 ["What happens to shared instructions when one actor terminates?",["They remain available while other invocations need them","They are always immediately freed","They move into the terminating heap","All other actors must restart"],[0],"Code lifetime is independent of any single actor; retirement requires no remaining references.","Consider the distinction shown by the question: What happens to shared instructions when one actor terminates."],
 ["Why distinguish actor heaps from TenantVM memory?",["Ownership boundaries and tenant security boundaries serve different purposes","Every heap is a complete security sandbox","All tenants must share mutable heaps","TenantVMs contain only instructions"],[0],"A heap constrains ownership; tenant confinement additionally needs validated execution and capabilities.","Consider the distinction shown by the question: Why distinguish actor heaps from TenantVM memory."],
-["Can an actor directly dereference another actor's private heap pointer?",["Not under the isolated-heap target","Always","Only when the other actor is sleeping","Only if the pointer is copied"],[0],"Private heap references are not cross-actor communication capabilities.","Consider the distinction shown by the question: Can an actor directly dereference another actor's private heap pointer."],
+[
+  "A checkout actor has an ActorRef for a cart actor. How can checkout find out how many items are in the cart?",
+  [
+    "Send a request to the cart’s mailbox. The cart reads its own state and replies with the item count.",
+    "Use the ActorRef to look up the cart’s memory address and read the item count directly.",
+    "Ask the cart to send a pointer to its private item list in a read-only message.",
+    "Wait until both actors run on the same worker thread, then read the cart’s item list."
+  ],
+  [
+    0
+  ],
+  "An ActorRef tells checkout where to send a message. It gives checkout no memory address for the cart’s private data. In Atto’s design, the cart also cannot put a raw pointer to its private list in an ordinary typed message. Marking the message read-only or sharing a worker thread does not change that rule.\n\nSuppose the cart’s message protocol supports an item-count request. Checkout sends the request, the cart counts its items and replies with the number 3. Only the cart touches its list. If a shopper adds another item, checkout’s earlier reply still says 3. It can ask again for an updated count.",
+  "If the cart adds a fourth item after replying “3”, would checkout’s earlier reply change?"
+],
 ["How can Atto reclaim memory without tracing GC?",["Compiler-managed ownership and lifetime reclamation","Never free allocations","Trace every heap periodically","Copy every allocation to disk"],[0],"The target uses ownership and lifetime analysis plus appropriate runtime reclamation, not mandatory tracing.","Consider the distinction shown by the question: How can Atto reclaim memory without tracing GC."],
 ["When is zero-copy ownership transfer possible?",["When ownership, allocator lifetime and transfer authority permit it","Whenever a pointer is available","Whenever both actors are concurrent","Only after copying every byte"],[0],"Transfer must invalidate sender access and preserve allocation lifetime; not every representation permits it.","Consider the distinction shown by the question: When is zero-copy ownership transfer possible."],
 ["Why is zero-copy transfer across TenantVMs harder?",["Allocator provenance and security-domain constraints must be preserved","TenantVMs cannot communicate","All transfers require tracing GC","Pointers automatically grant authority"],[0],"Cross-domain transfer may require validation or copying rather than exposing raw memory.","Consider the distinction shown by the question: Why is zero-copy transfer across TenantVMs harder."],
@@ -1463,7 +1476,7 @@ const explanationDiagrams = {
 "When Atto starts another actor from the same compiled program, does it need to copy the program into the new actor’s heap?": "| Add-item handler | Cart A | Cart B |\n| --- | --- | --- |\n| Shared code | Same RX pages | Same RX pages |\n\n| Private heap | Cart A | Cart B |\n| --- | --- | --- |\n| Before | Empty | Empty |\n| After | Apples | Bread |",
 "What happens to shared instructions when one actor terminates?": "Actor A exits -> code remains -> actor B",
 "Why distinguish actor heaps from TenantVM memory?": "TenantVM -> actor A heap | actor B heap",
-"Can an actor directly dereference another actor's private heap pointer?": "┌────────────────┐       ┌────────────────┐\n│ Actor A        │       │ Actor B        │\n│ Private heap A │   ×   │ Private heap B │\n└───────┬────────┘       └────────▲───────┘\n        └── typed message ────────┘\n        No direct private-pointer access",
+"A checkout actor has an ActorRef for a cart actor. How can checkout find out how many items are in the cart?": "| Step | Checkout actor | Cart actor |\n| --- | --- | --- |\n| Request | Asks for count | Receives request |\n| Local read | Waits for reply | Counts 3 items |\n| Reply | Receives 3 | Sends 3 |",
 "How can Atto reclaim memory without tracing GC?": "┌──────────┐   ┌──────────────────┐\n│ Allocate │ → │ Owned value live │\n└──────────┘   └────────┬─────────┘\n                        │ lifetime ends\n                        ▼\n               ┌──────────────────┐\n               │ Compiler cleanup │\n               └────────┬─────────┘\n                        ▼\n                  Storage reclaimed",
 "When is zero-copy ownership transfer possible?": " BEFORE                 AFTER ACCEPTANCE\n┌────────────┐          ┌────────────┐\n│ Sender     │          │ Receiver   │\n│ owns value │          │ owns value │\n└─────┬──────┘          └─────┬──────┘\n      │    checked transfer   │\n      └──────► [payload] ◄────┘\n Sender loses access; no second mutable owner.",
 "Why is zero-copy transfer across TenantVMs harder?": "Domain A -> validated transfer -> Domain B",
@@ -1645,8 +1658,8 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
-     else if(label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     else if(label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);
    });

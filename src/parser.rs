@@ -277,7 +277,8 @@ pub(crate) const SIGNED_TUPLE_CANDIDATE: &str = "$atto_signed_tuple:";
 pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     let [member, first, ..] = tokens else { return false; };
     let Tok::Ident(name) = &member.tok else { return false; };
-    if is_reserved(name) || name == "do" || first.pos.line < member.pos.line
+    if is_reserved(name) || name == "do" || name.ends_with('!') || first.pos.line < member.pos.line
+        || (first.pos.line != member.pos.line && matches!(&first.tok, Tok::Ident(n) if n != "true" && n != "false"))
         || (first.pos.line == member.pos.line
             && first.pos.col <= member.pos.col.saturating_add(name.chars().count() as u32)) {
         return false;
@@ -292,19 +293,15 @@ pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
     }
 }
 
-// Literal-led direct invocation is the first non-member pilot. Preserve
-// ordinary binary operators, typed declarations and contextual identifier
-// syntax until their complete grammar has been audited.
+// A following identifier can start a new statement. Literal arguments
+// support line breaks, and only .call can introduce signed alternatives.
 pub(crate) fn bare_direct_operand_start(tokens: &[Token]) -> bool {
-    let [callee, first, ..] = tokens else { return false; };
-    let Tok::Ident(name) = &callee.tok else { return false; };
-    if is_reserved(name) || first.pos.line < callee.pos.line
-        || (first.pos.line == callee.pos.line
-            && first.pos.col <= callee.pos.col.saturating_add(name.chars().count() as u32)) {
-        return false;
-    }
-    matches!(&first.tok, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Duration(_))
-        || matches!(&first.tok, Tok::Ident(n) if n == "true" || n == "false")
+    bare_call_operand_start(tokens)
+        && !matches!(tokens[1].tok, Tok::Minus | Tok::Plus)
+}
+
+pub(crate) fn bare_receiver(name: &str, member: bool) -> bool {
+    (member && name == "self") || (!is_reserved(name) && !name.ends_with('!'))
 }
 
 pub fn is_reserved(name: &str) -> bool {
@@ -6764,9 +6761,7 @@ impl Parser {
     fn parse_bare_root(&mut self, grouped: bool) -> R<Expr> {
         let pos = self.pos();
         let receiver = match self.peek() {
-            Tok::Ident(name) if name == "self" && *self.peek_at(1) == Tok::Dot => name.clone(),
-            // Fused bang keywords (`trap!`) are operators, never bare callees.
-            Tok::Ident(name) if !is_reserved(name) && !name.ends_with('!') => name.clone(),
+            Tok::Ident(name) if bare_receiver(name, *self.peek_at(1) == Tok::Dot) => name.clone(),
             _ => return self.parse_expr(),
         };
         if self.erlang_body && !grouped {
@@ -6841,7 +6836,10 @@ impl Parser {
                 if grouped { "grouped bare call requires ')'" }
                 else { "bare call statement requires an explicit ';'" }));
         }
-        let mut marker = if callable_value {
+        let mut marker = if signed {
+            // The tuple pass needs the ambiguity marker even for multiple arguments.
+            "$atto_bare_call".to_owned()
+        } else if callable_value {
             match &self.toks[root + 2].tok {
                 Tok::Ident(name) => name.clone(), _ => unreachable!("checked member"),
             }

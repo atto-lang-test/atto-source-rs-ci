@@ -187,7 +187,7 @@ fn tuple_items(t: &[Token]) -> Option<Vec<&[Token]>> {
 }
 
 fn signed_group_candidate(t: &[Token]) -> bool {
-    t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+    t.get(1).is_some_and(|x| matches!(&x.tok, Tok::Ident(n) if crate::parser::bare_receiver(n, true)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
         && t.get(3).is_some_and(|x| word(x, "call"))
         && t.get(4).is_some_and(|x| matches!(x.tok, Tok::Minus | Tok::Plus))
@@ -200,7 +200,7 @@ fn tuple_items_inner(t: &[Token], signed_alternative: bool) -> Option<Vec<&[Toke
     // grouped expression to the parser, including malformed call operands.
     // A parenthesized ordinary call followed by a tuple comma is unchanged.
     if crate::parser::bare_direct_operand_start(&t[1..])
-        || (t.get(1).is_some_and(|x| matches!(x.tok, Tok::Ident(_)))
+        || (t.get(1).is_some_and(|x| matches!(&x.tok, Tok::Ident(n) if crate::parser::bare_receiver(n, true)))
         && t.get(2).is_some_and(|x| x.tok == Tok::Dot)
         && crate::parser::bare_call_operand_start(&t[3..])
         && !(signed_alternative && signed_group_candidate(t)))

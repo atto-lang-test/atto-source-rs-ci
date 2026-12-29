@@ -69,12 +69,39 @@ target, provider, package and exports. Each sorted export gives a name and
 positional arity (up to 16, at most 128 exports). All arguments and results
 are signed i64 values. Calls are synchronous and nonblocking, use no guest
 heap and can trap on overflow. Unsupported types, actors, generics and
-suspension have no encoding. The public link symbol includes SHA-256 of
-the entire header. Any contract change requires recompilation, even an
-additional export. Private edits permit relinking against a compatible
-replacement. The digest cannot authenticate a binary or certify its
-behavior. Keep CPU features compatible with the producer host. Use fresh
-outputs and discard partial output directories after interruptions.
+suspension have no encoding. The v2 emitter uses Cranelift's baseline target
+settings. A consumer can still read v1 headers to link existing v1 libraries
+on compatible CPUs. Rebuild v1 consumers when migrating their libraries to v2.
+
+### Link compatibility
+
+For v2 let H denote lowercase hex SHA-256 of UTF-8 bytes with no trailing newline.
+Compute P as `__atto_sc01_v2_` followed by H of `abi|target|provider|package`.
+The symbol is `__atto_sc01_v2_` followed by H of `P|name|arity`, an underscore
+and the source name. Arity is decimal. Vertical bars are literal separators.
+Adding unrelated exports leaves the existing symbols stable. Changing a
+called signature invalidates its relocation. The v1 reader retains the
+whole-header fingerprint. Linux tests reconstruct both versions independently
+and exercise C callers and providers. This only covers the scalar C ABI.
+
+### Pinning an object
+
+The producer prints H of `atto-native-pair-v1:H(header):H(object)`, using the
+raw file bytes for the inner digests. A trusted build driver must supply that
+expected value independently. Never derive it from an untrusted download.
+For example, with PIN supplied from an approved build record, run
+
+```sh
+oresc --use-pinned pkg @org.project.math "$PIN" lib/library.atto.h lib/library.o app.atto checked
+cc -Wl,-z,text checked/app.o checked/library.o -o app
+```
+
+The command checks the pin before compiling and copies the verified object
+from memory into the new output directory. Link that copy. Replacement
+implementations need a fresh pin even when ABI compatible. The object limit
+is 16 MiB. Use trusted directories, and discard incomplete outputs after
+interruptions. The pin checks content integrity only. Publisher identity,
+semantic verification and registry lock resolution remain external.
 
 Run `cargo test --locked --test separate` in native/ to exercise the
 compiler and the Linux archive relink and mismatch tests.

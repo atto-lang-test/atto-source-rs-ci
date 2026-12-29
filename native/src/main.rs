@@ -79,6 +79,10 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn bounded_read(path: &str) -> Result<String, String> {
+    String::from_utf8(bounded_bytes(path, MAX_SOURCE_BYTES)?).map_err(|e| e.to_string())
+}
+
+fn bounded_bytes(path: &str, limit: usize) -> Result<Vec<u8>, String> {
     let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !before.is_file() {
         return Err("compiler input must be a regular non-symlink file".into());
@@ -102,12 +106,12 @@ fn bounded_read(path: &str) -> Result<String, String> {
             return Err("compiler input changed before opening".into());
         }
     }
-    let mut data = String::new();
-    file.take(MAX_SOURCE_BYTES as u64 + 1)
-        .read_to_string(&mut data)
+    let mut data = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
-    if data.len() > MAX_SOURCE_BYTES {
-        return Err("input exceeds 256 KiB admission budget".into());
+    if data.len() > limit {
+        return Err(format!("input exceeds {limit} byte admission budget"));
     }
     Ok(data)
 }
@@ -150,6 +154,31 @@ fn separate(args: &[String]) -> Result<(), String> {
                 let _ = fs::remove_dir(dir);
                 return Err(e);
             }
+            println!("{}", separate::artifact_pin(&header, &bytes));
+            Ok(())
+        }
+        ("--use-pinned", [expected, header, object, source, out]) => {
+            let object = bounded_bytes(object, separate::MAX_OBJECT_BYTES)?;
+            let app = separate::pinned_consumer(
+                provider,
+                package,
+                expected,
+                &bounded_read(header)?,
+                &object,
+                &bounded_read(source)?,
+            )?;
+            let dir = Path::new(out);
+            fs::create_dir(dir).map_err(|e| e.to_string())?;
+            let dep = dir.join("library.o");
+            if let Err(e) = new_output(&dep, &object) {
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            if let Err(e) = new_output(&dir.join("app.o"), &app) {
+                let _ = fs::remove_file(dep);
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
             Ok(())
         }
         ("--use-header", [header, source, out]) => {
@@ -170,7 +199,7 @@ fn main() -> ExitCode {
     let result: Result<(), String> = (|| {
         if matches!(
             raw_args.get(1).map(String::as_str),
-            Some("--emit-library" | "--use-header")
+            Some("--emit-library" | "--use-header" | "--use-pinned")
         ) {
             return separate(&raw_args[1..]);
         }

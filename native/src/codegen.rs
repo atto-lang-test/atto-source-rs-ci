@@ -101,7 +101,7 @@ fn emit(
         use settings::Configurable;
         flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     }
-    let isa = native::builder()
+    let isa = native::builder_with_options(boundary.is_none())
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(flags))
         .map_err(|e| e.to_string())?;
@@ -121,7 +121,11 @@ fn emit(
             sig.params.resize(*arity, AbiParam::new(types::I64));
             sig.returns.push(AbiParam::new(types::I64));
             let id = module
-                .declare_function(&format!("{prefix}{name}"), Linkage::Import, &sig)
+                .declare_function(
+                    &crate::separate::symbol(prefix, name, *arity),
+                    Linkage::Import,
+                    &sig,
+                )
                 .map_err(|e| e.to_string())?;
             ids.insert(name.clone(), id);
         }
@@ -150,7 +154,8 @@ fn emit(
                 } else if let Some(crate::separate::Boundary::Producer(prefix)) =
                     boundary.filter(|_| function.exported)
                 {
-                    qualified = format!("{prefix}{}", function.symbol);
+                    qualified =
+                        crate::separate::symbol(prefix, &function.symbol, function.params.len());
                     &qualified
                 } else {
                     &function.symbol

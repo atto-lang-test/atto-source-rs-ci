@@ -6,7 +6,7 @@ cd "$root"
 pkg=@org.project.math
 for i in 1 2; do
     echo "pub fnc bump(int x): int { return x + $i; }" >dep.atto
-    "$CC_ATTO" --emit-library pkg "$pkg" dep.atto "v$i"
+    "$CC_ATTO" --emit-library pkg "$pkg" dep.atto "v$i" >"pin$i"
     ar rcs "v$i.a" "v$i/library.o"
 done
 cmp v1/library.atto.h v2/library.atto.h
@@ -27,3 +27,75 @@ done
 if "$CC_ATTO" --use-header pkg "$pkg" bad/library.atto.h app.atto refused.o 2>err; then exit 1; fi
 grep call_arity err
 test ! -e refused.o
+
+# A compatible replacement still needs a fresh pin. Compute the expected
+# value independently of the compiler's hashing code.
+hash() { sha256sum "$1" | cut -d' ' -f1; }
+pin=$(printf 'atto-native-pair-v1:%s:%s' "$(hash v1/library.atto.h)" "$(hash v1/library.o)" | sha256sum | cut -d' ' -f1)
+test "$pin" = "$(cat pin1)"
+test "$pin" != "$(cat pin2)"
+reject_pair() {
+    if "$CC_ATTO" --use-pinned pkg "$pkg" "$pin" "$1" "$2" app.atto denied 2>err; then exit 1; fi
+    test ! -e denied
+}
+reject_pair v1/library.atto.h v2/library.o
+grep -q 'pin mismatch' err
+reject_pair bad/library.atto.h v1/library.o
+ln -s v1/library.o symlink.o
+reject_pair v1/library.atto.h symlink.o
+grep -q non-symlink err
+"$CC_ATTO" --use-pinned pkg:zed "$pkg" "$pin" v1/library.atto.h v1/library.o app.atto checked
+cmp checked/library.o v1/library.o
+rm v1/library.o
+cc -Wl,-z,text checked/app.o checked/library.o -o pinned
+result=0
+./pinned || result=$?
+test "$result" = 42
+
+# The original consumer still links when the public surface grows.
+echo 'pub fnc other(): int { return 0; } pub fnc bump(int x): int { return x + 3; }' >extra.atto
+"$CC_ATTO" --emit-library pkg "$pkg" extra.atto extra
+rm extra.atto
+cc -Wl,-z,text app.o extra/library.o -o extended
+result=0
+./extended || result=$?
+test "$result" = 44
+
+# Check backwards compatibility of legacy symbol names with an
+# independently assembled v1 header and native C provider.
+sed 's/v2:baseline:/v1:/' v1/library.atto.h >legacy.h
+"$CC_ATTO" --use-header pkg "$pkg" legacy.h app.atto legacy.o
+echo "long long __atto_sc01_$(hash legacy.h)_bump(long long x) { if(x>__LONG_LONG_MAX__-4) __builtin_trap(); return x+4; }" >provider.c
+cc -Wl,-z,text legacy.o provider.c -o legacy
+result=0
+./legacy || result=$?
+test "$result" = 45
+
+# Reconstruct v2 independently and exercise both ABI directions with C.
+target=$(sed -n 's/.*"target":"\([^"]*\)".*/\1/p' v1/library.atto.h)
+test -n "$target"
+abi=atto-sc01-v2:baseline:checked-i64-by-value:sync:nonblocking:noheap:may-trap
+identity=$(printf '%s|%s|zed|%s' "$abi" "$target" "$pkg" | sha256sum | cut -d' ' -f1)
+signature=$(printf '__atto_sc01_v2_%s|bump|1' "$identity" | sha256sum | cut -d' ' -f1)
+symbol=__atto_sc01_v2_${signature}_bump
+cat >client.c <<C
+#include <stdint.h>
+extern int64_t $symbol(int64_t);
+int main(void) {
+    return $symbol(INT64_C(9007199254740993)) != INT64_C(9007199254740994)
+        || $symbol(INT64_MIN) != INT64_MIN + 1;
+}
+C
+cc -Wl,-z,text client.c checked/library.o -o client
+./client
+cat >provider.c <<C
+#include <stdint.h>
+int64_t $symbol(int64_t x) {
+    if (x > INT64_MAX - 5) __builtin_trap();
+    return x + 5;
+}
+C
+cc -Wl,-z,text app.o provider.c -o external
+result=0
+./external || result=$?
+test "$result" = 46

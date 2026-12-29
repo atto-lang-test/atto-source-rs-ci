@@ -2,7 +2,8 @@
 //! The build driver must independently authenticate headers and objects.
 use crate::{codegen, effects, frontend, mir, static_facts::sha256_hex};
 use serde::{Deserialize, Serialize};
-const ABI: &str = "atto-sc01-v1:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
+const LEGACY_ABI: &str = "atto-sc01-v1:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
+const ABI: &str = "atto-sc01-v2:baseline:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
 const RESERVED: &str = "__atto_sc01_";
 
 pub(crate) enum Boundary {
@@ -35,7 +36,7 @@ fn target() -> Result<String, String> {
 impl Header {
     fn canonical(&self) -> Result<String, String> {
         let name = self.package.strip_prefix('@').unwrap_or(&self.package);
-        if self.abi != ABI
+        if (self.abi != ABI && self.abi != LEGACY_ABI)
             || self.target != target()?
             || !identifier(&self.provider)
             || name.len() > 255
@@ -55,8 +56,56 @@ impl Header {
     }
 }
 
-fn prefix(header: &str) -> String {
-    format!("{RESERVED}{}_", sha256_hex(header.as_bytes()))
+// Keep v1 consumers interoperable with previously emitted libraries.
+// The v2 prefix excludes the export list so unrelated declarations do
+// not invalidate existing relocations. Delimiters cannot occur in names.
+fn prefix(h: &Header, header: &str) -> String {
+    if h.abi == LEGACY_ABI {
+        return format!("{RESERVED}{}_", sha256_hex(header.as_bytes()));
+    }
+    let identity = format!("{}|{}|{}|{}", h.abi, h.target, h.provider, h.package);
+    format!("{RESERVED}v2_{}", sha256_hex(identity.as_bytes()))
+}
+
+pub(crate) fn symbol(prefix: &str, name: &str, arity: usize) -> String {
+    if prefix.ends_with('_') {
+        return format!("{prefix}{name}");
+    }
+    let signature = format!("{prefix}|{name}|{arity}");
+    format!("{RESERVED}v2_{}_{name}", sha256_hex(signature.as_bytes()))
+}
+
+/// Build-time content pin for a canonical header and the exact native bytes.
+/// The expected pin must come from an independently trusted lock or driver.
+pub fn artifact_pin(header: &str, object: &[u8]) -> String {
+    let input = format!(
+        "atto-native-pair-v1:{}:{}",
+        sha256_hex(header.as_bytes()),
+        sha256_hex(object)
+    );
+    sha256_hex(input.as_bytes())
+}
+
+pub const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
+
+/// On success the caller must link the same object slice, never reopen a path.
+pub fn pinned_consumer(
+    provider: &str,
+    package: &str,
+    expected: &str,
+    header: &str,
+    object: &[u8],
+    src: &str,
+) -> Result<Vec<u8>, String> {
+    if header.len() > 32768
+        || object.is_empty()
+        || object.len() > MAX_OBJECT_BYTES
+        || expected.len() != 64
+        || expected != artifact_pin(header, object)
+    {
+        return Err("native artifact pin mismatch or invalid size".into());
+    }
+    consumer(provider, package, header, src)
 }
 
 fn parse(src: &str) -> Result<frontend::Program, String> {
@@ -81,15 +130,15 @@ pub fn library(provider: &str, package: &str, src: &str) -> Result<(String, Vec<
         .map(|f| (f.symbol.clone(), f.params.len()))
         .collect();
     exports.sort();
-    let header = Header {
+    let h = Header {
         abi: ABI.into(),
         target: target()?,
         provider: provider.into(),
         package: package.into(),
         exports,
-    }
-    .canonical()?;
-    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&header)))?;
+    };
+    let header = h.canonical()?;
+    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&h, &header)))?;
     Ok((header, bytes))
 }
 
@@ -114,5 +163,5 @@ pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Resul
     let module =
         mir::lower_importing(ast, Default::default(), &h.exports).map_err(|e| e.to_string())?;
     effects::export_effect_ir_checked(&module)?;
-    codegen::emit_separate(&module, &Boundary::Consumer(prefix(header), h.exports))
+    codegen::emit_separate(&module, &Boundary::Consumer(prefix(&h, header), h.exports))
 }

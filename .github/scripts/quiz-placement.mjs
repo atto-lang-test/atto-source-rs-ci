@@ -170,6 +170,8 @@ try {
    }
   }
   for(const [prefix,level,count] of [
+   ['What does the draft native-header','Advanced',1],['Acme and Globex','Intermediate',4],
+   ['You start an Atto worker','Intermediate',4],['A host cannot enforce','Advanced',1],
    ['One server hosts',null,1],['You change how',null,4],['An Atto library exports','Advanced',1],
    ['Suppose OresVM workers',null,4],['In Cart::new','Intermediate',1],['A function finishes using','Easy',1]
   ]){
@@ -182,13 +184,20 @@ try {
    if(level)assert.ok((await page.innerText('#difficulty')).includes(level));
    await page.click('#hint-box summary');
    assert.ok(await page.isVisible('#clue'));
+   if(prefix==='You start an Atto worker'){
+    const code=await page.innerText('#hint-code');
+    assert.match(code,/schedule.*max_parallelism = 2;.*resources.*mailbox_capacity = 100;.*init.*seed = 42;/s);
+   }
    if(prefix==='In Cart::new')assert.match(await page.innerText('#hint-code'),/Point::make/);
    for(let n=0;n<count;n++)await page.check('#options input[value="'+n+'"]');
    await page.click('#check');
    assert.equal(await page.textContent('#feedback'),'Correct!');
    await page.click('#explanation-box summary');
-   assert.ok(await page.isVisible('#placement-tables'));
-   assert.ok(await page.locator('#placement-tables').evaluate(el=>el.scrollWidth<=el.clientWidth));
+   const tenant=prefix==='Acme and Globex';
+   const diagram=page.locator(tenant?'#supervision-tree':prefix.startsWith('What does the draft')?'#text-diagram':'#placement-tables');
+   assert.ok(await diagram.isVisible());
+   if(tenant)assert.deepEqual(await diagram.locator(':scope > li > ul > li > span').allTextContents(),['Shared by both tenants','Acme TenantVM · generation 7','Globex TenantVM · generation 4']);
+   if(!prefix.startsWith('What does the draft'))assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
   }
   assert.deepEqual(errors,[]);
   await page.close();

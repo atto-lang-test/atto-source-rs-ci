@@ -440,21 +440,24 @@ const questions = [
     "Separate logical receive admission from physical worker placement."
   ],
   [
-    "What is a TenantVM in Atto? (Pick true statements.)",
-    [
-      "A logical per-tenant execution and isolation boundary inside one OresVM, owning tenant-private symbols, grants, budgets, actor registry and lifecycle",
-      "An identity of tenant principal plus generation plus opaque host-issued authority, not a guest-supplied name or reconstructible ActorRef",
-      "A boundary whose guarantees depend on the validated profile; untrusted execution needs a real validated sandbox and fails closed when unavailable",
-      "A domain that may coexist with other TenantVMs in one OS process, sharing approved immutable code and runtime infrastructure",
-      "Always a separate hardware virtual machine or dedicated OS process",
-      "A source interpreter required to execute Atto source",
-      "A guarantee that all tenants receive identical isolation regardless of profile",
-      "An authority any actor can mint simply by passing the tenant's name"
-    ],
-    [0, 1, 2, 3],
-    "TenantVM is the canonical target term for a per-tenant execution/isolation domain inside an OresVM. One OresVM may supervise many TenantVMs in one OS process; approved immutable code may be shared while tenant-private mappings, grants, budgets, actors and lifecycle stay separate. Identity is (tenant principal, generation, opaque host-issued authority); restarts create a new generation and authority. TenantVM is not automatically a hardware VM, OS process or source interpreter, and a separate OS process is optional defense in depth. Isolation depends on the selected and qualified profile; untrusted execution requires an actual validated boundary and unsupported backends must fail closed. Historical spellings remain compatibility-preserved; this terminology is not backend certification.",
-    "Distinguish a logical tenant boundary from a hardware VM, OS process and interpreter."
+  "Acme and Globex run the same Atto app in one OresVM process. What does a TenantVM keep separate for each customer, and what can they share? (Pick true statements.)",
+  [
+    "Each TenantVM groups one customer’s actors, permissions and resource limits.",
+    "Both customers can use the same approved, read-only program code while keeping their data private.",
+    "Restarting Acme creates a new generation. Handles from the old generation cannot control the new one.",
+    "Running untrusted code requires a validated sandbox that meets the tenant’s policy.",
+    "Each actor needs its own TenantVM, even when several actors serve the same customer.",
+    "Because both tenants run the same code, a file grant issued to Acme also lets Globex open that file."
   ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "A TenantVM is the boundary OresVM manages for one tenant. It can contain many actors. Each actor has its own private heap. The tenant boundary also controls which resources those actors may use.\n\nSuppose both customers run the same report generator. They can share its compiled instructions, but Acme’s permission to read invoices stays with Acme. The host checks the tenant’s identity, current generation and host-issued authority. Knowing the name “Acme” is insufficient.\n\nA TenantVM can live inside a shared process. The isolation profile determines which safeguards the host must enforce.",
+  "Both customers click “Export invoices”. Which part can be identical, and which customer’s files should each export contain?"
+],
   [
     "How does Atto's target design compare with Rust? (Pick true statements.)",
     [
@@ -790,20 +793,24 @@ const questions = [
   "A worker is still looking up a route when the writer publishes a replacement. Which table is safe to change?"
 ],
   [
-    "What does the proposed grouped actor spawn surface require for schedule, resources and init options? (Pick true statements.)",
-    [
-      "Options are evaluated once in caller context in lexical order; admission validates closed key schemas, authority, limits and init data before publishing readiness",
-      "Resource requests are positive checked integers for bytes or messages; malformed, overflowed, zero, negative or unsupported requests fail closed rather than being silently clamped or granted",
-      "The init section requires an actor-declared nominal typed startup schema; take_init is a proposed compiler-owned one-shot accessor valid only in that incarnation's authenticated init body",
-      "Startup is transactional: failure or cancellation before publication reclaims reservations, payloads, stacks and mailbox exactly once and never exposes a partially initialized actor as ready",
-      "Spawn options may raise declaration caps, downgrade isolation or confer new host capabilities",
-      "Init payload may carry unchecked mutable aliases, escaping loans or foreign raw pointers into another actor's heap",
-      "A bare or await spawn may run receive handlers before initialization finishes"
-    ],
-    [0, 1, 2, 3],
-    "Grouped actor spawn options v1 has a user-approved caller surface (spawn ... with { schedule { ... } resources { ... } init { ... } }), while the detailed semantics remain proposed for review and are NOT compiler or runtime verified. Each section occurs at most once; unknown sections/keys, duplicates, missing required init fields, invalid types and unsupported targets fail closed. Expressions run once in lexical order. Resource limits are authoritative; options never raise caps, weaken confinement or confer capabilities. Init uses a declared nominal schema with required v1 fields and self.take_init(), which is one-shot, compiler-owned and invalid in helpers, receives, tasks, supervisors, foreign actors or after initialization. Failure before publication fences, cleans up exactly once and settles readiness; DATA never executes before ready. await spawn waits for successful initialization/readiness, not termination. No reflection or runtime source evaluation is allowed.",
-    "Check option evaluation, authority, resource limits and the one-shot init boundary."
+  "You start an Atto worker with three groups of spawn options. What do schedule, resources and init control, and when can the worker handle its first message? (Pick true statements.)",
+  [
+    "schedule requests how the worker runs. A parallelism limit of 2 allows up to two threads at once if policy permits.",
+    "resources requests capacity. A mailbox capacity of 100 means up to 100 queued messages.",
+    "init supplies startup values that must match the fields the actor declares.",
+    "The worker must finish initialization successfully before handling ordinary messages.",
+    "If the host allows only 50 queued messages, it silently reduces the request from 100 to 50.",
+    "await spawn waits until the worker finishes its entire job and shuts down."
   ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Read the hint as three requests. How much work may run at once? How much space does the worker need? What data does it need to start?\n\nIn the proposal, each group appears at most once. The caller evaluates options once in source order. Unknown keys, missing required fields and requests above policy limits fail instead of changing the request silently.\n\nDuring initialization the worker can read its typed startup data once with self.take_init(). Success makes the actor ready and lets await spawn return. If startup fails or is cancelled first, the runtime releases reservations exactly once and never publishes a half-ready actor.",
+  "Assume Worker declares a required seed. If its mailbox limit is 50, should this request succeed?"
+],
   [
     "Which statements about Atto's proposed actor execution classes and trust domains are correct? (Pick true statements.)",
     [
@@ -1373,7 +1380,20 @@ const questions = [
 ["Why avoid simultaneously writable and executable pages?",["W^X reduces opportunities to modify executable instructions","It guarantees all side-channel safety","It eliminates memory allocation","It makes code mutable across tenants"],[0],"W^X is a hardening measure, not a complete security proof.",null],
 ["Does read-only executable memory prevent Spectre?",["No; speculative side channels need separate mitigations","Yes, always","Yes, if the actor is serial","Yes, if code is AOT"],[0],"Instruction immutability does not prevent speculative leakage.",null],
 ["Why might different trust domains require separate CPU placement?",["To reduce exposure to shared microarchitectural resources","To make every actor serial","To eliminate ownership checking","To share secrets faster"],[0],"Placement is one possible mitigation; hardware and OS guarantees need verification.",null],
-["What if a host cannot meet required tenant security policy?",["Reject admission or use an authorized stronger fallback","Silently weaken policy","Allow arbitrary FFI","Ignore the tenant configuration"],[0],"Fail-closed admission must not silently downgrade security.",null],
+[
+  "A host cannot enforce the sandbox required by an untrusted TenantVM. Policy allows a separate process as a fallback. What must OresVM verify before running the tenant?",
+  [
+    "The fallback must satisfy every required protection. If the host cannot verify that, it must refuse to start the tenant.",
+    "Starting a separate process is sufficient because the policy names it as a fallback.",
+    "The host can start the tenant with fewer permissions while it checks the missing isolation guarantees.",
+    "A private thread pool and separate actor heaps can substitute for the missing sandbox."
+  ],
+  [
+    0
+  ],
+  "Permission to try a fallback is only the first check. Suppose the tenant’s policy also forbids native FFI and requires restricted network access. A new process may isolate memory but still inherit open network connections.\n\nBefore any guest code runs, verify that the fallback enforces the full policy, including those restrictions. If a required guarantee is missing or unknown, reject admission. This is what failing closed means.",
+  "A child process has its own address space. What could it still do through an inherited socket?"
+],
 ["Why configure tenant security policy externally?",["Operators can enforce policy independently of untrusted application code","Applications should self-grant authority","External policy eliminates all risks","Policy must be embedded in every actor"],[0],"Trusted configuration or a broker can supply policy; application declarations cannot override ceilings.",null],
 ["What are the five correctness-by-construction pillars?",["Representation, construction, transition, capability and verification (see explanation)","Syntax, formatting, logging, storage and networking","Threads, processes, sockets, disks and CPUs","Parsing, linking, loading, running and exiting"],[0],"Imagine a store with one rule. Every order must be paid before it ships. The five pillars address different parts of enforcing that rule. They work together throughout the design.\n\nFor example, even a caller with shipping authority must wait for payment. And a paid order still requires an authorized caller. The diagram shows how to design and check both conditions.","Think about valid states, how they begin and change, who can change them and how you check the rules."],
 ["Why distinguish fnc, mtd and routine contracts?",["To preserve explicit execution and effect information","To hide suspension","To make all declarations identical","To eliminate types"],[0],"Declaration forms must preserve their semantic execution contracts.",null],
@@ -1593,7 +1613,7 @@ const explanationDiagrams = {
   "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?": "atto-source.mini\n  Cranelift AOT, actor-free (just tasks)\n  intended for serverless lambdas and CLI tools\n  actors rejected pre-IR\n  restricted Linux x86_64 scalar bootstrap\n  no full-language AOT certified",
   "Which are suitable use cases for long-running actors? (Pick all that apply.)": "Long-lived logical actor identity/state\n  +-- persistent connections and sessions\n  +-- durable workflows and recovery\n  +-- agents, devices, multiplayer state\n  +-- recovery/replay with recorded events\n\nNot guaranteed by lifetime alone:\nexactly-once external effects without protocol/idempotency.",
   "What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)": "Serial policy (proposed)         Affinity policy (separate)\n one live DATA receive            none / sticky / pinned / dedicated\n Fixed(1) carrier cap             worker placement preference/constraint\n suspended receive:              pinned = one shared nominated worker\n  carrier released,              dedicated = exclusive reserved carrier\n  stack/quota retained\n\nAffinity is not OS CPU pinning or hard real-time.\nPinned worker does not make actor semantically serial.",
-  "What is a TenantVM in Atto? (Pick true statements.)": "OS process\n  OresVM (trusted root)\n    +-- TenantVM(tenant=acme, gen=7)\n    |     tenant-private symbols/grants/budgets/actors\n    |     identity = principal + generation + opaque authority\n    +-- TenantVM(tenant=globex, gen=4)\n\nShared process is not automatically a hardware VM.\nUntrusted profile requires validated sandbox; fail closed.",
+"Acme and Globex run the same Atto app in one OresVM process. What does a TenantVM keep separate for each customer, and what can they share? (Pick true statements.)": "- One process · OresVM\n  - Shared by both tenants\n    - Read-only report code\n  - Acme TenantVM · generation 7\n    - Acme actors and private heaps\n    - Acme invoices · read access\n  - Globex TenantVM · generation 4\n    - Globex actors and private heaps\n    - Globex invoices · read access",
   "How does Atto's target design compare with Rust? (Pick true statements.)": "RUST                          ATTO TARGET\nstatic ownership/borrowing     borrow-by-default profile (opt-in target)\nexplicit Send/Sync bounds      actor heaps + typed messages + supervision\nno required tracing GC         no required tracing GC (shared goal)\nmodules/crates/packages        packages, namespaces, proposed actor boundaries\n\nRust can implement actors/heaps via libraries.\nAtto designs not certified across all compilers.",
   "What does rebind permit in Atto's opt-in borrow-default profile? (Pick true statements.)": "Caller binding ----------> Object A\n                              ^\n                              |\nBorrowed formal p ------------+  (no local rebinding by default)\n\nWith rebind:\n  set p <- bob;   // changes only local binding\n                  // caller still holds original\n\nrebind != caller write-back, != field mutation,\n!= deep copy, != overload selection.\nTarget profile; guest execution unverified.",
   "How do Rust Send and Sync compare with Atto actor ownership? (Pick true statements.)": "RUST THREADS              ATTO ACTOR / TENANT MODEL\nSend: transfer ownership    same-tenant: take! / share! / safe copy\nSync: shared refs safe       actor heap isolation + typed messages\n                              Sendable != Serializable\n\nCross-tenant: trusted broker only,\nbounded versioned wire payloads, no pointers/aliases/handles/callbacks.\nNative threads still need synchronization.",
@@ -1615,7 +1635,7 @@ const explanationDiagrams = {
   "How do Atto modules and packages compare with Rust modules and packages? (Pick true statements.)": "RUST                           ATTO (intended / v3)\nCargo package                  Package (app/library/CLI)\n  +-- library/binary crates      +-- Namespace scope\n      +-- crate-rooted modules        +-- Module\n          +-- submodules                  +-- declarations\n\nBoth organize code into modules and support\nincremental/parallel compilation.\nAtto actor boundary is an additional proposed boundary.",
   "How do Atto's v3 package manifests compare with manifests in other languages? (Pick true statements.)": "ATTO v3 MANIFESTS (one per package folder)\n .atto.toml      app/project; [entrypoints].main; not importable\n .atto.pkg.toml  library/SDK; importable; no runnable entry\n .atto.cli.toml  CLI; [cli].name; not importable\n\nNested manifest starts a new package.\nAll kinds own namespaces and cache domains.\nJava reports implementation (app/CLI import rejection not yet enforced);\nother backends NOT_EXECUTED.\n\nOTHER ECOSYSTEMS: package.json / Cargo.toml / go.mod\nhave their own semantics.",
 "Suppose OresVM workers frequently read a shared routing table and updates are rare. How would Left-Right compare with a mutex or a reader-writer lock here? (Pick true statements.)": "| Stage | Left | Right |\n| --- | --- | --- |\n| Prepare | Readers see A | Write B |\n| Publish | Old readers | New readers |\n| Catch up | Update to B | Readers see B |",
-  "What does the proposed grouped actor spawn surface require for schedule, resources and init options? (Pick true statements.)": "spawn Actor() with {\n  schedule { max_parallelism = ...; affinity = ...; }\n  resources { heap_size = ...; stack_size = ...; mailbox_capacity = ...; }\n  init { required_nominal_fields = ...; }\n}\n\nEvaluate once in lexical order; closed schemas; fail closed.\nResource limits authoritative; no capability escalation.\nStartup transactional: reserve -> build -> init(take_init one-shot)\n-> publish readiness; failure cleans exactly once.\nNo DATA before ready. PROPOSED semantics, not verified.",
+"You start an Atto worker with three groups of spawn options. What do schedule, resources and init control, and when can the worker handle its first message? (Pick true statements.)": "| Group | Example | Meaning |\n| --- | --- | --- |\n| schedule | 2 | Thread limit |\n| resources | 100 | Queue slots |\n| init | 42 | Starting seed |",
   "Which statements about Atto's proposed actor execution classes and trust domains are correct? (Pick true statements.)": "Actor execution domains (proposed)\n\n  shared     default; VM-wide trusted pool; own mutable arena;\n             NOT hostile-code sandbox\n  isolated   private actor pool under quota; scheduling separation,\n             not by itself hostile memory confinement\n  untrusted  requires validated sandbox; fail closed if unavailable;\n             scoped tenant pool/process, no ambient OS I/O/FFI\n\nDeclared domain is a request; host principal floor is authoritative.\nserial is concurrency policy, not confinement.",
   "During a proposed actor hot upgrade from generation N to N+1, what happens to stacks, heaps and queued mail? (Pick true statements.)": "Generation N + N+1 actor upgrade\n\n  freeze new admissions\n  drain generation-N stacks (never rewrite/migrate frames)\n  schemas same -> keep heap\n  schemas differ -> total bounded migrate CONTROL turn (no I/O/await)\n  copy-then-switch publish code + heap + epoch\n  queued mail: keep/migrate or typed reject\n  failure -> rollback to N and retire new heap\n\nOnly actor implementations / actor-supervisors; no silent restart.",
   "Under the candidate copy and ownership contract, what happens for val b = copy! a; when a has mutable nested descendants whose read-only sharing cannot be verified? (Pick true statements.)": "val b = copy! a;\n\n  a --copy!--> fresh outer root b\n                immediate fields copied\n                mutable descendants:\n                  verified transactional read-only sharing\n                  across every alias\n                  OR reject E_COPY_SHALLOW_ALIAS\n\nNo implicit deep copy / copy-on-write.\ncopy!! is explicit opt-in deep copy with DeepCopyable\nand verified graph memo/rollback.",
@@ -1699,7 +1719,7 @@ const explanationDiagrams = {
 "Why avoid simultaneously writable and executable pages?": "Load / relocate       Validate       Execute\n[ RW, not X ] ───────────►────────► [ RX, not W ]\n                                         │\n                                         × write\nNo simultaneous W+X mapping under the policy.\nThis does not eliminate speculative side channels.",
 "Does read-only executable memory prevent Spectre?": "RX instructions ──► CPU speculative execution\n                              │\n                              ▼\n                     microarchitectural state\n                              │\n                       residual side-channel risk\nW^X protects code integrity, not all confidentiality.\nAdditional isolation and mitigation are required.",
 "Why might different trust domains require separate CPU placement?": "Trust A -> CPU resources A | Trust B -> B",
-"What if a host cannot meet required tenant security policy?": "Required policy + detected host capabilities\n                       │\n                ┌──────▼──────┐\n                │ Meets policy?│\n                └──┬───────┬──┘\n               yes │       │ no\n                   ▼       ▼\n                 Admit   Approved fallback?\n                           ├ yes → isolate\n                           └ no  → reject\nNever silently weaken the required policy.",
+"A host cannot enforce the sandbox required by an untrusted TenantVM. Policy allows a separate process as a fallback. What must OresVM verify before running the tenant?": "| Fallback | Full policy | Decision |\n| --- | --- | --- |\n| Forbidden | Any | Reject |\n| Allowed | Unknown | Reject |\n| Allowed | Verified | Admit |",
 "Why configure tenant security policy externally?": "Trusted config -> admission -> tenant",
 "What are the five correctness-by-construction pillars?": "Representation -> construction -> transition -> capability -> verification",
 "Why distinguish fnc, mtd and routine contracts?": "Declaration -> explicit effects -> checked call",
@@ -1736,7 +1756,7 @@ function saveView(){const s=current();s.selected=[...$('options').querySelectorA
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyLabels={Easy:"Easy / Fundamentals",Intermediate:"Medium / Intermediate",Advanced:"Hard / Advanced / Difficult"};
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIE"[n]]]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEAIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAAIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIE"[n]]]));
 difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
 difficultyByQuestion.set("What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",'Advanced');
 difficultyByQuestion.set("Why is tensor ownership important on GPUs?",'Advanced');
@@ -1746,7 +1766,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|\b(?:Cart::new\(\)|Point(?:::make\(2, 3\)|(?:::|\.)diagonal\(2\))|shop(?:::pricing::|\.pricing\.)total\(cart\)|fnc square\(int x\) -> int ::|x \* x)|::(?:new|make)?|\b(?:new Cart\(\)|make Point\(2, 3\)|fnc|mtd)\b|use (?:namespace billing|default namespace);|(?:invoice|tax|notes)\.atto\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|\b(?:Cart::new\(\)|Point(?:::make\(2, 3\)|(?:::|\.)diagonal\(2\))|shop(?:::pricing::|\.pricing\.)total\(cart\)|fnc square\(int x\) -> int ::|x \* x)|::(?:new|make)?|\b(?:new Cart\(\)|make Point\(2, 3\)|fnc|mtd)\b|use (?:namespace billing|default namespace);|(?:invoice|tax|notes)\.atto\b|\b(?:self\.take_init\(\)|await spawn|schedule|resources|init)\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1757,6 +1777,7 @@ function formatCode(node,text){
 
 
 const hintSamples=[
+ [/^You start an Atto worker/, "// Proposed options on a spawn request\nawait spawn Worker() with {\n  schedule {\n    max_parallelism = 2;\n  }\n  resources {\n    mailbox_capacity = 100;\n  }\n  init {\n    seed = 42;\n  }\n};"],
  [/^How do packages, namespaces/, "// shop/.atto.toml is the app manifest\n\n// shop/invoice.atto\nuse namespace billing;\ndefine module Invoices as\n  // Invoice declarations\nend\n\n// shop/tax.atto\nuse namespace billing;\ndefine module Taxes as\n  // Tax declarations\nend\n\n// shop/notes.atto\n// No namespace header"],
  [/^In Cart::new/, "val cart = Cart::new();\nval p = Point::make(2, 3);"],
  [/^What does ::/, "// Atto examples\nval cart = Cart::new();\nval p = Point::make(2, 3);\nval d = Point.diagonal(2);\n\nfnc square(int x) -> int ::\n  return x * x\nend\n\n// Atto\nshop.pricing.total(cart);\n\n// Rust\nshop::pricing::total(cart);"],
@@ -1769,7 +1790,7 @@ const hintSamples=[
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end|use|namespace|module|as)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Invoices|Taxes|Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end|use|namespace|module|as|await|spawn|with|schedule|resources|init)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Worker|Invoices|Taxes|Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;
@@ -1808,7 +1829,7 @@ function renderMarkdownDiagram(markdown){
   pre.hidden=true;
   const root=document.createElement("ul");
   root.id="supervision-tree";
-  root.setAttribute("aria-label",markdown.startsWith("- shop ·")?"Shop package structure":"Example supervision tree");
+  root.setAttribute("aria-label",markdown.startsWith("- One process ·")?"TenantVM isolation":markdown.startsWith("- shop ·")?"Shop package structure":"Example supervision tree");
   const levels=[root];
   for(const line of markdown.split("\n")){
    const depth=line.indexOf("- ")/2;
@@ -1842,8 +1863,8 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Must wait"||label==="Conflict")cell.className="conflict";
-     else if(label==="Mailbox I/O"||label==="Bob"||label==="Construct"||label==="Can run"||label==="May reuse"||label==="New readers"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     if(label==="Reject"||label==="Must wait"||label==="Conflict")cell.className="conflict";
+     else if(label==="Mailbox I/O"||label==="Bob"||label==="Admit"||label==="Construct"||label==="Can run"||label==="May reuse"||label==="New readers"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
      else if(label==="Recheck"||label==="Old readers"||label==="Body starts"||label==="Alice"||label==="Socket I/O"||label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);

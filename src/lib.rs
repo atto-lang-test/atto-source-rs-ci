@@ -131,6 +131,8 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+/// Serialized host adapter for bounded output admission and carrier retirement.
+pub mod stdio_scheduler;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;

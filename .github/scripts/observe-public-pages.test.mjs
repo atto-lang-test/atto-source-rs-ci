@@ -275,3 +275,19 @@ test('deck alias accepts an exact reviewed HTML response as well as canonical re
   }}));
   assert.deepEqual(result.findings,[]);
 });
+
+test('propagation retry is bounded and never retries security findings', async () => {
+  const {observeWithPropagationRetry} = await import('./observe-public-pages.mjs');
+  const stale = {findings:['public manifest does not identify the current source commit'],manifest_source_commit:'a'.repeat(40),expected_source_commit:'b'.repeat(40),exposed_paths:0};
+  const clean = {...stale,findings:[],manifest_source_commit:stale.expected_source_commit};
+  let calls=0, waits=0;
+  const sleep=async ms=>{assert.equal(ms,30000);waits++;};
+  assert.equal(await observeWithPropagationRetry({observe:async()=>++calls===2?clean:stale,sleep}),clean);
+  assert.equal(calls,2);assert.equal(waits,1);
+  calls=0;waits=0;
+  assert.equal(await observeWithPropagationRetry({observe:async()=>{calls++;return stale;},sleep}),stale);
+  assert.equal(calls,6);assert.equal(waits,5);
+  for(const bad of [{...stale,findings:[...stale.findings,'forbidden public path']},{...stale,exposed_paths:1},{...stale,manifest_source_commit:null}]) {
+    assert.equal(await observeWithPropagationRetry({observe:async()=>bad,sleep:async()=>assert.fail('must not retry')}),bad);
+  }
+});

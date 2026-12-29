@@ -350,6 +350,7 @@ pub struct FrameDispatcher<F, const N: usize> {
 }
 struct FrameState<F, const N: usize> {
     gate: Admission<N>,
+    drain: Option<Drain>,
     frames: [Option<F>; N],
     access: [StateAccess; N],
 }
@@ -357,6 +358,7 @@ impl<F, const N: usize> FrameState<F, N> {
     // Called under the same mutex as begin/begin_cleanup. A cancellation
     // request alone never changes ownership of a running turn.
     fn check_access(&self, t: Invocation, phase: Phase) -> Result<(), Error> {
+        if self.drain.as_ref().is_some_and(|d| d.captured) { return Err(Error::Capacity); }
         if self.gate.entry(t)?.phase != phase { return Err(Error::WrongPhase); }
         for e in self.gate.slots.iter().flatten() {
             if matches!(e.phase, Phase::Running(_) | Phase::Parking(..)
@@ -382,6 +384,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     pub fn with_limits(actor: u64, incarnation: u64, mode: Mode, data: usize,
                        methods: usize, tasks: usize, carriers: usize) -> Result<Self, Error> {
         Ok(Self { state: std::sync::Mutex::new(FrameState {
+            drain: None,
             gate: Admission::with_limits(actor, incarnation, mode, data, methods, tasks, carriers)?,
             frames: std::array::from_fn(|_| None),
             access: [StateAccess::Unknown; N],
@@ -397,6 +400,8 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     pub fn submit_with_access(&self, kind: Kind, frame: F, access: StateAccess)
         -> Result<Invocation, (Error, F)> {
         let mut s = self.state.lock().expect("frame ledger poisoned");
+        if s.gate.fenced { return Err((Error::Fenced, frame)); }
+        if s.drain.is_some() { return Err((Error::Capacity, frame)); }
         match s.gate.admit(kind) {
             Err(e) => Err((e, frame)),
             Ok(t) => {
@@ -436,10 +441,12 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
         }
     }
     pub fn wake(&self, wait: Wait) -> Result<(), Error> {
-        self.state.lock().expect("frame ledger poisoned").gate.wake(wait)
+        // Record a racing wake. A pending self request becomes stale, while
+        // a captured window keeps the ready frame from dispatching.
+        self.transition(|gate| gate.wake(wait))
     }
     pub fn cancel(&self, t: Invocation) -> Result<(), Error> {
-        self.state.lock().expect("frame ledger poisoned").gate.cancel(t)
+        self.transition(|gate| gate.cancel(t))
     }
     /// Retire only after the owned frame's synchronous destructor returns.
     /// External resources require separate authenticated retirement barriers.
@@ -451,18 +458,19 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
             (cleanup, s.frames[t.slot].take().expect("cleanup frame"))
         };
         drop(frame);
-        self.state.lock().expect("frame ledger poisoned").gate.finish_cleanup(cleanup, true)
+        self.transition(|gate| gate.finish_cleanup(cleanup, true))
     }
     /// Cancel all lanes atomically with respect to dispatch. The owner must
     /// still revoke external producers and retire every submitted frame.
     pub fn stop(&self) {
-        self.state.lock().expect("frame ledger poisoned").gate.stop();
+        self.transition(|gate| gate.stop());
     }
     pub fn fence(&self) {
-        self.state.lock().expect("frame ledger poisoned").gate.fence();
+        self.transition(|gate| gate.fence());
     }
     pub fn checkpoint_ready(&self) -> bool {
-        self.state.lock().expect("frame ledger poisoned").gate.checkpoint_ready()
+        let s = self.state.lock().expect("frame ledger poisoned");
+        s.drain.is_none() && s.gate.checkpoint_ready()
     }
 }
 
@@ -681,5 +689,264 @@ mod dispatch_tests {
         d.retire(reader).unwrap();
         d.fence();
         assert!(d.checkpoint_ready());
+    }
+}
+
+use std::task::{Poll, Waker};
+
+struct Drain {
+    requester: Option<Wait>,
+    waiter: Option<Waker>,
+    captured: bool,
+}
+
+/// Exclusive local snapshot window. Drop after detaching immutable bytes,
+/// before awaiting persistence. Dropping a pending request also releases
+/// admission. STOP and permanent fences always win over release.
+#[must_use]
+pub struct SnapshotWindow<'a, F, const N: usize> {
+    dispatcher: &'a FrameDispatcher<F, N>,
+}
+
+impl<F, const N: usize> Drop for SnapshotWindow<'_, F, N> {
+    fn drop(&mut self) {
+        let old = self.dispatcher.state.lock().expect("frame ledger poisoned").drain.take();
+        drop(old); // A custom waker may reenter the dispatcher.
+    }
+}
+
+impl<F, const N: usize> SnapshotWindow<'_, F, N> {
+    /// Irreversible local source seal BEFORE attempting distributed handoff.
+    /// Activation still requires externally committed ownership and ingress
+    /// fencing. On ambiguous commit keep this source sealed. Never transfer
+    /// a parked self frame, even when the caller has cancelled it.
+    pub fn seal_source(self) -> Result<(), Error> {
+        let mut s = self.dispatcher.state.lock().expect("frame ledger poisoned");
+        if s.gate.fenced { return Err(Error::Fenced); }
+        if s.gate.slots.iter().any(Option::is_some) { return Err(Error::WrongPhase); }
+        s.gate.fence();
+        Ok(())
+    }
+}
+
+impl<F, const N: usize> FrameState<F, N> {
+    fn drain_status(&self) -> Poll<Result<(), Error>> {
+        if self.gate.fenced { return Poll::Ready(Err(Error::Fenced)); }
+        let requester = self.drain.as_ref().expect("active drain").requester;
+        if let Some(w) = requester {
+            if !matches!(self.gate.entry(w.invocation), Ok(e) if e.phase == Phase::Parked(w)) {
+                return Poll::Ready(Err(Error::Stale));
+            }
+        }
+        if self.gate.slots.iter().flatten().any(|e| Some(e.ticket) != requester.map(|w| w.invocation)) {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+    fn notify_drain(&mut self) -> Option<Waker> {
+        if self.drain.is_some() && self.drain_status().is_ready() {
+            return self.drain.as_mut()?.waiter.take();
+        }
+        None
+    }
+}
+
+impl<F, const N: usize> FrameDispatcher<F, N> {
+    /// Supervisor path. Already admitted work may drain, including parked
+    /// tasks. Schedule a deadline by dropping the future on timeout. For a
+    /// self checkpoint pass ONLY the exact wait returned after physical
+    /// return at a verified, loan-free, committed state boundary. The caller
+    /// must wake it after release or failure. No live frame is serialized.
+    /// Do not call with None from a turn waiting for its own retirement.
+    pub async fn snapshot_window(&self, requester: Option<Wait>)
+        -> Result<SnapshotWindow<'_, F, N>, Error> {
+        {
+            let mut s = self.state.lock().expect("frame ledger poisoned");
+            if s.gate.fenced { return Err(Error::Fenced); }
+            if s.drain.is_some() { return Err(Error::Capacity); }
+            if let Some(w) = requester {
+                if s.gate.entry(w.invocation)?.phase != Phase::Parked(w) {
+                    return Err(Error::Stale);
+                }
+            }
+            s.drain = Some(Drain { requester, waiter: None, captured: false });
+        }
+        let window = SnapshotWindow { dispatcher: self };
+        std::future::poll_fn(|cx| {
+            let next = cx.waker().clone();
+            let mut s = self.state.lock().expect("frame ledger poisoned");
+            let status = s.drain_status();
+            let drain = s.drain.as_mut().expect("exclusive window");
+            let old = match status {
+                Poll::Pending => drain.waiter.replace(next),
+                Poll::Ready(result) => {
+                    drain.captured = result.is_ok();
+                    drain.waiter.take()
+                }
+            };
+            drop(s);
+            drop(old);
+            status
+        }).await?;
+        Ok(window)
+    }
+    fn transition<T>(&self, change: impl FnOnce(&mut Admission<N>) -> T) -> T {
+        let mut s = self.state.lock().expect("frame ledger poisoned");
+        let result = change(&mut s.gate);
+        let waiter = s.notify_drain();
+        drop(s);
+        if let Some(w) = waiter { w.wake(); }
+        result
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Wake};
+
+    #[derive(Default)]
+    struct Signal(AtomicU64);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+    }
+
+    fn poll<T: Future + ?Sized>(future: &mut std::pin::Pin<Box<T>>, signal: &Arc<Signal>)
+        -> Poll<T::Output> {
+        future.as_mut().poll(&mut Context::from_waker(&signal.clone().into()))
+    }
+
+    #[test]
+    fn drain_waits_for_every_lane_and_releases_before_storage() {
+        let d = FrameDispatcher::<u8, 3>::with_limits(1, 1, Mode::Concurrent, 1, 1, 1, 1).unwrap();
+        let kinds = [Kind::Data, Kind::Method, Kind::Task];
+        let jobs = kinds.map(|k| d.submit(k, 5).unwrap());
+        let signal = Arc::<Signal>::default();
+        let mut future = Box::pin(d.snapshot_window(None));
+        assert!(poll(&mut future, &signal).is_pending());
+        for k in kinds { assert_eq!(d.submit(k, 8), Err((Error::Capacity, 8))); }
+        let mut competitor = Box::pin(d.snapshot_window(None));
+        assert!(matches!(poll(&mut competitor, &signal), Poll::Ready(Err(Error::Capacity))));
+        for job in jobs {
+            d.dispatch(job, |_| false).unwrap();
+            assert_eq!(signal.0.load(Ordering::SeqCst), 0);
+            d.retire(job).unwrap();
+        }
+        assert_eq!(signal.0.load(Ordering::SeqCst), 1);
+        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else { panic!() };
+        assert_eq!(d.submit(Kind::Method, 7), Err((Error::Capacity, 7)));
+        drop(window);
+        assert!(d.submit(Kind::Data, 9).is_ok());
+    }
+
+    #[test]
+    fn parked_self_is_excluded_but_never_transferred_or_dispatched_during_capture() {
+        let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
+        let job = d.submit(Kind::Data, ()).unwrap();
+        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else { panic!() };
+        let signal = Arc::<Signal>::default();
+        let mut future = Box::pin(d.snapshot_window(Some(w)));
+        let Poll::Ready(Ok(window)) = poll(&mut future, &signal) else { panic!() };
+        d.wake(w).unwrap();
+        assert_eq!(d.dispatch(job, |_| panic!()), Err(Error::Capacity));
+        assert_eq!(window.seal_source(), Err(Error::WrongPhase));
+        let mut stale = Box::pin(d.snapshot_window(Some(w)));
+        assert!(matches!(poll(&mut stale, &signal), Poll::Ready(Err(Error::Stale))));
+        d.dispatch(job, |_| false).unwrap();
+        d.retire(job).unwrap();
+    }
+
+    #[test]
+    fn timeout_reopens_but_stop_cannot_be_undone() {
+        let d = FrameDispatcher::<(), 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
+        let a = d.submit(Kind::Data, ()).unwrap();
+        let signal = Arc::<Signal>::default();
+        let mut pending = Box::pin(d.snapshot_window(None));
+        assert!(poll(&mut pending, &signal).is_pending());
+        drop(pending);
+        let b = d.submit(Kind::Data, ()).unwrap();
+        let mut second = Box::pin(d.snapshot_window(None));
+        assert!(poll(&mut second, &signal).is_pending());
+        d.stop();
+        assert_eq!(signal.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(poll(&mut second, &signal), Poll::Ready(Err(Error::Fenced))));
+        for job in [a, b] { d.retire(job).unwrap(); }
+        assert!(d.checkpoint_ready());
+        assert_eq!(d.submit(Kind::Data, ()), Err((Error::Fenced, ())));
+    }
+
+    #[test]
+    fn stop_during_capture_defers_self_destruction() {
+        let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
+        let a = d.submit(Kind::Data, ()).unwrap();
+        let Outcome::Suspended(w) = d.dispatch(a, |_| true).unwrap() else { panic!() };
+        let mut f = Box::pin(d.snapshot_window(Some(w)));
+        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else { panic!() };
+        d.stop();
+        assert_eq!(d.retire(a), Err(Error::Capacity));
+        assert_eq!(window.seal_source(), Err(Error::Fenced));
+        d.retire(a).unwrap();
+        assert!(d.checkpoint_ready());
+    }
+
+    #[test]
+    fn source_stays_sealed_after_handoff() {
+        let d = FrameDispatcher::<(), 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
+        let mut f = Box::pin(d.snapshot_window(None));
+        let Poll::Ready(Ok(window)) = poll(&mut f, &Arc::default()) else { panic!() };
+        window.seal_source().unwrap();
+        assert!(d.checkpoint_ready());
+        assert_eq!(d.submit(Kind::Data, ()), Err((Error::Fenced, ())));
+    }
+
+    #[test]
+    fn self_cancel_interrupts_drain_even_with_unrelated_work_live() {
+        let d = FrameDispatcher::<(), 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
+        let job = d.submit(Kind::Data, ()).unwrap();
+        let other = d.submit(Kind::Data, ()).unwrap();
+        let Outcome::Suspended(w) = d.dispatch(job, |_| true).unwrap() else { panic!() };
+        let signal = Arc::<Signal>::default();
+        let mut f = Box::pin(d.snapshot_window(Some(w)));
+        assert!(poll(&mut f, &signal).is_pending());
+        d.cancel(job).unwrap();
+        assert_eq!(signal.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(poll(&mut f, &signal), Poll::Ready(Err(Error::Stale))));
+        d.retire(job).unwrap();
+        d.dispatch(other, |_| false).unwrap();
+        d.retire(other).unwrap();
+    }
+
+    #[test]
+    fn worker_reenters_from_wake_only_after_destructor_returns() {
+        use std::sync::atomic::AtomicBool;
+        struct Frame(Arc<AtomicBool>);
+        impl Drop for Frame {
+            fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+        }
+        struct Reenter(Arc<FrameDispatcher<Frame, 1>>, Arc<AtomicBool>);
+        impl Wake for Reenter {
+            fn wake(self: Arc<Self>) {
+                assert!(self.1.load(Ordering::SeqCst));
+                assert!(!self.0.checkpoint_ready());
+                self.1.store(false, Ordering::SeqCst);
+            }
+        }
+        let d = Arc::new(FrameDispatcher::<Frame, 1>::new(1, 1, Mode::Serial, 1, 0).unwrap());
+        let flag = Arc::new(AtomicBool::new(false));
+        let t = d.submit(Kind::Data, Frame(flag.clone())).map_err(|e| e.0).unwrap();
+        let waker = Waker::from(Arc::new(Reenter(d.clone(), flag.clone())));
+        let mut f = Box::pin(d.snapshot_window(None));
+        assert!(f.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                d.dispatch(t, |_| false).unwrap();
+                d.retire(t).unwrap();
+            });
+        });
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(matches!(poll(&mut f, &Arc::default()), Poll::Ready(Ok(_))));
     }
 }

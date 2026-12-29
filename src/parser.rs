@@ -1470,9 +1470,9 @@ impl Parser {
                 "Pointer is a compiler-known builtin and may not be defined as a user class",
             ));
         }
-        self.decl_head("class")?;
         let bases = if self.eat_word("extends") { self.parse_parent_names("class base")? } else { Vec::new() };
         let implements = if self.eat_word("implements") { self.parse_parent_names("trait or interface")? } else { Vec::new() };
+        self.decl_head("class")?;
 
         self.expect_word("as")?;
         let m = self.parse_members(&name, false, "end")?;

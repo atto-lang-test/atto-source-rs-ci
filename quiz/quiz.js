@@ -1126,8 +1126,10 @@ const history=new Map();
 function current(){if(!history.has(i))history.set(i,{order:shuffle(questions[i][1].map((_,n)=>n)),selected:[],graded:false,hint:false,explanation:false});return history.get(i);}
 function saveView(){const s=current();s.selected=[...$('options').querySelectorAll('input:checked')].map(x=>Number(x.value));s.hint=$('hint-box').open;s.explanation=$('explanation-box').open;}
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
+const difficultyOrder=['Fundamentals','Intermediate','Advanced'];
 const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],n<33?'Fundamentals':([34,35,36,39,40,47,48,49].includes(n)?'Advanced':'Intermediate')]));
-shuffle(questions);
+function shuffleQuestions(){const tiers=new Map(difficultyOrder.map(level=>[level,[]]));for(const q of questions)tiers.get(difficultyByQuestion.get(q[0])).push(q);questions.splice(0,questions.length,...difficultyOrder.flatMap(level=>shuffle(tiers.get(level))));}
+shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
@@ -1201,4 +1203,4 @@ $("edit").addEventListener("click",()=>{
 });
 $("back").addEventListener("click",()=>{if(i>0){saveView();i--;show();}});
 $("next").addEventListener("click",()=>{if(!answered)return;saveView();if(++i<questions.length){show();return;}$("game").hidden=true;$("result").hidden=false;$("score").textContent=score+" / "+questions.length+" ("+Math.round(score/questions.length*100)+"%)";$("score").focus();});
-$("retry").addEventListener("click",()=>{i=0;score=0;history.clear();shuffle(questions);$("result").hidden=true;$("game").hidden=false;show();});show();
+$("retry").addEventListener("click",()=>{i=0;score=0;history.clear();shuffleQuestions();$("result").hidden=true;$("game").hidden=false;show();});show();

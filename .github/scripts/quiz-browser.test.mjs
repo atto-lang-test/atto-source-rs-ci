@@ -16,6 +16,9 @@ try {
  const count=Number($('bar').max);
  check(count===73,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
+ const tiers=['Fundamentals','Intermediate','Advanced'];
+ const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=difficultyByQuestion.get(q[0]),rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>difficultyByQuestion.get(q[0]))).size===tiers.length,'all difficulty tiers present');};
+ checkTierOrder();
  check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  for(const q of questions){check(q.length===5&&q[2].length>0&&new Set(q[2]).size===q[2].length&&q[2].every(x=>Number.isInteger(x)&&x>=0&&x<q[1].length),'valid answer indices');}
@@ -46,7 +49,11 @@ try {
   if(n===0){$('back').click();check($('feedback').textContent.startsWith('Correct!'),'back restores feedback');check([...$('options').querySelectorAll('input')].map(x=>x.value).join(',')===order,'back preserves order');check($('check').disabled,'no double scoring');$('next').click();}
  }
  check(!$('result').hidden&&$('score').textContent.includes(count+' / '+count),'final score');
- $('retry').click();check(!$('game').hidden&&$('bar').value===0,'restart');
+ const beforeRetry=questions.map(q=>q[0]).join('|'),random=Math.random;
+ Math.random=()=>0;$('retry').click();Math.random=random;
+ check(!$('game').hidden&&$('bar').value===0,'restart');
+ checkTierOrder();
+ check(questions.map(q=>q[0]).join('|')!==beforeRetry,'retry reshuffles within tiers');
  const partial=questions.findIndex(q=>q[2].length>=2&&q[2].length<q[1].length);
  check(partial>=0,'partial fixture');
  for(let n=0;n<=partial;n++){const inputs=[...$('options').querySelectorAll('input')],correct=questions[n][2];if(n===partial){inputs.find(x=>correct.includes(Number(x.value))).click();inputs.find(x=>!correct.includes(Number(x.value))).click();$('check').click();check($('feedback').classList.contains('feedback-partial'),'orange partial');check($('options').querySelector('.choice-wrong .choice-text'),'wrong squiggle target');check($('options').querySelector('.choice-missed'),'missed answer');$('edit').click();for(const x of $('options').querySelectorAll('input'))if(x.checked!==correct.includes(Number(x.value)))x.click();$('check').click();check($('feedback').textContent.startsWith('Correct!'),'partial corrected');break;}for(const x of inputs)if(correct.includes(Number(x.value)))x.click();$('check').click();$('next').click();}

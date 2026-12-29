@@ -373,3 +373,84 @@ fn overlapping_batch_and_overflow_do_not_publish() {
     assert_eq!(b.apply(|| 1, &[(a, 1)]), Err(Error::Overflow));
     assert_eq!(b.snapshot(), before);
 }
+
+/// Maintained read view over a fixed set of keys, including absent keys.
+/// Scoped to its owner so equal version numbers in different books cannot alias.
+pub struct DurationView<'a> {
+    book: &'a Book,
+    keys: std::collections::BTreeSet<u32>,
+    revision: Option<u64>,
+    values: BTreeMap<u32, Aggregate>,
+}
+impl Book {
+    pub fn watch(&self, keys: impl IntoIterator<Item = u32>) -> DurationView<'_> {
+        DurationView {
+            book: self,
+            keys: keys.into_iter().collect(),
+            revision: None,
+            values: BTreeMap::new(),
+        }
+    }
+}
+impl DurationView<'_> {
+    /// Returns the observed version and number of groups refreshed.
+    pub fn refresh(&mut self) -> (u64, usize) {
+        let s = self.book.0.lock().unwrap();
+        if self.revision == Some(s.version) {
+            return (s.version, 0);
+        }
+        let mut work = 0;
+        let mut load = |k: &u32| {
+            work += 1;
+            match s.durations.get(k) {
+                Some(group) => {
+                    self.values.insert(*k, group.clone());
+                }
+                None => {
+                    self.values.remove(k);
+                }
+            }
+        };
+        if self.revision.and_then(|v| v.checked_add(1)) == Some(s.version) {
+            self.keys.intersection(&s.changed_cars).for_each(&mut load);
+        } else {
+            self.keys.iter().for_each(&mut load);
+        }
+        self.revision = Some(s.version);
+        (s.version, work)
+    }
+    /// Snapshot of the last refresh. Never use for mutation admission.
+    pub fn cached(&self) -> &BTreeMap<u32, Aggregate> {
+        &self.values
+    }
+}
+#[test]
+fn query_tracks_absence_unrelated_keys_and_skipped_revisions() {
+    let b = Book::default();
+    let mut v = b.watch([1, 2]);
+    let a = Rental {
+        id: 1,
+        car: 1,
+        start: 1,
+        end: 3,
+        until: Some(5),
+    };
+    let c = Rental {
+        id: 2,
+        car: 3,
+        until: None,
+        ..a
+    };
+    assert_eq!(v.refresh(), (0, 2));
+    b.apply(|| 1, &[(c, 1)]).unwrap();
+    assert_eq!(v.refresh(), (1, 0));
+    b.apply(|| 2, &[(a, 1)]).unwrap();
+    assert_eq!(v.refresh(), (2, 1));
+    assert_eq!(v.cached()[&1].sum, 2);
+    assert!(b.apply(|| 3, &[(Rental { id: 4, ..a }, 1)]).is_err());
+    assert_eq!(v.refresh(), (2, 0));
+    b.apply(|| 5, &[]).unwrap();
+    b.apply(|| 6, &[(c, -1)]).unwrap();
+    assert_eq!(v.refresh(), (4, 2));
+    assert!(v.cached().is_empty());
+}

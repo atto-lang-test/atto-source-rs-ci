@@ -20,6 +20,11 @@ pub struct Output {
     completion: Cell<Option<Outcome>>,
 }
 impl Output {
+    // Only the host observes admission for accounting. No guest return slot.
+    #[inline]
+    fn write_discard(&self, text: &str) {
+        let _ = self.try_write(text);
+    }
     fn try_write(&self, text: &str) -> Result<ImmediateWrite, Error> {
         self.lane
             .borrow_mut()
@@ -142,7 +147,38 @@ fn run(slots: usize, mode: Mode, expected: &str, parks: usize) {
     assert_eq!(counts.failed, 0);
     println!("{mode:?} slots={slots} peer_turns={peers} output={output:?}");
 }
+fn standalone() {
+    let mut lane = AuthorizedStdio::new(1, 1, 2, 1, 2).unwrap();
+    let owner = lane.start(1).unwrap();
+    let serial = lane.enter_carrier(owner).unwrap();
+    let io = Output {
+        lane: std::rc::Rc::new(RefCell::new(lane)),
+        owner,
+        serial: Cell::new(serial),
+        pending: Cell::new(None),
+        completion: Cell::new(None),
+    };
+    let call: fn(&Output) -> () = discarded::guest;
+    call(&io);
+    call(&io);
+    io.lane.borrow_mut().seal();
+    call(&io);
+    assert!(io.pending.get().is_none());
+    let mut lane = io.lane.borrow_mut();
+    let counts = lane.immediate_counts();
+    assert_eq!(
+        (counts.accepted, counts.would_block, counts.failed),
+        (1, 1, 1)
+    );
+    let (ticket, record) = lane.take_sink().unwrap();
+    assert_eq!(record, "B\n");
+    lane.finish_sink(ticket, true).unwrap();
+    assert!(lane.exit_carrier(owner, serial));
+    assert!(lane.drained());
+    println!("void: accepted=1 would_block=1 failed=1");
+}
 fn main() {
+    standalone();
     run(3, Mode::Normal, "A\nB\nC\n", 0);
     run(2, Mode::Normal, "A\nB\nC\n", 1);
     run(1, Mode::Normal, "A\nC\n", 1);

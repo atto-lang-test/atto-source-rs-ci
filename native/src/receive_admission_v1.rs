@@ -321,6 +321,26 @@ mod tests {
 }
 
 
+/// Upper bound on actor-state access across *all* turns and destruction.
+/// Each bit denotes a trusted alias group, including nested referents and
+/// shared invariants. Use Unknown for indirect or unrepresentable effects.
+/// This is scheduling metadata, never a capability to borrow actor memory.
+/// Actual references and guards must end before the callback returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateAccess {
+    Unknown,
+    Groups { reads: u64, writes: u64 },
+}
+impl StateAccess {
+    fn conflicts(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Groups { reads: r, writes: w }, Self::Groups { reads: s, writes: v }) =>
+                w & (s | v) != 0 || v & r != 0,
+            _ => true,
+        }
+    }
+}
+
 /// Host adapter for an externally scheduled, bounded set of owned frames.
 /// The caller supplies workers, ingress authentication and state-loan arbitration.
 /// A callback executes outside the ledger lock. A panic retains the outstanding
@@ -331,6 +351,22 @@ pub struct FrameDispatcher<F, const N: usize> {
 struct FrameState<F, const N: usize> {
     gate: Admission<N>,
     frames: [Option<F>; N],
+    access: [StateAccess; N],
+}
+impl<F, const N: usize> FrameState<F, N> {
+    // Called under the same mutex as begin/begin_cleanup. A cancellation
+    // request alone never changes ownership of a running turn.
+    fn check_access(&self, t: Invocation, phase: Phase) -> Result<(), Error> {
+        if self.gate.entry(t)?.phase != phase { return Err(Error::WrongPhase); }
+        for e in self.gate.slots.iter().flatten() {
+            if matches!(e.phase, Phase::Running(_) | Phase::Parking(..)
+                    | Phase::Cleaning(_) | Phase::Quarantined)
+                && self.access[t.slot].conflicts(self.access[e.ticket.slot]) {
+                return Err(Error::Capacity);
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -348,14 +384,23 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
         Ok(Self { state: std::sync::Mutex::new(FrameState {
             gate: Admission::with_limits(actor, incarnation, mode, data, methods, tasks, carriers)?,
             frames: std::array::from_fn(|_| None),
+            access: [StateAccess::Unknown; N],
         }) })
     }
     /// On backpressure the caller retains ownership of the original frame.
     pub fn submit(&self, kind: Kind, frame: F) -> Result<Invocation, (Error, F)> {
+        self.submit_with_access(kind, frame, StateAccess::Unknown)
+    }
+    /// Trusted runtime only. Never accept access summaries from a guest.
+    /// Conflicts return Capacity on dispatch/retirement without consuming
+    /// the invocation. Retry after the competing carrier returns.
+    pub fn submit_with_access(&self, kind: Kind, frame: F, access: StateAccess)
+        -> Result<Invocation, (Error, F)> {
         let mut s = self.state.lock().expect("frame ledger poisoned");
         match s.gate.admit(kind) {
             Err(e) => Err((e, frame)),
             Ok(t) => {
+                s.access[t.slot] = access;
                 s.frames[t.slot] = Some(frame);
                 Ok(t)
             }
@@ -368,6 +413,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
         -> Result<Outcome, Error> {
         let (turn, mut frame) = {
             let mut s = self.state.lock().expect("frame ledger poisoned");
+            s.check_access(t, Phase::Ready)?;
             let turn = s.gate.begin(t)?;
             (turn, s.frames[t.slot].take().expect("admitted frame"))
         };
@@ -400,6 +446,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     pub fn retire(&self, t: Invocation) -> Result<(), Error> {
         let (cleanup, frame) = {
             let mut s = self.state.lock().expect("frame ledger poisoned");
+            s.check_access(t, Phase::CleanupReady)?;
             let cleanup = s.gate.begin_cleanup(t)?;
             (cleanup, s.frames[t.slot].take().expect("cleanup frame"))
         };
@@ -427,8 +474,8 @@ mod dispatch_tests {
     #[test]
     fn real_workers_overlap_with_distinct_frames() {
         let d = FrameDispatcher::<u32, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
-        let a = d.submit(Kind::Data, 11).unwrap();
-        let b = d.submit(Kind::Data, 22).unwrap();
+        let a = d.submit_with_access(Kind::Data, 11, StateAccess::Groups { reads: 0, writes: 1 }).unwrap();
+        let b = d.submit_with_access(Kind::Data, 22, StateAccess::Groups { reads: 0, writes: 2 }).unwrap();
         let (tx1, rx1) = mpsc::channel();
         let (tx2, rx2) = mpsc::channel();
         std::thread::scope(|scope| {
@@ -551,5 +598,88 @@ mod dispatch_tests {
             g.finish_cleanup(c, true).unwrap();
         }
         assert!(g.checkpoint_ready());
+    }
+
+    #[test]
+    fn alias_conflicts_cover_data_methods_tasks_and_cleanup() {
+        use StateAccess::Groups;
+        let d = FrameDispatcher::<u8, 4>::with_limits(1,1,Mode::Concurrent,2,1,1,4).unwrap();
+        let reader = Groups { reads: 1, writes: 0 };
+        let a = d.submit_with_access(Kind::Data, 1, reader).unwrap();
+        let b = d.submit_with_access(Kind::Method, 2, reader).unwrap();
+        let c = d.submit_with_access(Kind::Task, 3, Groups { reads: 0, writes: 1 }).unwrap();
+        let unknown = d.submit(Kind::Data, 4).unwrap();
+        let Outcome::Suspended(wait) = d.dispatch(a, |_| {
+            d.dispatch(b, |_| false).unwrap();
+            assert_eq!(d.dispatch(c, |_| panic!()), Err(Error::Capacity));
+            assert_eq!(d.dispatch(unknown, |_| panic!()), Err(Error::Capacity));
+            true
+        }).unwrap() else { panic!() };
+        d.dispatch(c, |_| {
+            d.wake(wait).unwrap();
+            d.cancel(c).unwrap();
+            assert_eq!(d.dispatch(a, |_| panic!()), Err(Error::Capacity));
+            assert_eq!(d.retire(b), Err(Error::Capacity));
+            true
+        }).unwrap();
+        d.retire(c).unwrap();
+        d.retire(b).unwrap();
+        d.dispatch(a, |_| false).unwrap();
+        d.retire(a).unwrap();
+        d.dispatch(unknown, |_| false).unwrap();
+        d.retire(unknown).unwrap();
+        d.fence();
+        assert!(d.checkpoint_ready());
+    }
+
+    #[test]
+    fn access_check_matches_per_group_reference() {
+        use StateAccess::Groups;
+        for bits in 0u64..4096 {
+            let (r,w,s,v) = (bits & 7, (bits >> 3) & 7, (bits >> 6) & 7, bits >> 9);
+            let a = Groups { reads: r, writes: w };
+            let b = Groups { reads: s, writes: v };
+            let expected = [1,2,4].into_iter().any(|bit| {
+                let left = r & bit != 0 || w & bit != 0;
+                let right = s & bit != 0 || v & bit != 0;
+                left && right && (w & bit != 0 || v & bit != 0)
+            });
+            assert_eq!(a.conflicts(b), expected);
+            assert_eq!(b.conflicts(a), expected);
+            assert!(a.conflicts(StateAccess::Unknown));
+        }
+    }
+
+    #[test]
+    fn conflicting_reader_cannot_enter_during_writer_destruction() {
+        #[derive(Debug)]
+        struct Frame(Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>);
+        impl Drop for Frame {
+            fn drop(&mut self) {
+                if let Some((tx, rx)) = self.0.take() {
+                    tx.send(()).unwrap();
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }
+        }
+        let d = FrameDispatcher::<Frame, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
+        let (tx, entered) = mpsc::channel();
+        let (release, rx) = mpsc::channel();
+        let writer = d.submit_with_access(Kind::Data, Frame(Some((tx, rx))),
+            StateAccess::Groups { reads: 0, writes: 1 << 63 }).unwrap();
+        let reader = d.submit_with_access(Kind::Data, Frame(None),
+            StateAccess::Groups { reads: 1 << 63, writes: 0 }).unwrap();
+        d.cancel(writer).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| d.retire(writer).unwrap());
+            entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            let blocked = d.dispatch(reader, |_| false);
+            release.send(()).unwrap();
+            assert_eq!(blocked, Err(Error::Capacity));
+        });
+        d.dispatch(reader, |_| false).unwrap();
+        d.retire(reader).unwrap();
+        d.fence();
+        assert!(d.checkpoint_ready());
     }
 }

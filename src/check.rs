@@ -560,6 +560,18 @@ struct MethodInfo {
     ret: Type,
 }
 
+/// The v2 guest mailbox carries one i64. A nominal envelope may expose a
+/// single public integer projection, never the sender's object address.
+/// Keep the nominal type through admission and compare it before lowering.
+fn integer_mail_field(classes: &[ClassInfo], ty: Type) -> Option<&FieldInfo> {
+    let Type::Class(id) = ty else { return None };
+    let class = classes.get(id as usize)?;
+    let [field] = class.fields.as_slice() else { return None };
+    (!class.state_container && class.methods.is_empty() && class.ctor_idx.is_none()
+        && field.visibility == FieldVisibility::Public && field.ty == Type::Int)
+        .then_some(field)
+}
+
 struct ClassInfo {
     name: String,
     /// Distinct protected-state nominal declaration (single Worker-local profile).
@@ -1562,12 +1574,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
+                if !matches!(t, Type::Int | Type::Bool) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
@@ -6746,6 +6758,20 @@ impl<'a> FnCx<'a> {
     }
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
+        // Decode only mail.value.<declared field>. This does not construct a
+        // class handle, authorize sibling class access or expose a raw word.
+        if let ExprKind::Member(root, projection) = &base.kind {
+            if let ExprKind::Var(n) = &root.kind {
+                if let Some(payload) = self.lookup(n).and_then(|l| l.mail) {
+                    if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                        if projection == "value" && name == field.name {
+                            return Ok(TE { e: TExpr::Local(0), ty: Type::Int });
+                        }
+                        return Err(type_err(pos, "invalid nominal mailbox field projection"));
+                    }
+                }
+            }
+        }
         if let ExprKind::Var(n) = &base.kind {
             self.reject_moved_error(n, base.pos)?;
             if let Some(slot) = self.lexical_error_slot(n) {
@@ -6768,6 +6794,8 @@ impl<'a> FnCx<'a> {
             if let Some(l) = self.lookup(n) {
                 if let Some(payload) = l.mail {
                     return match name {
+                        "value" if matches!(payload, Type::Class(_)) => Err(type_err(pos,
+                            "read the declared integer field of the mailbox payload")),
                         "value" if payload == Type::Bool => Ok(TE {
                             e: TExpr::Bin(
                                 BinOp::Ne,
@@ -7217,6 +7245,15 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
+                let v = if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                    // self.value above checked the explicit move, including
+                    // live loans, shared handles, loop fences and later reuse.
+                    if !matches!(args[0].kind, ExprKind::Ownership(OwnershipOp::Take, false, _)) {
+                        return Err(Diagnostic::new(args[0].pos, "E_OWNERSHIP",
+                            "nominal actor mail requires move! or take! of an owned local"));
+                    }
+                    self.field_get(v, &field.name, args[0].pos)?
+                } else { v };
                 self.imports.push(Import::ActorSend);
                 Ok(TE {
                     e: TExpr::Send {

@@ -1502,7 +1502,7 @@ function show(){
  formatCode($("question"),question); const level=difficultyByQuestion.get(question);const levelValue=document.createElement("span");levelValue.className="level-"+level.toLowerCase();levelValue.textContent=level;$("difficulty").replaceChildren(document.createTextNode("Level: "),levelValue);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){

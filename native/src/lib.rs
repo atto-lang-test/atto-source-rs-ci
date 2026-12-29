@@ -3,6 +3,7 @@ pub mod cfg;
 mod checked_i32_admission;
 pub mod codegen;
 pub mod effects;
+pub mod execution_boundary_v1;
 pub mod flow;
 pub mod frontend;
 pub mod mir;

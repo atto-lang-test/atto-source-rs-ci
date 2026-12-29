@@ -11,3 +11,6 @@
 #hint-code{background:#202730;color:#edf3fb;padding:14px;border:1px solid #58708e;border-radius:8px;overflow-x:auto;line-height:1.65}#hint-code code{background:none;border:0;padding:0;color:inherit;font-size:.95em;white-space:pre;overflow-wrap:normal}#hint-code .syntax-keyword{color:#d0b8ff;font-weight:600}#hint-code .syntax-number{color:#ffd08a}#hint-code .syntax-type{color:#a9dce6}#hint-code .syntax-comment{color:#bac7d8;font-style:italic}
 
 .quiz fieldset{min-width:0}.quiz label .choice-text{min-width:0;overflow-wrap:anywhere}.quiz label input{flex-shrink:0}#hint-code{max-width:100%;box-sizing:border-box}
+
+.quiz #difficulty span{font-weight:650}.quiz .level-easy{color:#86efac}.quiz .level-intermediate{color:#93c5fd}.quiz .level-advanced{color:#fdba74}
+.quiz #text-diagram{font-size:clamp(.78rem,2.5vw,1rem);line-height:1.5;box-sizing:border-box;tab-size:2}

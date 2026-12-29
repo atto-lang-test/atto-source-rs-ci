@@ -236,7 +236,7 @@ const questions = [
       "Disable supervision during deployment"
     ],
     [0],
-    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery. Restoring or migrating from a checkpoint still requires generation fencing and ownership settlement. This is a design target whose implementation details and backend support must be qualified separately.",
+    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery. Atto's target durable actor architecture can serialize a versioned actor image (recoverable state and required recovery metadata) to local durable storage, such as SQLite, and persist or replicate it to object-storage buckets such as Amazon S3, S3-compatible storage, Cloudflare R2 or Google Cloud Storage. A supervisor can later retrieve a committed image to restore a crashed or hibernated actor, or recover it on another host. Background uploads must not be confused with confirmed remote durability: the checkpoint is remotely durable only after the required objects and commit metadata have been persisted and verified. Actor images require integrity checks, access controls and compatible code/schema versions; they are not raw process-memory dumps. Restoring or migrating from a checkpoint still requires generation fencing and ownership settlement. This is a design target whose implementation details and backend support must be qualified separately.",
     "Think about recovery after a process stops."
   ],
   [
@@ -367,7 +367,7 @@ const questions = [
     ],
     "atto is the developer-facing driver; attoc is the compiler command where implemented. The atto run entry point coordinates the build and launches the resulting program through the selected toolchain. It is reported implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler-policy schema is proposed and is not consumed by the built CLI; atto run --debugger is also proposed, not shipped. Exact compiler invocation and launch mechanics can vary by target. This is AOT build-and-run, not source interpretation.",
     "Distinguish the developer-facing driver from the compiler, and implemented launcher behavior from proposed CLI options."
-  ]
+  ],
   [
     "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?",
     [
@@ -502,7 +502,7 @@ const questions = [
     ],
     "Atto targets automatic compiler-managed reclamation without dependence on garbage collection, including for runtime bookkeeping and metadata. Ownership and lifetime analysis, compiler-emitted drops, bounded arenas and actor heap retirement provide the intended reclamation mechanisms. JVM and .NET targets must avoid reliance on managed GC and use a supported GC-disabled or equivalent non-collecting execution configuration with bounded, explicitly reclaimed storage. Disabling collection alone is insufficient: allocations must remain safely reclaimable and the runtime must not depend on collector services. An Atto compiler written in OCaml can likewise emit zero-GC AOT programs: OCaml's own compiler-process garbage collector does not imply that generated Atto executables require GC. If a backend instead emits OCaml code or links the OCaml managed runtime, it must eliminate runtime GC dependencies and provide safe alternative reclamation before claiming zero-GC. Existing JVM and .NET implementations may still rely on managed GC; the zero-GC target is not a claim of current backend certification. Each backend must demonstrate the required behavior independently. Zero-GC does not mean manual freeing or guaranteed absence of leaks.",
     "Distinguish automatic compiler-managed reclamation from tracing garbage collection and from manual memory management."
-  ]
+  ],
   [
     "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)",
     [

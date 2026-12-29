@@ -13,6 +13,14 @@ cargo build --locked --bin orescranelift
 ATTO_COMPILER="$PWD/target/debug/orescranelift" sh actor-aot/test.sh
 ```
 
-Default uses Rust native addition. The second path needs Linux x86-64, cc and libLLVM-17 and compiles the receive function with the LLVM C API. The third requires a trusted compiler executable and links the Cranelift emit-object result. A failed selected emitter stops the build. Use only trusted links and sources. These probes have no untrusted execution support.
+Default uses Rust native addition. The second path needs Linux x86-64, cc and libLLVM-17 and compiles the receive function with the LLVM C API. The third invokes `orescranelift emit-actor-bundle-v1 source.atto fresh-directory` on the original supervised source. The compiler parses the closed profile once, validates the generated scalar function through the ordinary frontend, and emits receive.o and entry.rs for the host linker. Only consume a fresh directory after successful exit. A failed selected emitter stops the build. Use only trusted links and sources. These probes have no untrusted execution support.
 
-The checks require exact output and event order for two supervisor syntaxes and a changed-input control. They separately exercise cancellation of a parked receive, stale wake rejection, foreign handle rejection and progress of a replacement. This does not prove simultaneous turns, guest suspension, distributed supervision, full Atto actor support or sandboxing. General-purpose compiler commands remain unchanged.
+The checks require exact output and event order for two supervisor syntaxes and a changed-input control. They separately exercise cancellation of a parked receive, stale wake rejection, foreign handle rejection and progress of a replacement. This does not prove simultaneous turns, guest suspension, distributed supervision, full Atto actor support or sandboxing. The ordinary run and check modes remain unchanged.
+
+The shared suite lives in atto-platform-conformance under `fixtures/supervised-actor-v1`. Run from this compiler checkout with CONF pointing to the conformance checkout.
+
+```sh
+ACTOR_BACKEND=rust sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
+ACTOR_BACKEND=llvm17 sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
+ACTOR_BACKEND=cranelift ATTO_COMPILER="$PWD/target/debug/orescranelift" sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
+```

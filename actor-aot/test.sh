@@ -15,15 +15,19 @@ run_actor(){
     expected=$2
     mode=$3
     dir="$tmp/$name"
-    "$tmp/lower" "$4" "$dir"
+    if [ -n "${ATTO_COMPILER:-}" ]; then
+        "$ATTO_COMPILER" emit-actor-bundle-v1 "$4" "$dir"
+        test -s "$dir/receive.o"
+        test -s "$dir/entry.rs"
+    else
+        "$tmp/lower" "$4" "$dir"
+    fi
     set --
     if [ "${USE_LLVM17:-0}" = 1 ]; then
         "$tmp/llvm_emit" "$dir/receive.ll" "$dir/receive.o"
         set -- --cfg native_object -C "link-arg=$dir/receive.o"
     fi
     if [ -n "${ATTO_COMPILER:-}" ]; then
-        "$ATTO_COMPILER" emit-object "$dir/receive.atto" > "$dir/receive.o"
-        test -s "$dir/receive.o"
         set -- --cfg native_object -C "link-arg=$dir/receive.o"
     fi
     ATTO_ENTRY="$dir/entry.rs" rustc -D warnings --edition 2024 -O lifecycle.rs "$@" -o "$dir/actor"
@@ -43,3 +47,13 @@ run_actor ordinary 42 Concurrent ordinary.atto
 run_actor serial 42 Serial serial.atto
 sed 's/A1/Counter/g;s/41/70/;s/+ 1/+ 13/' ordinary.atto > "$tmp/changed.atto"
 run_actor changed 83 Concurrent "$tmp/changed.atto"
+
+if [ -n "${ATTO_COMPILER:-}" ]; then
+    sed 's/ under workers//' ordinary.atto > "$tmp/orphan.atto"
+    if "$ATTO_COMPILER" emit-actor-bundle-v1 "$tmp/orphan.atto" "$tmp/rejected" 2>"$tmp/error"; then exit 1; fi
+    grep -F E_SUPERVISOR_REQUIRED "$tmp/error"
+    test ! -e "$tmp/rejected"
+    mkdir "$tmp/existing"
+    if "$ATTO_COMPILER" emit-actor-bundle-v1 ordinary.atto "$tmp/existing"; then exit 1; fi
+    test ! -e "$tmp/existing/receive.o"
+fi

@@ -7,10 +7,26 @@ pub struct Ledger { db:Connection }
 fn checked_root(id: &[u8], epoch: u64, generation: u64, bytes: &[u8]) -> Result<Manifest> {
     let m = Manifest::decode(bytes)?;
     // A later acquisition may leave an older checkpoint, including an inactive fork seed.
-    if id != m.actor.as_slice() || m.epoch > epoch || generation == 0 {
+    if id != m.actor.as_slice() || m.epoch > epoch || generation == 0
+        || (m.epoch == 0 && (generation != 1 || m.mailbox_cursor != 0)) {
         return Err("inconsistent checkpoint root".into());
     }
     Ok(m)
+}
+#[test]
+fn inactive_seed_is_only_the_first_empty_cursor_generation() -> Result<()> {
+    let id = [7; 16];
+    for cursor in [0, 1, u64::MAX] {
+        let bytes = Manifest { actor:id, schema:[2;32], code:[3;32], epoch:0,
+            mailbox_cursor:cursor, chunks:vec![] }.encode()?;
+        for epoch in [0, 1, 42] {
+            for generation in [0, 1, 2, u64::MAX] {
+                assert_eq!(checked_root(&id, epoch, generation, &bytes).is_ok(),
+                           generation == 1 && cursor == 0);
+            }
+        }
+    }
+    Ok(())
 }
 impl Ledger {
  pub fn open(path:&Path)->Result<Self>{
@@ -195,6 +211,7 @@ mod fork_tests {
      assert!(!l.publish(&s,&seed,1)?);
      let ce=l.acquire(child)?;
      assert_eq!(ce,1);
+     assert_eq!(l.load(child)?,Some((1,seed)));
      let changed=manifest(&s,child,ce,b"aaaaxxxx")?;
      assert!(l.publish(&s,&changed,1)?);
      assert_eq!(changed.chunks[0],original.chunks[0]);

@@ -470,6 +470,7 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'quiz/quiz.js',
   'quiz/actor-execution.svg',
   'quiz/rebind.svg',
+  'quiz/tenant-security.svg',
   'survey/index.html',
   'survey/survey.css',
   'survey/survey.js',
@@ -840,7 +841,7 @@ export async function packagePlayground({
       if (/@import\b|url\s*\(/i.test(content)) throw new Error('External CSS dependency is forbidden: ' + name);
     } else if (name.endsWith('.js')) {
       // Restrict executable website JS to this audited, small, offline-only file.
-      if (!['deck/deck.js','slideshow/slideshow.js','slideshow-2/slideshow.js','survey/survey.js','assets/contributing-search.js','quiz/quiz.js'].includes(name) || bytes.length > (name === 'quiz/quiz.js' ? 262144 : 16384) ||
+      if (!['deck/deck.js','slideshow/slideshow.js','slideshow-2/slideshow.js','survey/survey.js','assets/contributing-search.js','quiz/quiz.js'].includes(name) || bytes.length > (name === 'quiz/quiz.js' ? 288 * 1024 : 16384) ||
           /\b(?:eval|Function)\s*\(|document\.write\s*\(|\.innerHTML\s*=|\bfetch\s*\(|XMLHttpRequest|WebSocket|\bimport\s*\(/.test(content)) {
         throw new Error('Unsafe publication script: ' + name);
       }

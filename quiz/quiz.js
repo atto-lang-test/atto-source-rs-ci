@@ -1187,19 +1187,18 @@ const questions = [
     "Separate no ambient filesystem/syscall access from no residual speculative side-channel risk."
   ],
   [
-  "In Atto's intended AOT architecture, where should host infrastructure and tenant application instructions reside when many actors execute the same code?",
+  "Two tenants run 1,000 counter actors in one OresVM process. Their app was compiled ahead of time (AOT), and both tenants can use the same approved version. What can they share, and what stays private?",
   [
-    "Protected shareable executable images, with separate actor heaps and tenant mutable state",
-    "A separate executable image inside every actor heap",
-    "A complete copy of the host executable for every TenantVM",
-    "One shared writable heap for instructions and tenant state"
+    "They can share the compiled instructions. Each actor keeps its own count and mailbox, and each tenant keeps its own settings.",
+    "Each actor needs its own copy of the compiled instructions to keep its count private.",
+    "Actors in one TenantVM share a single count because they run the same instructions.",
+    "Each TenantVM needs a full copy of OresVM to keep its settings private."
   ],
   [
     0
   ],
-  "Host infrastructure and the OresVM root supervisor can execute AOT host code or authorized native modules. Tenant applications can use validated, versioned AOT images shared by compatible authorized instances. Native instruction pages should be readable and executable (RX), not writable; immutable constants may be read-only. Actor heaps, mailboxes, stacks, tenant globals and capabilities remain separately controlled. Sharing instructions does not grant access to other tenants' data. Different versions or security domains may require separate images. Hot replacement retains old code until live and suspended invocations retire. This is a design target, not certification of backend implementation. No interpreter or JIT is required.",
-  "Consider creating thousands of instances of one compiled class: what changes, the methods or the instance state?"
-],
+  "Suppose Alice’s counter is 7 and Bob’s is 42. Alice sends an increment message. The handler reads 7 from Alice’s actor heap and writes back 8. Bob’s count stays 42. The instruction to add one stays exactly the same.\n\nOresVM runs the host code for scheduling and supervision. The actors run the app’s compiled handler. Both kinds of instructions can live on protected memory pages that workers can execute but cannot modify. Adding an actor allocates private state and a mailbox without copying the program.\n\nEach TenantVM controls its own settings and permissions. Sharing code gives no access to another tenant’s data. Different app versions or isolation rules may require separate code images. During upgrades, old code stays available until all calls using it finish, including suspended calls.",
+  "Alice and Bob each have a counter. Only Alice clicks “+1”. What changes when Alice clicks again — the instruction that adds one, or the number it acts on?"],
 ["Can actors execute identical instructions while retaining separate heaps?",["Yes; compatible actors can share immutable code","No; separate heaps require separate code","Only if their heaps are merged","Only with an interpreter"],[0],"Code identity and mutable-state ownership are independent.","Consider the distinction shown by the question: Can actors execute identical instructions while retaining separate heaps."],
 ["What happens to shared instructions when one actor terminates?",["They remain available while other invocations need them","They are always immediately freed","They move into the terminating heap","All other actors must restart"],[0],"Code lifetime is independent of any single actor; retirement requires no remaining references.","Consider the distinction shown by the question: What happens to shared instructions when one actor terminates."],
 ["Why distinguish actor heaps from TenantVM memory?",["Ownership boundaries and tenant security boundaries serve different purposes","Every heap is a complete security sandbox","All tenants must share mutable heaps","TenantVMs contain only instructions"],[0],"A heap constrains ownership; tenant confinement additionally needs validated execution and capabilities.","Consider the distinction shown by the question: Why distinguish actor heaps from TenantVM memory."],
@@ -1269,7 +1268,18 @@ const questions = [
 ["What is a package proof receipt?",["Evidence bound to an artifact and stated verification obligations","A package download counter","A guarantee with no assumptions","A replacement for source code"],[0],"The proposed receipt records verifiable evidence and its scope.","Consider the distinction shown by the question: What is a package proof receipt."],
 ["Why bind proof receipts to exact dependencies?",["To reject stale or substituted evidence","To permit arbitrary substitutions","To remove version tracking","To make hashes prove publisher identity alone"],[0],"Evidence must match actual artifacts and dependency identities; authentication is separate.","Consider the distinction shown by the question: Why bind proof receipts to exact dependencies."],
 ["What does define mesh represent in the ML proposal?",["A logical device topology","An actor mailbox","A file format","A garbage collector"],[0],"A mesh describes logical placement axes for distributed computation.","Consider the distinction shown by the question: What does define mesh represent in the ML proposal."],
-["How do shard! and replicate! differ?",["Partition data across devices versus place copies on devices","Both always delete tensors","Both always create threads","They are identical"],[0],"Sharding and replication describe different tensor placement strategies.","Consider the distinction shown by the question: How do shard! and replicate! differ."],
+["How do shard! and replicate! place a tensor on two GPUs, and how do the same ideas apply to actors?",
+  [
+    "Sharding splits the work or data by key or slice. Replication keeps copies of the same data.",
+    "Sharding keeps a full copy on each GPU. Replication splits the tensor into slices.",
+    "Sharding moves all actors to one host. Replication divides their IDs between hosts.",
+    "Both strategies give every host an independent writer for every actor."
+  ],
+  [
+    0
+  ],
+  "In the ML proposal, shard! can put rows 1–4 of an eight-row tensor on GPU 1 and rows 5–8 on GPU 2. With replicate!, both GPUs hold all eight rows. Splitting saves memory per GPU. Copies let both GPUs read locally, but updates need coordination.\n\nThe same ideas apply to actors. Route accounts 1–50 to host A and 51–100 to host B. That splits the load. For recovery, each host can also keep a backup of the other shard’s state. If A fails, B can take over after the system verifies the backup is current and prevents A from writing again. Each account still has one active writer.\n\nThe actor example illustrates a placement policy. The two ML operators describe tensor placement.",
+  "If GPU 1 disappears, does GPU 2 still have every row? Now ask the same question about a host and its account records."],
 ["Why is tensor ownership important on GPUs?",["Device allocations and asynchronous operations need safe lifetimes","GPU memory never needs freeing","All GPU operations are synchronous","Tensors cannot alias"],[0],"Resource lifetime must account for outstanding device work.","Consider the distinction shown by the question: Why is tensor ownership important on GPUs."],
 ["Can an actor own GPU memory?",["The target can model device allocations as owned resources","No resource can be owned","Only if GPU memory is copied to CPU","Only if all actors share pointers"],[0],"Device ownership requires backend and capability support; not a universal implementation claim.","Consider the distinction shown by the question: Can an actor own GPU memory."],
 ["How could Atto distribute ML across machines?",["Through typed actor communication and device-aware placement","By sharing raw pointers over networks","By requiring one global heap","By ignoring network failures"],[0],"Distributed execution needs transport, placement, synchronization and recovery contracts.","Consider the distinction shown by the question: How could Atto distribute ML across machines."],
@@ -1375,7 +1385,7 @@ const explanationDiagrams = {
   "What does Atto Theater mean in relation to Erlang/OTP under the accepted architecture? (Pick true statements.)": "ATTO THEATER (ACCEPTED DESIGN/NAMING)\n\nAtto Theater  umbrella: fault-tolerant actor apps\n  |            analogous to Erlang/OTP in ROLE only\n  +-- Atto Director   supervision/lifecycle policy:\n  |                   trees, restart, escalation, upgrade\n  +-- Atto Ensemble   groups, registries, typed topics,\n  |                   subscriptions, bounded pub/sub fanout\n  +-- Atto Runtime    ONE engine: scheduler, bounded\n                      mailboxes, isolation, CONTROL/DATA\n\nstd.theatre = target standard-library layout\n17 namespace paths; no standalone framework repo\nNo second scheduler/engine, no runtime dependency cycle\n\nPreserves Supervisor, ActorGroup, Topic<T>, Subscription<T>\nDesign decision only: no new keywords/API/wire ratification,\nno OTP-equivalent maturity or guest-implementation claim.",
   "In Atto's proposed Open Infra model, how is application/user code placed in the supervision tree when infrastructure shares its OS process? (Pick true statements.)": "IN-PROCESS INFRA + USER CODE (PROPOSED)\n\nOne OS process\n  OresVM runtime root supervisor (runtime-minted)\n    +-- tenant / hosted application root policy\n          +-- user/application actors (rooms, carts, agents)\n          +-- infrastructure actors (sync, routing, queues)\n          +-- nested supervisors / children (one owner each)\n\nUser code is inside the supervision tree, not beside it.\nSharing the process != sharing heaps or failure domains.\nSeparate processes remain available for stronger boundaries.",
   "Under Atto's proposed TenantVM security contract, what access can an untrusted tenant have, and how are speculative side channels such as Spectre handled? (Pick true statements.)": "UNTRUSTED TenantVM (PROPOSED TARGET)\n  no ambient FS / env / process / FFI / syscalls /\n  sockets / descriptors\n\n  actor -> scoped capability request -> trusted host broker\n            (generation + destination + operation checks)\n                 |\n                 v\n            granted resource\n\nShared OS process:\n  memory/capability confinement -> target, NOT certified\n  Spectre / timing side channels -> NOT ADDRESSED\n  stronger boundary: separate process/VM or verified mitigations",
-  "In Atto's intended AOT architecture, where should host infrastructure and tenant application instructions reside when many actors execute the same code?": "ONE OS PROCESS / OresVM (TARGET)\n  RX: [Host code] [App A v1] [App B v1]\n          ^          ^   ^       ^\n      Host actors   T1   T2      T3\n      own heaps    own heaps per actor\n\nT1 and T2 share compatible code, not mutable state.\nOld code survives until its last invocation retires.",
+  "Two tenants run 1,000 counter actors in one OresVM process. Their app was compiled ahead of time (AOT), and both tenants can use the same approved version. What can they share, and what stays private?": "| One process | Used by | Shared image |\n| --- | --- | --- |\n| Host code | OresVM | Scheduler |\n| App code | All 1,000 actors | Increment handler |\n\n| Private state | Alice · Tenant A | Bob · Tenant B |\n| --- | --- | --- |\n| Mailbox | Receives +1 | No message |\n| Actor count | 7 → 8 | 42 → 42 |\n| Tenant settings | Alice’s | Bob’s |",
 "Can actors execute identical instructions while retaining separate heaps?": "             ┌─────────────────────┐\n             │ Shared AOT code (RX)│\n             └───────┬─────┬───────┘\n                     │     │\n          ┌──────────▼─┐ ┌─▼──────────┐\n          │ Actor A    │ │ Actor B    │\n          │ Heap A     │ │ Heap B     │\n          └────────────┘ └────────────┘\n              No shared mutable heap",
 "What happens to shared instructions when one actor terminates?": "Actor A exits -> code remains -> actor B",
 "Why distinguish actor heaps from TenantVM memory?": "TenantVM -> actor A heap | actor B heap",
@@ -1445,7 +1455,7 @@ const explanationDiagrams = {
 "What is a package proof receipt?": "Artifact + obligations -> receipt -> verifier",
 "Why bind proof receipts to exact dependencies?": "Receipt -> digest + dependency graph -> check",
 "What does define mesh represent in the ML proposal?": "Mesh -> rows x columns",
-"How do shard! and replicate! differ?": "Original tensor: [ A | B | C | D ]\n\nshard!                     replicate!\nDevice 0 [ A | B ]         Device 0 [ A B C D ]\nDevice 1 [ C | D ]         Device 1 [ A B C D ]\n\nPartition data             Duplicate logical data\nPlacement and synchronization remain explicit.",
+  "How do shard! and replicate! place a tensor on two GPUs, and how do the same ideas apply to actors?": "| Tensor | GPU 1 | GPU 2 |\n| --- | --- | --- |\n| Sharded | Rows 1–4 | Rows 5–8 |\n| Replicated | Rows 1–8 | Rows 1–8 |\n\n| Accounts | Host A | Host B |\n| --- | --- | --- |\n| 1–50 | Primary | Backup |\n| 51–100 | Backup | Primary |",
 "Why is tensor ownership important on GPUs?": "Actor owns device allocation\n             │ submit kernel\n             ▼\nGPU:     [ asynchronous work ────── ]\nBuffer:  [ must remain live ─────── ]\n                                    │ completion\n                                    ▼\n                              safe reclamation\nHost return does not imply GPU completion.",
 "Can an actor own GPU memory?": "Actor -> device allocation -> kernel",
 "How could Atto distribute ML across machines?": "Host A actors -> transport -> Host B actors",
@@ -1508,7 +1518,7 @@ function show(){
  formatCode($("question"),question); const level=difficultyByQuestion.get(question);const levelValue=document.createElement("span");levelValue.className="level-"+level.toLowerCase();levelValue.textContent=level;$("difficulty").replaceChildren(document.createTextNode("Level: "),levelValue);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||"";renderPlacementTables(diagram); $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){
@@ -1517,6 +1527,37 @@ function show(){
   input.checked=state.selected.includes(n);const choice=document.createElement("span");choice.className="choice-text";formatCode(choice,options[n]);label.append(input,choice);field.append(label);
  }
  $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("edit").hidden=true;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
+}
+// Render the quiz's two fixed Markdown table layouts without accepting HTML.
+function renderPlacementTables(markdown){
+ const pre=$("text-diagram");
+ document.getElementById("placement-tables")?.remove();
+ if(!markdown?.startsWith("| "))return;
+ pre.hidden=true;
+ const figure=document.createElement("figure");
+ figure.id="placement-tables";
+ for(const block of markdown.split("\n\n")){
+  const table=document.createElement("table");
+  const [head,,...rows]=block.split("\n");
+  for(const line of [head,...rows]){
+   const row=table.insertRow();
+   line.slice(1,-1).split("|").forEach((value,index)=>{
+    const cell=document.createElement(line===head||index===0?"th":"td");
+    if(line===head)cell.scope="col";
+    else if(index===0)cell.scope="row";
+    cell.textContent=value.trim();
+    if(cell.tagName==="TD"){
+     const label=cell.textContent;
+     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8")cell.className="green";
+     else if(label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+    }
+    row.append(cell);
+   });
+  }
+  table.setAttribute("aria-label",table.rows[0].cells[0].textContent);
+  figure.append(table);
+ }
+ pre.after(figure);
 }
 function renderFeedback(selected){
  const [,options,correct]=questions[i];

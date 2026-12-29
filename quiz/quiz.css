@@ -14,3 +14,12 @@
 
 .quiz #difficulty span{font-weight:650}.quiz .level-easy{color:#86efac}.quiz .level-intermediate{color:#93c5fd}.quiz .level-advanced{color:#fdba74}
 .quiz #text-diagram{font-size:clamp(.78rem,2.5vw,1rem);line-height:1.5;box-sizing:border-box;tab-size:2}
+
+#placement-tables table{width:100%;table-layout:fixed;border-spacing:4px;font-size:clamp(.86rem,3.6vw,1.05rem);line-height:1.35;text-align:center;margin:.8rem 0}
+#placement-tables :is(th,td){padding:.7em .25em;border-radius:6px;overflow-wrap:anywhere}
+#placement-tables th{background:#374555;color:#eef5ff}
+#placement-tables th[scope=row]{background:#202832}
+#placement-tables td{font-weight:650;background:#193f55;color:#a6e2ff}
+#placement-tables .purple{background:#48335c;color:#eed4ff}
+#placement-tables .green{background:#15483e;color:#a6f6d4}
+.quiz #explanation{white-space:pre-line}

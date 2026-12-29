@@ -58,7 +58,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait','A cart actor saves','Why does the Atto ecosystem']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -80,15 +80,23 @@ try {
     await page.click('#hint-box summary');
     assert.match(await page.innerText('#clue'),/same items/);
    }
-   const correctCount=ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
+   const repos=prefix==='Why does the Atto ecosystem';
+   const correctCount=repos?7:ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
    const multi=correctCount>1;
-   assert.equal(await page.locator('#options input[type=checkbox]').count(),multi?6:0);
+   assert.equal(await page.locator('#options input[type=checkbox]').count(),repos?10:multi?6:0);
    await page.check('#options input[value="0"]');
    await page.click('#check');
    if(multi){
     assert.ok((await page.textContent('#feedback')).includes('1 of '+correctCount));
     await page.click('#edit');
     for(let n=1;n<correctCount;n++)await page.check('#options input[value="'+n+'"]');
+    if(repos){
+     await page.check('#options input[value="9"]');
+     await page.click('#check');
+     assert.match(await page.textContent('#feedback'),/1 incorrect/);
+     await page.click('#edit');
+     await page.uncheck('#options input[value="9"]');
+    }
     await page.click('#check');
    }
    assert.equal(await page.textContent('#feedback'),'Correct!');
@@ -136,7 +144,7 @@ try {
     assert.equal(await diagram.locator('li').evaluateAll(items=>new Set(items.map(el=>getComputedStyle(el).borderLeftColor)).size),5);
    }else if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
-   }else assert.equal(await diagram.locator('table').count(),multi||colorless||branding||build||grant||cart?1:2);
+   }else assert.equal(await diagram.locator('table').count(),prefix==='A cart actor saves'||multi||colorless||branding||build||grant||cart?1:2);
    if(await page.isEnabled('#back')){
     await page.click('#back');
     if(tree||spawn||pillars)assert.ok(!(await diagram.isVisible()));

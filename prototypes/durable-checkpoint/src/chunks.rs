@@ -4,8 +4,10 @@ use std::io;
 pub trait ChunkStore {
  fn put_verified(&self,bytes:&[u8])->io::Result<String>;
  fn get_verified(&self,id:&str)->io::Result<Vec<u8>>;
+ fn get_verified_bounded(&self,id:&str,limit:usize)->io::Result<Vec<u8>>;
 }
 impl ChunkStore for Store {
+ fn get_verified_bounded(&self,id:&str,limit:usize)->io::Result<Vec<u8>>{self.get_bounded(id,limit)}
  fn put_verified(&self,bytes:&[u8])->io::Result<String>{self.put(bytes)}
  fn get_verified(&self,id:&str)->io::Result<Vec<u8>>{self.get(id)}
 }
@@ -16,7 +18,7 @@ pub fn snapshot(store:&impl ChunkStore,bytes:&[u8],size:usize)->io::Result<Vec<S
 }
 pub fn restore(store:&impl ChunkStore,ids:&[String],limit:usize)->io::Result<Vec<u8>>{
  let mut out=Vec::new();
- for id in ids {let b=store.get_verified(id)?;if b.len()>limit.saturating_sub(out.len()){return Err(io::Error::new(io::ErrorKind::InvalidData,"restore limit"));}out.extend(b);}
+ for id in ids {let b=store.get_verified_bounded(id,limit-out.len())?;if b.len()>limit.saturating_sub(out.len()){return Err(io::Error::new(io::ErrorKind::InvalidData,"restore limit"));}out.extend(b);}
  Ok(out)
 }
 #[cfg(test)] mod tests {

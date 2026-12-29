@@ -4,6 +4,14 @@ use rusqlite::{Connection,TransactionBehavior,params,OptionalExtension};
 use std::path::Path;
 pub type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
 pub struct Ledger { db:Connection }
+fn checked_root(id: &[u8], epoch: u64, generation: u64, bytes: &[u8]) -> Result<Manifest> {
+    let m = Manifest::decode(bytes)?;
+    // A later acquisition may leave an older checkpoint, including an inactive fork seed.
+    if id != m.actor.as_slice() || m.epoch > epoch || generation == 0 {
+        return Err("inconsistent checkpoint root".into());
+    }
+    Ok(m)
+}
 impl Ledger {
  pub fn open(path:&Path)->Result<Self>{
  let db=Connection::open(path)?;
@@ -88,7 +96,7 @@ impl Ledger {
  /// retention are not tracked here. Corrupt rows fail the entire inventory.
  pub fn live_checkpoint_chunks(&self) -> Result<std::collections::BTreeSet<[u8;32]>> {
      let mut stmt = self.db.prepare(
-         "SELECT id,epoch,generation,manifest FROM actors WHERE manifest IS NOT NULL"
+         "SELECT id,epoch,generation,manifest FROM actors WHERE manifest IS NOT NULL OR generation != 0"
      )?;
      let mut rows = stmt.query([])?;
      let mut roots = std::collections::BTreeSet::new();
@@ -97,22 +105,49 @@ impl Ledger {
          let epoch = u64::try_from(row.get::<_,i64>(1)?)?;
          let generation = u64::try_from(row.get::<_,i64>(2)?)?;
          let bytes: Vec<u8> = row.get(3)?;
-         let m = Manifest::decode(&bytes)?;
-         if id.as_slice() != m.actor.as_slice() || m.epoch > epoch || generation == 0 {
-             return Err("inconsistent checkpoint root".into());
-         }
+         let m = checked_root(&id, epoch, generation, &bytes)?;
          roots.extend(m.chunks);
      }
      Ok(roots)
  }
  pub fn load(&self,id:[u8;16])->Result<Option<(u64,Manifest)>>{
- let row:Option<(i64,Option<Vec<u8>>)>=self.db.query_row("SELECT generation,manifest FROM actors WHERE id=?1",params![&id[..]],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
- match row {Some((g,Some(b)))=>Ok(Some((u64::try_from(g)?,Manifest::decode(&b)?))),_=>Ok(None)}
+     let row: Option<(i64, i64, Option<Vec<u8>>)> = self.db.query_row(
+         "SELECT epoch,generation,manifest FROM actors WHERE id=?1",
+         params![&id[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+     ).optional()?;
+     let Some((epoch, generation, bytes)) = row else { return Ok(None) };
+     let epoch = u64::try_from(epoch)?;
+     let generation = u64::try_from(generation)?;
+     match bytes {
+         Some(b) => Ok(Some((generation, checked_root(&id, epoch, generation, &b)?))),
+         None if generation == 0 => Ok(None),
+         None => Err("missing checkpoint root".into()),
+     }
+
  }
 }
 #[cfg(test)] mod tests {
  use super::*;
  use crate::Store;
+ #[test]
+ fn reject_inconsistent_restore_rows() -> Result<()> {
+     let d=tempfile::tempdir()?;
+     let mut l=Ledger::open(&d.path().join("ledger.db"))?;
+     let id=[1u8;16];
+     let e=l.acquire(id)?;
+     assert_eq!(l.load(id)?,None);
+     for (actor, epoch, generation) in [([2u8;16],e,1),(id,e+1,1),(id,e,0)] {
+         let m=Manifest{actor,schema:[2;32],code:[3;32],epoch,mailbox_cursor:0,chunks:vec![]};
+         l.db.execute("UPDATE actors SET generation=?1,manifest=?2 WHERE id=?3",
+                      params![generation,m.encode()?,&id[..]])?;
+         assert!(l.load(id).is_err());
+         assert!(l.live_checkpoint_chunks().is_err());
+     }
+     l.db.execute("UPDATE actors SET generation=1,manifest=NULL WHERE id=?1", params![&id[..]])?;
+     assert!(l.load(id).is_err());
+     assert!(l.live_checkpoint_chunks().is_err());
+     Ok(())
+ }
  #[test] fn stale_epoch_and_generation_and_reopen()->Result<()>{
  let d=tempfile::tempdir()?;let s=Store::open(&d.path().join("chunks"))?;let p=d.path().join("ledger.db");
  let mut l=Ledger::open(&p)?;let id=[1;16];let e=l.acquire(id)?;

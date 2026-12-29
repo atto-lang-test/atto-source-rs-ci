@@ -63,6 +63,22 @@ fn emit_object_with_arithmetic_mode(
     mode: ArithmeticMode,
     guard: Option<&crate::frontend::Guard>,
 ) -> Result<Vec<u8>, String> {
+    emit(program, mode, guard, None)
+}
+
+pub(crate) fn emit_separate(
+    program: &Module,
+    boundary: &crate::separate::Boundary,
+) -> Result<Vec<u8>, String> {
+    emit(program, ArithmeticMode::CheckedI64, None, Some(boundary))
+}
+
+fn emit(
+    program: &Module,
+    mode: ArithmeticMode,
+    guard: Option<&crate::frontend::Guard>,
+    boundary: Option<&crate::separate::Boundary>,
+) -> Result<Vec<u8>, String> {
     // Do not let callers constructing MIR directly turn package metadata
     // into a public native symbol or use the implicit main exception.
     for export in &program.exports {
@@ -94,6 +110,17 @@ fn emit_object_with_arithmetic_mode(
 
     // Declare every function before compiling any bodies: forward calls work.
     let mut ids = HashMap::<String, FuncId>::new();
+    if let Some(crate::separate::Boundary::Consumer(prefix, imports)) = boundary {
+        for (name, arity) in imports {
+            let mut sig = module.make_signature();
+            sig.params.resize(*arity, AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            let id = module
+                .declare_function(&format!("{prefix}{name}"), Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?;
+            ids.insert(name.clone(), id);
+        }
+    }
     for function in &program.functions {
         let mut signature = module.make_signature();
         for _ in &function.params {
@@ -110,10 +137,16 @@ fn emit_object_with_arithmetic_mode(
         } else {
             Linkage::Local
         };
+        let qualified;
         let id = module
             .declare_function(
                 if mode.observer_entry() && function.symbol == "main" {
                     "atto_guest_main"
+                } else if let Some(crate::separate::Boundary::Producer(prefix)) =
+                    boundary.filter(|_| function.exported)
+                {
+                    qualified = format!("{prefix}{}", function.symbol);
+                    &qualified
                 } else {
                     &function.symbol
                 },

@@ -305,7 +305,23 @@ pub fn lower_with_ref_layout(
     program: Program,
     managed_refs: ManagedRefLayout,
 ) -> Result<Module, SemanticError> {
+    lower_importing(program, managed_refs, &[])
+}
+
+pub(crate) fn lower_importing(
+    program: Program,
+    managed_refs: ManagedRefLayout,
+    imports: &[(String, usize)],
+) -> Result<Module, SemanticError> {
     let mut signatures = HashMap::new();
+    for (name, arity) in imports {
+        if protected_identity(name) || signatures.insert(name.clone(), *arity).is_some() {
+            return Err(failure(
+                "invalid_import",
+                "reserved or duplicate scalar import",
+            ));
+        }
+    }
     for function in &program.functions {
         if protected_identity(&function.name) {
             return Err(failure(

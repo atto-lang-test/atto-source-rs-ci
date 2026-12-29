@@ -78,9 +78,102 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
+fn bounded_read(path: &str) -> Result<String, String> {
+    let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !before.is_file() {
+        return Err("compiler input must be a regular non-symlink file".into());
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() {
+        return Err("compiler input changed to a nonregular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != before.dev() || opened.ino() != before.ino() {
+            return Err("compiler input changed before opening".into());
+        }
+    }
+    let mut data = String::new();
+    file.take(MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_string(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > MAX_SOURCE_BYTES {
+        return Err("input exceeds 256 KiB admission budget".into());
+    }
+    Ok(data)
+}
+
+fn new_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = fs::File::create_new(path).map_err(|e| e.to_string())?;
+    if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn separate(args: &[String]) -> Result<(), String> {
+    use oreslang_source_rs::separate;
+    let [mode, selector, package, rest @ ..] = args else {
+        return Err("missing scalar package identity".into());
+    };
+    let provider = if selector == "pkg" {
+        "zed"
+    } else {
+        selector
+            .strip_prefix("pkg:")
+            .ok_or("expected pkg or pkg:provider")?
+    };
+    match (mode.as_str(), rest) {
+        ("--emit-library", [source, out]) => {
+            let (header, bytes) = separate::library(provider, package, &bounded_read(source)?)?;
+            let dir = Path::new(out);
+            fs::create_dir(dir).map_err(|e| e.to_string())?;
+            let obj = dir.join("library.o");
+            // Publish header last in a fresh build directory.
+            if let Err(e) = new_output(&obj, &bytes) {
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            if let Err(e) = new_output(&dir.join("library.atto.h"), header.as_bytes()) {
+                let _ = fs::remove_file(obj);
+                let _ = fs::remove_dir(dir);
+                return Err(e);
+            }
+            Ok(())
+        }
+        ("--use-header", [header, source, out]) => {
+            let bytes = separate::consumer(
+                provider,
+                package,
+                &bounded_read(header)?,
+                &bounded_read(source)?,
+            )?;
+            new_output(Path::new(out), &bytes)
+        }
+        _ => Err("invalid separate compilation arguments".into()),
+    }
+}
+
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        if matches!(
+            raw_args.get(1).map(String::as_str),
+            Some("--emit-library" | "--use-header")
+        ) {
+            return separate(&raw_args[1..]);
+        }
         let mut profile = BuildProfile::Dev;
         let mut profile_seen = false;
         let mut freestanding = false;
@@ -123,41 +216,6 @@ fn main() -> ExitCode {
                             .into(),
                     );
                 }
-                // Only real regular source/registry files can enter this mode;
-                // neither FIFOs nor symlink leaf substitutions may park the compiler.
-                let bounded_read = |path: &str| -> Result<String, String> {
-                    let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-                    if !before.is_file() {
-                        return Err("source-ID input must be a regular non-symlink file".into());
-                    }
-                    let mut opts = fs::OpenOptions::new();
-                    opts.read(true);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::OpenOptionsExt;
-                        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-                    }
-                    let file = opts.open(path).map_err(|e| e.to_string())?;
-                    let opened = file.metadata().map_err(|e| e.to_string())?;
-                    if !opened.is_file() {
-                        return Err("source-ID input changed to a nonregular file".into());
-                    }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        if opened.dev() != before.dev() || opened.ino() != before.ino() {
-                            return Err("source-ID input changed before opening".into());
-                        }
-                    }
-                    let mut data = String::new();
-                    file.take(MAX_SOURCE_BYTES as u64 + 1)
-                        .read_to_string(&mut data)
-                        .map_err(|e| e.to_string())?;
-                    if data.len() > MAX_SOURCE_BYTES {
-                        return Err("source/registry exceeds 1 MiB admission budget".into());
-                    }
-                    Ok(data)
-                };
                 let input_id = fs::canonicalize(input).map_err(|e| e.to_string())?;
                 let registry_id = fs::canonicalize(registry).map_err(|e| e.to_string())?;
                 let package_root = fs::canonicalize(".").map_err(|e| e.to_string())?;
@@ -302,8 +360,10 @@ fn main() -> ExitCode {
                 ),
                 "--static-call-sites" => println!(
                     "{}",
-                    serde_json::to_string(&oreslang_source_rs::static_facts::static_call_sites_v1(&source)?)
-                        .map_err(|e| e.to_string())?
+                    serde_json::to_string(&oreslang_source_rs::static_facts::static_call_sites_v1(
+                        &source
+                    )?)
+                    .map_err(|e| e.to_string())?
                 ),
                 "--static-facts" => println!(
                     "{}",

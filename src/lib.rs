@@ -56,6 +56,7 @@ mod index_scalar_cfg;
 mod gradual_scalar_audit;
 pub mod allocation_census;
 pub mod loan_binding_census;
+pub mod loan_output_check;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
 /// Fail-closed compiler-core preflight for sealed Future-family ownership.

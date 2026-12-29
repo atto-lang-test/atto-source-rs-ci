@@ -215,7 +215,11 @@ fn main() -> ExitCode {
         }
 
         let (mode, input, output, effects_output, budget) = match args.as_slice() {
-            [_, flag, input, object] if matches!(flag.as_str(), "--actor-receive-v2" | "--actor-receive-llvm-v2" | "--checkpoint-v1" | "--checkpoint-llvm-v1") =>
+            [_, flag, input, object] if flag == "--checkpoint-v1" || flag == "--checkpoint-llvm-v1" =>
+                (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
+            [_, flag, input, object] if flag == "--actor-counter-v3" || flag == "--actor-counter-llvm-v3" =>
+                (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
+            [_, flag, input, object] if flag == "--actor-receive-v2" || flag == "--actor-receive-llvm-v2" =>
                 (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
             [_, flag, input, object] if flag == "--actor-receive-v1" =>
                 ("actor", input.as_str(), Some(object.as_str()), None, None),
@@ -233,7 +237,7 @@ fn main() -> ExitCode {
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
             [_, input, output] if !input.starts_with("--") =>
                 ("object", input.as_str(), Some(output.as_str()), None, None),
-            _ => return Err("usage: oresc --checkpoint-v1 <counter.atto> <out.o> | oresc --checkpoint-llvm-v1 <counter.atto> <out.ll> | oresc --actor-receive-v2 <component.atto> <out.o> | oresc --actor-receive-llvm-v2 <component.atto> <out.ll> | oresc --actor-receive-v1 <component.atto> <out.o> | oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --static-call-sites <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
+            _ => return Err("usage: oresc --checkpoint-v1 <counter.atto> <out.o> | --checkpoint-llvm-v1 <counter.atto> <out.ll> | oresc --actor-counter-v3 <component.atto> <out.o> | oresc --actor-counter-llvm-v3 <component.atto> <out.ll> | oresc --actor-receive-v2 <component.atto> <out.o> | oresc --actor-receive-llvm-v2 <component.atto> <out.ll> | oresc --actor-receive-v1 <component.atto> <out.o> | oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --static-call-sites <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
         };
         // Current analysis exporters model only linear scalar computations.
         // Refuse to issue falsely complete facts for checked overflow traps.
@@ -271,12 +275,14 @@ fn main() -> ExitCode {
                 "source too large: exceeds {MAX_SOURCE_BYTES}-byte admission budget"
             ));
         }
-        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
+        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-counter-v3" | "--actor-counter-llvm-v3" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
             if profile_seen || freestanding || checked_i64 {
                 return Err("actor receive has a dedicated checked profile".into());
             }
             let object = match mode {
                 "--checkpoint-v1" | "--checkpoint-llvm-v1" => frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?,
+                "--actor-counter-v3" => frontend::actor_receive::compile_counter(&source, false)?,
+                "--actor-counter-llvm-v3" => frontend::actor_receive::compile_counter(&source, true)?,
                 "--actor-receive-v2" => frontend::actor_receive::compile_v2(&source)?,
                 "--actor-receive-llvm-v2" => frontend::actor_receive::emit_llvm_v2(&source)?,
                 _ => frontend::actor_receive::compile(&source)?,

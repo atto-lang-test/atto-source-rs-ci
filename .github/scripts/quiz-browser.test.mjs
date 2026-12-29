@@ -14,8 +14,10 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count===62,'question count');
+ check(count===73,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
+ check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
+ check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  for(const q of questions){check(q.length===5&&q[2].length>0&&new Set(q[2]).size===q[2].length&&q[2].every(x=>Number.isInteger(x)&&x>=0&&x<q[1].length),'valid answer indices');}
  for(const key of Object.keys(explanationDiagrams))check(questions.some(q=>q[0]===key),'diagram has question');
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');

@@ -6,14 +6,12 @@ on:
       - '.github/scripts/**'
       - '.github/workflows/approved-playground-pages.yml'
       - '.github/workflows/live-public-playground-audit.yml'
-  push:
-    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: '27 5 * * *'
   workflow_run:
     workflows:
-      - Approved public AttoLang playground release
+      - Build, test and deploy the public AttoLang site
     types: [completed]
 permissions:
   contents: read
@@ -43,13 +41,13 @@ jobs:
           node --test .github/scripts/audit-live-playground.test.mjs .github/scripts/live-public-playground-workflow.test.mjs
   live-http-audit:
     # Never judge a proposed PR commit by a public deployment that predates it.
-    # Audit the real site on main, on schedule, and after approved manual deploy.
+    # Audit after successful production deployment, or on explicit observation.
     if: >-
-      github.event_name == 'push' ||
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'workflow_dispatch' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-24.04

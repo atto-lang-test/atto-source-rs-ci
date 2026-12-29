@@ -52,3 +52,39 @@ two executable class receiver fixtures (including legacy inline method
 prefixes), idempotence and the atomic CLI's fail-closed operation.
 Real compiler comparisons must execute against an exact-source SHA; Node
 mock test success alone does not count as semantic equivalence.
+
+
+## Actor creation effect modifier order (target v1)
+
+Following [atto-spec #123](https://github.com/atto-lang/atto-spec/pull/123),
+`spawns` is a callable effect independently combined with `susp`.
+The bounded lexical pass canonicalizes `spawns susp fnc`,
+`spawns suspends fnc` and equivalent `receive`/lambda/callable-type
+headers to `susp spawns ...`; it also canonicalizes
+`suspends spawns` to `susp spawns`. Non-suspending `spawns` is preserved.
+
+Duplicate `spawns`, contradictory `pure spawns`, comments separating
+reorderable modifiers, strings, and identifier prefixes are not hidden or
+silently repaired. The **compiler** must reject invalid effects and enforce
+spawn capability and TenantVM isolation; this lexical pass does neither.
+The real-compiler byte-identical guest verification still gates writes,
+so until all backends admit these new signatures this is **host-only formatting
+target behavior**, not certified compiler or runtime support.
+
+Run `node --test tests/spawns-effect.test.mjs`.
+## Functional pipeline and inline arrow body compatibility
+
+The narrow header normalizer now recognizes a single-expression method
+body of the form `: int -> expression;` in addition to its existing braced
+and `end`-delimited families. It can remove redundant instance-method
+`fnc`/`method` prefixes around these declarations without changing the
+expression, its trailing semicolon, or either functional pipeline operator.
+
+For example, the following method expression must be preserved byte-for-byte:
+`double <| (x |> increment)`.
+
+This formatter is intentionally **not** a parser for the entire AttoLang
+expression language. It refuses unbalanced or incomplete inline bodies rather
+than guessing their boundaries. The host-only formatting tests prove only
+lexical idempotence; accepted compiler behavior still requires the separate
+real guest/source-equivalence gate and cross-backend conformance.

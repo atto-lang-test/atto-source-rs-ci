@@ -1,11 +1,14 @@
-use oreslang_format::{FormatError, format_source, format_source_with_mtd};
+use oreslang_format::{format_source, format_source_with_mtd, FormatError};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const HELP: &str = r#"oresfmt - the canonical Oreslang formatter
 
@@ -18,8 +21,8 @@ MODES:
     --write     Rewrite files in place after Git safety checks
     --check     Do not write files; exit 1 if any input is not canonical
     --stdout    Print one formatted file to stdout instead of writing it
-    --analyze   Run compiler static diagnostics without executing or modifying source
-                Uses ORESLANG_BIN (default: oreslang-core) with --analyze
+    --analyze   EXPERIMENTAL: delegate to ORESLANG_BIN --analyze (explicit executable required)
+                Compiler effect-inference support is not established
                 Limits each file to ORESFMT_ANALYZE_TIMEOUT_SECS (default: 300)
 
 MIGRATION:
@@ -174,7 +177,8 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     if paths.is_empty() {
         return Err(
-            "no input paths; pass one or more .atto/.ores files or directories, or '-' for stdin".into(),
+            "no input paths; pass one or more .atto/.ores files or directories, or '-' for stdin"
+                .into(),
         );
     }
 
@@ -202,6 +206,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
         let mut input = String::new();
         io::stdin().read_to_string(&mut input)?;
+        reject_oversized("stdin", &input)?;
         let formatted = if insert_mtd {
             format_source_with_mtd(&input)?
         } else {
@@ -224,8 +229,12 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         if paths.len() != 1 || !paths[0].is_file() {
             return Err("--stdout requires exactly one filesystem file".into());
         }
-        let input = fs::read_to_string(&paths[0])?;
-        let formatted = format_file(&paths[0], &input, insert_mtd)?;
+        // Reuse the normal path verifier: --stdout must not bypass the
+        // extension and symlink rules used by --check and --write.
+        let verified = collect_files(&paths)?;
+        let input = fs::read_to_string(&verified[0])?;
+        reject_oversized(&verified[0].display().to_string(), &input)?;
+        let formatted = format_file(&verified[0], &input, insert_mtd)?;
         io::stdout().write_all(formatted.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -243,6 +252,8 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Mode::DryRun => {
             for path in files {
                 let input = fs::read_to_string(&path)?;
+                reject_oversized(&path.display().to_string(), &input)?;
+                reject_oversized(&path.display().to_string(), &input)?;
                 let formatted = format_file(&path, &input, insert_mtd)?;
                 if formatted != input {
                     println!("would format {}", path.display());
@@ -254,10 +265,20 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut dirty = false;
             for path in files {
                 let input = fs::read_to_string(&path)?;
-                let formatted = format_file(&path, &input, insert_mtd)?;
-                if formatted != input {
-                    eprintln!("needs formatting: {}", path.display());
-                    dirty = true;
+                reject_oversized(&path.display().to_string(), &input)?;
+                // Report *every* formatter rejection, not just the first
+                // one, while preserving syntax failure exit code 1.
+                // I/O failures still stop immediately with exit code 2.
+                match format_file(&path, &input, insert_mtd) {
+                    Ok(formatted) if formatted != input => {
+                        eprintln!("needs formatting: {}", path.display());
+                        dirty = true;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("oresfmt: rejected {}: {error}", path.display());
+                        dirty = true;
+                    }
                 }
             }
             Ok(if dirty {
@@ -297,6 +318,7 @@ fn write_files(
 
     for path in files {
         let input = fs::read_to_string(&path)?;
+        reject_oversized(&path.display().to_string(), &input)?;
         let formatted = format_file(&path, &input, insert_mtd)?;
         if formatted != input {
             changes.push((path, input, formatted));
@@ -321,17 +343,41 @@ fn write_files(
         // immediately before its write. In particular, refuse if a path or one
         // of its parent directories was replaced by a symlink after preflight.
         revalidate_write_target(&path, &original)?;
-        fs::write(&path, formatted)?;
+        write_atomically(&path, &formatted)?;
         println!("formatted {}", path.display());
     }
 
     Ok(ExitCode::SUCCESS)
 }
 
-fn revalidate_write_target(
-    path: &Path,
-    original: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Replace `path` via a private same-directory temporary file and rename,
+/// so hard-linked siblings are untouched and a short write cannot truncate
+/// the source. Ordinary mode bits are copied to the replacement.
+fn write_atomically(path: &Path, formatted: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging = parent.join(format!(".oresfmt-{}-{nonce}.tmp", std::process::id()));
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        fs::write(&staging, formatted)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+            fs::set_permissions(&staging, fs::Permissions::from_mode(mode))?;
+        }
+        fs::rename(&staging, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
+fn revalidate_write_target(path: &Path, original: &str) -> Result<(), Box<dyn std::error::Error>> {
     reject_symlinked_ancestors(path)?;
 
     let metadata = fs::symlink_metadata(path)
@@ -349,6 +395,17 @@ fn revalidate_write_target(
             path.display()
         )
         .into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o7000 != 0 {
+            return Err(format!(
+                "refusing to overwrite file with special Unix permission bits: {}",
+                path.display()
+            )
+            .into());
+        }
     }
 
     let current = fs::read_to_string(path)?;
@@ -515,6 +572,19 @@ const ANALYZE_TIMEOUT_ENV: &str = "ORESFMT_ANALYZE_TIMEOUT_SECS";
 const DEFAULT_ANALYZE_TIMEOUT_SECS: u64 = 300;
 const MAX_ANALYZE_TIMEOUT_SECS: u64 = 86_400;
 
+/// Source inputs are bounded so a growing file or unbounded stream cannot
+/// exhaust memory; formatted output is checked against the same limit.
+const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+
+fn reject_oversized(label: &str, input: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if input.len() > MAX_SOURCE_BYTES {
+        return Err(
+            format!("refusing source exceeding {MAX_SOURCE_BYTES} byte limit: {label}").into(),
+        );
+    }
+    Ok(())
+}
+
 fn analysis_setup_failure(error: Box<dyn std::error::Error>) -> ExitCode {
     eprintln!("oresfmt: {error}");
     ExitCode::from(1)
@@ -525,12 +595,26 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
         return Err("compiler re-entered the formatter; recursive analysis refused".into());
     }
     let timeout = analysis_timeout()?;
-    let requested = env::var_os("ORESLANG_BIN").unwrap_or_else(|| "oreslang-core".into());
+    // No production compiler has been shown to implement the effect-analysis
+    // contract yet. Never silently select an arbitrary executable from PATH.
+    let requested = env::var_os("ORESLANG_BIN")
+        .ok_or("--analyze is experimental; set ORESLANG_BIN to a verified compiler")?;
     let compiler = resolve_compiler(Path::new(&requested))?;
     if fs::canonicalize(&compiler)? == fs::canonicalize(env::current_exe()?)? {
         return Err("ORESLANG_BIN resolves to the formatter; recursive analysis refused".into());
     }
 
+    if files.len() > 512 {
+        return Err("--analyze supports at most 512 source files".into());
+    }
+    if files.iter().any(|path| {
+        !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("atto" | "ores")
+        )
+    }) {
+        return Err("--analyze accepts only .atto or legacy .ores files".into());
+    }
     // Preserve the compiler-owned analysis outcomes across multiple files:
     // 0 = all verified in the backend's explicitly supported subset,
     // 1 = any source/compilation/process failure,
@@ -543,7 +627,8 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
             .arg("--analyze")
             .arg(compiler_path_argument(&path))
             .env(ANALYZE_GUARD_ENV, "1")
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
         let mut child = match spawn_retrying_busy(&mut command) {
             Ok(child) => child,
             Err(error) => {
@@ -556,7 +641,22 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
                 continue;
             }
         };
+        let result = child.stdout.take().map(forward_and_scan_stdout);
         match wait_with_timeout(&mut child, timeout)? {
+            // Only a versioned record proves the compiler ran an analysis. An
+            // incompatible compiler usually exits 2 for an unknown flag, and
+            // anything can exit 0, so neither status means anything alone.
+            Some(status)
+                if (status.success() || status.code() == Some(2))
+                    && !result.is_some_and(|result| result.reported()) =>
+            {
+                eprintln!(
+                    "oresfmt: compiler reported no {} result for {}; it may not support --analyze",
+                    ANALYZE_RESULT_NAME,
+                    path.display()
+                );
+                outcome = 1;
+            }
             Some(status) if status.success() => {}
             Some(status) if status.code() == Some(2) => {
                 eprintln!("oresfmt: analysis inconclusive: {}", path.display());
@@ -576,6 +676,65 @@ fn run_analysis(files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Err
         }
     }
     Ok(ExitCode::from(outcome))
+}
+
+const ANALYZE_RESULT_NAME: &str = "ORES-ANALYZE-V0";
+const ANALYZE_RESULT_PREFIX: &[u8] = b"ORES-ANALYZE-V0\t";
+/// How long to wait for buffered output after the compiler exits. A descendant
+/// that keeps the pipe open must not stall the run, and missing the record in
+/// that window fails closed.
+const ANALYZE_OUTPUT_DRAIN: Duration = Duration::from_secs(5);
+
+struct AnalysisResultScan {
+    seen: Arc<AtomicBool>,
+    drained: mpsc::Receiver<()>,
+}
+
+impl AnalysisResultScan {
+    fn reported(&self) -> bool {
+        let _ = self.drained.recv_timeout(ANALYZE_OUTPUT_DRAIN);
+        self.seen.load(Ordering::Acquire)
+    }
+}
+
+/// Streams compiler stdout to our stdout while looking for a line that starts
+/// with the versioned result prefix. Uses no line buffer, so output size is not
+/// limited and a record split across reads still matches.
+fn forward_and_scan_stdout(mut source: ChildStdout) -> AnalysisResultScan {
+    let seen = Arc::new(AtomicBool::new(false));
+    let (done, drained) = mpsc::channel();
+    let flag = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        let mut matched = Some(0_usize);
+        let mut stdout = io::stdout();
+        while let Ok(count) = source.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            for &byte in &buffer[..count] {
+                matched = match matched {
+                    _ if byte == b'\n' => Some(0),
+                    Some(index)
+                        if index < ANALYZE_RESULT_PREFIX.len()
+                            && byte == ANALYZE_RESULT_PREFIX[index] =>
+                    {
+                        Some(index + 1)
+                    }
+                    Some(index) if index == ANALYZE_RESULT_PREFIX.len() => Some(index),
+                    _ => None,
+                };
+                if matched == Some(ANALYZE_RESULT_PREFIX.len()) {
+                    flag.store(true, Ordering::Release);
+                }
+            }
+            // A closed stdout must not stop the scan or block the compiler.
+            let _ = stdout.write_all(&buffer[..count]);
+            let _ = stdout.flush();
+        }
+        let _ = done.send(());
+    });
+    AnalysisResultScan { seen, drained }
 }
 
 /// Retries briefly when the kernel reports the executable as open for writing.
@@ -627,7 +786,11 @@ fn resolve_compiler(requested: &Path) -> Result<PathBuf, Box<dyn std::error::Err
         return if is_executable_file(requested) {
             Ok(requested.to_path_buf())
         } else {
-            Err(format!("compiler is not an executable file: {}", requested.display()).into())
+            Err(format!(
+                "compiler is not an executable file: {}",
+                requested.display()
+            )
+            .into())
         };
     }
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -670,10 +833,7 @@ fn compiler_path_argument(path: &Path) -> PathBuf {
 /// is signaled on timeout. This is not a sandbox: a hostile subprocess can
 /// intentionally escape the group (for example, by creating a new session).
 /// On non-Unix targets, only the direct process can currently be terminated.
-fn wait_with_timeout(
-    child: &mut Child,
-    timeout: Duration,
-) -> std::io::Result<Option<ExitStatus>> {
+fn wait_with_timeout(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -710,11 +870,22 @@ fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn std::error:
         collect_path(path, &mut files)?;
     }
     files.sort();
-    files.dedup();
+    // Equivalent spellings (e.g. `sample.ores` and `./sample.ores`) name the
+    // same file; process each underlying file once.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| {
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        seen.insert(key)
+    });
     if files.is_empty() {
         return Err("no .atto or .ores files found".into());
     }
     Ok(files)
+}
+
+fn is_atto_source(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "atto" || ext == "ores")
 }
 
 fn collect_path(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
@@ -730,6 +901,13 @@ fn collect_path(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn std::
     }
     reject_symlinked_ancestors(path)?;
     if metadata.is_file() {
+        if !is_atto_source(path) {
+            return Err(format!(
+                "unsupported source extension: {} (expected .atto or .ores)",
+                path.display()
+            )
+            .into());
+        }
         out.push(path.to_path_buf());
         return Ok(());
     }
@@ -756,7 +934,7 @@ fn collect_path(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn std::
         }
         if file_type.is_dir() {
             collect_path(&child, out)?;
-        } else if file_type.is_file() && child.extension().is_some_and(|ext| ext == "atto" || ext == "ores") {
+        } else if file_type.is_file() && is_atto_source(&child) {
             out.push(child);
         }
     }
@@ -792,7 +970,9 @@ mod write_safety_tests {
         fs::write(&path, "after").unwrap();
 
         let err = revalidate_write_target(&path, "before").unwrap_err();
-        assert!(err.to_string().contains("changed during formatter preflight"));
+        assert!(err
+            .to_string()
+            .contains("changed during formatter preflight"));
 
         let _ = fs::remove_dir_all(root);
     }

@@ -30,6 +30,16 @@ fn both_cli_names_match_the_library_and_reach_a_fixed_point() {
     let fixtures = [
         "fnc answer() => int {\nreturn 42;\n}\n",
         "fnc verify(int value) -> int {\nif value < 0; do return -1; fi\nreturn 2;\n}\n",
+        include_str!("fixtures/multiline-actor-io-return.atto"),
+        include_str!("fixtures/directional-pipelines-v1.atto"),
+        include_str!("fixtures/directional-parity/directional-value-forward-v1.atto"),
+        include_str!("fixtures/directional-parity/directional-value-reverse-v1.atto"),
+        include_str!("fixtures/directional-parity/directional-value-mixed-reject.atto"),
+        include_str!("fixtures/directional-parity/directional-actor-rpipe-reject.atto"),
+        include_str!("fixtures/directional-parity/directional-rpipe-contextual-name.atto"),
+        include_str!("fixtures/adt-merge-window/net-nullary-enum.atto"),
+        include_str!("fixtures/adt-merge-window/rs-nested-option-result-ok.atto"),
+        include_str!("fixtures/adt-merge-window/rs-fail-result-duplicate-arm.atto"),
         "define class Cache as\n  final Map<int, int> frozen = new Map<int, int>();\nend\n",
     ];
 
@@ -106,5 +116,26 @@ fn cli_usage_errors_remain_distinct_from_source_rejection() {
         assert_eq!(invalid_source.status.code(), Some(1), "{binary}");
         assert!(invalid_source.stdout.is_empty());
         assert!(!invalid_source.stderr.is_empty());
+    }
+}
+
+#[test]
+fn both_cli_names_reject_oversized_comments_and_source_spoofing_without_stdout() {
+    let comment = format!("{}{}", "/*".repeat(129), "*/".repeat(129));
+    let inputs = [
+        format!("fnc f() -> int {{\n{comment}\nreturn 42;\n}}\n"),
+        "fnc f() -> int {\n// spoof \u{202e}token\nreturn 42;\n}\n".to_string(),
+        "fnc f() -> int {\n// control \u{1b}raw\nreturn 42;\n}\n".to_string(),
+    ];
+    for source in &inputs {
+        assert!(format_source(source).is_err(), "SDK must reject input");
+        for binary in BINARIES {
+            for args in [&["-"][..], &["--check", "-"][..]] {
+                let output = run_stdin(binary, args, source);
+                assert_eq!(output.status.code(), Some(1), "{binary}: {args:?}");
+                assert!(output.stdout.is_empty(), "{binary}: emitted rejected input");
+                assert!(!output.stderr.is_empty(), "{binary}: missing source diagnostic");
+            }
+        }
     }
 }

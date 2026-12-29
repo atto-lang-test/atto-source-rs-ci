@@ -1390,7 +1390,7 @@ const explanationDiagrams = {
 "Why maintain multiple compiler implementations?": "Spec -> compiler A/B -> conformance",
 "Can different backends emit different instructions with identical semantics?": "Spec -> x86 / ARM / other target",
 "How does OresVM differ from a traditional interpreter?": "AOT code -> OresVM runtime services",
-"In Atto, how do OS threads, tasks and actors differ?": "Threads -> tasks -> actor work",
+"In Atto, how do OS threads, tasks and actors differ?": "OS threads (execute instructions)\n  |-- tasks: scheduled work, permitted shared memory\n  |-- actors: scheduled work, separate heaps\n       Actor A <-> messages <-> Actor B",
 "How do Rust Send and Sync differ from actor transfer semantics?": "Rust threads -> shared value | actors -> messages",
 "Can a concurrent actor have multiple suspended invocations?": "Invocation A suspended | B running",
 "Does define serial actor require a dedicated OS thread?": "Actor turns -> shared worker pool",

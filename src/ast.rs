@@ -87,6 +87,7 @@ pub struct ArrayType {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub classes: Vec<ClassDecl>,
+    pub contracts: Vec<ContractDecl>,
     pub enums: Vec<EnumDecl>,
     pub actors: Vec<ActorDecl>,
     /// Optional non-executable out-of-line actor interface in the production AST.
@@ -178,6 +179,7 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    pub override_member: bool,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
@@ -197,6 +199,8 @@ pub struct Constructor {
 /// `[pub] define class Name as { member } end` (grammar.ebnf `class_decl`).
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
+    pub bases: Vec<(String, Pos)>,
+    pub implements: Vec<(String, Pos)>,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
@@ -633,4 +637,13 @@ pub enum ExprKind {
 pub struct Expr {
     pub kind: ExprKind,
     pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContractDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub public: bool,
+    pub interface: bool,
+    pub methods: Vec<Method>,
 }

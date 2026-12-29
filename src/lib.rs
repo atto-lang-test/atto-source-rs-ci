@@ -28,6 +28,7 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+mod slab_owned_bytes;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
 /// Trusted logical host escrow ledger; not guest lowering or physical allocation.
@@ -1320,7 +1321,10 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
             lexer::Tok::RBrace => braces = braces.saturating_sub(1),
             lexer::Tok::Ident(word) if braces == 0 => {
                 let next = toks.get(i + 1).map(|token| &token.tok);
-                if word == "declare" ||
+                let grouped_impl = word == "impl" && matches!(next, Some(lexer::Tok::Ident(_)))
+                    && matches!(toks.get(i + 2).map(|token| &token.tok),
+                        Some(lexer::Tok::Ident(name)) if name == "as");
+                if grouped_impl || word == "declare" ||
                     (word == "use" && matches!(next,
                         Some(lexer::Tok::Ident(name)) if name == "namespace")) {
                     explicit_target = true;

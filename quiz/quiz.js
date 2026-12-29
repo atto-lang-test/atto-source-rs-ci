@@ -278,14 +278,14 @@ const questions = [
   [
     "What is Atto's intended compilation model?",
     [
-      "AOT compilation before application execution across qualified backends, with optional host-side JIT for optimization, instrumentation or metadata operations and no guest runtime compilation fallback",
+      "AOT compilation before application execution across qualified backends; JVM/.NET host JIT may optimize or instrument execution, but Atto correctness never depends on JIT features or guest runtime compilation fallback",
       "Mandatory interpretation of source and runtime parsing",
       "Mandatory JIT compilation of every guest function before first call",
       "Tracing garbage collection as the primary compilation strategy"
     ],
     [0],
-    "Atto targets full AOT compilation: ordinary guest instructions are produced ahead of execution, with no mandatory interpreter, eval, runtime source parsing or guest JIT as a fallback. Optional host-side JIT tooling may optimize analytics, instrumentation or metadata, and must be labeled as such; it does not certify AOT or zero-GC support. Runtime scheduling and dynamic dispatch are compatible with AOT. Five-backend parity is a goal, not a claim that every backend currently qualifies.",
-    "When are ordinary guest instructions produced, and where is optional JIT allowed?"
+    "Atto targets full AOT compilation, with no mandatory interpreter, eval, runtime source parsing or guest runtime compilation fallback. For JVM and .NET targets, Atto permits the host JIT to optimize already compiled guest code, including inlining, specialization and instrumentation, or support optional metadata tooling. No Atto language correctness property may depend on JIT-specific optimization, speculative assumptions, runtime code generation or a particular JIT tier: ownership, lifetime, effects, actor isolation and observable semantics must hold without those optimizations. A JVM bytecode or .NET IL artifact alone does not establish native AOT qualification: if the host requires JIT compilation to execute it, report that dependency explicitly and do not certify strict native AOT until a supported ahead-of-time execution path is demonstrated. Runtime scheduling and dynamic dispatch are compatible with AOT. AOT and zero-GC qualification are separate, and each backend must supply evidence.",
+    "Distinguish ahead-of-time compilation, optional host optimization and dependence on JIT for correctness or execution."
   ],
   [
     "Which are plausible incremental compilation boundaries in Atto?",

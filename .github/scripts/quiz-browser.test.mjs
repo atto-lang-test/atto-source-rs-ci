@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count===76,'question count');
+ check(count===80,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  const tiers=['Fundamentals','Intermediate','Advanced'];
  const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=difficultyByQuestion.get(q[0]),rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>difficultyByQuestion.get(q[0]))).size===tiers.length,'all difficulty tiers present');};

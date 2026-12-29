@@ -33,8 +33,8 @@ try {
    const others=questions.filter(q=>!chosen.includes(q)).sort((a,b)=>Number(explanationDiagrams[a[0]]?.startsWith("| ")??false)-Number(explanationDiagrams[b[0]]?.startsWith("| ")??false));
    questions.splice(0,questions.length,chosen[0],others.shift(),chosen[1],...others);
   });
-  assert.equal(await page.evaluate(()=>questions.length),180);
-  assert.match(await page.innerText('#welcome'),/180 questions/);
+  assert.equal(await page.evaluate(()=>questions.length),181);
+  assert.match(await page.innerText('#welcome'),/181 questions/);
   await page.click('#start');
   for(const prefix of ['How do shard!', 'Two tenants run']){
    assert.ok((await page.textContent('#question')).startsWith(prefix));
@@ -209,6 +209,7 @@ try {
    ['An Atto photo app needs','#infra-map','durable queue'],
    ['An Atto ML job needs','#memory-map','4 GiB'],
    ['Can OresVM load a new actor','#loading-map','compiled handler'],
+   ['Which Atto compilers could power','#native-app-map','GraalVM Native Image'],
    ['Is a separate actor heap by itself','#tenant-security-diagram',null]
   ]){
    await page.evaluate(prefix=>{
@@ -219,7 +220,12 @@ try {
    },prefix);
    await page.click('#hint-box summary');
    assert.ok(await page.isVisible('#clue'));
-   await page.check('#options input[value="0"]');
+   const nativeApp=id==='#native-app-map';
+   if(nativeApp){
+    assert.match(await page.innerText('#difficulty'),/Intermediate/);
+    assert.equal(await page.locator('#options input[type=checkbox]').count(),6);
+   }
+   for(let n=0;n<(nativeApp?4:1);n++)await page.check('#options input[value="'+n+'"]');
    await page.click('#check');
    assert.equal(await page.textContent('#feedback'),'Correct!');
    await page.click('#explanation-box summary');

@@ -1,4 +1,13 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"><title>AttoLang Quiz</title><link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="quiz.css"><script defer src="quiz.js"></script></head><body><header class="nav wrap"><a href="../">AttoLang home</a><a href="../play/">Playground</a></header><main class="wrap quiz"><section id="welcome"><p class="eyebrow">Learn the language</p><h1>How well do you know Atto?</h1><p>180 questions about the experimental language, its proposed contracts and its target design. Features and conventions may change before release, and proposed behavior is not implementation certification.</p><button id="start" type="button">Start quiz</button></section><section id="game" hidden><p id="progress"></p><p id="difficulty"></p><progress id="bar" aria-label="Questions graded" max="180" value="0"></progress><h2 id="question" tabindex="-1"></h2><p id="hint"></p><details id="hint-box"><summary>Show hint</summary><p id="clue"></p><pre id="hint-code" tabindex="0" aria-label="Illustrative Atto code" hidden><code></code></pre></details><fieldset id="options"><legend>Choose your answer</legend></fieldset><button id="check" type="button">Check answer</button> <button id="edit" type="button" hidden>Edit answer</button><p id="feedback" role="status"></p><details id="explanation-box" hidden><summary>Explain the answer</summary><p id="explanation"></p><pre id="text-diagram" aria-label="Concept diagram" tabindex="0" hidden></pre><figure id="infra-map" class="concept-map" data-question="An Atto photo app needs" hidden>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"><title>AttoLang Quiz</title><link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="quiz.css"><script defer src="quiz.js"></script></head><body><header class="nav wrap"><a href="../">AttoLang home</a><a href="../play/">Playground</a></header><main class="wrap quiz"><section id="welcome"><p class="eyebrow">Learn the language</p><h1>How well do you know Atto?</h1><p>181 questions about the experimental language, its proposed contracts and its target design. Features and conventions may change before release, and proposed behavior is not implementation certification.</p><button id="start" type="button">Start quiz</button></section><section id="game" hidden><p id="progress"></p><p id="difficulty"></p><progress id="bar" aria-label="Questions graded" max="181" value="0"></progress><h2 id="question" tabindex="-1"></h2><p id="hint"></p><details id="hint-box"><summary>Show hint</summary><p id="clue"></p><pre id="hint-code" tabindex="0" aria-label="Illustrative Atto code" hidden><code></code></pre></details><fieldset id="options"><legend>Choose your answer</legend></fieldset><button id="check" type="button">Check answer</button> <button id="edit" type="button" hidden>Edit answer</button><p id="feedback" role="status"></p><details id="explanation-box" hidden><summary>Explain the answer</summary><p id="explanation"></p><pre id="text-diagram" aria-label="Concept diagram" tabindex="0" hidden></pre><figure id="native-app-map" class="concept-map" data-question="Which Atto compilers could power" hidden>
+ <figcaption>One Atto codebase, separate native builds</figcaption>
+ <div class="orders-node"><strong>Shared Atto logic</strong><small>Cart actors, pricing and validation</small></div>
+ <div class="flow-line request"><strong>Android · LLVM AOT</strong>Link the compiled code with the native runtime using the Android NDK. JNI connects the native library to the Kotlin app and Android Views.</div>
+ <div class="flow-line request"><strong>iOS · LLVM AOT</strong>Link the device build into the signed app. A C interface connects compiled Atto code to Swift and UIKit.</div>
+ <div class="flow-line request"><strong>Desktop · Windows, macOS and Linux</strong>Build for the selected OS and CPU. The desktop design explores LLVM, .NET Native AOT and GraalVM Native Image through a common host interface.</div>
+ <div class="flow-line failure"><strong>Where do the other compilers fit?</strong>Cranelift prioritizes fast builds. Forge and <code>atto-source.rust</code> are independent native engines. The similarly named <code>atto-source.rs</code> focuses on portable WebAssembly output.</div>
+ <p>These are design paths. Emitting ARM64 instructions alone proves little about whether the app links, launches, handles backgrounding and resumes correctly. Each platform needs its own tests.</p>
+</figure>
+<figure id="infra-map" class="concept-map" data-question="An Atto photo app needs" hidden>
  <figcaption>From a requirement to a working photo app</figcaption>
  <ol>
   <li><strong>Declare the resources</strong>The upload actor needs a private bucket for originals and a durable queue for resize jobs. The resize worker needs to read originals and write thumbnails.</li>
@@ -62,4 +71,66 @@
   <li><strong>Verification</strong><small>How do we check the rules?</small>Test that an unpaid order stays unpaid even when an authorized caller tries to ship it.</li>
  </ol>
 </figure>
-<figure id="tenant-security-diagram" data-question="Is a separate actor heap by itself" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and worker-pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure><figure id="actor-diagram" hidden><img src="actor-execution.svg" alt="Four actor execution modes showing independent messages on thread timelines" width="660" height="760"><figcaption>Each color identifies one distinct message invocation. Repeated colors indicate resumption after suspension. Only this actor’s work is shown.</figcaption></figure><figure id="rebind-diagram" hidden><img src="rebind.svg" alt="Java reference copy, Atto borrowed view, and explicit local rebinding" width="640" height="480"><figcaption>Semantic binding relationships, not guaranteed machine-level pointer operations.</figcaption></figure></details><div class="quiz-navigation"><button id="back" type="button" disabled>Back</button><button id="next" type="button" hidden>Next question</button></div></section><section id="result" hidden><h2 id="score" tabindex="-1"></h2><button id="retry" type="button">Try again</button></section><noscript>JavaScript is required to take this quiz.</noscript></main></body></html>
+<figure id="tenant-security-diagram" data-question="Is a separate actor heap by itself" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and worker-pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure><figure id="actor-diagram" hidden><img src="actor-execution.svg" alt="Four actor execution modes showing independent messages on thread timelines" width="660" height="760"><figcaption>Each color identifies one distinct message invocation. Repeated colors indicate resumption after suspension. Only this actor’s work is shown.</figcaption></figure><figure id="rebind-diagram" hidden><img src="rebind.svg" alt="Java reference copy, Atto borrowed view, and explicit local rebinding" width="640" height="480"><figcaption>Semantic binding relationships, not guaranteed machine-level pointer operations.</figcaption></figure></details><div class="quiz-navigation"><button id="back" type="button" disabled>Back</button><button id="next" type="button" hidden>Next question</button></div></section><section id="result" hidden><h2 id="score" tabindex="-1"></h2><button id="retry" type="button">Try again</button></section><noscript>JavaScript is required to take this quiz.</noscript></main><template data-hint="You start an Atto worker">// Proposed options on a spawn request
+await spawn Worker() with {
+  schedule {
+    max_parallelism = 2;
+  }
+  resources {
+    mailbox_capacity = 100;
+  }
+  init {
+    seed = 42;
+  }
+};</template>
+<template data-hint="How do packages, namespaces">// shop/.atto.toml is the app manifest
+
+// shop/invoice.atto
+use namespace billing;
+define module Invoices as
+  // Invoice declarations
+end
+
+// shop/tax.atto
+use namespace billing;
+define module Taxes as
+  // Tax declarations
+end
+
+// shop/notes.atto
+// No namespace header</template>
+<template data-hint="In Cart::new">val cart = Cart::new();
+val p = Point::make(2, 3);</template>
+<template data-hint="What does ::">// Atto examples
+val cart = Cart::new();
+val p = Point::make(2, 3);
+val d = Point.diagonal(2);
+
+fnc square(int x) -> int ::
+  return x * x
+end
+
+// Atto
+shop.pricing.total(cart);
+
+// Rust
+shop::pricing::total(cart);</template>
+<template data-hint="What does copy!!">let original = new Parcel();
+let detached = copy!! original;
+// How are the two values related?</template>
+<template data-hint="What does copy! represent">val source = new Point();
+val copied = copy! source;
+// How are the two values related?</template>
+<template data-hint="You call choose">fnc choose(rebind Person p, Person bob): int {
+    set p &lt;- bob;
+    return p.value;
+}
+// choose(alice, bob)</template>
+<template data-hint="What does rebind">fnc choose(rebind Person p, Person bob, bool change): int {
+    if change { set p &lt;- bob; }
+    return p.value;
+}</template>
+<template data-hint="An actor declared with define serial actor">define serial actor Counter
+    // Message handlers go here.
+end</template>
+</body></html>

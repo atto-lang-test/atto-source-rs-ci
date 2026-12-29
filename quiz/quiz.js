@@ -1620,6 +1620,25 @@ const questions = [
   ],
   "A tracing collector starts from live references, such as local variables, and follows them to find reachable objects. Unreachable storage can be reclaimed during collection.\n\nIn Atto’s design, the compiler checks who owns the list and whether anyone still borrows it. If the function owns it and no borrow survives, generated cleanup can release it at the end of its lifetime. If the function returns ownership, the caller keeps it alive. The borrow checker verifies safety. Generated code and the runtime reclaim memory.",
   "What changes if the function returns the list to its caller?"
+],
+[
+  "Which Atto compilers could power native Android, iOS and desktop apps? (Pick true statements.)",
+  [
+    "The Android and iOS plans use atto-source.llvm to compile Atto code ahead of time for each target.",
+    "The desktop design includes LLVM, .NET Native AOT and GraalVM Native Image paths.",
+    "atto-source.cranelift is a native compiler candidate. Each target still needs compatible linking, runtime integration and tests.",
+    "Forge and the native Rust backend are independent options to evaluate. Neither is a required step in the LLVM build.",
+    "Android and iOS can use the same ARM64 binary because both phones use the same CPU architecture.",
+    "Using Kotlin or Swift for the platform UI requires translating every Atto actor into that language."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "A compiler builds the app logic. A platform host connects it to the screen, input and app lifecycle. Like a Flutter release build, the Atto design can bundle native code with a platform-specific app.",
+  "Two phones both use ARM64. Do they use the same operating system libraries, binary format and packaging tools?"
 ]
 ];
 // Expand repeated fallback hints once, before grading or shuffling.
@@ -1802,7 +1821,7 @@ function saveView(){const s=current();s.selected=[...$('options').querySelectorA
 function shuffle(a){for(let j=a.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[a[j],a[k]]=[a[k],a[j]];}return a;}
 const difficultyLabels={Easy:"Easy / Fundamentals",Intermediate:"Medium / Intermediate",Advanced:"Hard / Advanced / Difficult"};
 const difficultyOrder=['Easy','Intermediate','Advanced'];
-const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEAIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAAIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIE"[n]]]));
+const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEAIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAAIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIIIIIEI"[n]]]));
 difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
 difficultyByQuestion.set("What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",'Advanced');
 difficultyByQuestion.set("Why is tensor ownership important on GPUs?",'Advanced');
@@ -1822,19 +1841,9 @@ function formatCode(node,text){
 }
 
 
-const hintSamples=[
- [/^You start an Atto worker/, "// Proposed options on a spawn request\nawait spawn Worker() with {\n  schedule {\n    max_parallelism = 2;\n  }\n  resources {\n    mailbox_capacity = 100;\n  }\n  init {\n    seed = 42;\n  }\n};"],
- [/^How do packages, namespaces/, "// shop/.atto.toml is the app manifest\n\n// shop/invoice.atto\nuse namespace billing;\ndefine module Invoices as\n  // Invoice declarations\nend\n\n// shop/tax.atto\nuse namespace billing;\ndefine module Taxes as\n  // Tax declarations\nend\n\n// shop/notes.atto\n// No namespace header"],
- [/^In Cart::new/, "val cart = Cart::new();\nval p = Point::make(2, 3);"],
- [/^What does ::/, "// Atto examples\nval cart = Cart::new();\nval p = Point::make(2, 3);\nval d = Point.diagonal(2);\n\nfnc square(int x) -> int ::\n  return x * x\nend\n\n// Atto\nshop.pricing.total(cart);\n\n// Rust\nshop::pricing::total(cart);"],
- [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
- [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
- [/^You call choose/, "fnc choose(rebind Person p, Person bob): int {\n    set p <- bob;\n    return p.value;\n}\n// choose(alice, bob)"],
- [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
- [/An actor declared with define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
-];
+const hintSamples=Array.from(document.querySelectorAll("template[data-hint]"));
 function renderHintSample(question){
- const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
+ const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(el=>question.startsWith(el.dataset.hint))?.content.textContent;
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
  const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end|use|namespace|module|as|await|spawn|with|schedule|resources|init)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Worker|Invoices|Taxes|Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){

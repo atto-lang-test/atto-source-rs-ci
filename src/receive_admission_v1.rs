@@ -17,7 +17,7 @@ fn next_gate(counter: &AtomicU64) -> Result<u64, Error> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Data, Method }
+pub enum Kind { Data, Method, Task }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { Concurrent, Serial }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,19 +40,27 @@ struct Entry { ticket: Invocation, kind: Kind, phase: Phase, cancelled: bool }
 /// must enforce unique durable incarnation authority across processes/restore.
 pub struct Admission<const N: usize> {
     gate: u64, actor: u64, incarnation: u64, mode: Mode,
-    data_limit: usize, method_limit: usize, next: u64, fenced: bool,
+    data_limit: usize, method_limit: usize, task_limit: usize, carriers: usize, next: u64, fenced: bool,
     slots: [Option<Entry>; N],
 }
 impl<const N: usize> Admission<N> {
     pub fn new(actor: u64, incarnation: u64, mode: Mode, data_limit: usize,
                method_limit: usize) -> Result<Self, Error> {
-        if actor == 0 || incarnation == 0 || data_limit == 0
+        Self::with_limits(actor, incarnation, mode, data_limit, method_limit, 0,
+            if mode == Mode::Serial { 1 } else { N })
+    }
+    /// Tasks use their own logical quota but share execution and cleanup capacity.
+    /// The supervisor supplies parent linkage and authenticates task creation.
+    pub fn with_limits(actor: u64, incarnation: u64, mode: Mode, data_limit: usize,
+                       method_limit: usize, task_limit: usize, carriers: usize) -> Result<Self, Error> {
+        if carriers == 0 || carriers > N || (mode == Mode::Serial && carriers != 1)
+            || actor == 0 || incarnation == 0 || data_limit == 0
             || (mode == Mode::Serial && data_limit != 1)
-            || data_limit.checked_add(method_limit).filter(|n| *n <= N).is_none() {
+            || data_limit.checked_add(method_limit).and_then(|n| n.checked_add(task_limit)).filter(|n| *n <= N).is_none() {
             return Err(Error::InvalidConfig);
         }
         let gate = next_gate(&NEXT_GATE)?;
-        Ok(Self { gate, actor, incarnation, mode, data_limit, method_limit,
+        Ok(Self { gate, actor, incarnation, mode, data_limit, method_limit, task_limit, carriers,
             next: 0, fenced: false, slots: [None; N] })
     }
     fn issue(&mut self) -> Result<u64, Error> {
@@ -70,7 +78,8 @@ impl<const N: usize> Admission<N> {
     }
     pub fn admit(&mut self, kind: Kind) -> Result<Invocation, Error> {
         if self.fenced { return Err(Error::Fenced); }
-        let limit = match kind { Kind::Data => self.data_limit, Kind::Method => self.method_limit };
+        let limit = match kind { Kind::Data => self.data_limit, Kind::Method => self.method_limit,
+            Kind::Task => self.task_limit };
         if self.live(kind) >= limit { return Err(Error::Capacity); }
         let slot = self.slots.iter().position(Option::is_none).ok_or(Error::Capacity)?;
         let t = Invocation { gate: self.gate, actor: self.actor, incarnation: self.incarnation,
@@ -81,8 +90,8 @@ impl<const N: usize> Admission<N> {
     // D4 counts physical execution across lanes, including the unwind
     // between wait publication and return. Suspended frames retain only quota.
     fn check_carrier(&self) -> Result<(), Error> {
-        if self.mode == Mode::Serial && self.slots.iter().flatten().any(|e|
-            matches!(e.phase, Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_))) {
+        if self.slots.iter().flatten().filter(|e|
+            matches!(e.phase, Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_))).count() >= self.carriers {
             return Err(Error::Capacity);
         }
         Ok(())
@@ -134,10 +143,18 @@ impl<const N: usize> Admission<N> {
     /// Logical request only; running/parking turns still own their physical debt.
     pub fn cancel(&mut self, t: Invocation) -> Result<(), Error> {
         let mut e = self.entry(t)?;
-        e.cancelled = true;
-        if matches!(e.phase, Phase::Ready | Phase::Parked(_)) { e.phase = Phase::CleanupReady; }
+        Self::mark_cancelled(&mut e);
         self.set(t, e);
         Ok(())
+    }
+    fn mark_cancelled(e: &mut Entry) {
+        e.cancelled = true;
+        if matches!(e.phase, Phase::Ready | Phase::Parked(_)) { e.phase = Phase::CleanupReady; }
+    }
+    /// STOP is idempotent. No slot is released by this transition.
+    pub fn stop(&mut self) {
+        self.fence();
+        for e in self.slots.iter_mut().flatten() { Self::mark_cancelled(e); }
     }
     /// Trusted terminal physical return, normal or cancelled. Cleanup remains owed.
     pub fn finish_turn(&mut self, turn: Turn) -> Result<(), Error> {
@@ -323,8 +340,13 @@ pub enum Outcome {
 impl<F, const N: usize> FrameDispatcher<F, N> {
     pub fn new(actor: u64, incarnation: u64, mode: Mode, data: usize, methods: usize)
         -> Result<Self, Error> {
+        Self::with_limits(actor, incarnation, mode, data, methods, 0,
+            if mode == Mode::Serial { 1 } else { N })
+    }
+    pub fn with_limits(actor: u64, incarnation: u64, mode: Mode, data: usize,
+                       methods: usize, tasks: usize, carriers: usize) -> Result<Self, Error> {
         Ok(Self { state: std::sync::Mutex::new(FrameState {
-            gate: Admission::new(actor, incarnation, mode, data, methods)?,
+            gate: Admission::with_limits(actor, incarnation, mode, data, methods, tasks, carriers)?,
             frames: std::array::from_fn(|_| None),
         }) })
     }
@@ -384,6 +406,11 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
         drop(frame);
         self.state.lock().expect("frame ledger poisoned").gate.finish_cleanup(cleanup, true)
     }
+    /// Cancel all lanes atomically with respect to dispatch. The owner must
+    /// still revoke external producers and retire every submitted frame.
+    pub fn stop(&self) {
+        self.state.lock().expect("frame ledger poisoned").gate.stop();
+    }
     pub fn fence(&self) {
         self.state.lock().expect("frame ledger poisoned").gate.fence();
     }
@@ -395,7 +422,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
-    use std::sync::{mpsc, Barrier};
+    use std::sync::mpsc;
     use std::time::Duration;
     #[test]
     fn real_workers_overlap_with_distinct_frames() {
@@ -444,31 +471,85 @@ mod dispatch_tests {
     #[test]
     fn cancellation_racing_worker_and_destructor_holds_capacity() {
         #[derive(Debug)]
-        struct Frame<'a>(&'a Barrier);
-        impl Drop for Frame<'_> {
-            fn drop(&mut self) { self.0.wait(); self.0.wait(); }
+        struct Frame(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Frame {
+            fn rendezvous(&self) {
+                self.0.send(()).unwrap();
+                self.1.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
         }
-        let sync = Barrier::new(2);
+        impl Drop for Frame {
+            fn drop(&mut self) {
+                if !std::thread::panicking() { self.rendezvous(); }
+            }
+        }
+        let (entered, observe) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
         let d = FrameDispatcher::<Frame, 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
-        let a = d.submit(Kind::Data, Frame(&sync)).unwrap();
+        let a = d.submit(Kind::Data, Frame(entered, resume)).unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                assert_eq!(d.dispatch(a, |_| { sync.wait(); sync.wait(); true }),
+                assert_eq!(d.dispatch(a, |frame| { frame.rendezvous(); true }),
                     Ok(Outcome::CleanupReady));
                 d.retire(a).unwrap();
             });
-            sync.wait();
-            d.cancel(a).unwrap();
-            d.fence();
-            assert_eq!(d.retire(a), Err(Error::WrongPhase));
-            assert!(!d.checkpoint_ready());
-            sync.wait();
-            sync.wait();
-            assert!(!d.checkpoint_ready());
-            assert_eq!(d.retire(a), Err(Error::WrongPhase));
-            sync.wait();
+            for _ in 0..2 {
+                observe.recv_timeout(Duration::from_secs(5)).unwrap();
+                d.stop();
+                assert_eq!(d.retire(a), Err(Error::WrongPhase));
+                assert!(!d.checkpoint_ready());
+                release.send(()).unwrap();
+            }
         });
         assert!(d.checkpoint_ready());
     }
+    #[test]
+    fn one_carrier_supports_multiple_live_receives_and_shared_task_cleanup() {
+        let d = FrameDispatcher::<u8, 4>::with_limits(1, 1, Mode::Concurrent, 2, 1, 1, 1).unwrap();
+        let a = d.submit(Kind::Data, 1).unwrap();
+        let b = d.submit(Kind::Data, 2).unwrap();
+        let task = d.submit(Kind::Task, 3).unwrap();
+        let method = d.submit(Kind::Method, 4).unwrap();
+        let Outcome::Suspended(wait) = d.dispatch(a, |_| {
+            assert_eq!(d.dispatch(b, |_| panic!()), Err(Error::Capacity));
+            true
+        }).unwrap() else { panic!() };
+        d.dispatch(b, |_| false).unwrap();
+        d.dispatch(task, |_| {
+            assert_eq!(d.retire(b), Err(Error::Capacity));
+            d.stop();
+            assert_eq!(d.wake(wait), Err(Error::WrongPhase));
+            assert_eq!(d.dispatch(method, |_| panic!()), Err(Error::WrongPhase));
+            true
+        }).unwrap();
+        for t in [task, method, a, b] {
+            assert!(!d.checkpoint_ready());
+            d.retire(t).unwrap();
+        }
+        assert!(d.checkpoint_ready());
+        assert_eq!(d.submit(Kind::Task, 5), Err((Error::Fenced, 5)));
+    }
+    #[test]
+    fn serial_tasks_share_carrier_even_during_early_wake() {
+        for (tasks, carriers) in [(1,0), (1,2), (usize::MAX,1), (2,1)] {
+            assert!(Admission::<2>::with_limits(1,1,Mode::Serial,1,0,tasks,carriers).is_err());
+        }
+        let mut g = Admission::<2>::with_limits(1,1,Mode::Serial,1,0,1,1).unwrap();
+        let a = g.admit(Kind::Data).unwrap();
+        let b = g.admit(Kind::Task).unwrap();
+        let turn = g.begin(a).unwrap();
+        let wait = g.prepare_wait(turn).unwrap();
+        g.wake(wait).unwrap();
+        assert_eq!(g.begin(b), Err(Error::Capacity));
+        g.confirm_park_returned(turn).unwrap();
+        let task = g.begin(b).unwrap();
+        assert_eq!(g.begin(a), Err(Error::Capacity));
+        g.stop();
+        g.finish_turn(task).unwrap();
+        for t in [a,b] {
+            let c = g.begin_cleanup(t).unwrap();
+            g.finish_cleanup(c, true).unwrap();
+        }
+        assert!(g.checkpoint_ready());
+    }
 }
-

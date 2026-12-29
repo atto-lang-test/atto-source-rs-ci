@@ -755,6 +755,27 @@ mod lifecycle {
             assert!(probe.upgrade().is_none());
             assert_eq!(count.load(Ordering::SeqCst),1);
         }
+        #[test]
+        fn receiver_reads_original_payload_after_sender_retirement() {
+            let c = Coordinator::default();
+            let a = c.start(Domain::Actor(10)).unwrap();
+            let b = c.start(Domain::Actor(11)).unwrap();
+            let lease = c.backing_probe(&a).unwrap();
+            let r = c.allocate(&a, vec![19_u8, 23]).unwrap();
+            let t = c.commit(&a, &b.domain, r, &facts()).unwrap();
+            assert!(c.stop(&a.domain));
+            assert!(c.accept(&b, t));
+            {
+                let state = c.state.lock().unwrap();
+                let item = &state.owned[&(b.domain.clone(), r)];
+                assert_eq!(item.value.value.iter().sum::<u8>(), 42);
+                assert!(Arc::ptr_eq(&item.value.backing, &lease.upgrade().unwrap()));
+                assert_eq!(item.provenance, item.value.backing.provenance);
+            }
+            assert!(c.stop(&b.domain));
+            assert!(lease.upgrade().is_none());
+        }
+
         #[test] fn receiver_death_returns_to_live_sender() {
             let c=Coordinator::default();
             let a=c.start(Domain::Actor(1)).unwrap();
@@ -955,7 +976,7 @@ mod durable {
         fn validate(&self)->Result<()> {
             if self.namespace==0 || self.floor>self.transfer_seq ||
                 self.resources.len()>MAX_ITEMS || self.pending.len()>MAX_ITEMS ||
-                self.terminal.len()>MAX_ITEMS {
+                self.terminal.len()>MAX_ITEMS || self.pending.len()+self.terminal.len()>MAX_ITEMS {
                 return Err(invalid("invalid snapshot bounds"));
             }
             if self.reclaimed.checked_add(self.resources.len() as u64)!=Some(self.resource_seq) {
@@ -1000,6 +1021,11 @@ mod durable {
             self.resource_seq=id; Ok(())
         }
         fn commit(&mut self,id:u64,resource:u64,source:&Domain,destination:&Domain)->Result<()> {
+            // Reserve one terminal record for every pending transfer. A
+            // full suffix behind an unresolved oldest ID cannot be compacted.
+            if self.pending.len()+self.terminal.len()>=MAX_ITEMS {
+                return Err(denied("compact the settled prefix before committing"));
+            }
             if self.transfer_seq.checked_add(1)!=Some(id) ||
                 !valid_domain(source) || !valid_domain(destination) {
                 return Err(denied("transfer identity rejected"));
@@ -1160,6 +1186,17 @@ mod durable {
         !crc
     }
 
+    #[cfg(test)]
+    std::thread_local! {
+        static INTERRUPT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+    #[cfg(test)]
+    fn interrupt_at(point: u8) {
+        if INTERRUPT.get() == point {
+            std::process::exit(80 + i32::from(point));
+        }
+    }
+
     struct Store {
         root:PathBuf,
         _lock:File,
@@ -1204,8 +1241,15 @@ mod durable {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
+            #[cfg(test)]
+            interrupt_at(1);
             fs::rename(temp,root.join("state"))?;
-            File::open(root)?.sync_all()
+            #[cfg(test)]
+            interrupt_at(2);
+            File::open(root)?.sync_all()?;
+            #[cfg(test)]
+            interrupt_at(3);
+            Ok(())
         }
         fn inspect(&self)->Result<&State>{
             if self.poisoned {Err(denied("uncertain publication: reopen required"))} else {Ok(&self.state)}
@@ -1244,6 +1288,64 @@ mod durable {
             s.transact(|m|m.allocate(1,a(),7,vec![1,2,3])).unwrap();
             s.transact(|m|m.commit(1,1,&a(),&b())).unwrap(); s
         }
+        #[test]
+        fn full_suffix_reserves_room_for_oldest_pending_settlement() {
+            let mut s = State::new(99);
+            s.allocate(1, a(), 7, vec![1]).unwrap();
+            s.allocate(2, a(), 7, vec![2]).unwrap();
+            s.commit(1, 1, &a(), &b()).unwrap();
+            let limit = MAX_ITEMS as u64;
+            for id in 2..=limit {
+                s.commit(id, 2, &a(), &b()).unwrap();
+                s.settle(id, &b(), Settlement::Returned).unwrap();
+            }
+            let before = s.clone();
+            assert!(s.compact(limit).is_err());
+            assert!(s.commit(limit + 1, 2, &a(), &b()).is_err());
+            assert_eq!(s, before);
+            s.settle(1, &b(), Settlement::Accepted).unwrap();
+            let mut recovered = State::decode(&s.encode().unwrap()).unwrap();
+            recovered.compact(limit).unwrap();
+            recovered.commit(limit + 1, 2, &a(), &b()).unwrap();
+            recovered.validate().unwrap();
+        }
+
+        #[test]
+        fn writer_exit_during_publication() {
+            // Only the spawned child enables interruption. Exit bypasses
+            // Rust destructors and leaves lock release to the operating system.
+            if let (Ok(root), Ok(point)) = (
+                std::env::var("CCSC_CHILD_STORE"),
+                std::env::var("CCSC_CHILD_POINT"),
+            ) {
+                let mut store = Store::open(Path::new(&root), 99).unwrap();
+                INTERRUPT.set(point.parse().unwrap());
+                store.transact(|s| s.settle(1, &b(), Settlement::Accepted)).unwrap();
+                panic!("missed interruption point");
+            }
+            for point in 1..=3 {
+                let d = Scratch::new();
+                drop(committed(&d.0));
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "durable::tests::writer_exit_during_publication"])
+                    .env("CCSC_CHILD_STORE", &d.0)
+                    .env("CCSC_CHILD_POINT", point.to_string())
+                    .status().unwrap();
+                assert_eq!(status.code(), Some(80 + point));
+                let mut store = Store::open(&d.0, 99).unwrap();
+                let snap = store.inspect().unwrap();
+                assert_eq!(snap.resources.len(), 1);
+                assert_eq!(snap.resources[&1].payload, vec![1, 2, 3]);
+                assert_eq!(snap.revision, if point == 1 { 2 } else { 3 });
+                if point == 1 {
+                    assert_eq!(snap.resources[&1].location, Location::InFlight(1));
+                    store.transact(|s| s.settle(1, &b(), Settlement::Accepted)).unwrap();
+                }
+                assert_eq!(store.inspect().unwrap().resources[&1].location, Location::Owned(b()));
+                assert!(store.transact(|s| s.settle(1, &b(), Settlement::Returned)).is_err());
+            }
+        }
+
         #[test] fn reopen_pending_and_settle_without_duplicating_payload(){
             let d=Scratch::new();
             drop(committed(&d.0));

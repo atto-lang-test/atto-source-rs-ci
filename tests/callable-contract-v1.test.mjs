@@ -102,8 +102,8 @@ test('optimization preservation and AOT lowering erasure', () => {
   const dce = { blocks: { b: { calls: [], exit: 'success' } } };
   assert.equal(checkPreservation(before, dce, 'dce')[0].code, 'dce-removed-retirement');
   assert.deepEqual(checkPreservation(before, before, 'inline'), []);
-  assert.deepEqual(loweringPlan({ interval: 'never', staticallyProved: true, noescape: true, concurrency: 'serial', captures: [{ name: 'x' }] }), { strategy: 'closure-elimination', runtimeChecks: [], preserveCaptureEffects: true });
-  assert.deepEqual(loweringPlan({ interval: 'optional', noescape: true, concurrency: 'serial', captures: [{ name: 'x' }], staticallyProved: true }).runtimeChecks, []);
+  assert.deepEqual(loweringPlan({ interval: 'never', staticallyProved: true, noescape: true, suspends: false, concurrency: 'serial', captures: [{ name: 'x' }] }), { strategy: 'closure-elimination', runtimeChecks: [], preserveCaptureEffects: true });
+  assert.deepEqual(loweringPlan({ interval: 'optional', noescape: true, suspends: false, concurrency: 'serial', captures: [{ name: 'x' }], staticallyProved: true }).runtimeChecks, []);
   assert.equal(loweringPlan({ interval: 'many', noescape: false, concurrency: 'concurrent', captures: [{ name: 'x' }] }).runtimeSync, 'lease-counter');
 });
 
@@ -252,4 +252,44 @@ test('serial overlap and unfinished local calls block lowering even across joins
   assert.deepEqual(result.violations.map(v=>v.code),['serial-overlap','live-at-scope-exit']);
   p.blocks.a.calls.push(success);
   assert.deepEqual(checkedLowering(p,{cb:'many'},{cb:local}).violations,[]);
+});
+
+test('retire through alias propagates across joins and loops, but permits drain', () => {
+  const p = {entry:'e', aliases:{alias:'cb'}, blocks:{
+    e:{succ:['a','b']}, a:{succ:['j']}, b:{retire:'alias',succ:['j']},
+    j:{calls:[start,success],exit:'success'}}};
+  const run = () => checkedLowering(p,{cb:'many'},{cb:local});
+  assert.equal(run().violations[0].code,'admission-closed');
+  p.blocks.b = {retire:'alias',exit:'cancelled'};
+  assert.deepEqual(run().violations,[]);
+  p.blocks.j = {calls:[start,success],retire:'alias',succ:['j']};
+  assert.equal(run().violations[0].code,'admission-closed');
+  p.blocks = { e:{calls:[start],retire:'alias',succ:['f']}, f:{calls:[success],exit:'success'} };
+  assert.deepEqual(run().violations,[]);
+  p.blocks.e.retire = 'absent';
+  assert.throws(run,/retirement target/);
+});
+test('capture identity, escape boundaries and suspension are checked before lowering', () => {
+  const loan = {name:'x',mode:'borrow!',scope:'inner'};
+  const check = (overrides) => lower(ordered,{...local,captures:[loan],...overrides}).violations.map(v=>v.code);
+  assert.ok(check({noescape:false}).includes('borrow-escapes-scope'));
+  assert.ok(check({sinks:[{capture:'x',sink:'local',scope:'outer'}]}).includes('borrow-escapes-scope'));
+  assert.ok(check({sinks:[{capture:'constructor',sink:'foreign'}]}).includes('unknown-capture'));
+  assert.ok(check({captures:[loan,{name:'x',mode:'take!'}]}).includes('ambiguous-capture'));
+  assert.ok(check({suspends:true}).includes('borrow-across-suspension'));
+  assert.deepEqual(check({suspends:true,captures:[{...loan,pinned:true}]}),[]);
+  assert.equal(lower(ordered,{...local,suspends:undefined}).plans.cb.strategy,'heap-closure');
+});
+test('pinning a loan cannot authorize overlapping exclusive use', () => {
+  const p = {entry:'e',blocks:{e:{calls:[start,start,success,success],exit:'success'}}};
+  const cb = {...local,concurrency:'concurrent',captures:[{name:'x',mode:'borrow!',exclusive:true,pinned:true}]};
+  assert.equal(checkedLowering(p,{cb:'many'},{cb}).violations[0].code,'concurrent-exclusive-borrow');
+});
+test('serial admission requires quiescence even when reentrant, synchronous exploration differs', () => {
+  const cb = new CallableInstance({id:'cb',interval:'many',reentrant:true});
+  const first = cb.admit();
+  assert.equal(cb.admit().reason,'serial-active');
+  assert.ok(cb.complete(first.lease,'success').ok);
+  assert.ok(cb.admit().admitted);
+  assert.ok(exploreInterleavings({mode:'single-threaded'}).states < exploreInterleavings().states);
 });

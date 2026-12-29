@@ -27,6 +27,8 @@ pub mod browser_http_abi_v1;
 pub mod actor_persistence;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
+/// Host-only bounded byte-region adapter; guest linkage remains gated.
+mod slab_owned_bytes;
 /// Trusted synchronized host temporal slab adapter; not guest lowering.
 pub mod actor_slab_temporal_heap;
 /// Trusted logical host escrow ledger; not guest lowering or physical allocation.
@@ -1329,6 +1331,15 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
                 // Inline mtd name(...) is not an external receiver. A bare
                 // callable named mtd() can still be ambiguous to this scan.
                 if word == "mtd" && matches!(next, Some(lexer::Tok::LParen)) {
+                    target = true;
+                }
+                // `impl Owner as` groups receivers. A class header spelled
+                // `class C impl I as` stays with the ordinary parser below.
+                if word == "impl"
+                    && matches!(next, Some(lexer::Tok::Ident(_)))
+                    && matches!(toks.get(i + 2).map(|token| &token.tok),
+                        Some(lexer::Tok::Ident(name)) if name == "as")
+                {
                     target = true;
                 }
             }

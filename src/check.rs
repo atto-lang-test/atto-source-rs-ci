@@ -703,6 +703,13 @@ mod move_origin_join_tests {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntFact {
+    Positive,
+    NonNegative,
+    NonZero,
+}
+
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
@@ -714,7 +721,8 @@ struct FnCx<'a> {
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
     /// Immutable integer parameter proved positive by the immediately preceding terminal guard.
-    return_divisor: Option<u32>,
+    /// Ranges proven by dominating terminal guards, innermost list last.
+    int_facts: Vec<(u32, IntFact)>,
     /// Existing may-moved membership, with optional checked-input origin.
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
@@ -3428,7 +3436,7 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
-            return_divisor: None,
+            int_facts: Vec::new(),
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
@@ -3775,34 +3783,79 @@ impl<'a> FnCx<'a> {
         checked
     }
 
-    // This is deliberately not general flow-sensitive range analysis. Only a
-    // typed single-arm terminal guard on an immutable parameter can provide
-    // a fact, and only to the immediately following direct return statement.
-    fn positive_parameter_after(&self, prior: Option<&TStmt>, next: &Stmt) -> Option<u32> {
-        if self.owner != Owner::TopLevel || self.scopes.len() != 2 || self.loops != 0
-            || self.ret != Type::Int || !matches!(next, Stmt::Return(Some(_), _))
-            || self.suspending || self.unwind.is_some() || self.cleanup_depth != 0
+    // This is deliberately not general flow-sensitive range analysis. Only an
+    // `if` without `else` whose body returns can provide a fact, only about an
+    // immutable int local compared with a literal, and only to the statements
+    // that follow it in the same list. Immutability keeps the fact true there.
+    fn record_terminal_guard(&mut self, stmt: &TStmt) {
+        if self.owner != Owner::TopLevel || self.suspending
+            || self.unwind.is_some() || self.cleanup_depth != 0
         {
-            return None;
+            return;
         }
-        let TStmt::If(arms, None) = prior? else { return None; };
-        let [(condition, body)] = arms.as_slice() else { return None; };
-        if !matches!(body.as_slice(), [TStmt::Return(Some(_))]) {
-            return None;
+        let TStmt::If(arms, None) = stmt else { return; };
+        let [(condition, body)] = arms.as_slice() else { return; };
+        if matches!(body.last(), Some(TStmt::Return(_))) {
+            self.record_false(condition);
         }
-        let TExpr::Bin(BinOp::Le, left, right) = &condition.e else { return None; };
-        let TExpr::Local(slot) = &left.e else { return None; };
-        if left.ty != Type::Int || right.ty != Type::Int
-            || !matches!(&right.e, TExpr::I64(0)) || *slot >= self.nparams
-        {
-            return None;
+    }
+
+    fn record_false(&mut self, condition: &TE) {
+        // Falling past `a || b` means both were evaluated and false. The
+        // short-circuit form is `a ? true : b`.
+        if let TExpr::Ternary(left, shortcut, right) = &condition.e {
+            if matches!(shortcut.e, TExpr::Bool(true)) {
+                self.record_false(left);
+                self.record_false(right);
+            }
+            return;
         }
-        self.scopes.first()?.iter().any(|local| {
+        let TExpr::Bin(op, left, right) = &condition.e else { return; };
+        if *op == BinOp::Or {
+            self.record_false(left);
+            self.record_false(right);
+            return;
+        }
+        let (TExpr::Local(slot), TExpr::I64(bound)) = (&left.e, &right.e) else { return; };
+        if left.ty != Type::Int || right.ty != Type::Int {
+            return;
+        }
+        let fact = match (op, *bound) {
+            (BinOp::Le, 0..) | (BinOp::Lt, 1..) => IntFact::Positive,
+            (BinOp::Le, -1) | (BinOp::Lt, 0) => IntFact::NonNegative,
+            (BinOp::Eq, 0) => IntFact::NonZero,
+            _ => return,
+        };
+        if self.scopes.iter().flatten().any(|local| {
             local.slot == *slot && local.ty == Type::Int && !local.mutable && local.mail.is_none()
-        }).then_some(*slot)
+        }) {
+            self.int_facts.push((*slot, fact));
+        }
+    }
+
+    fn proves(&self, value: &TE, wanted: &[IntFact]) -> bool {
+        matches!(&value.e, TExpr::Local(slot)
+            if self.int_facts.iter().any(|(s, fact)| s == slot && wanted.contains(fact)))
+    }
+
+    // Safe means a nonzero divisor, and not MIN / -1.
+    fn division_is_proven(&self, dividend: &TE, divisor: &TE) -> bool {
+        if self.proves(divisor, &[IntFact::Positive]) {
+            return true;
+        }
+        self.proves(divisor, &[IntFact::NonZero])
+            && (self.proves(dividend, &[IntFact::Positive, IntFact::NonNegative])
+                || proven_closed_i64(dividend, &mut 64).is_some_and(|n| n != i64::MIN))
     }
 
     fn stmts(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
+        let outer_facts = self.int_facts.len();
+        let checked = self.stmt_list(body);
+        self.int_facts.truncate(outer_facts);
+        checked
+    }
+
+    fn stmt_list(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
         if let Some(r)=self.loan_census.as_mut(){if self.scopes.len()!=2||self.cleanup_depth!=0{r.valid=false;}}
         let mut checked = Vec::with_capacity(body.len());
         // A syntactic future-use witness is stable within this immutable body.
@@ -3812,12 +3865,10 @@ impl<'a> FnCx<'a> {
         // loop, call, loan operation or nested lexical scope.
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
         for (i, stmt) in body.iter().enumerate() {
-            let fact = self.positive_parameter_after(checked.last(), stmt);
-            let previous = std::mem::replace(&mut self.return_divisor, fact);
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
             let result = self.stmt(stmt);
-            self.return_divisor = previous;
             let typed = result?;
+            self.record_terminal_guard(&typed);
             if let Some(ix) = self.ix.as_mut() {
                 let unique = |class: &str, pos: Pos| {
                     let mut matches = (new_start..ix.checked_new_sites.len()).filter(|j|
@@ -6127,7 +6178,7 @@ impl<'a> FnCx<'a> {
                         // executable expression or grant dynamic division.
                         let safe = match proven_closed_i64(&b, &mut 64) {
                             Some(0) => false,
-                            None => matches!(&b.e, TExpr::Local(slot) if Some(*slot) == self.return_divisor),
+                            None => self.division_is_proven(&a, &b),
                             Some(-1) => proven_closed_i64(&a, &mut 64)
                                 .is_some_and(|n| n != i64::MIN),
                             Some(_) => true,

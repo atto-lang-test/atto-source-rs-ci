@@ -57,12 +57,21 @@ fn unsupported_host_remainder_operator_never_emits_a_guest() {
 }
 
 #[test]
-fn unqualified_internal_module_call_does_not_gain_ambient_authority() {
+fn unqualified_internal_module_call_is_the_same_call_and_stays_module_local() {
     const QUALIFIED: &str = "websocket.websocket_valid_opcode(";
     assert!(WS.contains(QUALIFIED), "expected explicit module-owned helper call");
     let unqualified = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
-    let err = link(GUEST, &unqualified, QUIC, COMPUTE)
-        .expect_err("unqualified same-module helper must not be ambient");
+    // A module may call its own function without the module name, as in the
+    // Java compiler. It is the same call, so the guest bytes cannot change.
+    assert_eq!(
+        link(GUEST, &unqualified, QUIC, COMPUTE).expect("same-module call"),
+        link(GUEST, WS, QUIC, COMPUTE).expect("qualified call"));
+    // The name is not ambient: another file still has to qualify it.
+    const FOREIGN: &str = "quic.quic_encoding_min_width(";
+    assert!(GUEST.contains(FOREIGN));
+    let ambient = GUEST.replacen(FOREIGN, "quic_encoding_min_width(", 1);
+    let err = link(&ambient, WS, QUIC, COMPUTE)
+        .expect_err("another module's function must not be ambient");
     assert!(matches!(err.code, "E_UNBOUND" | "E_UNKNOWN_NAME" | "E_TYPE" | "E_CALL"),
         "unexpected unqualified call rejection: {err}");
 }

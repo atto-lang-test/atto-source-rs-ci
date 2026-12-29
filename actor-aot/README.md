@@ -1,0 +1,18 @@
+# Supervised integer actor AOT probe
+
+This opt-in frontend accepts one named actor, one receive with integer addition and self termination, and one ordered main routine. It checks identifiers, literals, arithmetic bounds and lifecycle operations. Both supervisor spellings select the only registered host supervisor, workers. An omitted, repeated or unknown owner fails before output. See the paired fixtures for the complete supported grammar.
+
+The lowerer emits a typed input, delta and mode, a scalar Atto receive function and LLVM IR. A fixed native host specializes this lifecycle at build time and links the selected receive implementation. At runtime it owns one child, stores the message in its private slab, uses the broker for admission and cleanup, flushes the reply and verifies stale grant rejection. The ready and done awaits are synchronous fast paths. No guest parser, interpreter or fallback runs in the executable.
+
+From the repository root run one of the following in a trusted checkout with Rust 2024 support.
+
+```sh
+sh actor-aot/test.sh
+USE_LLVM17=1 sh actor-aot/test.sh
+cargo build --locked --bin orescranelift
+ATTO_COMPILER="$PWD/target/debug/orescranelift" sh actor-aot/test.sh
+```
+
+Default uses Rust native addition. The second path needs Linux x86-64, cc and libLLVM-17 and compiles the receive function with the LLVM C API. The third requires a trusted compiler executable and links the Cranelift emit-object result. A failed selected emitter stops the build. Use only trusted links and sources. These probes have no untrusted execution support.
+
+The checks require exact output and event order for two supervisor syntaxes and a changed-input control. They separately exercise cancellation of a parked receive, stale wake rejection, foreign handle rejection and progress of a replacement. This does not prove simultaneous turns, guest suspension, distributed supervision, full Atto actor support or sandboxing. General-purpose compiler commands remain unchanged.

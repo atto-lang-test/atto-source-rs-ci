@@ -167,17 +167,22 @@ const questions = [
     "Think about one fresh graph with one identity memo and rollback."
   ],
   [
-    "Which access arrangements does Atto's intended ownership model allow?",
+    "A cart owns a mutable list of items. Under Atto’s intended borrowing rules, which ways of reading or updating that list are allowed? (Pick all that apply.)",
     [
-      "One exclusive writer with no other access",
-      "Multiple shared readers with no writer",
-      "A writer together with an immutable shared view of the same mutable storage",
-      "Mutation through a shared immutable view",
-      "Unvalidated sharing of a mutable reference into another actor's heap"
+      "Two functions read the same list through separate read-only views at the same time.",
+      "After all shared views end, one function borrows the list exclusively, reads its length and adds an item.",
+      "One function reads the original list while another edits an independent deep copy made earlier.",
+      "The cart owns the list, so it can add an item while a reader still holds a view it will use again.",
+      "Two functions can keep separate writable views of the same list as long as they take turns writing on one thread.",
+      "A shallow copy of the cart still points to the original list. The copy can edit that list while another function holds a live read-only view of it."
     ],
-    [0, 1],
-    "The ownership model supports exclusive writable access or multiple shared read-only access, never conflicting writers with readers. These rules apply transitively to aliases, aggregates and borrowed views, not merely variable names. Under the candidate copy contract, read-only sharing of mutable descendants requires verified transactional conversion across every alias; otherwise the operation is rejected. Separate actor heaps restrict arbitrary cross-actor aliasing, and unvalidated mutable cross-actor sharing is not allowed.",
-    "Separate reading from writing and check aliases beyond the outer variable."
+    [
+      0,
+      1,
+      2
+    ],
+    "For the same data, allow many shared readers or one exclusive borrower. The exclusive borrower can both read and write. Even the owner cannot change the list while a shared view is still in use. A borrow checker can reject that code before it runs. You fix it by ending the shared borrow before the edit or by editing independent data.\n\nImagine a receipt preview reads three items and will read the list again to calculate a total. A second reader can check the item names. If the cart could remove an item between those reads, the receipt might show three items but charge for two. This can happen on one thread. Once both views end, the cart can edit the list again.\n\nFollow the data through each name. Two names that reach the same list are aliases. With copy!, a new cart can still refer to the original list. Atto’s proposed rules require safe read-only sharing of that list or rejection of the shallow copy. With copy!!, a supported deep copy creates an independent list. Editing it leaves the preview’s list alone.\n\nRust expresses the same basic rule for ordinary data with shared references (&T) and an exclusive mutable reference (&mut T). SPARK calls read-only sharing observation and gives a borrower exclusive access. Swift’s related exclusivity rule prevents conflicting access to a variable during an inout call. The languages differ in how they enforce these rules.",
+    "Trace each view back to its list. Do two names lead to the same items? When the edit begins, will anyone still use an earlier view of those items?"
   ],
   [
     "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)",
@@ -1416,7 +1421,7 @@ const explanationDiagrams = {
   "What is OresVM's role in the target runtime architecture?": "OS process\n  OresVM (trusted runtime root)\n    +-- supervision / capability brokering / carrier pools\n    +-- TenantVM A --> actors (private state)\n    +-- TenantVM B --> actors (private state)\n\nNot a source interpreter or hardware VM by default.",
   "What does copy! represent under the candidate copy and ownership contract?": "copy! on a:\n  fresh concrete root b\n  immediate fields copied; embedded values by value\n  immutable refs may be reused\n  mutable descendants: read-only sharing only when verified\n\nIf sharing cannot be verified -> reject (E_COPY_SHALLOW_ALIAS).\nNo implicit deep copy or copy-on-write.",
   "What does copy!! represent under the candidate copy and ownership contract?": "copy!! on a:\n  fresh mutable graph b\n  explored with one memo/context per invocation\n  internal repeated refs and cycles preserved where supported\n  failure -> rollback unpublished allocations\n\nRequires DeepCopyable; separate from Copyable.\nNot implicit on send.",
-  "Which access arrangements does Atto's intended ownership model allow?": "Allowed phases:\n  Exclusive:  Writer --> [ value ]\n  Shared:     Reader --> [ value ]\n              Reader --> [ value ]\n              (no writer)\n\nNot allowed: writer + shared reader,\nor mutation through a shared view.",
+  "A cart owns a mutable list of items. Under Atto’s intended borrowing rules, which ways of reading or updating that list are allowed? (Pick all that apply.)": "| List access | Other access | Result |\n| --- | --- | --- |\n| Read | Read | Allowed |\n| Read | Write same list | Conflict |\n| Write | Write same list | Conflict |\n| Read ends | Then write | Allowed |\n| Read | Edit deep copy | Allowed |",
   "An actor declared with define serial actor is handling message A. It pauses at await, and message B arrives. What can happen next? (Pick true statements.)": "| Stage | Message A | Message B |\n| --- | --- | --- |\n| B arrives | Waiting for reply | Queued |\n| A resumes | Uses reply | Queued |\n| A finishes | Done | Can start |",
   "One ordinary Atto actor receives two messages. Without a serial restriction, when can their handlers run at the same time, and which worker threads can run them? (Pick true statements.)": "| Actor class | Worker pool | Who uses it? |\n| --- | --- | --- |\n| Shared | VM-wide | Trusted shared actors |\n| Isolated | Private | One isolated actor |\n| Untrusted | Tenant pool | Actors in that TenantVM |",
   "What does the suspends fnc effect communicate?": "suspends fnc\n  may suspend 0..N times\n  not a must-suspend marker\n  no artificial yield or thread required\n\nStatic effect still travels with the callable\nso callers reason about lifetimes and cancellation.",
@@ -1584,7 +1589,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1676,7 +1681,8 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     if(label==="Conflict")cell.className="conflict";
+     else if(label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
      else if(label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);

@@ -58,3 +58,5 @@
 .concept-map li{position:relative;counter-increment:pillar}
 .concept-map li strong:before{content:counter(pillar) "  ·  "}
 .concept-map li small{font-weight:650;margin:.15rem 0 .25rem}
+
+#placement-tables .conflict{background:#542d39;color:#ffc4cb}

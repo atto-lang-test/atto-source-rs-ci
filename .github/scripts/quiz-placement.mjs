@@ -37,14 +37,19 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
     history.delete(i);
     show();
    },prefix);
-   const correctCount=prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto'].includes(prefix)?4:1;
+   const ownership=prefix==='A cart owns';
+   if(ownership){
+    await page.click('#hint-box summary');
+    assert.match(await page.innerText('#clue'),/same items/);
+   }
+   const correctCount=ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto'].includes(prefix)?4:1;
    const multi=correctCount>1;
    assert.equal(await page.locator('#options input[type=checkbox]').count(),multi?6:0);
    await page.check('#options input[value="0"]');
@@ -78,6 +83,11 @@ try {
    if(branding){
     assert.deepEqual(await page.locator('#question code').allTextContents(),['ores','oreslang']);
     assert.deepEqual(await diagram.locator('tr td:last-child').allTextContents(),['Use AttoLang','Keep filename','Keep name']);
+   }
+   if(ownership){
+    assert.deepEqual(await diagram.locator('tr td:last-child').allTextContents(),['Allowed','Conflict','Conflict','Allowed','Allowed']);
+    assert.deepEqual(await page.locator('#explanation code').allTextContents(),['copy!','copy!!','&T','&mut T','inout']);
+    assert.equal(await diagram.locator('.conflict').count(),2);
    }
    if(spawn){
     assert.deepEqual(await diagram.locator('.actor-pair strong').allTextContents(),['Checkout','Payment']);

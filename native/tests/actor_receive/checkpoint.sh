@@ -105,3 +105,52 @@ check 'cached 32' "$b" latest retry 10 -4
 printf x > "$root/17-10-10.snapshot"
 reject "$a" "$root" batch latest retry 9 6
 printf 'PASS latest lookup rejects stale, missing, pending and corrupt snapshots\n'
+
+# A trusted supervisor supplies numeric owner and expected revision.
+life="$work/life"
+mkdir -p "$life"/{41,42}
+call() { timeout 15 "$1" "$life" life "${@:2}"; }
+expect_life() {
+    local expected=$1 out
+    shift
+    out=$(call "$@")
+    test "$out" = "$expected"
+}
+deny_life() { reject "$1" "$life" life "${@:2}"; }
+call "$a" 41 5 0 create
+expect_life 7 "$a" 41 5 1 turn 1:7 2:9
+call "$a" 41 5 2 hibernate
+expect_life '7 1 1 true' "$b" 41 5 3 inspect
+deny_life "$b" 41 5 3 hibernate
+call "$a" 41 5 3 fork 42 8
+deny_life "$a" 41 5 3 fork 42 8
+expect_life '7 0 0 true' "$b" 42 8 1 inspect
+expect_life 10 "$b" 42 8 1 turn 1:3
+expect_life '7 1 1 true' "$b" 41 5 3 inspect
+call "$a" 41 5 3 handoff 6
+deny_life "$a" 41 5 4 turn
+deny_life "$b" 41 6 3 turn
+expect_life '7 1 1 true' "$b" 41 6 4 inspect
+expect_life 16 "$b" 41 6 4 turn
+expect_life '16 2 0 false' "$a" 41 6 5 inspect
+expect_life '10 1 0 false' "$a" 42 8 2 inspect
+# Two independently compiled processes contend for the same revision.
+call "$a" 41 6 5 turn 3:4 > "$work/left" 2>"$work/left-err" & left=$!
+call "$b" 41 6 5 turn 3:4 > "$work/right" 2>"$work/right-err" & right=$!
+l=0; r=0
+wait "$left" || l=$?
+wait "$right" || r=$?
+test "$((l+r))" = 1
+test "$(cat "$work/left" "$work/right")" = 20
+grep -Eq 'WouldBlock|InvalidData' "$work/left-err" "$work/right-err"
+expect_life '20 3 0 false' "$a" 41 6 6 inspect
+call "$b" 41 6 6 handoff 5
+deny_life "$a" 41 5 3 turn
+expect_life '20 3 0 false' "$b" 41 5 7 inspect
+printf 'PASS local hibernation, independent fork, supervised handoff and contention\n'
+
+# Each live actor keeps a distinct journal descriptor until its turn retires.
+if [[ $(ulimit -Sn) != unlimited ]] && (( $(ulimit -Sn) < 2048 )); then ulimit -Sn 2048; fi
+mkdir "$work/fleet"
+timeout 240 "$a" "$work/fleet" fleet start
+timeout 240 "$b" "$work/fleet" fleet resume

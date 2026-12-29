@@ -7,6 +7,7 @@ pub mod durable_inbox;
 pub mod effects;
 pub mod flow;
 pub mod frontend;
+pub mod lifecycle;
 pub mod mir;
 pub mod profile;
 pub mod receive_admission_v1;

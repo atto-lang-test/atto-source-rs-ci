@@ -7,6 +7,8 @@ on:
       - 'src/actor_persistence.rs'
       - 'src/ast.rs'
       - 'src/diag.rs'
+      - 'src/diag_types.rs'
+      - 'src/pipe_template_v1.rs'
       - 'src/lexer.rs'
       - 'src/collection_layout.rs'
       - 'src/collection_layout_plan.rs'
@@ -39,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           fixture=native/qualification/checkpoint_codec.rs
-          for src in "$fixture" src/{actor_persistence,ast,diag,lexer,collection_layout,collection_layout_plan}.rs; do
+          for src in "$fixture" src/{actor_persistence,ast,diag,diag_types,pipe_template_v1,lexer,collection_layout,collection_layout_plan}.rs; do
             test "$(git hash-object --no-filters "$src")" = "$(git rev-parse "HEAD:$src")"
           done
           for opt in 0 3; do

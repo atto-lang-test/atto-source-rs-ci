@@ -45,9 +45,12 @@ fn drive<T>(request: impl Future<Output = T>) -> T {
     }
 }
 
+mod activation;
 mod batch;
 #[path = "../../src/durable_inbox.rs"]
 pub mod durable_inbox;
+#[path = "../../src/lifecycle.rs"]
+pub mod lifecycle;
 
 fn schema() -> ActorStateSchema {
     scalar_schema(
@@ -129,6 +132,8 @@ fn main() -> io::Result<()> {
     assert_eq!(step(0, i64::MAX, op), (-2, 1234));
     let (seq, count, input, next) = match args[2].as_str() {
         "batch" => return batch::run(root, op, &args[3..]),
+        "life" => return activation::run(root, op, &args[3..]),
+        "fleet" => return activation::fleet(root, op, &args[3]),
         "seed" => (1, 0, 40, 2),
         "resume" => {
             let (value, last, pending, next) = recover(root, 1, op)?;

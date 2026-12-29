@@ -18,7 +18,7 @@ pub mod collection_layout;
 #[path = "../../src/collection_layout_plan.rs"]
 pub mod collection_layout_plan;
 #[cfg(not(test))]
-#[path = "../../src/diag.rs"]
+#[path = "../../src/diag_types.rs"]
 pub mod diag;
 #[cfg(test)]
 #[path = "../src/receive_admission_v1.rs"]

@@ -9,6 +9,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
 pub mod ast;
+pub mod callback_contract;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
 /// Bounded actor DATA transport codec, not guest lowering.
@@ -379,7 +380,7 @@ fn capture_direct_error_census(source:&str)->Result<(Vec<u8>,check::TProgram,Vec
     }
     if library::expand(source)?!=source{return Err(deny("library-expanded units require dependency manifests"));}
     let mut typed=None;let mut declarations=None;
-    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations))?;
+    let bytes=compile_inner_mode_with_direct_declarations(source,None,false,WasmOutput::Plain,Some(&mut typed),Some(&mut declarations),None)?;
     Ok((bytes,typed.ok_or_else(||deny("missing checked IR"))?,declarations.ok_or_else(||deny("missing direct declarations"))?))
 }
 fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnostic>{
@@ -765,7 +766,7 @@ fn compile_inner_target(source: &str, logical_path: Option<&std::path::Path>, ja
 
 fn compile_inner_mode(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None)
+    compile_inner_mode_with_direct_declarations(source,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,None,None)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WasmOutput {
@@ -798,7 +799,7 @@ fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> 
     Ok(())
 }
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
-    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>)
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -865,7 +866,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     } else {
         tokens
     };
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),policy)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1014,11 +1015,11 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
+    compile_prelexed_mode_with_direct(tokens,logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,None)
 }
 fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>)
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>, policy:Option<&callback_contract::Contract>)
     -> Result<Vec<u8>,Diagnostic>{
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
@@ -1419,6 +1420,7 @@ fn compile_prelexed_mode_with_direct(mut tokens:Vec<lexer::Token>,logical_path:O
         bounded_set_guest::lower(&mut program);
         bounded_set_guest::lower_map(&mut program);
     }
+    if let Some(contract) = policy { contract.verify(&program)?; }
     let typed = if let Some(expected)=&direct_expected {
         check::check_with_direct_declarations(&program,expected)?
     } else if let Some((bodies, origin)) = return_origin {

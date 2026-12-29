@@ -8,6 +8,23 @@ try {
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(new URL('/quiz/',process.env.QUIZ_ORIGIN || 'http://127.0.0.1:8173').href);
+  const levels=await page.evaluate(()=>{
+   const order=questions.map(q=>difficultyOrder.indexOf(difficultyByQuestion.get(q[0])));
+   const samples=[0,1,2].map(n=>{
+    i=n===2?questions.findIndex(q=>q[0].includes('serial actor execution and single-thread affinity')):order.indexOf(n);
+    show();
+    const label=document.querySelector('#difficulty span');
+    return [label.textContent,getComputedStyle(label).color];
+   });
+   i=0;
+   return {order,samples};
+  });
+  assert.deepEqual(levels.order,[...levels.order].sort((a,b)=>a-b));
+  assert.deepEqual(levels.samples,[
+   ['Easy / Fundamentals','rgb(134, 239, 172)'],
+   ['Medium / Intermediate','rgb(147, 197, 253)'],
+   ['Hard / Advanced / Difficult','rgb(253, 186, 116)']
+  ]);
   // Exercise the normal navigation controls in a predictable order.
   await page.evaluate(()=>{
    const chosen=['How do shard!','Two tenants run'].map(prefix=>questions.find(q=>q[0].startsWith(prefix)));
@@ -76,6 +93,10 @@ try {
    const diagram=page.locator(spawn?'#spawn-map':pillars?'#pillar-map':tree?'#supervision-tree':'#placement-tables');
    assert.ok(await diagram.isVisible());
    assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
+   if(prefix==='A server runs Atto'){
+    assert.match(await page.innerText('#explanation'),/serializes the outgoing message.*deserializes/);
+    assert.deepEqual(await diagram.locator('tr td:first-of-type').allTextContents(),['Socket I/O','Mailbox I/O','A pauses, B runs']);
+   }
    if(prefix==='An actor declared')assert.ok((await diagram.innerText()).includes('Queued'));
    if(prefix==='One ordinary Atto')assert.deepEqual(await diagram.locator('tr td:first-of-type').allTextContents(),['VM-wide','Private','Tenant pool']);
    const branding=prefix==='You’re contributing';

@@ -1,4 +1,5 @@
 //! Frozen Zed-Pkg v1 archive adapter. Both lock and mapping are trusted inputs.
+mod signed;
 use super::{bounded_bytes, bounded_read, publish_packages};
 use oreslang_source_rs::{
     separate::{self, PackageInput, MAX_OBJECT_BYTES, MAX_PACKAGES, TOTAL_OBJECT_BYTES},
@@ -29,8 +30,8 @@ struct Package {
     format: String,
     vcs_tag: String,
     vcs_commit: String,
-    #[serde(rename = "signed_by")]
-    _signed_by: Option<String>,
+    signed_by: Option<String>,
+    signing_key: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +46,7 @@ struct Binding {
     version: String,
     source: String,
     package: String,
+    publisher_key: Option<String>,
 }
 
 fn digest(s: &str) -> bool {
@@ -141,9 +143,13 @@ impl Files {
     }
 }
 
-pub(super) fn compile(args: &[String]) -> Result<(), String> {
-    let [source, out, lock, map, home] = args else {
-        return Err("expected SOURCE OUT LOCK MAP ZED_HOME".into());
+pub(super) fn compile(mode: &str, args: &[String]) -> Result<(), String> {
+    let (source, out, lock, map, home) = match (mode, args) {
+        ("--use-zed-registry", [source, out, lock, map]) => (source, out, lock, map, None),
+        ("--use-zed-lock" | "--use-zed-signed", [source, out, lock, map, home]) => {
+            (source, out, lock, map, Some(home))
+        }
+        _ => return Err("expected SOURCE OUT LOCK MAP and ZED_HOME for offline builds".into()),
     };
     let lock: Lock = toml::from_str(&bounded_read(lock)?).map_err(err)?;
     let map: Map = toml::from_str(&bounded_read(map)?).map_err(err)?;
@@ -159,7 +165,10 @@ pub(super) fn compile(args: &[String]) -> Result<(), String> {
     for b in map.binding {
         if !names.insert(b.package.clone())
             || bindings
-                .insert((b.org, b.name), (b.version, b.source, b.package))
+                .insert(
+                    (b.org, b.name),
+                    (b.version, b.source, b.package, b.publisher_key),
+                )
                 .is_some()
         {
             return Err("duplicate Zed binding".into());
@@ -185,17 +194,35 @@ pub(super) fn compile(args: &[String]) -> Result<(), String> {
         {
             return Err("invalid locked Zed package".into());
         }
-        let (version, registry, package) = bindings
-            .remove(&(p.org, p.name))
+        let (version, registry, package, key) = bindings
+            .remove(&(p.org.clone(), p.name.clone()))
             .ok_or("unmapped Zed package")?;
         if p.version != version || registry.is_empty() || p.source != registry {
             return Err("Zed version or registry mismatch".into());
         }
-        // Zed Store::cached_artifact uses this suffix even for ZIP.
-        let path = Path::new(home)
-            .join("cache")
-            .join(format!("{}.tar.gz", p.sha256));
-        let bytes = bounded_bytes(path.to_str().ok_or("invalid cache path")?, p.size)?;
+        let bytes = if let Some(home) = home {
+            let cache = Path::new(home).join("cache");
+            if mode == "--use-zed-signed"
+                || key.is_some()
+                || p.signed_by.is_some()
+                || p.signing_key.is_some()
+            {
+                let trusted = key.as_deref().ok_or("missing trusted Zed publisher")?;
+                let metadata = cache.join(format!("{}.version.json", p.sha256));
+                signed::verify(
+                    &p,
+                    trusted,
+                    &bounded_bytes(
+                        metadata.to_str().ok_or("invalid metadata path")?,
+                        super::MAX_SOURCE_BYTES,
+                    )?,
+                )?;
+            }
+            let path = cache.join(format!("{}.tar.gz", p.sha256));
+            bounded_bytes(path.to_str().ok_or("invalid cache path")?, p.size)?
+        } else {
+            signed::fetch(&p, key.as_deref().ok_or("missing trusted Zed publisher")?)?
+        };
         if bytes.len() != p.size || sha256_hex(&bytes) != p.sha256 {
             return Err("Zed archive integrity mismatch".into());
         }

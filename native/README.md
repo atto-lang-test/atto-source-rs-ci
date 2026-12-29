@@ -243,3 +243,33 @@ parents. A trusted driver must verify publishers and lock provenance before
 invocation. A signed_by field alone confers no trust. This command neither
 contacts a registry nor resolves ranges. The Linux test uses local fixtures
 and requires zip, tar, sha256sum and a C toolchain.
+
+### Publisher verification and exact locked registry fetches
+
+```sh
+oresc --use-zed-signed app.atto selected .zpkg.lock bindings.toml "$HOME/.zpkg"
+oresc --use-zed-registry app.atto fetched .zpkg.lock bindings.toml
+```
+
+Both commands require a trusted `publisher_key` in each binding. Supply
+the independently authenticated Ed25519 public key in Zed multibase
+base58btc encoding. Require matching `signing_key` and `signed_by` in the
+lock. The offline command also needs a driver-provided
+`cache/<archive-sha256>.version.json` for each package. This sidecar contains
+the registry VersionMetadata response. The legacy offline command also
+requires verification when any of these key fields are present.
+
+The registry command uses curl from the trusted system PATH and requests the exact locked version from the trusted
+HTTPS origin at `/v1/packages/{org}/{name}/versions/{version}`. It checks
+the locked fields and verifies the unique matching Ed25519 signature over
+[VersionAttestationV1](https://github.com/zed-pkg/zed-interfaces/blob/00ee339017ff40f0a66cade4f8b509b0d6e08b9d/src/rust/signing.rs).
+Only then does it request `/v1/artifacts/{sha256}` from the same origin.
+It ignores advertised download URLs, rejects redirects and yanked versions,
+and leaves the cache and lock untouched. The archive and module checks
+above apply to both paths. Registry origins must have no path prefix.
+Public endpoints only. Mirror lists and version ranges are unsupported.
+
+Use current trusted bindings. The compiler does not discover keys, check
+online revocation or establish the freshness of offline metadata. The
+registry source and Atto identity mapping are local policy outside the
+signed payload. Test coverage uses a simulated registry transport.

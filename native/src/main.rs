@@ -270,8 +270,10 @@ fn separate(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
-        if raw_args.get(1).is_some_and(|s| s == "--use-zed-lock") {
-            return zed::compile(&raw_args[2..]);
+        if let Some(mode @ ("--use-zed-lock" | "--use-zed-signed" | "--use-zed-registry")) =
+            raw_args.get(1).map(String::as_str)
+        {
+            return zed::compile(mode, &raw_args[2..]);
         }
         if raw_args.get(1).is_some_and(|s| s == "--use-locked") {
             return compile_locked(&raw_args[2..]);

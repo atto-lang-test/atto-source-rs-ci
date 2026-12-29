@@ -11,7 +11,7 @@ try {
   // Exercise the normal navigation controls in a predictable order.
   await page.evaluate(()=>{
    const chosen=['How do shard!','Two tenants run'].map(prefix=>questions.find(q=>q[0].startsWith(prefix)));
-   const others=questions.filter(q=>!chosen.includes(q));
+   const others=questions.filter(q=>!chosen.includes(q)).sort((a,b)=>Number(explanationDiagrams[a[0]]?.startsWith("| ")??false)-Number(explanationDiagrams[b[0]]?.startsWith("| ")??false));
    questions.splice(0,questions.length,chosen[0],others.shift(),chosen[1],...others);
   });
   await page.click('#start');
@@ -37,7 +37,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -57,7 +57,9 @@ try {
    }
    assert.equal(await page.textContent('#feedback'),'Correct!');
    await page.click('#explanation-box summary');
-   const tree=prefix.startsWith('In a typical');
+   const spawn=prefix==='If a checkout actor spawns';
+   const tree=spawn||prefix.startsWith('In a typical');
+   if(spawn)assert.ok((await page.locator('.choice-right').innerText()).includes('see explanation'));
    const diagram=page.locator(tree?'#supervision-tree':'#placement-tables');
    assert.ok(await diagram.isVisible());
    assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -76,12 +78,14 @@ try {
     assert.deepEqual(await page.locator('#question code').allTextContents(),['ores','oreslang']);
     assert.deepEqual(await diagram.locator('tr td:last-child').allTextContents(),['Use AttoLang','Keep filename','Keep name']);
    }
-   if(tree){
+   if(spawn){
+    assert.deepEqual(await diagram.locator('ul ul span').allTextContents(),['Checkout actor · requested spawn','Payment actor · newly created']);
+   }else if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
    }else assert.equal(await diagram.locator('table').count(),multi||branding||build||grant||cart?1:2);
    if(await page.isEnabled('#back')){
     await page.click('#back');
-    if(tree)assert.equal(await page.locator('#supervision-tree').count(),0);
+    if(tree)assert.ok(!(await page.locator('#supervision-tree').allTextContents()).join('').includes(spawn?'Orders supervisor':'Platform supervisor'));
     await page.evaluate(()=>{i++;show()});
     assert.ok(await diagram.isVisible());
    }

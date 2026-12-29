@@ -60,3 +60,7 @@
 .concept-map li small{font-weight:650;margin:.15rem 0 .25rem}
 
 #placement-tables .conflict{background:#542d39;color:#ffc4cb}
+
+.quiz #options legend{padding:0;font-weight:650}
+.quiz #options legend:has(span){font-size:clamp(.84375rem,4vw,1.125rem)}
+.quiz #options legend span{font-weight:400;color:#b8d8ff}

@@ -96,6 +96,11 @@ try {
    const repos=prefix==='Why does the Atto ecosystem';
    const correctCount=repos?7:colon||ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose','How do packages, namespaces'].includes(prefix)?4:1;
    const multi=correctCount>1;
+   const legend=page.locator('#options legend');
+   assert.equal(await legend.innerText(),multi?'Choose your answer Select all that apply.':'Choose your answer');
+   assert.equal(await page.isVisible('#hint'),!multi);
+   assert.ok(!(await page.innerText('#question')).includes('Select all that apply.'));
+   if(multi)assert.ok(await legend.evaluate(el=>el.offsetHeight<=Math.ceil(parseFloat(getComputedStyle(el).lineHeight))+1 && el.scrollWidth<=el.parentElement.clientWidth));
    assert.equal(await page.locator('#options input[type=checkbox]').count(),repos?10:multi?6:0);
    await page.check('#options input[value="0"]');
    await page.click('#check');

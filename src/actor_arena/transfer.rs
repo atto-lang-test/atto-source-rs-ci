@@ -45,13 +45,15 @@ pub enum Error {
 pub struct Receipt(Arc<()>);
 
 pub struct Mailbox {
+    receiver: (u64, u64, u64),
     limit: usize,
     closed: bool,
     pending: Option<(Arc<()>, Buffer)>,
 }
 impl Mailbox {
-    pub fn new(limit: usize) -> Self {
+    pub fn new<const N: usize>(receiver: &FixedActorArena<Buffer, N>, limit: usize) -> Self {
         Self {
+            receiver: (receiver.actor_id, receiver.incarnation, receiver.arena_id),
             limit,
             closed: false,
             pending: None,
@@ -79,11 +81,14 @@ impl Mailbox {
         Ok(receipt)
     }
 
-    /// Called by the trusted receiver. Failed admission keeps the message queued.
+    /// Bind delivery to the scheduler-issued actor, incarnation and arena triple.
+    /// The supervisor must never reuse a live identity. Admission failure preserves escrow.
     pub fn accept<const N: usize>(&mut self, into: &mut FixedActorArena<Buffer, N>) -> Result<Option<ArenaHandle>, Error> {
         if self.closed {
             return Err(Error::Closed);
         }
+        let (actor, incarnation, arena) = self.receiver;
+        into.bind_context(actor, incarnation, arena).map_err(Error::Destination)?;
         let Some((id, buffer)) = self.pending.take() else { return Ok(None) };
         match into.try_insert(buffer) {
             Ok(handle) => Ok(Some(handle)),
@@ -146,14 +151,14 @@ mod tests {
     fn relay(n: usize, threaded: bool) {
         let (mut a, key, count) = source(n);
         let address = a.get(key).unwrap().bytes().as_ptr() as usize;
-        let mut ab = Mailbox::new(n);
+        let mut b = Arena::new(2, 1, 1).unwrap();
+        let mut ab = Mailbox::new(&b, n);
         let ticket = ab.send(&mut a, key).unwrap();
         assert!(a.get(key).is_err());
         drop(a);
         assert_eq!(ab.queued_bytes(), n);
         assert_eq!(count.load(SeqCst), 0);
         let middle = move || {
-            let mut b = Arena::new(2, 1, 1).unwrap();
             let k = ab.accept(&mut b).unwrap().unwrap();
             assert_eq!(ab.queued_bytes(), 0);
             assert!(matches!(ab.cancel(ticket), Err(Error::Stale)));
@@ -163,19 +168,19 @@ mod tests {
                 assert_eq!(*x, pattern(i));
                 *x ^= 0xa5;
             }
-            let mut bc = Mailbox::new(n);
+            let c = Arena::new(3, 1, 1).unwrap();
+            let mut bc = Mailbox::new(&c, n);
             drop(bc.send(&mut b, k).unwrap());
             drop(b);
-            bc
+            (bc, c)
         };
-        let mut bc = if threaded {
+        let (mut bc, mut c) = if threaded {
             thread::spawn(middle).join().unwrap()
         } else {
             middle()
         };
         assert_eq!(count.load(SeqCst), 0);
-        let mut last = move || {
-            let mut c = Arena::new(3, 1, 1).unwrap();
+        let last = move || {
             let k = bc.accept(&mut c).unwrap().unwrap();
             let payload = c.get(k).unwrap();
             assert_eq!(address, payload.bytes().as_ptr() as usize);
@@ -207,10 +212,10 @@ mod tests {
     #[test]
     fn rejection_retry_and_stale_receipts() {
         let (mut a, h, count) = source(8);
-        assert!(matches!(Mailbox::new(7).send(&mut a, h), Err(Error::Budget)));
-        let mut m = Mailbox::new(8);
-        let old = m.send(&mut a, h).unwrap();
         let mut b = Arena::new(2, 1, 1).unwrap();
+        assert!(matches!(Mailbox::new(&b, 7).send(&mut a, h), Err(Error::Budget)));
+        let mut m = Mailbox::new(&b, 8);
+        let old = m.send(&mut a, h).unwrap();
         let occupied = b.try_insert(Buffer::new(Box::new([]))).unwrap();
         assert!(matches!(m.send(&mut b, occupied), Err(Error::Full)));
         assert_eq!(m.accept(&mut b), Err(Error::Destination(ArenaError::CapacityExhausted)));
@@ -234,13 +239,14 @@ mod tests {
     #[test]
     fn shutdown_and_replacement() {
         let (mut a, h, count) = source(1);
-        let mut m = Mailbox::new(1);
+        let dest = Arena::new(2, 1, 1).unwrap();
+        let mut m = Mailbox::new(&dest, 1);
         let old = m.send(&mut a, h).unwrap();
         m.close();
         m.close();
         assert_eq!(count.load(SeqCst), 1);
         let (mut b, k, other) = source(1);
-        let mut next = Mailbox::new(1);
+        let mut next = Mailbox::new(&dest, 1);
         next.send(&mut b, k).unwrap();
         assert!(matches!(next.cancel(old), Err(Error::Stale)));
         drop(next);
@@ -251,14 +257,14 @@ mod tests {
     fn accept_cancel_close_race() {
         for _ in 0..64 {
             let (mut a, h, count) = source(256);
-            let mut m = Mailbox::new(256);
+            let mut b = Arena::new(2, 1, 1).unwrap();
+            let mut m = Mailbox::new(&b, 256);
             let ticket = m.send(&mut a, h).unwrap();
             drop(a);
             let lock = Mutex::new(m);
             let gate = Barrier::new(3);
             thread::scope(|s| {
                 let accept = s.spawn(|| {
-                    let mut b = Arena::new(2, 1, 1).unwrap();
                     gate.wait();
                     let result = lock.lock().unwrap().accept(&mut b);
                     matches!(result, Ok(Some(_)))
@@ -279,7 +285,96 @@ mod tests {
                     1
                 );
             });
+            drop(b);
             assert_eq!(count.load(SeqCst), 1);
+        }
+    }
+    #[test]
+    fn wrong_destination_cannot_consume_or_release_escrow() {
+        let (mut a, h, count) = source(37);
+        let mut b = Arena::new(2, 7, 3).unwrap();
+        let mut m = Mailbox::new(&b, 37);
+        m.send(&mut a, h).unwrap();
+        drop(a);
+        for (actor, inc, arena, error) in [
+            (1, 7, 3, ArenaError::WrongOwner),
+            (2, 8, 3, ArenaError::WrongIncarnation),
+            (2, 7, 4, ArenaError::WrongArena),
+        ] {
+            let mut wrong = Arena::new(actor, inc, arena).unwrap();
+            assert_eq!(m.accept(&mut wrong), Err(Error::Destination(error)));
+            assert!(wrong.is_empty());
+            assert_eq!(m.queued_bytes(), 37);
+            assert_eq!(count.load(SeqCst), 0);
+        }
+        let k = m.accept(&mut b).unwrap().unwrap();
+        assert_eq!(b.get(k).unwrap().bytes().len(), 37);
+        assert_eq!(m.accept(&mut b), Ok(None));
+        drop(b);
+        assert_eq!(count.load(SeqCst), 1);
+    }
+    // Enumerate all length-six schedules after a committed send. A fresh
+    // receiver and one cancellation right per trace keep the state finite.
+    #[test]
+    fn bounded_settlement_histories() {
+        for trace in 0..5usize.pow(6) {
+            let (mut a, h, count) = source(1);
+            let mut b = Arena::new(2, 1, 1).unwrap();
+            let mut wrong = Arena::new(2, 2, 1).unwrap();
+            let mut m = Mailbox::new(&b, 1);
+            let mut receipt = Some(m.send(&mut a, h).unwrap());
+            let mut recovered = None;
+            let mut sender = Some(a);
+            let mut pending = true;
+            let mut closed = false;
+            let mut steps = trace;
+            for _ in 0..6 {
+                match steps % 5 {
+                    0 => {
+                        let result = m.accept(&mut b);
+                        if closed {
+                            assert_eq!(result, Err(Error::Closed));
+                        } else {
+                            assert_eq!(result.unwrap().is_some(), pending);
+                        }
+                        pending = false;
+                    }
+                    1 => {
+                        if let Some(ticket) = receipt.take() {
+                            let result = m.cancel(ticket);
+                            assert_eq!(result.is_ok(), pending);
+                            recovered = result.ok();
+                            pending = false;
+                        }
+                    }
+                    2 => {
+                        m.close();
+                        closed = true;
+                        pending = false;
+                    }
+                    3 => {
+                        drop(sender.take());
+                    }
+                    _ => {
+                        let error = if closed {
+                            Error::Closed
+                        } else {
+                            Error::Destination(ArenaError::WrongIncarnation)
+                        };
+                        assert_eq!(m.accept(&mut wrong), Err(error));
+                    }
+                }
+                steps /= 5;
+                assert!(wrong.is_empty());
+                assert_eq!(m.queued_bytes(), usize::from(pending));
+                assert_eq!(
+                    m.queued_bytes() + b.len() + usize::from(recovered.is_some()) + count.load(SeqCst),
+                    1,
+                    "trace {trace}"
+                );
+            }
+            drop((sender, b, recovered, m));
+            assert_eq!(count.load(SeqCst), 1, "trace {trace}");
         }
     }
 }

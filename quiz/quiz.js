@@ -1199,7 +1199,20 @@ const questions = [
   ],
   "Suppose Alice’s counter is 7 and Bob’s is 42. Alice sends an increment message. The handler reads 7 from Alice’s actor heap and writes back 8. Bob’s count stays 42. The instruction to add one stays exactly the same.\n\nOresVM runs the host code for scheduling and supervision. The actors run the app’s compiled handler. Both kinds of instructions can live on protected memory pages that workers can execute but cannot modify. Adding an actor allocates private state and a mailbox without copying the program.\n\nEach TenantVM controls its own settings and permissions. Sharing code gives no access to another tenant’s data. Different app versions or isolation rules may require separate code images. During upgrades, old code stays available until all calls using it finish, including suspended calls.",
   "Alice and Bob each have a counter. Only Alice clicks “+1”. What changes when Alice clicks again — the instruction that adds one, or the number it acts on?"],
-["Can actors execute identical instructions while retaining separate heaps?",["Yes; compatible actors can share immutable code","No; separate heaps require separate code","Only if their heaps are merged","Only with an interpreter"],[0],"Code identity and mutable-state ownership are independent.","Consider the distinction shown by the question: Can actors execute identical instructions while retaining separate heaps."],
+[
+  "When Atto starts another actor from the same compiled program, does it need to copy the program into the new actor’s heap?",
+  [
+    "No. Compatible actors can run the same protected instructions while each keeps its own heap.",
+    "Yes. Each actor needs a private copy of every method so its local variables stay private.",
+    "No. Actors share the program by letting each other read and write the same heap.",
+    "Yes. Two actors can use one copy of a method only if they take turns running it."
+  ],
+  [
+    0
+  ],
+  "Imagine starting 10,000 shopping cart actors. The compiler has already turned the original program into executable instructions. In Atto’s AOT design, the loader can map one approved version of the add-item handler into protected memory outside the actor heaps. Workers can read and execute those pages (RX), but actors cannot overwrite them.\n\nTwo carts can run that handler at the same time. Each invocation has its own execution state and works on its own cart’s items. Starting another cart adds a heap and mailbox without copying the handler or the original source. Sharing code gives neither cart access to the other’s items.\n\nErlang uses a similar separation. The BEAM loads module code that many Erlang processes can call. Each process has its own heap, which Erlang garbage-collects. Atto targets ahead-of-time compilation and compiler-managed reclamation. Both designs let many independent instances use one loaded version of a function.",
+  "Two carts add different items at the same time. Which part differs between them — the steps for adding an item or the list of items?"
+],
 ["What happens to shared instructions when one actor terminates?",["They remain available while other invocations need them","They are always immediately freed","They move into the terminating heap","All other actors must restart"],[0],"Code lifetime is independent of any single actor; retirement requires no remaining references.","Consider the distinction shown by the question: What happens to shared instructions when one actor terminates."],
 ["Why distinguish actor heaps from TenantVM memory?",["Ownership boundaries and tenant security boundaries serve different purposes","Every heap is a complete security sandbox","All tenants must share mutable heaps","TenantVMs contain only instructions"],[0],"A heap constrains ownership; tenant confinement additionally needs validated execution and capabilities.","Consider the distinction shown by the question: Why distinguish actor heaps from TenantVM memory."],
 ["Can an actor directly dereference another actor's private heap pointer?",["Not under the isolated-heap target","Always","Only when the other actor is sleeping","Only if the pointer is copied"],[0],"Private heap references are not cross-actor communication capabilities.","Consider the distinction shown by the question: Can an actor directly dereference another actor's private heap pointer."],
@@ -1223,7 +1236,25 @@ const questions = [
 ["Can a concurrent actor have multiple suspended invocations?",["Yes, subject to scheduling and ownership contracts","No, all actors are serial","Only if each has an OS process","Only if ownership checks are disabled"],[0],"Logical invocation concurrency is distinct from physical worker execution.","Consider the distinction shown by the question: Can a concurrent actor have multiple suspended invocations."],
 ["Does define serial actor require a dedicated OS thread?",["No; it restricts overlapping message/event handling, but eligible work can run on shared scheduler threads","Yes; every serial actor must have its own OS thread for its entire lifetime","Yes; all messages for a serial actor must be handled by the same OS thread, even if that thread is shared","No; serial actors may handle multiple messages simultaneously without execution restrictions"],[0],"A serial actor restricts overlap in message/event handling according to its execution contract. This is about scheduling actor work, not converting data into bytes or strings. A serial actor does not require a dedicated OS thread or permanent thread affinity: eligible work can be scheduled on shared workers, and later execution may occur on a different worker where permitted. The scheduler must preserve the serial execution contract, including its suspension and resumption rules. Serial execution does not by itself imply FIFO ordering across senders.","Distinguish restrictions on overlapping message handling from restrictions on which OS thread executes the work."],
 ["Why isolate blocking filesystem work from scheduler workers?",["To avoid blocking unrelated runnable work","To eliminate file permissions","To make all I/O synchronous","To share actor heaps"],[0],"Dedicated blocking pools can preserve scheduler responsiveness.","Consider the distinction shown by the question: Why isolate blocking filesystem work from scheduler workers."],
-["What happens when an actor invocation awaits network I/O?",["It may suspend and later resume when ready","Its heap must be destroyed","It always blocks the whole process","It must migrate"],[0],"Suspension allows workers to run other eligible work.","Consider the distinction shown by the question: What happens when an actor invocation awaits network I/O."],
+[
+  "An actor awaits a network reply. What can happen to the invocation and its worker thread? (Pick true statements.)",
+  [
+    "If the reply is already available, the invocation can continue without suspending.",
+    "While the reply is pending, the invocation can suspend and free the worker to run other work.",
+    "A continuation preserves where to resume and the local values the invocation still needs.",
+    "When the reply arrives, an eligible worker can resume the same invocation, even on a different thread if scheduling rules allow.",
+    "The worker must stay blocked until the reply arrives so the invocation keeps its local variables.",
+    "Resuming starts the handler from the beginning and sends the network request again."
+  ],
+  [
+    0,
+    1,
+    2,
+    3
+  ],
+  "Suppose a checkout handler sends a payment request and awaits the reply. The suspends fnc effect tells callers that a function may pause. At an await point, a ready result lets execution continue immediately.\n\nIf the reply is pending, the invocation can suspend. Its continuation records the next step and keeps the values needed there, such as the order ID. The worker is free to handle other eligible work while the order waits.\n\nWhen the reply arrives, the scheduler can make the continuation runnable. A worker resumes the same logical invocation at the await point with the result. It can now update the right order without sending a second payment request. A different worker may resume it when the scheduling policy permits.",
+  "While a payment is pending, what must survive so the handler can finish the right order? Does the worker thread itself have to wait?"
+],
 ["How does a single-threaded guest differ from a single-threaded host?",["Guest execution can be restricted while host services use multiple threads","They are always identical","The guest owns all host threads","The host cannot perform I/O"],[0],"Guest policy and runtime worker topology are independent.","Consider the distinction shown by the question: How does a single-threaded guest differ from a single-threaded host."],
 ["Why protect wake-up identities against replay?",["To prevent stale completions from resuming retired or unrelated invocations","To increase mailbox size","To avoid compiling code","To make every message durable"],[0],"Wake identity must bind to the correct invocation and suspension generation.","Consider the distinction shown by the question: Why protect wake-up identities against replay."],
 ["Can an exclusive mutable borrow survive suspension?",["Only when lifetime, exclusivity and suspension rules establish safety","Always","Never in any possible design","Only if converted to an integer"],[0],"Suspension can expose interference; the compiler must enforce the relevant contract.","Consider the distinction shown by the question: Can an exclusive mutable borrow survive suspension."],
@@ -1237,7 +1268,20 @@ const questions = [
 ["Why does a durable mailbox need deduplication?",["Retries and recovery can replay messages","Messages never repeat","It eliminates all network failures","It replaces authorization"],[0],"Stable identities and settlement records can prevent duplicate processing within defined guarantees.","Consider the distinction shown by the question: Why does a durable mailbox need deduplication."],
 ["Does durability automatically guarantee exactly-once external effects?",["No; external effects need appropriate idempotency or transactional protocols","Yes, always","Yes, if using SQLite","Yes, if the actor is serial"],[0],"A crash between external effect and local recording can cause retries.","Consider the distinction shown by the question: Does durability automatically guarantee exactly-once external effects."],
 ["How does Atto's durable actor target compare with Cloudflare Durable Objects?",["Atto aims for language-native portable actor contracts; Durable Objects are a platform service","They are identical implementations","Durable Objects have no state","Atto requires Cloudflare"],[0],"Both address stateful computing but their deployment and language contracts differ.","Consider the distinction shown by the question: How does Atto's durable actor target compare with Cloudflare Durable Objects."],
-["What does it mean for an Atto process to contain infrastructure?",["Infrastructure services can be supervised actors alongside application actors","All infrastructure must be external","Every actor is a container","No runtime services are needed"],[0],"The proposed architecture brings eligible infrastructure into the supervision tree.","Consider the distinction shown by the question: What does it mean for an Atto process to contain infrastructure."],
+[
+  "In a typical Atto supervision tree, where do application actors sit relative to infrastructure services in the same process?",
+  [
+    "Usually below infrastructure supervisors, often in a branch with its own application supervisor.",
+    "Every application actor reports directly to the root as a sibling of every infrastructure service.",
+    "An application actor must report to each infrastructure service it calls.",
+    "Infrastructure and application actors must run in different OS processes."
+  ],
+  [
+    0
+  ],
+  "OresVM creates and owns the root supervisor. In this example, a platform supervisor manages a storage service and an application supervisor. The application supervisor manages the cart and checkout actors.\n\nFollow the branches. Cart and checkout are siblings because they have the same immediate supervisor. They are children of the application supervisor, grandchildren of the platform supervisor and nieces or nephews of the storage actor.\n\nAn infrastructure supervisor can also supervise an application actor directly. Application actors and infrastructure services rarely sit side by side as siblings in the intended layout. Calling storage sends a request. It changes nothing about who supervises the caller.",
+  "If the cart actor fails after calling storage, who handles its failure? Trace its parent in the supervision tree."
+],
 ["Why might 1000 TenantVMs use less RAM than 1000 OS processes?",["They may share runtime structures and code while isolating mutable state","They have no state","OS processes cannot share any pages","They never need security checks"],[0],"Savings are workload-dependent; OS processes also share some executable pages.","Consider the distinction shown by the question: Why might 1000 TenantVMs use less RAM than 1000 OS processes."],
 ["Can conventional OS processes share executable memory?",["Yes; operating systems can share eligible file-backed code pages","No, never","Only if they share writable heaps","Only if they are threads"],[0],"Do not attribute all executable bytes to each process; measure private and proportional memory.","Consider the distinction shown by the question: Can conventional OS processes share executable memory."],
 ["Why might Atto still deploy multiple OS processes?",["Stronger isolation, fault containment or scaling","AOT requires one process per actor","Shared code is impossible","Supervisors cannot run in one process"],[0],"In-process hosting is not a universal substitute for stronger boundaries.","Consider the distinction shown by the question: Why might Atto still deploy multiple OS processes."],
@@ -1386,7 +1430,7 @@ const explanationDiagrams = {
   "In Atto's proposed Open Infra model, how is application/user code placed in the supervision tree when infrastructure shares its OS process? (Pick true statements.)": "IN-PROCESS INFRA + USER CODE (PROPOSED)\n\nOne OS process\n  OresVM runtime root supervisor (runtime-minted)\n    +-- tenant / hosted application root policy\n          +-- user/application actors (rooms, carts, agents)\n          +-- infrastructure actors (sync, routing, queues)\n          +-- nested supervisors / children (one owner each)\n\nUser code is inside the supervision tree, not beside it.\nSharing the process != sharing heaps or failure domains.\nSeparate processes remain available for stronger boundaries.",
   "Under Atto's proposed TenantVM security contract, what access can an untrusted tenant have, and how are speculative side channels such as Spectre handled? (Pick true statements.)": "UNTRUSTED TenantVM (PROPOSED TARGET)\n  no ambient FS / env / process / FFI / syscalls /\n  sockets / descriptors\n\n  actor -> scoped capability request -> trusted host broker\n            (generation + destination + operation checks)\n                 |\n                 v\n            granted resource\n\nShared OS process:\n  memory/capability confinement -> target, NOT certified\n  Spectre / timing side channels -> NOT ADDRESSED\n  stronger boundary: separate process/VM or verified mitigations",
   "Two tenants run 1,000 counter actors in one OresVM process. Their app was compiled ahead of time (AOT), and both tenants can use the same approved version. What can they share, and what stays private?": "| One process | Used by | Shared image |\n| --- | --- | --- |\n| Host code | OresVM | Scheduler |\n| App code | All 1,000 actors | Increment handler |\n\n| Private state | Alice · Tenant A | Bob · Tenant B |\n| --- | --- | --- |\n| Mailbox | Receives +1 | No message |\n| Actor count | 7 → 8 | 42 → 42 |\n| Tenant settings | Alice’s | Bob’s |",
-"Can actors execute identical instructions while retaining separate heaps?": "             ┌─────────────────────┐\n             │ Shared AOT code (RX)│\n             └───────┬─────┬───────┘\n                     │     │\n          ┌──────────▼─┐ ┌─▼──────────┐\n          │ Actor A    │ │ Actor B    │\n          │ Heap A     │ │ Heap B     │\n          └────────────┘ └────────────┘\n              No shared mutable heap",
+"When Atto starts another actor from the same compiled program, does it need to copy the program into the new actor’s heap?": "| Add-item handler | Cart A | Cart B |\n| --- | --- | --- |\n| Shared code | Same RX pages | Same RX pages |\n\n| Private heap | Cart A | Cart B |\n| --- | --- | --- |\n| Before | Empty | Empty |\n| After | Apples | Bread |",
 "What happens to shared instructions when one actor terminates?": "Actor A exits -> code remains -> actor B",
 "Why distinguish actor heaps from TenantVM memory?": "TenantVM -> actor A heap | actor B heap",
 "Can an actor directly dereference another actor's private heap pointer?": "┌────────────────┐       ┌────────────────┐\n│ Actor A        │       │ Actor B        │\n│ Private heap A │   ×   │ Private heap B │\n└───────┬────────┘       └────────▲───────┘\n        └── typed message ────────┘\n        No direct private-pointer access",
@@ -1410,7 +1454,7 @@ const explanationDiagrams = {
 "Can a concurrent actor have multiple suspended invocations?": "Time ───────────────────────────────►\nA:   [run] ── suspended ── [resume]\nB:         [run] ── suspended ── [resume]\nC:               [run] [finish]\n\nEach live invocation retains its own stack.\nWorkers may execute other eligible work.",
 "Does define serial actor require a dedicated OS thread?": "TIME ─────────────────────────────────►\nWorker 1   [A: receive 1]   [other work]\nWorker 2                    [A: receive 2]\n\nActor A    ├── receive 1 ──┤├─ receive 2 ─┤\n           No overlapping live receives.\n           Worker identity may change.\nSerial ≠ pinned ≠ dedicated.",
 "Why isolate blocking filesystem work from scheduler workers?": "Scheduler workers        Blocking pool\n┌─────────────────┐      ┌──────────────┐\n│ runnable tasks  ├─────►│ blocking I/O │\n│ other actors    │      │ waits on OS  │\n│ keep executing  │◄─────┤ completion   │\n└─────────────────┘      └──────────────┘\nBounded submission + completion notification.",
-"What happens when an actor invocation awaits network I/O?": "Invocation: [run] ── await ─────── [resume]\nWorker:     [run] [other eligible work] [run]\nStack:      ├──── retained while waiting ──┤\n                       ▲\n                 I/O completion\nSuspension does not destroy actor state.",
+"An actor awaits a network reply. What can happen to the invocation and its worker thread? (Pick true statements.)": "| Pending reply | Invocation | Worker |\n| --- | --- | --- |\n| Send | Await reply | Runs handler |\n| Suspend | Save order ID and next step | Runs other work |\n| Resume | Use reply | Runs next step |",
 "How does a single-threaded guest differ from a single-threaded host?": "┌────────────── OresVM host ──────────────┐\n│ Worker 1     Worker 2      Worker 3     │\n│     │            │             │       │\n│ [Guest A]    [Guest B]    [host work]   │\n│ one lane     one lane                  │\n└────────────────────────────────────────┘\nGuest concurrency limits ≠ host thread count.",
 "Why protect wake-up identities against replay?": "Wake token {invocation, generation, identity}\n                     │\n               ┌─────▼─────┐\n               │ Validate  │\n               └──┬─────┬──┘\n          current │     │ stale / consumed\n                  ▼     ▼\n               Resume  Reject\nNever resume a retired invocation.",
 "Can an exclusive mutable borrow survive suspension?": "Owner ── exclusive loan ──► invocation\n                              │ await\n                              ▼\n                      [suspended stack]\nOther access ────── × ─────► borrowed value\n                              │ resume\n                              ▼\n                       loan ends / returns\nAllowed only if exclusivity and lifetime remain valid.",
@@ -1424,7 +1468,7 @@ const explanationDiagrams = {
 "Why does a durable mailbox need deduplication?": "Message ID 42 ──► [durable inbox]\n                       │ unseen\n                       ▼\n                 accept + record ID\nRetry ID 42 ────► [identity lookup]\n                       │ already recorded\n                       ▼\n                   deduplicate\nRetention must respect replay guarantees.",
 "Does durability automatically guarantee exactly-once external effects?": "Actor ── request ──► External service\n                       │ effect succeeds\nActor crashes ◄────────┘ before recording result\n       │ recovery\n       ▼\nRetry ─────────────► duplicate risk\nUse idempotency keys or a settlement protocol.",
 "How does Atto's durable actor target compare with Cloudflare Durable Objects?": "Atto actor contract | Cloudflare platform object",
-"What does it mean for an Atto process to contain infrastructure?": "OresVM -> infrastructure actors + app actors",
+"In a typical Atto supervision tree, where do application actors sit relative to infrastructure services in the same process?": "- Root supervisor · owned by OresVM\n  - Platform supervisor\n    - Storage service actor\n    - Application supervisor\n      - Cart actor\n      - Checkout actor",
 "Why might 1000 TenantVMs use less RAM than 1000 OS processes?": "One runtime -> many tenants | many process runtimes",
 "Can conventional OS processes share executable memory?": "Process A/B -> shared file-backed RX pages",
 "Why might Atto still deploy multiple OS processes?": "Host A | Host B -> separate failure domains",
@@ -1518,7 +1562,7 @@ function show(){
  formatCode($("question"),question); const level=difficultyByQuestion.get(question);const levelValue=document.createElement("span");levelValue.className="level-"+level.toLowerCase();levelValue.textContent=level;$("difficulty").replaceChildren(document.createTextNode("Level: "),levelValue);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||"";renderPlacementTables(diagram); $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||"";renderMarkdownDiagram(diagram); $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";field.append(legend);
  for(const n of state.order){
@@ -1528,10 +1572,33 @@ function show(){
  }
  $("feedback").textContent="";$("feedback").className="";$("check").disabled=false;$("edit").hidden=true;$("next").hidden=true;$("back").disabled=i===0;if(answered)renderFeedback(state.selected);$("explanation-box").open=state.explanation;$("question").focus();
 }
-// Render the quiz's two fixed Markdown table layouts without accepting HTML.
-function renderPlacementTables(markdown){
+// Render the quiz's Markdown tables and nested supervision list without accepting HTML.
+function renderMarkdownDiagram(markdown){
  const pre=$("text-diagram");
- document.getElementById("placement-tables")?.remove();
+ $("placement-tables")?.remove();
+ $("supervision-tree")?.remove();
+ if(markdown?.startsWith("- ")){
+  pre.hidden=true;
+  const root=document.createElement("ul");
+  root.id="supervision-tree";
+  root.setAttribute("aria-label","Example supervision tree");
+  const levels=[root];
+  for(const line of markdown.split("\n")){
+   const depth=line.indexOf("- ")/2;
+   if(depth>=levels.length){
+    const children=document.createElement("ul");
+    levels[depth-1].lastElementChild.append(children);
+    levels.push(children);
+   }
+   levels.length=depth+1;
+   const item=document.createElement("li"),label=document.createElement("span");
+   label.textContent=line.trim().slice(2);
+   item.append(label);
+   levels[depth].append(item);
+  }
+  pre.after(root);
+  return;
+ }
  if(!markdown?.startsWith("| "))return;
  pre.hidden=true;
  const figure=document.createElement("figure");
@@ -1548,8 +1615,8 @@ function renderPlacementTables(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8")cell.className="green";
-     else if(label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
+     if(label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Use reply"||label==="Apples")cell.className="green";
+     else if(label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);
    });

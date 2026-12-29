@@ -23,3 +23,14 @@
 #placement-tables .purple{background:#48335c;color:#eed4ff}
 #placement-tables .green{background:#15483e;color:#a6f6d4}
 .quiz #explanation{white-space:pre-line}
+
+#supervision-tree,#supervision-tree ul{list-style:none;padding:0;margin:0}
+#supervision-tree{font-size:1rem;line-height:1.35;margin:1rem 0}
+#supervision-tree ul{padding-left:.85rem}
+#supervision-tree ul li{position:relative;padding:.6rem 0 0 1.1rem}
+#supervision-tree ul li::before,#supervision-tree ul li::after{content:"";position:absolute;left:0;top:0;border-left:2px solid #91abc6;height:100%}
+#supervision-tree ul li::after{height:1.8rem;width:1.1rem;border-bottom:2px solid #91abc6}
+#supervision-tree ul li:last-child::before{display:none}
+#supervision-tree span{display:block;background:#193f55;color:#a6e2ff;border-radius:6px;padding:.55rem .75rem;font-weight:650}
+#supervision-tree ul ul span{background:#48335c;color:#eed4ff}
+#supervision-tree ul ul ul span{background:#15483e;color:#a6f6d4}

@@ -204,7 +204,7 @@ fn line_break_width(bytes: &[u8], at: usize) -> usize {
 
 /// Strip nested block comments without moving token offsets. Unsupported Unicode
 /// inside a comment becomes ASCII whitespace; outside stays byte-identical.
-fn without_block_comments(source: &str) -> Result<String, ParseError> {
+pub(crate) fn without_block_comments(source: &str) -> Result<String, ParseError> {
     let mut bytes = source.as_bytes().to_vec();
     let src = source.as_bytes();
     let mut i = 0;

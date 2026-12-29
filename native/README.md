@@ -59,10 +59,9 @@ cc -Wl,-z,text app.o libmath.a -o app
 ./app  # exit status 42
 ```
 
-The CLI accepts one provider label and dotted package per build. Bare
+The single-header modes expose all exports from one package. Bare
 `pkg` selects `zed`. Other labels require an exact match. The driver supplies
-files directly. Registry resolution, authority validation, lock verification
-and source import syntax are outside this experiment.
+files directly and handles registry resolution, publisher trust and lock verification.
 
 The candidate header is canonical compact JSON with ordered fields abi,
 target, provider, package and exports. Each sorted export gives a name and
@@ -102,6 +101,33 @@ implementations need a fresh pin even when ABI compatible. The object limit
 is 16 MiB. Use trusted directories, and discard incomplete outputs after
 interruptions. The pin checks content integrity only. Publisher identity,
 semantic verification and registry lock resolution remain external.
+
+### Selecting functions from multiple packages
+
+Use `--use-packages` for explicit imports before the first function. Only
+selected functions enter the consumer's scope. Each provider and dotted
+package must match a pinned header exactly, including any leading `@`.
+
+```atto
+import fnc twice from pkg:internal '@org.project.math';
+import fnc bump from pkg @org.project.math;
+pub fnc main(): int { return twice(bump(20)); }
+```
+
+Supply one trusted pin, header and object per package. Use a fresh output
+directory and link its contents only after the compiler succeeds.
+
+```sh
+oresc --use-packages multi.atto selected \
+  "$ZED_PIN" zed/library.atto.h zed/library.o \
+  "$INTERNAL_PIN" internal/library.atto.h internal/library.o
+cc -Wl,-z,text selected/*.o -o multi
+```
+
+The driver may supply up to 16 packages and 64 MiB of objects in total.
+The compiler rejects duplicate package identities, unused packages,
+duplicate function names and more than 128 imports. This mode supports
+individual scalar functions only. Module imports and aliases are pending.
 
 Run `cargo test --locked --test separate` in native/ to exercise the
 compiler and the Linux archive relink and mismatch tests.

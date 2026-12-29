@@ -114,18 +114,14 @@ fn emit(
     let mut module = ObjectModule::new(obj_builder);
 
     // Declare every function before compiling any bodies: forward calls work.
-    let mut ids = HashMap::<String, FuncId>::new();
-    if let Some(crate::separate::Boundary::Consumer(prefix, imports)) = boundary {
-        for (name, arity) in imports {
+    let mut ids = std::collections::BTreeMap::<String, FuncId>::new();
+    if let Some(crate::separate::Boundary::Consumer(imports)) = boundary {
+        for (name, arity, link_name) in imports {
             let mut sig = module.make_signature();
             sig.params.resize(*arity, AbiParam::new(types::I64));
             sig.returns.push(AbiParam::new(types::I64));
             let id = module
-                .declare_function(
-                    &crate::separate::symbol(prefix, name, *arity),
-                    Linkage::Import,
-                    &sig,
-                )
+                .declare_function(link_name, Linkage::Import, &sig)
                 .map_err(|e| e.to_string())?;
             ids.insert(name.clone(), id);
         }

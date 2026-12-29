@@ -126,6 +126,54 @@ fn new_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn compile_packages(args: &[String]) -> Result<(), String> {
+    use oreslang_source_rs::separate::{self, PackageInput};
+    let [source, out, triples @ ..] = args else {
+        return Err("missing package inputs".into());
+    };
+    let (triples, remainder) = triples.as_chunks::<3>();
+    if triples.is_empty() || triples.len() > separate::MAX_PACKAGES || !remainder.is_empty() {
+        return Err("expected 1..16 sets of PIN HEADER OBJECT".into());
+    }
+    let mut remaining = separate::TOTAL_OBJECT_BYTES;
+    let mut snapshots = Vec::new();
+    for triple in triples {
+        let header = bounded_read(&triple[1])?;
+        let object = bounded_bytes(&triple[2], remaining.min(separate::MAX_OBJECT_BYTES))?;
+        remaining -= object.len();
+        snapshots.push((triple[0].as_str(), header, object));
+    }
+    snapshots.sort_by_key(|s| s.0);
+    let inputs: Vec<_> = snapshots
+        .iter()
+        .map(|(pin, header, object)| PackageInput {
+            pin,
+            header,
+            object,
+        })
+        .collect();
+    let app = separate::packages(&inputs, &bounded_read(source)?)?;
+    let dir = Path::new(out);
+    fs::create_dir(dir).map_err(|e| e.to_string())?;
+    let mut published = Vec::new();
+    for (name, bytes) in inputs
+        .iter()
+        .map(|s| (format!("dep-{}.o", s.pin), s.object))
+        .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
+    {
+        let path = dir.join(name);
+        if let Err(e) = new_output(&path, bytes) {
+            for old in published {
+                let _ = fs::remove_file(old);
+            }
+            let _ = fs::remove_dir(dir);
+            return Err(e);
+        }
+        published.push(path);
+    }
+    Ok(())
+}
+
 fn separate(args: &[String]) -> Result<(), String> {
     use oreslang_source_rs::separate;
     let [mode, selector, package, rest @ ..] = args else {
@@ -197,6 +245,9 @@ fn separate(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        if raw_args.get(1).is_some_and(|s| s == "--use-packages") {
+            return compile_packages(&raw_args[2..]);
+        }
         if matches!(
             raw_args.get(1).map(String::as_str),
             Some("--emit-library" | "--use-header" | "--use-pinned")

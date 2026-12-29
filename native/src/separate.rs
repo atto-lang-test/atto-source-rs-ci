@@ -8,7 +8,7 @@ const RESERVED: &str = "__atto_sc01_";
 
 pub(crate) enum Boundary {
     Producer(String),
-    Consumer(String, Vec<(String, usize)>),
+    Consumer(Vec<(String, usize, String)>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +97,11 @@ pub fn pinned_consumer(
     object: &[u8],
     src: &str,
 ) -> Result<Vec<u8>, String> {
+    check_pin(expected, header, object)?;
+    consumer(provider, package, header, src)
+}
+
+fn check_pin(expected: &str, header: &str, object: &[u8]) -> Result<(), String> {
     if header.len() > 32768
         || object.is_empty()
         || object.len() > MAX_OBJECT_BYTES
@@ -105,7 +110,7 @@ pub fn pinned_consumer(
     {
         return Err("native artifact pin mismatch or invalid size".into());
     }
-    consumer(provider, package, header, src)
+    Ok(())
 }
 
 fn parse(src: &str) -> Result<frontend::Program, String> {
@@ -144,13 +149,35 @@ pub fn library(provider: &str, package: &str, src: &str) -> Result<(String, Vec<
 
 /// Import signatures into MIR without adding synthetic function bodies.
 pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Result<Vec<u8>, String> {
+    let h = decode(header)?;
+    if h.provider != provider || h.package != package {
+        return Err("mismatched scalar interface".into());
+    }
+    let base = prefix(&h, header);
+    compile_client(
+        src,
+        h.exports
+            .into_iter()
+            .map(|(name, arity)| {
+                let link = symbol(&base, &name, arity);
+                (name, arity, link)
+            })
+            .collect(),
+    )
+}
+
+fn decode(header: &str) -> Result<Header, String> {
     if header.len() > 32768 {
         return Err("header exceeds budget".into());
     }
     let h: Header = serde_json::from_str(header).map_err(|e| e.to_string())?;
-    if h.provider != provider || h.package != package || h.canonical()? != header {
+    if h.canonical()? != header {
         return Err("noncanonical or mismatched scalar interface".into());
     }
+    Ok(h)
+}
+
+fn compile_client(src: &str, imports: Vec<(String, usize, String)>) -> Result<Vec<u8>, String> {
     let ast = parse(src)?;
     if !ast
         .functions
@@ -160,8 +187,132 @@ pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Resul
     {
         return Err("consumer requires zero-argument main as sole entry".into());
     }
+    let signatures: Vec<_> = imports
+        .iter()
+        .map(|(name, a, _)| (name.clone(), *a))
+        .collect();
     let module =
-        mir::lower_importing(ast, Default::default(), &h.exports).map_err(|e| e.to_string())?;
+        mir::lower_importing(ast, Default::default(), &signatures).map_err(|e| e.to_string())?;
     effects::export_effect_ir_checked(&module)?;
-    codegen::emit_separate(&module, &Boundary::Consumer(prefix(&h, header), h.exports))
+    codegen::emit_separate(&module, &Boundary::Consumer(imports))
+}
+
+/// A driver-supplied snapshot. Pins must come from a trusted source outside
+/// the package. The caller links these exact bytes after successful checking.
+pub struct PackageInput<'a> {
+    pub pin: &'a str,
+    pub header: &'a str,
+    pub object: &'a [u8],
+}
+
+pub const MAX_PACKAGES: usize = 16;
+pub const TOTAL_OBJECT_BYTES: usize = 64 * 1024 * 1024;
+
+fn skip_trivia(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start_matches([
+            ' ', '\t', '\r', '\n', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ]);
+        if !s.starts_with("//") {
+            return s;
+        }
+        s = &s[s
+            .find(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+            .unwrap_or(s.len())..];
+    }
+}
+
+/// Bounded leading import declarations only. Keep source offsets for
+/// diagnostics and never derive a filesystem path from the package name.
+pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if inputs.is_empty() || inputs.len() > MAX_PACKAGES || src.len() > frontend::MAX_SOURCE_BYTES {
+        return Err("package or source budget exceeded".into());
+    }
+    let mut available = BTreeMap::new();
+    let mut remaining = TOTAL_OBJECT_BYTES;
+    for input in inputs {
+        remaining = remaining
+            .checked_sub(input.object.len())
+            .ok_or("package byte budget exceeded")?;
+        check_pin(input.pin, input.header, input.object)?;
+        let h = decode(input.header)?;
+        let base = prefix(&h, input.header);
+        if available
+            .insert((h.provider, h.package), (base, h.exports))
+            .is_some()
+        {
+            return Err("duplicate package identity".into());
+        }
+    }
+    let prepared = frontend::without_block_comments(src).map_err(|e| e.to_string())?;
+    let mut rest = skip_trivia(&prepared);
+    let mut selected = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    while rest
+        .strip_prefix("import")
+        .is_some_and(|r| r.starts_with(char::is_whitespace))
+    {
+        if selected.len() >= 128 {
+            return Err("import budget exceeded".into());
+        }
+        let (line, tail) = rest.split_once(';').ok_or("unterminated package import")?;
+        let mut words = line.split_whitespace();
+        let (
+            Some("import"),
+            Some("fnc"),
+            Some(name),
+            Some("from"),
+            Some(selector),
+            Some(raw),
+            None,
+        ) = (
+            words.next(),
+            words.next(),
+            words.next(),
+            words.next(),
+            words.next(),
+            words.next(),
+            words.next(),
+        )
+        else {
+            return Err("expected import fnc NAME from pkg[:PROVIDER] PACKAGE;".into());
+        };
+        let provider = if selector == "pkg" {
+            "zed"
+        } else {
+            selector
+                .strip_prefix("pkg:")
+                .ok_or("invalid provider selector")?
+        };
+        let package = raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap_or(raw);
+        let key = (provider.to_owned(), package.to_owned());
+        let (base, exports) = available
+            .get(&key)
+            .ok_or("package absent from pinned inputs")?;
+        let (_, arity) = exports
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or("function is not exported")?;
+        if selected
+            .insert(name.to_owned(), (*arity, symbol(base, name, *arity)))
+            .is_some()
+        {
+            return Err("ambiguous or duplicate function import".into());
+        }
+        used.insert(key);
+        rest = skip_trivia(tail);
+    }
+    if used.len() != available.len() {
+        return Err("unused package input".into());
+    }
+    let offset = prepared.len() - rest.len();
+    let body = " ".repeat(offset) + &src[offset..];
+    compile_client(
+        &body,
+        selected.into_iter().map(|(n, (a, l))| (n, a, l)).collect(),
+    )
 }

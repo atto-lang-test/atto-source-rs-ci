@@ -99,3 +99,47 @@ cc -Wl,-z,text app.o provider.c -o external
 result=0
 ./external || result=$?
 test "$result" = 46
+
+# Two providers may publish the same dotted identity. Only selected
+# functions are visible, even if their libraries export more.
+echo 'pub fnc twice(int x): int { return x*2; } pub fnc secret(): int { return 0; }' >other.atto
+other=$("$CC_ATTO" --emit-library pkg:internal "$pkg" other.atto internal)
+rm other.atto
+first=("$pin" v1/library.atto.h checked/library.o)
+second=("$other" internal/library.atto.h internal/library.o)
+cat >multi.atto <<'SRC'
+// import fnc secret from pkg:internal @org.project.math;
+/* leading /* nested */ comment */
+import fnc twice from pkg:internal '@org.project.math';
+import fnc bump from pkg @org.project.math;
+pub fnc main(): int { return twice(bump(20)); }
+SRC
+"$CC_ATTO" --use-packages multi.atto selected "${first[@]}" "${second[@]}"
+sed 's/from pkg @/from pkg:zed @/' multi.atto >explicit.atto
+"$CC_ATTO" --use-packages explicit.atto reversed "${second[@]}" "${first[@]}"
+cmp selected/app.o reversed/app.o
+cc -Wl,-z,text selected/*.o -o multi
+result=0
+./multi || result=$?
+test "$result" = 42
+deny_import() {
+    if "$CC_ATTO" --use-packages negative.atto rejected "$@" 2>err; then exit 1; fi
+    test ! -e rejected
+}
+sed 's/return twice(bump(20))/return secret()/' multi.atto >negative.atto
+deny_import "${first[@]}" "${second[@]}"
+grep -q unknown_name err
+sed 's/pkg:internal/pkg:unknown/g' multi.atto >negative.atto
+deny_import "${first[@]}" "${second[@]}"
+grep -q 'absent from pinned' err
+sed '/^import fnc bump/p' multi.atto >negative.atto
+deny_import "${first[@]}" "${second[@]}"
+grep -q "ambiguous or duplicate" err
+sed '/^import fnc twice/d;s/twice(bump(20))/bump(41)/' multi.atto >negative.atto
+deny_import "${first[@]}" "${second[@]}"
+grep -q "unused package" err
+cp multi.atto negative.atto
+deny_import "${first[@]}" "${first[@]}"
+grep -q 'duplicate package' err
+deny_import "${first[@]}" "$other" internal/library.atto.h checked/library.o
+grep -q 'pin mismatch' err

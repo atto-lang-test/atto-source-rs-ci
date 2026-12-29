@@ -1,754 +1,624 @@
 "use strict";
 const questions = [
   [
-    "What was the previous name for Atto?",
+    "What does AttoLang's branding migration contract say about its former name and legacy identifiers?",
     [
-      "ores-lang",
-      "lima lang",
-      "llama lang",
-      "rian lang"
+      "AttoLang was formerly Oreslang / ores-lang; legacy .ores sources and historical ABI, wire or fixture identifiers are preserved, not silently renamed",
+      "AttoLang was formerly OresVM; all .ores files and historical ABI identifiers must be renamed to .atto immediately",
+      "AttoLang was formerly Lima; only the organization name changed and command names are unaffected",
+      "AttoLang was formerly Oreslang; the contract certifies that every backend already exposes the atto and attoc commands"
     ],
-    [
-      0
-    ],
-    "The proposed historical answer is ores-lang. Ores survives in the naming of runtime infrastructure such as OresVM. The historical name should be checked against project records before publication.",
-    "Think of the runtime's name."
+    [0],
+    "AttoLang was formerly Oreslang / ores-lang. The organization is atto-lang, the developer CLI is atto, the compiler CLI is attoc where implemented, the formatter project is atto-format, and new source uses .atto. This is a naming contract, not certification that every backend exposes those commands. Historical identifiers (H), ABI/wire compatibility identifiers (B) and pinned fixtures (P) are label-preserved; legacy .ores and historical identifiers must not be silently renamed. OresVM remains the runtime root name.",
+    "Separate the naming contract from compatibility-preserved historical artifacts."
   ],
   [
-    "What is the name of the Atto compiler CLI?",
+    "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?",
     [
-      "attoc",
-      "edna",
-      "ecma",
-      "ores"
+      "atto is the developer/driver CLI; attoc is the compiler CLI where implemented; atto-format is the formatter project",
+      "attoc is the developer/driver CLI; atto is the compiler CLI; atto-format is the formatter project",
+      "atto is both driver and compiler; no separate compiler name is defined",
+      "ores is the driver; oreslangc is the compiler; atto-format is only a legacy alias"
     ],
-    [
-      0
-    ],
-    "attoc is the proposed compiler executable, distinct from the higher-level atto command. The driver coordinates project operations while the compiler analyzes and emits code.",
-    "Think of the distinction between the driver and compiler."
+    [0],
+    "The branding migration disposition identifies atto as the developer CLI, attoc as the compiler CLI where implemented, and atto-format as the formatter project. The document is a naming contract and does not certify command availability or exact CLI behavior per backend; verify supported --help, --version and source handling separately for each backend.",
+    "Think of driver, compiler and formatter as three distinct roles."
   ],
   [
-    "Can Atto consume native code and native header files?",
+    "What does the draft native-header separate-compilation proposal require for consuming a .atto.h interface?",
     [
-      "Yes, through supported native interoperability and ABI bindings",
-      "Only through a network service",
-      "Only Java bytecode",
-      "No native interoperability"
+      "An explicit generated or validated textual interface carrying target, layout, calling convention, runtime ABI, ownership, lifetimes and effects; unsupported cases fail closed",
+      "Only a list of exported symbol names; the linker may assume layouts, ownership and effects match",
+      "Access to provider .atto source so each client can re-parse and re-check the provider",
+      "A matching digest alone, because the digest authenticates the publisher and proves artifact compatibility"
     ],
-    [
-      0
-    ],
-    "Native interoperability lets Atto call compiled native libraries using supported ABI declarations. Header ingestion must account for layouts, calling conventions, ownership and foreign lifetimes; support depends on the backend.",
-    "Think about ABI boundaries rather than translating every foreign language."
+    [0],
+    "Native header linking v1 is a proposal, with extension .atto.h, proposed driver modes --emit-header, --emit-shared and --link=static|dynamic. A canonical interface records schema version, target triple, data layout, calling convention, runtime ABI version, qualified symbols, parameter/result representations, ownership and borrow lifetimes, effects, error convention and actor protocol identities. Unknown schema or unsupported types fail closed. A digest is an integrity identifier, not publisher authentication; build-selected artifacts must be authenticated independently. The initial profile covers fixed-width scalars, checked laid-out aggregates and provider-owned opaque handles, rejecting implicit allocator transfer, borrowed escape, unwinding across ABI boundaries and implicit GC. All tests and proofs are NOT_EXECUTED until recorded.",
+    "Think beyond symbol names to ABI, ownership and effect contracts."
   ],
   [
-    "How should Atto generate native header files?",
+    "How should a compiler generate native headers for an Atto library under the proposed contract?",
     [
-      "Emit declarations from exported ABI-compatible interfaces",
-      "Rename arbitrary source files",
-      "Copy machine code into headers",
-      "Generate headers from runtime logs"
+      "Derive them from validated exported declarations and ABI contracts (target, layout, calling convention, ownership, effects), not from arbitrary source scans or runtime logs",
+      "Copy the provider's relocatable machine code into the header so clients can extract symbols without metadata",
+      "Infer declarations from documentation comments and optimistically assume unsupported types have default layouts",
+      "Emit only symbol names; calling convention, ownership and effects are always implicit"
     ],
-    [
-      0
-    ],
-    "The compiler should derive headers from exported ABI-compatible declarations, including types, layout and calling conventions. Headers describe the interface rather than containing machine instructions. Exact flags and supported types need qualification.",
-    "Think about which declarations are visible outside a compiled library."
+    [0],
+    "The proposal says a client compiles against a generated or validated textual interface without provider source. Interfaces are deterministic, length-delimited, sorted by qualified symbol identity, reject duplicates and unknown schema, and record the ABI/ownership/effect contract. Headers describe an interface, not machine code. Importing declarations executes no guest code; provider and header are validated separately. The proposal is not an implementation claim.",
+    "Which declarations are visible outside the compiled library, and what contract must accompany them?"
   ],
   [
-    "Which file suffixes are intended for Atto and its headers?",
+    "Which file suffixes and roles does the current Atto proposal assign?",
     [
-      ".atto",
-      ".attoh",
-      ".atto.h",
-      ".ores"
+      ".atto — canonical Atto source",
+      ".atto.h — proposed native-header interface for ABI-level separate compilation",
+      ".attoh — generated human-readable semantic interface report",
+      ".attoi — canonical generated semantic metadata",
+      ".ores — required spelling for new Atto source",
+      "All of these are independently editable source formats"
     ],
-    [
-      0,
-      1,
-      2
-    ],
-    ".atto denotes source, .attoh denotes Atto headers and .atto.h denotes native headers under the proposed naming convention. A header describes an interface; it is not itself a compiled binary.",
-    "Separate source files from language and foreign interface declarations."
+    [0, 1, 2, 3],
+    "New source uses .atto. Native header linking v1 proposes .atto.h for ABI-level separate compilation. Generated semantic interfaces v1 proposes .attoh as a generated human-readable report and .attoi as canonical generated semantic metadata, both derived from resolved declarations rather than textual source scans. Source is authoritative: .attoh is not independently editable source, and its text is never accepted as trusted metadata or a cache key. .ores is a preserved legacy suffix from Oreslang, not the spelling for new code.",
+    "Separate canonical source from generated reports, semantic metadata and a proposed native ABI header."
   ],
   [
-    "Do all actors live in separate heaps in Atto?",
+    "Which statements about actor heaps are correct under the target contract?",
     [
-      "True",
-      "False"
+      "Every actor incarnation owns exactly one actor heap, including SHARED actors",
+      "A non-actor supervisor owns no actor heap; its child registry and CONTROL state live in the runtime control plane",
+      "A supervisor owns an actor heap only when it is itself an actor",
+      "Actor heaps are addressed on every host, including 64-bit hosts, by unsigned 32-bit actor-relative offsets, never host pointers",
+      "Actors in the same TenantVM may freely alias each other's mutable heaps",
+      "A non-actor supervisor must own a heap in order to receive failure notices"
     ],
-    [
-      0
-    ],
-    "Actor-local heaps establish ownership and reclamation boundaries. Cross-actor communication must obey transfer or sharing contracts rather than granting arbitrary access to another actor's mutable state. This is a logical isolation boundary, not necessarily an OS process.",
-    "Consider where an actor's mutable state belongs."
+    [0, 1, 2, 3],
+    "Chapter 27 defines one private heap per actor incarnation, including SHARED actors, because SHARED changes dispatch and shared-domain eligibility rather than heap aliasing. A supervisor has an actor heap only if it is also an actor; a non-actor supervisor's CONTROL state lives in the runtime control plane. Heap references are unsigned 32-bit actor-relative offsets, meaningful only inside that heap, never serialized, sent in mail or accepted from another actor. A heap is at most 4 GiB of addressable space; larger data goes to sharded/DOP regions or explicitly granted external regions. Only the owning incarnation's own turns, including child Task turns and resumed continuations, may touch it. This is a normative target with mixed backend status, not universal parity.",
+    "Separate actor heap ownership from supervisor role and from host pointer representation."
   ],
   [
-    "Do all actors have a supervisor in Atto?",
+    "Which statements about supervision structure are correct under the proposed contract?",
     [
-      "True, under the intended supervision model",
-      "False, supervision is never used"
+      "Each runtime or tenant has one runtime-minted root supervisor per independently governed supervision domain",
+      "Every non-root supervisor has exactly one immediate supervisor parent, and each managed actor incarnation has exactly one owning supervisor",
+      "The actor that spawns a child is not automatically that child's supervising parent",
+      "ActorGroup memberships and watch subscriptions grant supervision and restart authority",
+      "SupervisorRef and CONTROL authority can be obtained by casting an ActorRef",
+      "Child failure notices are ordinary DATA messages delivered to the parent actor's mailbox"
     ],
-    [
-      0
-    ],
-    "Supervisors manage actor lifecycle, failure and restart policy. The intended supervision hierarchy provides an accountable parent for ordinary actors; root and bootstrap rules need explicit specification.",
-    "Think about who handles failure and lifecycle."
+    [0, 1, 2],
+    "Chapter 13 defines a runtime-minted root per governed domain, exactly one parent for each non-root supervisor, and exactly one owning supervisor for each managed actor incarnation. Spawning an actor inherits an authorized supervisor; it does not make the spawning actor the supervisor automatically. The control-ownership graph is a bounded acyclic tree, and source-defined child relations require a compiler-recognized, runtime-authorized spawn operation rather than guest-supplied IDs. Membership and watch roles are not supervision authority; SupervisorRef and CONTROL authority cannot be minted by casting an ActorRef. Terminal failure is published on the immediate supervisor's reserved CONTROL lane, never as DATA. Status is proposed normative contract, not compiled guest evidence.",
+    "Who owns the supervision edge, and which channel carries terminal failure?"
   ],
   [
-    "Can an actor also be a supervisor?",
+    "Can an actor also be a supervisor under Atto's proposed model?",
     [
-      "Yes, it can own supervisory responsibilities and receive messages",
-      "No, actors cannot receive messages",
-      "Yes, because every actor shares a global heap",
-      "No, supervision requires a separate OS process"
+      "Yes: a supervisor may also be an actor with its own heap, stacks and potential DATA mailbox, plus supervisory CONTROL duties, as in Erlang/OTP",
+      "Yes, but only if it gives up its own heap and DATA inbox",
+      "No; supervision is only a non-actor runtime role",
+      "Yes, and any actor can mint a SupervisorRef by casting its ActorRef"
     ],
-    [
-      0
-    ],
-    "An actor can receive messages while supervising children. Supervisory responsibilities include lifecycle management and restart decisions; combining roles does not remove ownership or scheduling constraints.",
-    "Consider whether supervision is a role or a mutually exclusive execution type."
+    [0],
+    "Chapter 13 distinguishes nominal supervisors from actors: a supervisor is not required to be an actor (such a supervisor has no DATA inbox and owns no actor heap), but a supervisor may also be an actor, as in Erlang/OTP where a supervisor is itself a process. Such an actor-supervisor is an actor incarnation with its own heap and stacks and may have a DATA mailbox. The declaration form for an actor-supervisor is a separate grammar decision; until specified, backends reject it. SupervisorRef and CONTROL authority are never obtainable by casting an ActorRef, and failures arrive only on the reserved CONTROL lane.",
+    "Consider whether supervision is a role that can coexist with actorhood."
   ],
   [
-    "Which statements describe Atto's intended differences from Erlang?",
+    "Which statements accurately compare Atto's target design with Erlang?",
     [
-      "Atto targets full AOT; Erlang commonly uses BEAM bytecode and may use JIT",
-      "Atto targets compiler-managed reclamation without tracing GC; Erlang uses GC",
+      "Atto targets full AOT compilation; Erlang commonly uses BEAM bytecode and may use JIT",
+      "Atto targets compiler-managed reclamation without tracing GC; Erlang uses garbage collection",
       "Atto favors bounded mailbox channels; ordinary Erlang mailboxes are not capacity-bounded by default",
-      "Priority mail can be an Atto scheduling policy, but does not alone guarantee fairness"
+      "Atto can use priority mail as a scheduling policy, but priority alone does not guarantee fairness",
+      "Atto guarantees fairness solely because it has priority channels",
+      "Atto actors rely on BEAM-style tracing-GC-managed heaps instead of compiler-emitted drops"
     ],
-    [
-      0,
-      1,
-      2,
-      3
-    ],
-    "Erlang uses BEAM bytecode and may JIT compile; Atto targets full AOT. Erlang uses garbage collection, while Atto targets compiler-managed reclamation without tracing GC. Ordinary Erlang mailboxes lack a fixed capacity by default; Atto favors bounded channels. Both can support priority messages, and fairness requires more than priority alone.",
-    "Compare execution, reclamation and overload handling separately."
+    [0, 1, 2, 3],
+    "Erlang commonly executes BEAM bytecode with optional JIT and uses tracing garbage collection; ordinary Erlang process mailboxes are not capacity-bounded by default. Atto's target is full AOT, compiler-managed reclamation without a required tracing GC, and bounded mailbox channels that make overload explicit through backpressure or typed failure. Priority scheduling alone does not guarantee fairness; bounded fairness rules and reserved CONTROL progress still matter. These are target/design distinctions and backend qualifications, not a claim of complete implementation parity.",
+    "Compare execution strategy, reclamation and overload handling separately."
   ],
   [
-    "What should happen when a mailbox or stdio channel is full?",
+    "What should happen when a bounded mailbox or stdio channel is full?",
     [
-      "Apply backpressure: suspend or wait when the operation permits, or report capacity failure for nonblocking operations",
-      "Silently discard every message",
-      "Allocate unlimited memory",
-      "Terminate the entire OS process"
+      "Apply backpressure: suspend or wait when the operation permits, or report a capacity failure for nonblocking operations",
+      "Silently discard messages until space appears",
+      "Allocate unbounded memory to preserve every pending send",
+      "Terminate the entire OS process on any full mailbox"
     ],
-    [
-      0
-    ],
-    "Bounded channels force overload to become visible. A suspending send can wait for capacity without necessarily blocking a worker; a nonblocking send can report failure. Cancellation, deadlines and explicit overflow policies must be respected. Unbounded allocation or silent loss is not the default solution.",
-    "Think about what happens when producers outrun consumers."
+    [0],
+    "Bounded channels force overload to become visible: a suspending send can wait for capacity without necessarily blocking a worker, while a nonblocking send can report failure. Cancellation, deadlines and explicit overflow policies must be respected. Unbounded allocation or silent loss is not the default solution, and terminating the process is not the general overflow policy. The target uses bounded mailboxes and backpressure as part of actor overload control.",
+    "What should a producer learn when consumers fall behind?"
   ],
   [
-    "What is the intended role of OresVM?",
+    "What is OresVM's role in the target runtime architecture?",
     [
-      "Host scheduling and capabilities",
-      "Interpret all Atto source",
-      "Replace the operating system in every deployment",
-      "Provide tracing GC"
+      "Trusted runtime root hosting supervision, scheduling, capability brokering and carrier pools for TenantVMs",
+      "A source interpreter that parses and executes .atto text instead of compiled code",
+      "A replacement for the operating system in every deployment",
+      "A tracing garbage collector shared by all actors"
     ],
-    [
-      0
-    ],
-    "OresVM hosts scheduler and capability services for compiled guests. It is not intended as a source interpreter. AOT code can use runtime services for actor scheduling, isolation and I/O.",
-    "Distinguish hosting from executing source code."
+    [0],
+    "TenantVM terminology defines OresVM as the trusted runtime root, supervisor, capability broker and carrier pool inside an OS process. One OresVM may supervise many TenantVMs in one OS process. It is not intended as a source interpreter, and it is not automatically a hardware VM or a tracing GC. Approved immutable code may be shared across TenantVMs while tenant-private state and grants remain separate. Terminology is target architecture, not backend certification.",
+    "Distinguish hosting trusted runtime services from interpreting source code."
   ],
   [
-    "What does copy! represent?",
+    "What does copy! represent under the candidate copy and ownership contract?",
     [
-      "A shallow shared readable view",
-      "An independent deep copy",
-      "A network broadcast",
-      "A forced GC cycle"
+      "A shallow copy producing a fresh concrete root; immediate fields are copied, embedded values by value, immutable references may be reused, and mutable descendants only via verified transactional read-only sharing",
+      "An independent deep copy that recursively duplicates every reachable mutable object",
+      "A reference-count increment or alias to the same root with unrestricted shared mutation",
+      "A network broadcast of the object to other actors"
     ],
-    [
-      0
-    ],
-    "copy! creates a shallow readable view under the intended ownership rules. The compiler must track shared access and prevent mutation while readers exist, including aliases nested in aggregate values.",
-    "Think about aliases to the same underlying data."
+    [0],
+    "Copyable ownership v1 is a candidate language contract, not implemented across compilers. copy! evaluates its operand once and creates a fresh concrete root: immediate fields are copied, embedded value fields by value, immutable references may be reused, and mutable descendants may be retained only through a verified, transactional conversion to transitively read-only sharing across every alias. Unfreezable or unproved edges reject, including E_COPY_SHALLOW_ALIAS. copy! is never silently promoted to deep copy or copy-on-write. Copyable and DeepCopyable are separate capabilities.",
+    "Think about a fresh outer object versus what happens to mutable nested objects."
   ],
   [
-    "What does copy!! represent?",
+    "What does copy!! represent under the candidate copy and ownership contract?",
     [
-      "An independent deep copy",
-      "An alias allowing concurrent writes",
-      "A scheduler yield",
-      "A mailbox reset"
+      "An explicit deep copy producing a fresh mutable graph, preserving internal repeated references and cycles where supported and requiring DeepCopyable",
+      "A shallow shared view protected by a write lock",
+      "A compiler-inserted implicit copy performed on every actor send",
+      "A scheduler yield that transfers ownership of the original"
     ],
-    [
-      0
-    ],
-    "copy!! creates an independent owned value according to the deep-copy contract. Independent mutable storage allows the original and copy to be modified separately; noncopyable resources need explicit rules.",
-    "Think about whether nested mutable storage is shared."
+    [0],
+    "Under copyable ownership v1, copy!! evaluates its operand once and constructs a fresh mutable graph, recursively duplicating owned mutable reachable objects while preserving internal repeated references and cycles where the backend admits a verified graph copier. Proven immutable interned data may be shared. A top-level invocation uses one copy context/memo and rollback ledger; failure releases unpublished allocations and never exposes a partial graph. DeepCopyable requires explicit nominal consent and does not imply Copyable. copy!! is not implicit on sends: the caller chooses take!, copy!! or an explicitly safe shared message. Candidate contract, not cross-compiler implementation.",
+    "Think about one fresh graph with one identity memo and rollback."
   ],
   [
-    "Which ownership arrangements are allowed?",
+    "Which access arrangements does Atto's intended ownership model allow?",
     [
-      "Exclusive writable ownership",
-      "Multiple shared readers without a writer",
-      "Unrestricted simultaneous writers",
-      "Mutation through an immutable shared view"
+      "One exclusive writer with no other access",
+      "Multiple shared readers with no writer",
+      "A writer together with an immutable shared view of the same mutable storage",
+      "Mutation through a shared immutable view",
+      "Unvalidated sharing of a mutable reference into another actor's heap"
     ],
-    [
-      0,
-      1
-    ],
-    "Exclusive writable ownership prevents conflicting access. Multiple readers can coexist when no writer is active. These rules apply to aliases and borrowed views, not just variable names.",
-    "Consider the difference between reading and writing."
+    [0, 1],
+    "The ownership model supports exclusive writable access or multiple shared read-only access, never conflicting writers with readers. These rules apply transitively to aliases, aggregates and borrowed views, not merely variable names. Under the candidate copy contract, read-only sharing of mutable descendants requires verified transactional conversion across every alias; otherwise the operation is rejected. Separate actor heaps restrict arbitrary cross-actor aliasing, and unvalidated mutable cross-actor sharing is not allowed.",
+    "Separate reading from writing and check aliases beyond the outer variable."
   ],
   [
-    "What does define serial actor request?",
+    "What does define serial actor request under the proposed scheduling contract?",
     [
-      "Process exactly one message at a time",
-      "A separate OS process",
-      "A global heap",
-      "An interpreted actor"
+      "One live DATA receive gate, including while suspended, and at most a Fixed(1) physical carrier ceiling for the actor's guest work",
+      "One message admitted globally across the whole TenantVM",
+      "Permanent pinning to one OS thread for the actor's entire lifetime",
+      "A dedicated OS process that cannot run concurrently with other actors"
     ],
-    [
-      0
-    ],
-    "A serial actor processes one message at a time, including across suspension under the intended admission contract. This is distinct from thread affinity: an actor can also be configured so only one selected pool thread executes its work. A serial actor need not permanently execute on the same worker thread, and thread affinity alone does not establish message serialization.",
-    "Think about the number of messages admitted for processing at once."
+    [0],
+    "Actor scheduling policy v1 is proposed and NOT compiler-implemented or guest-verified. define serial actor has a hard Fixed(1) physical execution cap and a separate one-live-DATA-receive gate, including suspended receives; max_parallelism other than 1 is rejected. When a receive suspends, the actor's non-receive methods and child Tasks may interleave on that one carrier, but they never execute simultaneously on another carrier. Suspend/await releases the physical carrier but retains the logical stack, receive permit and quota. Serial is independent of affinity and does not confer confinement; the policy is not a dedicated worker guarantee or OS thread pin.",
+    "Distinguish one live receive gate from physical carrier ceiling and affinity."
   ],
   [
-    "Can actors run concurrently by default?",
+    "Are ordinary Atto actors concurrently executable by default under the proposed scheduling policy?",
     [
-      "Yes",
-      "No, every actor must be serial"
+      "Yes — the default is PoolSize with bounded quotas, separate authenticated turns and checked state access",
+      "No — every actor is semantically serial by default and must opt into concurrency",
+      "Yes — every actor permanently owns one OS thread per concurrent message",
+      "No — concurrency is forbidden inside one TenantVM"
     ],
-    [
-      0
-    ],
-    "Concurrent actors are the default design. Their handlers may overlap subject to ownership and scheduling contracts. Serial admission and thread affinity are separate options; physical runtime threads are not the same as logical message invocations.",
-    "Think about the default versus an explicit serial declaration."
+    [0],
+    "Actor scheduling policy v1 states that ordinary actors are concurrently executable by default with a PoolSize ceiling, bounded queue/live-invocation/stack/tenant quotas, independently admitted receive invocations, separately authenticated invocation identity and checked state-loan arbitration. Only define serial actor has a one-live-DATA-receive gate. A suspend releases the physical carrier but retains the logical stack and quota; a one-worker pool causes sequential physical execution without rewriting an ordinary actor declaratively as serial. This is a proposed target, not evidence of compiler or guest verification.",
+    "Think about default parallelism versus the explicit serial declaration."
   ],
   [
-    "What does suspends fnc communicate?",
+    "What does the suspends fnc effect communicate?",
     [
-      "The function may suspend",
-      "The function must use tracing GC",
-      "The function is a native thread",
-      "The function cannot return"
+      "The callable may suspend zero or more times; it is not a must-suspend marker or a demand to yield",
+      "The callable must suspend at least once before returning",
+      "The callable runs on a dedicated native OS thread",
+      "The callable requires tracing garbage collection"
     ],
-    [
-      0
-    ],
-    "suspends fnc exposes possible suspension in the function contract. The compiler can check callers, resource lifetimes and cancellation obligations across suspension instead of hiding execution effects.",
-    "Think about what a caller must know before invoking a function."
+    [0],
+    "The susp effect shorthand is a may-suspend effect, not a must-suspend effect. A marked callable may suspend zero or more times before completing; an invocation with no explicit suspension, including an immediately ready operation, is legal and does not need an artificial yield or Future allocation. The static effect remains present because callers and the compiler must reason about resource lifetimes, cancellation, cleanup and borrowing across possible suspension. async fnc and contradictory modifier spellings are target rejections, and backend admission remains separately qualified.",
+    "Does the marker require suspension, or merely permit it?"
   ],
   [
-    "Why use separate actor heaps?",
+    "Why give actors separate heaps? (Pick true statements.)",
     [
-      "Limit cross-actor aliasing",
-      "Make ownership transfer explicit",
-      "Guarantee every program is deadlock-free",
-      "Require one OS process per actor"
+      "Limit arbitrary cross-actor mutable aliasing",
+      "Localize ownership, borrow and lifetime analysis",
+      "Make typed ownership transfer across actor boundaries explicit",
+      "Guarantee deadlock-free protocols and the absence of all data races",
+      "Require one OS process per actor",
+      "Eliminate the need to check message schemas, effects or capabilities"
     ],
-    [
-      0,
-      1
-    ],
-    "Separate heaps restrict arbitrary cross-actor mutable aliases. Typed message transfer and borrowing contracts can localize compiler analysis and reduce invalidation. Isolation does not automatically eliminate deadlocks, protocol bugs or unsafe foreign code.",
-    "Think about how far alias analysis must follow a reference."
+    [0, 1, 2],
+    "Separate actor heaps restrict arbitrary cross-actor mutable aliases, localize ownership analysis and make typed transfer or sharing explicit. Heap isolation is necessary but not sufficient: protocols can deadlock, host/FFI code and foreign resources still require scrutiny, and typed message, effect and capability checks remain required. Hosting multiple actors in one process is normal; one process per actor is not required.",
+    "Think about analysis boundaries and what isolation does not guarantee."
   ],
   [
     "What does checkpoint! aim to support?",
     [
-      "Capture recoverable actor state",
-      "Delete actor state",
-      "Disable supervision",
-      "Convert source into JavaScript"
+      "Capture recoverable actor state as a consistent checkpoint for later restoration",
+      "Delete actor state after each turn",
+      "Convert source into JavaScript",
+      "Disable supervision during deployment"
     ],
-    [
-      0
-    ],
-    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery.",
+    [0],
+    "Checkpointing captures actor state in a recoverable representation. A durable implementation must define consistency, message settlement, schema compatibility and persistence guarantees; saving bytes alone does not ensure recovery. Restoring or migrating from a checkpoint still requires generation fencing and ownership settlement. This is a design target whose implementation details and backend support must be qualified separately.",
     "Think about recovery after a process stops."
   ],
   [
     "What does migrate! aim to support?",
     [
-      "Move actor execution/state under a safe ownership handoff",
-      "Duplicate unrestricted writers",
-      "Remove all message ordering contracts",
-      "Force a GC cycle"
+      "Move actor execution and state under a safe ownership handoff with fencing and message settlement",
+      "Duplicate unrestricted writers on two hosts",
+      "Remove message ordering and delivery contracts",
+      "Force a tracing GC cycle"
     ],
-    [
-      0
-    ],
-    "Migration transfers state and execution responsibility to another location. Fencing, message settlement and recovery protocols prevent old and new instances from acting as simultaneous owners.",
-    "Think about moving ownership, not merely copying bytes."
+    [0],
+    "Migration transfers state and execution responsibility to another location. Fencing, message settlement, recovery and generation checks prevent old and new instances from acting as simultaneous owners. Copying bytes alone is not migration: old authority must be fenced before activation and stale-completion handling is required. Placement migration and hot-upgrade state migration are distinct operations even though both require bounded ownership transitions; implementation and backend support remain target-dependent.",
+    "Think about moving ownership and authority, not merely copying bytes."
   ],
   [
     "What is the purpose of incarnation fencing?",
     [
-      "Prevent stale actor instances from acting as current owners",
+      "Reject stale actor incarnations, references, tickets and continuations after replacement or upgrade",
       "Increase mailbox capacity",
-      "Remove type checking",
-      "Share mutable heaps"
+      "Allow an old failed incarnation and its replacement to run together safely",
+      "Remove the need for message type checks"
     ],
-    [
-      0
-    ],
-    "Incarnation fencing uses an authority or epoch to reject stale ownership claims. It matters when delayed messages, partitions or crashes allow a previous actor instance to resume after replacement.",
-    "Think about an old instance waking after failover."
+    [0],
+    "Incarnation fencing uses runtime-authenticated identity and nonwrapping generations to reject stale authority. Delayed messages, partitions, crashes, resumed continuations, stale tickets and old references must not let a previous incarnation act as current owner. A restart creates a new incarnation with a fresh generation and heap, fencing old refs, tickets and continuations; a hot upgrade keeps incarnation identity but advances the code generation and fences stale work/leases as required. Fencing does not replace type or protocol checks.",
+    "Think about old authority waking after replacement."
   ],
   [
     "Does Atto require one OS process per tenant?",
     [
-      "No, isolated TenantVMs may coexist in one process",
-      "Yes, always"
+      "No — one OresVM may supervise many TenantVMs in one OS process, and isolation depends on the validated host/profile controls",
+      "Yes — every tenant always requires a separate OS process and hardware VM",
+      "No — TenantVMs share all mutable state in one global heap",
+      "Yes — one TenantVM and one OS thread per actor"
     ],
-    [
-      0
-    ],
-    "Multiple TenantVMs may coexist within one process, reducing duplicated runtime overhead. Isolation profiles determine which capabilities and memory boundaries are enforced; a shared process is not automatically equivalent to a hardware VM.",
-    "Distinguish an OS process from a tenant isolation boundary."
+    [0],
+    "TenantVM terminology defines a logical per-tenant execution and isolation boundary inside one OresVM; one OresVM may supervise many TenantVMs within one OS process. Each tenant incarnation has tenant-private symbols, grants, budgets, actor registry and lifecycle, while approved immutable code may be shared. A separate OS process is not required by the shared-process architecture; an optional OS sandbox can add defense in depth, and native runtime faults or timing side channels remain shared-process risks. Untrusted execution requires an actual validated sandbox boundary and must fail closed if unavailable. TenantVM is a logical boundary, not automatically a hardware VM or source interpreter.",
+    "Distinguish an OS process from a logical tenant isolation boundary."
   ],
   [
-    "What is the intended compilation model?",
+    "What is Atto's intended compilation model?",
     [
-      "Ahead-of-time compilation across qualified backends, with optional JIT compilation for optimizations, instrumentation and metadata operations",
-      "Mandatory interpretation",
-      "Mandatory runtime source parsing",
-      "Tracing GC as compilation"
+      "AOT compilation before application execution across qualified backends, with optional host-side JIT for optimization, instrumentation or metadata operations and no guest runtime compilation fallback",
+      "Mandatory interpretation of source and runtime parsing",
+      "Mandatory JIT compilation of every guest function before first call",
+      "Tracing garbage collection as the primary compilation strategy"
     ],
-    [
-      0
-    ],
-    "Atto targets AOT compilation before application execution across qualified backends, with optional JIT compilation for optimizations, instrumentation and metadata operations. JIT is not required for ordinary application execution and does not replace the AOT model. Runtime scheduling and dynamic dispatch are compatible with AOT. Full backend parity is a goal, not a claim that every backend already meets it.",
-    "Think about when executable instructions are produced."
+    [0],
+    "Atto targets full AOT compilation: ordinary guest instructions are produced ahead of execution, with no mandatory interpreter, eval, runtime source parsing or guest JIT as a fallback. Optional host-side JIT tooling may optimize analytics, instrumentation or metadata, and must be labeled as such; it does not certify AOT or zero-GC support. Runtime scheduling and dynamic dispatch are compatible with AOT. Five-backend parity is a goal, not a claim that every backend currently qualifies.",
+    "When are ordinary guest instructions produced, and where is optional JIT allowed?"
   ],
   [
-    "Which are useful incremental compilation boundaries?",
+    "Which are plausible incremental compilation boundaries in Atto?",
     [
       "Packages",
-      "Namespaces",
-      "Actor boundaries",
-      "Random source line numbers"
+      "Namespace scopes",
+      "Actor boundaries with typed message interfaces",
+      "Raw source line numbers as the only cache identity",
+      "Unvalidated runtime object identities"
     ],
-    [
-      0,
-      1,
-      2
-    ],
-    "Packages, namespaces and actors can serve as incremental units. Cached analysis is reusable when relevant dependencies and contracts remain unchanged. Actor message and ownership boundaries can reduce cross-unit borrow analysis, but changed interfaces still invalidate dependents.",
-    "Think about boundaries with stable public contracts."
+    [0, 1, 2],
+    "Package manifests v3 makes the file the parsing and caching unit, with namespace scopes and packages as invalidation units: implementation-only edits avoid rechecks when public interface digests are unchanged, and importers re-check when a provider interface changes. Generated semantic interfaces and Paper 71 propose additional actor-level boundaries, but those remain proposals requiring compiler, proof and loader support. Source line numbers and unvalidated runtime object identities are not stable semantic identities. Changed ABI, ownership, effect or other relevant contracts still invalidate dependents.",
+    "Look for scopes with stable public contracts, not physical source layout."
   ],
   [
-    "What does shard! tensor over a mesh aim to express?",
+    "What does the deep-learning computation proposal say about actors, tensors, graphs and kernels?",
     [
-      "Distribute tensor partitions across devices",
-      "Copy every tensor into one global heap",
-      "Disable device placement",
-      "Convert tensors into source headers"
+      "Actors coordinate coarse-grained execution roles such as expert workers, routing, batching and supervision",
+      "Tensors hold numerical data with shape and device placement, graphs represent mathematical dependencies, and kernels execute numerical operations",
+      "Moving a tensor between actors or devices needs explicit transfer/share semantics rather than implicit unbounded copying",
+      "Do not spawn an actor per neuron, tensor element, graph node or kernel launch; within one device use the GPU execution model",
+      "A tensor handle implies a deep copy so aliasing and lifetime can be ignored",
+      "The proposal claims current compilers already execute full tensor and autodiff programs"
     ],
-    [
-      0
-    ],
-    "Mesh-aware sharding expresses how tensor partitions are placed across devices. A compiler/runtime must account for communication, layout and memory budgets; the syntax is a proposed distributed ML primitive.",
-    "Think about partitioning a large array across a device topology."
+    [0, 1, 2, 3],
+    "Deep-learning computation v1 is a design proposal: parser, type checker, runtime and backend support are NOT_VERIFIED. It separates concerns: actors coordinate work, tensors hold numerical data, graphs represent mathematical dependencies and kernels execute numerical operations. A tensor handle does not imply deep copy; aliasing and lifetimes are explicit, and moving a tensor across actors or devices requires explicit transfer/share semantics. Fine-grained numerical work stays in the GPU execution model rather than actor-per-element scheduling. The proposal does not require Python at runtime and does not claim current compiler support.",
+    "Separate coordination from numerical storage and execution."
   ],
   [
-    "What does atto build do?",
+    "What is the role of the atto build command in the illustrative CLI workflow?",
     [
-      "Invokes attoc under the hood to build the project",
-      "Interprets the source without compiling",
-      "Runs the existing executable only",
-      "Starts an actor supervisor without building"
+      "Build project artifacts through the compiler toolchain ahead of time, without interpreting or launching the program; atto build --aot is an illustrative/proposed CLI form",
+      "Interpret each source statement directly without compiling",
+      "Only launch an existing executable without considering compilation",
+      "Start an actor supervisor without building artifacts"
     ],
-    [
-      0
-    ],
-    "atto build is the project-level driver command. It invokes attoc to compile the relevant source and produce build artifacts, coordinating dependencies and configuration as supported. It does not imply executing the resulting program.",
-    "Distinguish the project driver from the compiler executable."
+    [0],
+    "The open-infrastructure slideshow shows atto build --aot as an illustrative, proposed CLI step that compiles AOT artifacts before deployment or activation. The contributing CLI status table reports an implemented atto run launcher while some scheduler/debugger configuration remains proposed, so do not treat every illustrative command as shipped or uniform across backends. The driver can coordinate backend tools; it does not replace the compiler with an interpreter, and building is distinct from deploying or running.",
+    "Distinguish compilation from deployment and from runtime execution."
   ],
   [
-    "How is incremental compilation intended to work in Atto?",
+    "How is incremental compilation intended to work in Atto? (Pick true statements.)",
     [
-      "Reuse valid cached compilation results",
-      "Track package and namespace dependencies",
-      "Use actor interfaces as additional analysis boundaries",
-      "Invalidate affected dependents when relevant contracts change",
-      "Recompile every file regardless of changes",
-      "Ignore ownership and effect changes"
+      "Reuse cached parsing, checking or code generation when inputs and dependency contracts remain valid",
+      "Treat package and namespace scopes as explicit invalidation boundaries, with implementation-only edits avoiding rechecks when public interface digests are unchanged",
+      "Use generated semantic interfaces to separate API, ABI, implementation, embedding, effects, ownership and proof dependencies",
+      "Allow actor interfaces and heaps to define additional analysis and invalidation boundaries once message and ownership contracts are validated",
+      "Invalidate affected dependents when ABI, ownership, effect or other relevant contracts change",
+      "Recompile every source file regardless of change or cache validity",
+      "Ignore ownership and effect changes because actor heaps isolate state"
     ],
-    [
-      0,
-      1,
-      2,
-      3
-    ],
-    "Incremental compilation reuses analysis and code generation when inputs and dependency contracts remain valid. Packages, namespaces and actor boundaries can localize invalidation. Separate actor heaps and typed message interfaces can reduce cross-boundary borrow checking, but changed ABI, ownership, effects or optimization dependencies must invalidate affected artifacts.",
-    "Think about what can be reused safely and what must be invalidated."
+    [0, 1, 2, 3, 4],
+    "Package manifests v3 defines concrete file/namespace/package invalidation behavior, including implementation-only edits and early cutoff for portable public surfaces; Java reports implementation while other backends are NOT_EXECUTED. Generated semantic interfaces v1 proposes resolving declarations and separating API, ABI, implementation, embedding, effects, ownership and proof dependencies, with source authoritative and no .attoh text accepted as a cache key. Actor-level boundaries are a design target requiring validated message/effect/ownership contracts, not automatic from heap isolation. ABI, ownership, effect or dependency changes must still invalidate affected artifacts.",
+    "Reuse what is unchanged, invalidate what depends on changed contracts."
   ],
   [
-    "How does Atto's borrow checking address shallow-copy aliasing problems familiar from Go?",
+    "How does Atto's ownership model address shallow-copy aliasing problems familiar from Go? (Pick true statements.)",
     [
-      "Track shared aliases and forbid writes while shared readers exist",
-      "Distinguish copy! shared views from copy!! independent deep copies",
+      "Track shared aliases and forbid writes while shared read access exists",
+      "copy! creates a shallow fresh root and permits retaining mutable descendants only under verified transactional read-only sharing, rejecting unproved cases",
+      "copy!! provides an explicit independently mutable deep copy under DeepCopyable and verified graph-copy rules",
       "Treat every shallow copy as independent mutable storage",
-      "Rely on tracing GC to prevent conflicting writes"
+      "Rely on tracing GC to detect and prevent conflicting writes"
     ],
-    [
-      0,
-      1
-    ],
-    "Go assignments can copy descriptors or aggregate fields while retaining references to shared backing storage, as with slices and maps. Go does not impose a general static ownership discipline on these aliases. Atto intends to track shared views, including nested aliases, and prevent conflicting mutation; copy!! instead creates independent ownership. Garbage collection alone cannot enforce these access rules.",
-    "Copying a descriptor is not the same as copying its backing storage."
+    [0, 1, 2],
+    "Go assignments can copy slice descriptors or aggregate fields while retaining references to shared backing storage, and Go does not impose a general static ownership discipline on those aliases. Atto's candidate copy/ownership contract tracks shared read aliases and rejects unverified shallow sharing with E_COPY_SHALLOW_ALIAS instead of silently copying deeply or allowing conflicting mutation. copy! produces a fresh root with verified sharing rules; copy!! is an explicit deep copy requiring separate DeepCopyable capability and verified graph traversal. Garbage collection alone cannot enforce these access rules, and this contract is not yet implemented across compilers.",
+    "Copying an outer descriptor is not the same as copying its backing storage."
   ],
   [
-    "What does atto run do?",
+    "What does the atto run entry point do, and what is its implementation status?",
     [
-      "Invokes attoc and then executes the resulting binary",
-      "Interprets each source statement",
-      "Only generates native headers",
-      "Runs a binary without considering compilation"
+      "Build and launch the program through the toolchain; the launcher is reported implemented, while scheduler-policy configuration is proposed and not consumed by the built CLI",
+      "Interpret each .atto statement directly without compilation",
+      "Only generate native headers and never execute code",
+      "Always deploy to a remote cluster and skip local build steps"
     ],
-    [
-      0
-    ],
-    "The intended atto run workflow builds through attoc and then executes the produced binary, conceptually exec <binary> on a suitable native host. A driver may reuse valid build artifacts; the exact launch mechanism can vary by target. It is not an interpreter.",
-    "Think of a build step followed by a launch step."
+    [0],
+    "The contributing CLI table lists atto run as a build/run entry point implemented as a launcher, with raw --compiler-arg passthrough documented. The scheduler policy schema exists but is not consumed by the built CLI, and atto run --debugger is proposed rather than shipped behavior. It is not an interpreter; the driver builds/launches through the toolchain, and exact launch mechanics may vary by target. Do not confuse this with illustrative atto build --aot or atto deploy steps.",
+    "Think of a build step followed by a launch step, with proposed flags distinct from implemented ones."
   ],
   [
-    "Which compiler is intended for ephemeral Lambda functions and small CLI tools?",
+    "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?",
     [
       "atto-source.mini",
-      "atto-source.mlir",
-      "atto-source.lean",
-      "OresVM"
+      "atto-source.rs",
+      "atto-source.java",
+      "atto-source.hdl"
     ],
-    [
-      0
-    ],
-    "atto-source.mini is the lightweight, task-oriented compiler intended for short-lived workloads such as command-line utilities and ephemeral functions. Such workloads prioritize startup and small deployment footprint over long-running actor infrastructure. Actual performance requires benchmarks.",
-    "Think about the compiler designed for minimal, task-oriented workloads."
+    [0],
+    "atto-source.mini is listed as a Cranelift AOT, actor-free compiler intended for lightweight workloads such as serverless lambdas and CLI tools. Contributing notes say actors are rejected pre-IR, a restricted Linux x86_64 scalar bootstrap exists, and no full-language AOT is certified. atto-source.rs is the Rust authored to Wasm browser compiler, atto-source.java targets JVM/GraalVM Native Image, and atto-source.hdl is experimental hardware/RTL work.",
+    "Think of the compiler designed for small, actor-free workloads."
   ],
   [
-    "Which are suitable use cases for long-running actors?",
+    "Which are suitable use cases for long-running actors? (Pick all that apply.)",
     [
-      "Web Socket connection management",
-      "Durable actor state",
-      "Recoverable and replayable systems",
-      "Stateful computation and workflows",
+      "Persistent connection management",
+      "Durable actor state and recovery",
+      "Recoverable, replayable event-driven systems",
+      "Stateful workflows and multi-step business processes",
       "Device sessions and industrial control",
       "Agent memory and orchestration",
       "Persistent multiplayer sessions",
-      "Guaranteeing exactly-once external effects without a protocol"
+      "Guaranteeing exactly-once external effects without an idempotency or transaction protocol",
+      "Replacing every stateless function even when no identity is needed"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6
-    ],
-    "Long-running actors maintain logical identity and state across messages. They can manage connections, workflows, sessions, devices and agents; durable variants can checkpoint and recover. Replay requires suitable event records and deterministic or recorded effects. Long lifetime alone does not guarantee durability or exactly-once external effects.",
+    [0, 1, 2, 3, 4, 5, 6],
+    "Long-running actors maintain logical identity and state across messages, so they fit connections, workflows, sessions, devices, agents and other stateful or recoverable workloads. Durable variants can checkpoint and recover where implemented. Replay requires event records and deterministic or recorded effects; long lifetime alone does not guarantee durability or exactly-once external effects, which need explicit protocols or idempotency. Stateless functions remain appropriate when no identity or retained state is needed. These are design-target use cases, not a claim that every listed workload is already qualified.",
     "Look for workloads that benefit from retaining identity or state across events."
   ],
   [
-    "What is the difference between serial actor execution and single-thread affinity?",
+    "What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",
     [
-      "Serial execution admits one message at a time",
-      "Thread affinity restricts execution to one selected worker thread",
-      "They are independent scheduling constraints",
-      "An actor restricted to one worker thread automatically processes only one message at a time",
-      "Every serial actor must permanently execute on the same worker thread"
+      "Serial admission has a one-live-DATA-receive gate and, under the proposed policy, a hard Fixed(1) carrier ceiling for the actor and its child Tasks",
+      "Affinity policies (none, sticky, pinned, dedicated) govern worker placement and are independent of logical message admission",
+      "A serial actor may run non-receive methods or child Tasks on its one carrier while its receive is suspended, without executing them simultaneously on another carrier",
+      "A pinned or dedicated single-worker actor automatically becomes semantically serial",
+      "A serial actor's suspended receive releases its physical carrier while retaining its logical stack, permit and quota",
+      "Single-thread affinity guarantees OS CPU pinning and hard real-time behavior"
     ],
-    [
-      0,
-      1,
-      2
-    ],
-    "Serial admission limits logical message processing to one invocation at a time. Thread affinity restricts which physical pool worker may execute the actor. A serial actor may move between workers when allowed, while an actor restricted to one worker thread could interleave multiple message invocations across suspension points unless serial admission is also enabled. The two policies can be combined.",
-    "Separate logical message admission from physical worker selection."
+    [0, 1, 2, 4],
+    "Actor scheduling policy v1 is proposed and not compiler or guest verified. Serial admission is a one-live-DATA-receive gate; the proposed declaration also has a Fixed(1) physical carrier cap covering receive, non-receive methods and child Tasks. Suspended receives release the physical carrier but retain logical state; other methods/Tasks may interleave on that one carrier, never simultaneously on another. Affinity is a separate axis: none, sticky (default soft preference), pinned (one shared nominated worker, not exclusive) and dedicated (exclusive reserved carrier under budget admission). Affinity is scheduler policy, not OS CPU pinning, hard-real-time certification or a security boundary; pinning a worker does not make an actor semantically serial.",
+    "Separate logical receive admission from physical worker placement."
   ],
   [
-    "What is a TenantVM in Atto?",
+    "What is a TenantVM in Atto? (Pick true statements.)",
     [
-      "A logical tenant execution and isolation boundary hosted by OresVM",
-      "A container for tenant actors, lifecycle and resource policies",
-      "A boundary that can restrict host capabilities according to its isolation profile",
-      "An execution environment that can coexist with other TenantVMs in one OS process",
-      "Always a separate hardware virtual machine",
-      "An interpreter required to execute Atto source",
-      "A guarantee that every tenant has identical security isolation regardless of profile"
+      "A logical per-tenant execution and isolation boundary inside one OresVM, owning tenant-private symbols, grants, budgets, actor registry and lifecycle",
+      "An identity of tenant principal plus generation plus opaque host-issued authority, not a guest-supplied name or reconstructible ActorRef",
+      "A boundary whose guarantees depend on the validated profile; untrusted execution needs a real validated sandbox and fails closed when unavailable",
+      "A domain that may coexist with other TenantVMs in one OS process, sharing approved immutable code and runtime infrastructure",
+      "Always a separate hardware virtual machine or dedicated OS process",
+      "A source interpreter required to execute Atto source",
+      "A guarantee that all tenants receive identical isolation regardless of profile",
+      "An authority any actor can mint simply by passing the tenant's name"
     ],
-    [
-      0,
-      1,
-      2,
-      3
-    ],
-    "A TenantVM is a logical guest environment for a tenant's compiled Atto application and actors. OresVM hosts scheduling and capability services; multiple TenantVMs can coexist in one OS process, potentially sharing runtime infrastructure and executable code while maintaining tenant-specific state and policies. Trusted shared, trusted isolated and untrusted WASM profiles can enforce different boundaries. TenantVM lifecycle can support recovery and hibernation where implemented. A TenantVM is not necessarily a hardware VM, and isolation guarantees depend on the selected profile and its qualification.",
-    "Distinguish a logical tenant boundary from an OS process, a hardware VM and a source interpreter."
+    [0, 1, 2, 3],
+    "TenantVM is the canonical target term for a per-tenant execution/isolation domain inside an OresVM. One OresVM may supervise many TenantVMs in one OS process; approved immutable code may be shared while tenant-private mappings, grants, budgets, actors and lifecycle stay separate. Identity is (tenant principal, generation, opaque host-issued authority); restarts create a new generation and authority. TenantVM is not automatically a hardware VM, OS process or source interpreter, and a separate OS process is optional defense in depth. Isolation depends on the selected and qualified profile; untrusted execution requires an actual validated boundary and unsupported backends must fail closed. Historical spellings remain compatibility-preserved; this terminology is not backend certification.",
+    "Distinguish a logical tenant boundary from a hardware VM, OS process and interpreter."
   ],
   [
-    "How does Atto differ from Rust, and what do they have in common? (Pick true statements)",
+    "How does Atto's target design compare with Rust? (Pick true statements.)",
     [
-      "Actor-native primitives and separate actor heaps",
-      "Object parameters borrowed by default",
-      "Integrated supervision",
-      "Automatic reclamation without tracing GC, a goal shared with Rust",
-      "Rust requires tracing GC",
-      "Rust cannot implement actors",
-      "Actor boundaries as additional incremental compilation units"
+      "Atto intends actor-native primitives, per-incarnation actor heaps and integrated supervision as language and runtime design targets",
+      "Atto intends ordinary nonprimitive parameters to be borrowed by default in the opt-in borrow-default profile",
+      "Both pursue memory safety without requiring a tracing GC for ordinary ownership, though backend qualification differs",
+      "Actor boundaries are proposed as additional incremental analysis and compilation units beyond packages and modules",
+      "Rust requires tracing GC for memory safety",
+      "Rust cannot implement actors or isolated heaps because of its ownership model",
+      "Atto's borrow-default and actor designs are already certified across all compilers"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      6
-    ],
-    "Rust and Atto both pursue memory safety without requiring tracing GC. Rust uses ownership and explicit borrowing in its type system; Atto intends default object borrowing and actor-native isolation, supervision and incremental boundaries. Rust libraries can implement actor systems, so the difference is built-in architecture, not impossibility in Rust. Automatic reclamation is a similarity rather than a unique differentiator.",
+    [0, 1, 2, 3],
+    "Rust uses ownership and explicit borrowing in its type system without requiring tracing GC, and Rust libraries can implement actor systems and heaps. Atto's target differs by intending actor-native primitives, per-incarnation heaps, supervision and default borrowing for ordinary nonprimitive parameters (an opt-in profile with bounded evidence, not a global production switch). Actor boundaries are proposed additional analysis units. Automatic reclamation without tracing GC is a shared goal, not a unique differentiator, and Atto's designs are not certified across all compilers.",
     "Compare built-in abstractions and shared goals, not what libraries can implement."
   ],
   [
-    "What does rebind permit in Atto?",
+    "What does rebind permit in Atto's opt-in borrow-default profile? (Pick true statements.)",
     [
-      "Reassign a local parameter to a different referent",
-      "Give the compiler an opportunity to avoid unnecessary reference materialization for ordinary borrows",
-      "Automatically deep-copy an object",
-      "Change the caller's original binding",
-      "Automatically grant mutable access to fields",
-      "Separate binding reassignment from object mutation"
+      "A formal marked rebind may be reassigned locally with set p <- bob;, without changing the caller's binding",
+      "Ordinary non-rebind parameters are fixed by default and reject local reassignment",
+      "rebind is local parameter rebinding, not caller write-back, and does not grant field mutability or automatically deep-copy an object",
+      "set p = bob;, rebind p = bob; and bare p = bob; are accepted spellings for rebinding",
+      "mut governs writes through the binding while take! separately governs ownership transfer at entry",
+      "rebind participates in overload selection and override compatibility"
     ],
-    [
-      0,
-      1,
-      5
-    ],
-    "An ordinary borrowed object parameter does not grant local rebinding permission. A declaration such as rebind Person p permits set p = bob, subject to ownership and lifetime checks, without changing the caller's binding. Java passes reference values by value, allowing local reassignment without copying the object. Atto makes that permission explicit; this can help avoid unnecessary reference materialization but does not guarantee zero machine-level pointer moves. Java and Rust optimizers can also remove redundant copies.",
-    "Changing which object a binding refers to differs from changing the object itself."
+    [0, 1, 2, 4],
+    "Implicit argument borrowing v1 is a target for the opt-in borrow-default profile and guest execution is unverified. Parameter bindings are fixed by default; rebind opts an individual body-bearing formal into local reassignment. The canonical operation is set f <- expression; never set f = expression; or rebind f = expression; or bare assignment. rebind belongs to the implementation, not overload selection or override compatibility. mut governs writes through the binding and take! governs entry ownership transfer; rebinding does not grant writable referent authority, promote a loan to ownership, or write back to the caller. The compiler should preserve incoming reference reuse where possible, but no speed advantage is claimed without matched measurement.",
+    "Changing which object a local binding refers to differs from mutating the object or caller binding."
   ],
   [
-    "How do Rust Send and Sync relate to Atto actor ownership?",
+    "How do Rust Send and Sync compare with Atto actor ownership? (Pick true statements.)",
     [
-      "Send permits safe transfer across threads",
-      "Sync permits safe sharing of references across threads",
-      "Atto actor heaps introduce additional ownership boundaries",
-      "Typed messages can transfer ownership across actor boundaries",
-      "Separate heaps eliminate all concurrency safety requirements",
-      "Atto native threads still need thread-safety rules"
+      "Rust Send permits safe transfer of ownership across threads; Sync permits shared references to be used across threads",
+      "Atto adds actor heap and typed message boundaries where Sendable is not automatically Serializable",
+      "Atto same-tenant messaging applies checked move (take!), frozen sharing (share!) or safe copy, with atomic mailbox rejection rolling back pending transfer",
+      "Atto native threads, where permitted, still need synchronization and ownership rules",
+      "Separate actor heaps eliminate all need for message type, effect, ownership or capability checks",
+      "Rust cannot express isolated heaps or message passing without tracing GC",
+      "Serializable alone makes a value safe for cross-tenant delivery without a broker or wire contract"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      5
-    ],
-    "Rust Send describes safe transfer across threads; Sync means shared references can safely be sent across threads. Atto additionally establishes actor heap boundaries and typed message transfer contracts. Rust can implement isolated actor heaps too. Atto native threads, where permitted, still require synchronization and ownership checks, as do concurrent handlers within an actor.",
-    "A thread boundary is not necessarily a heap boundary."
+    [0, 1, 2, 3],
+    "Rust Send and Sync are compile-time thread-safety bounds. Atto adds actor heap isolation and typed message contracts, but same-tenant and cross-tenant transport have distinct rules. Under the proposed execution classes, Sendable is not automatically Serializable: same-tenant messaging uses exclusive move, frozen sharing or safe copy with atomic rejection rollback, while cross-tenant delivery is trusted-broker-only with bounded versioned wire payloads and rejects pointers, mutable aliases, borrowed references, handles and callbacks. Atto native threads still require ownership/synchronization, and a serializable type alone is not cross-tenant authority. This is target semantics, not implementation parity.",
+    "A thread boundary is not automatically a tenant wire boundary."
   ],
   [
-    "Why might Atto potentially compile faster than Rust?",
+    "Why might Atto potentially compile faster than Rust? (Pick plausible architectural reasons, not measured results.)",
     [
-      "Actor boundaries can localize borrow checking",
-      "Separate heaps restrict cross-actor mutable aliasing",
-      "Stable message contracts can reduce incremental invalidation",
-      "Atto's isolated actor heaps and typed message boundaries provide additional actor-level units for parallel ownership analysis, beyond conventional package and module boundaries",
-      "Atto does not need type checking",
-      "Atto can ignore lifetime safety"
+      "Actor boundaries can localize borrow and ownership analysis",
+      "Separate heaps limit cross-actor mutable aliasing and reduce alias obligations crossing the boundary",
+      "Stable typed message and interface contracts can reduce incremental invalidation and expose independent work for parallel analysis",
+      "Private implementation edits may permit cache reuse or early cutoff when public interface contracts are unchanged",
+      "Atto does not need type checking or lifetime safety",
+      "Atto has been benchmarked as universally faster than Rust",
+      "Actor isolation guarantees zero build time for schema changes"
     ],
-    [
-      0,
-      1,
-      2,
-      3
-    ],
-    "Packages, namespaces and actors can provide incremental analysis boundaries. Typed message interfaces and separate heaps can limit how far ownership analysis propagates. Changed ABI, effects or ownership contracts still require invalidation. This is a potential architectural advantage, not a measured general speed advantage over Rust.",
-    "Consider how much analysis is needed after a local change."
+    [0, 1, 2, 3],
+    "Actor-owned heaps and typed message boundaries can localize ownership analysis and create additional incremental units. Paper 71 and package-model work treat these as potential architectural advantages requiring measurement, not measured general speed advantages over Rust. Rust also has incremental and parallel compilation and package/module boundaries. Changed ABI, effects, ownership or schema contracts still invalidate affected work, and type/lifetime checking remains essential. Any claim of faster builds requires reproducible cold, incremental and schema-change benchmarks.",
+    "Consider analysis locality and invalidation, not skipping safety or benchmarks."
   ],
   [
-    "What does zero-GC mean in Atto?",
+    "What does zero-GC mean in Atto's target design? (Pick true statements.)",
     [
-      "Memory can be reclaimed automatically",
-      "The compiler determines safe reclamation points where possible",
-      "No tracing garbage collector is required",
-      "Every allocation must be manually freed",
-      "Actor heap lifetimes offer reclamation opportunities",
-      "Memory leaks are impossible in every program"
+      "The intended model reclaims guest-owned memory through compiler-planned ownership, lifetimes, drops and actor heap lifecycle without requiring a tracing GC",
+      "Backends may still use host-managed GC for facades or metadata, or run tracing GC on managed hosts; zero-GC or guest-AOT claims require exact backend qualification",
+      "Every allocation must be manually freed by the programmer",
+      "Memory leaks are impossible in every program",
+      "Actor heap retirement after physical quiescence and payload scrubbing is part of the target reclamation lifecycle",
+      "Zero-GC is already certified identically on Java, .NET and every backend"
     ],
-    [
-      0,
-      1,
-      2,
-      4
-    ],
-    "Atto targets automatic compiler-managed reclamation without tracing GC. Ownership analysis, lifetime analysis, generated destruction and actor heap lifecycle can cooperate to reclaim resources. This shares fundamental goals with Rust and differs from tracing collectors used in Java, Go and Erlang. It does not guarantee absence of all leaks.",
-    "Automatic memory management need not mean tracing garbage collection."
+    [0, 1, 4],
+    "Atto targets automatic compiler-managed reclamation without requiring a tracing GC, using ownership/lifetime analysis, compiler-emitted drops, bounded arenas and actor heap lifecycle. Oversized heaps, loans, pins and retirement quiescence still matter; the target does not promise leak-freedom for every program or manual freeing. Managed hosts complicate the claim: Java/GraalVM uses JVM-managed facades and metadata (minimum GC, not zero GC), and .NET NativeAOT still has managed GC; backend bookkeeping may be managed while heap payload bytes may not. Zero-GC/guest AOT support must be qualified per backend and is not universal parity.",
+    "Automatic reclamation without tracing GC has backend caveats and no leak-proof guarantee."
   ],
   [
-    "How do tasks, actors and native threads differ in Atto? (Pick true statements)",
+    "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)",
     [
-      "Tasks represent units of computation",
-      "Actors provide identity, message handling and isolated state",
-      "Native threads are OS scheduling resources",
-      "Every actor requires its own native thread",
-      "Tasks and actors can use shared thread pools",
-      "Native threads are preferred for every application"
+      "Tasks represent units of computation that can suspend and resume",
+      "Actors add identity, mailbox, sealed state and supervision semantics",
+      "Native threads are OS scheduling resources; actors and tasks use runtime carrier pools rather than owning a thread each",
+      "Every actor requires its own dedicated OS thread",
+      "Direct native thread creation is intended inside untrusted TenantVMs",
+      "Actor serialization, affinity and one-heap-per-incarnation rules are distinct scheduling and ownership constraints"
     ],
-    [
-      0,
-      1,
-      2,
-      4
-    ],
-    "Tasks and actors express logical concurrency, while native threads provide physical execution resources. OresScheduler can dispatch independent work onto shared workers. Native threads are available in appropriate host contexts but direct native thread creation is not intended inside TenantVMs. Actor serialization and thread affinity are separate scheduling policies.",
-    "Logical concurrency differs from physical execution."
+    [0, 1, 2, 5],
+    "Tasks and actors are logical concurrency abstractions; native threads are physical OS resources managed by the runtime carrier pools. Actors own identity, mailbox, sealed state and supervision, but do not own OS threads by default and need not be pinned to one. Direct native thread creation is not intended inside untrusted TenantVMs, which have no ambient OS access. Serialization, affinity and per-incarnation heaps are separate policies/constraints. This is target architecture with backend-dependent implementation status.",
+    "Logical concurrency differs from physical execution resources."
   ],
   [
-    "Why distinguish suspending and non-suspending functions?",
+    "Why distinguish suspending and non-suspending functions? (Pick true statements.)",
     [
-      "Suspension affects resource lifetimes",
-      "Suspension affects cancellation behavior",
-      "The compiler needs execution-effect information",
-      "All functions should hide suspension",
-      "Explicit contracts help prevent accidental blocking or suspension",
-      "Suspension always creates an OS thread"
+      "Suspension may happen zero or more times, so callers and the compiler must reason about resource retention and lifetimes across suspension",
+      "Suspension affects cancellation, cleanup and borrow-validity obligations",
+      "Execution-effect information must be tracked through callable types, signatures and interfaces",
+      "A can-suspend function always yields to the scheduler and always allocates an OS thread",
+      "Explicit contracts prevent accidental blocking or suspension and hide nothing from callers",
+      "A possibly suspending closure may be assigned to an incompatible nonsuspending callback"
     ],
-    [
-      0,
-      1,
-      2,
-      4
-    ],
-    "Atto preserves explicit execution and effect coloring for functions, methods and routines. A suspends fnc exposes possible suspension so callers and compilers can reason about resource retention, cancellation and borrowing across suspension. Execution polymorphism must preserve relevant contracts rather than hide them.",
-    "Consider what happens to borrowed resources when execution temporarily stops."
+    [0, 1, 2, 4],
+    "The suspends fnc effect marks possible suspension, not mandatory suspension: zero explicit suspensions or an immediately ready operation is legal. Explicit execution/effect information lets callers and compilers reason about resource retention, cancellation, cleanup, borrow validity across await and scheduler behavior, rather than hiding suspension or accidental blocking. Borrowing across await needs pinned-frame/lifetime proof, and a possibly suspending closure cannot be assigned to an incompatible nonsuspending callback. Contract preservation is a target; backend admission is qualified separately.",
+    "What must a caller know about borrowed resources when execution may pause?"
   ],
   [
-    "Why support callback invocation cardinality contracts?",
+    "Why support callback invocation cardinality contracts? (Pick true statements.)",
     [
-      "Express whether a callback may run zero, one or multiple times",
-      "Determine captured resource lifetimes",
-      "Prevent repeated consumption of owned resources",
-      "Improve closure allocation and reclamation opportunities",
-      "Guarantee every callback runs exactly once",
-      "Improve correctness across cancellation"
+      "Express whether a callback may run zero, one or multiple times so ownership and lifetime analysis can reason about captures and cleanup",
+      "Prevent repeated consumption of an exclusively owned or linear resource captured by a callback",
+      "Account for callbacks that may never run, requiring cleanup or retirement on that path",
+      "Inform escape analysis, closure allocation, cancellation and reclamation where the compiler can verify invocation counts",
+      "Guarantee every callback runs exactly once by itself",
+      "Make Kotlin's callsInPlace or Rust's FnOnce bounds equivalent to a verified global proof",
+      "Eliminate the need to specify normal, failure and cancellation paths"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      5
-    ],
-    "Invocation contracts let the compiler reason about callback counts along control-flow paths. A closure consuming an exclusively owned resource cannot consume it twice. A callback that may never run needs a cleanup path. These contracts can inform escape analysis, allocation and cancellation-safe retirement. Language comparison: Kotlin has experimental callsInPlace contracts with EXACTLY_ONCE, AT_MOST_ONCE and AT_LEAST_ONCE; these inform caller analysis but should not be confused with a general proof of the implementation's promise. Rust's FnOnce allows a consuming call at most once through that bound, but the closure can be dropped without calling it; Fn and FnMut permit repeated calls without guaranteeing a minimum. Java, C#, Go, JavaScript, TypeScript, Python and C++ ordinary callback types do not express or enforce a general invocation-count contract; particular APIs, static analyzers and custom wrappers may impose additional rules. Atto's intended distinction is verified invocation counts integrated with ownership, capture lifetimes, cancellation and reclamation, rather than merely trusting documentation. Exact guarantees depend on the declared normal-return, failure and cancellation paths. References: https://kotlinlang.org/api/latest/jvm/stdlib/kotlin.contracts/-invocation-kind/ and https://doc.rust-lang.org/core/ops/function/trait.FnOnce.html.",
-    "What if a callback captures a resource that can only be consumed once?"
+    [0, 1, 2, 3],
+    "Canonical lambda and closure proposals require capture analysis and state that moved values cannot be reused and repeated closure invocation may not duplicate linear resources, so invocation cardinality must respect ownership. Captures must be cleaned up on normal, exceptional and cancellation exits, including callbacks that never run. Cardinality contracts can inform closure placement, lease/lifecycle reclamation and escape analysis, but only when checks cover all normal, failure and cancellation paths; a contract does not guarantee callbacks run exactly once. Kotlin's experimental callsInPlace offers EXACTLY_ONCE, AT_MOST_ONCE and AT_LEAST_ONCE for caller analysis; Rust FnOnce allows at most one consuming call through that bound and may be dropped uncalled. Neither is a general proof of every implementation promise. Atto's integrated verified approach is a target, not an implemented guarantee.",
+    "What if a callback captures a resource that can be consumed only once, or may never run?"
   ],
   [
-    "What are potential benefits of hot-loading actors and supervisors?",
+    "What are potential benefits and requirements of hot-upgrading actor implementations and actor-supervisors? (Pick true statements.)",
     [
-      "Update parts of an application without restarting the entire process",
-      "Preserve unaffected actors and connections",
-      "Support controlled upgrades",
-      "Support versioned state migration",
-      "Eliminate compatibility checks",
-      "Reduce deployment disruption"
+      "Replace an actor incarnation's code generation while preserving its identity, ActorRefs, supervision links and group memberships",
+      "Keep unaffected actors and connections running and reduce deployment disruption",
+      "Drain generation-N stacks on generation-N code, then keep or migrate the heap and handle queued mail according to compatibility",
+      "Roll back on failed migration because a schema change uses copy-then-switch and leaves the old heap and generation installed",
+      "Hot-upgrade ordinary standalone functions, classes, modules and foreign libraries independently",
+      "Eliminate compatibility checks for message protocols, schemas, effects, capabilities or shared dependencies",
+      "Silently fall back to restart when an upgrade is unsupported or mail conversion fails"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      5
-    ],
-    "Actor and supervision boundaries can become deployment units. Safe hot loading requires compatible message interfaces, state schemas, ownership rules, and controlled handling of in-flight invocations. Unaffected actors may continue operating when the upgrade protocol permits it; this is an intended capability, not a guarantee for every upgrade.",
-    "Imagine an application with thousands of active Web Socket connections."
+    [0, 1, 2, 3],
+    "Chapter 27 limits current live hot loading and upgrade to actor implementations; a supervisor qualifies only when it is itself an actor. Dynamic linking is not hot loading or live upgrade, and ordinary functions, classes, modules, foreign libraries and runtime subsystems are not independently hot-upgradeable. A supported upgrade freezes admission, drains running/suspended generation-N stacks on generation-N code without rewriting or migrating frames, keeps or migrates the heap via a bounded total migrate CONTROL turn with no I/O or await, publishes code/heap/epoch atomically (copy-then-switch enables rollback), and rejects unconvertible queued mail as a typed failure to the sender. Unsupported targets or non-actor requests fail closed rather than silently restart. Java host Behaviors support some features; compiled source actors fail closed until compiler state schemas exist, and other backends mostly lack it.",
+    "Preserve identity while draining old work; distinguish upgrade from restart."
   ],
   [
-    "Why can a long-running Atto process contain application and infrastructure actors?",
+    "Why can a long-running Atto process contain application and infrastructure actors? (Pick true statements.)",
     [
-      "Infrastructure services can themselves be actors",
-      "Both can use common supervision primitives",
-      "Actors can manage routing, storage and reconciliation",
-      "Every infrastructure component needs a separate OS process",
-      "Isolated tenants can potentially share runtime infrastructure",
-      "The architecture can reduce unnecessary deployment boundaries"
+      "Infrastructure services can themselves be actors using common supervision, typed messaging and lifecycle primitives",
+      "Actors can implement routing, storage services, reconciliation, placement and rollout coordination",
+      "Isolated tenants may share approved immutable runtime infrastructure in one OresVM or process while keeping tenant-private state and budgets",
+      "This architecture can reduce unnecessary deployment boundaries and duplicated runtime overhead as a design target",
+      "Every infrastructure component must run in its own OS process",
+      "Shared-process hosting guarantees zero native faults and no timing side channels",
+      "Combining application and infrastructure actors removes the need for isolation profiles or external storage where durability requires it"
     ],
-    [
-      0,
-      1,
-      2,
-      4,
-      5
-    ],
-    "Atto's infrastructure vision allows application and infrastructure actors within a process or fleet. Independently supervised actors can manage sessions, workflows, routing, storage replication and reconciliation. Shared runtime infrastructure may reduce overhead, but distributed fault domains, external storage and stronger isolation remain necessary where appropriate.",
-    "What if infrastructure is itself part of the actor system?"
+    [0, 1, 2, 3],
+    "Atto's open-infrastructure and actor thesis places application and infrastructure actors in a process or fleet where the same supervision, messaging and lifecycle primitives can manage routing, storage, reconciliation, placement and rollout. Sharing approved immutable runtime code may reduce overhead. This is a design target, not a universal deployment guarantee: distributed fault domains, external durable storage, stronger isolation and host security remain necessary where required, and shared-process native faults or timing side channels are not eliminated. Runbook and qualification evidence are still needed for each deployment.",
+    "What if infrastructure itself is implemented with the same actor primitives?"
   ],
   [
     "Why does the Atto ecosystem use many repositories? Select all that apply.",
     [
-      "Different AGENTS.md instructions for different contexts",
+      "Different AGENTS.md instructions and contexts for different components",
       "Different permissions, security boundaries and ownership",
-      "Independent deployment and release schedules",
-      "Large monorepos can become cumbersome to navigate and build",
-      "AI agents and automation can reduce multi-repository coordination costs",
-      "Decouple components that should evolve independently",
+      "Independent deployment, versioning and release schedules",
+      "Avoiding unwieldy monorepo navigation and builds",
+      "AI agents and automation can reduce cross-repository coordination costs",
+      "Decoupling components that should evolve independently",
       "Every source file needs its own repository",
-      "Multiple repositories automatically eliminate dependency problems"
+      "Multiple repositories automatically eliminate dependency-management problems"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5
-    ],
-    "Repository boundaries can align with ownership, security, release cadence and architectural interfaces. Focused AGENTS.md files help agents work within the relevant context, although monorepos can also use nested instructions. AI agents can help coordinate cross-repository changes, but do not remove the need for integration tests and dependency management. Independent repositories are useful when independence is real, not merely organizational.",
+    [0, 1, 2, 3, 4, 5],
+    "Repository boundaries can align with ownership, security, release cadence and architectural interfaces. Focused AGENTS.md files help agents work within relevant context, although monorepos can also use nested instructions. AI agents and automation can lower coordination costs but do not remove integration tests, version compatibility or dependency management. Independent repositories are useful when independence is real; they do not solve dependency problems automatically and one file per repository is not the rationale.",
     "Think about ownership, deployment, context and coupling."
   ],
   [
-    "What are the downsides of managing many repositories? Select all that apply.",
+    "What are downsides of managing many repositories? Select all that apply.",
     [
-      "Cross-repository changes may require coordinated pull requests and releases",
+      "Cross-repository changes may require coordinated pull requests, compatible versions and ordered releases",
       "Dependency version skew and incompatible interfaces",
       "Duplicated CI, configuration and governance maintenance",
-      "Harder cross-repository refactoring, discovery and integration testing",
+      "Harder discovery, cross-repository refactoring and integration testing",
       "More administrative overhead and potential policy drift",
       "Multiple repositories make independent deployment impossible",
-      "Every multi-repository system necessarily performs worse at runtime"
+      "Every multi-repository system is slower at runtime"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4
-    ],
-    "Multi-repository architectures trade local autonomy for coordination costs. A change spanning a compiler, runtime and conformance suite may need compatible versions, ordered merges and integration evidence. Automation can mitigate these costs but cannot make separate commits atomic. Repository layout alone does not determine runtime performance.",
-    "Consider a change that must land consistently in several repositories."
+    [0, 1, 2, 3, 4],
+    "Multi-repository architectures trade local autonomy for coordination costs. A change spanning a compiler, runtime and conformance suite may need compatible versions, ordered merges and integration evidence. Automation can mitigate these costs but cannot make separate repository commits atomic. Repository layout alone does not determine runtime performance, and separate repositories do not make independent deployment impossible; they can support it.",
+    "Consider a change that must land consistently across several repositories."
   ],
   [
-    "Which Atto components are reasonable candidates for consolidation into focused monorepos? Select all that apply.",
+    "Which components are reasonable candidates for consolidation into a focused monorepo? Select all that apply.",
     [
       "Compiler-internal crates and helpers that always change and release together",
-      "Tightly coupled scheduler/runtime modules with the same ownership and release lifecycle",
-      "Closely related SDK modules for the same language that share a build and version",
-      "Small infrastructure modules with frequent atomic changes and identical access requirements",
+      "Tightly coupled scheduler and runtime modules with the same ownership and release lifecycle",
+      "Closely related SDK modules sharing a build, version and release cadence",
+      "Small infrastructure modules with frequent atomic changes and identical access policy",
       "Public and private infrastructure implementations regardless of access policy",
       "All independent compiler backends simply because they implement Atto",
       "Unrelated services with different owners and deployment schedules"
     ],
-    [
-      0,
-      1,
-      2,
-      3
-    ],
-    "Consolidation candidates should be identified from actual co-change history, dependency cycles, shared build graphs, ownership, access policy and release cadence. For example, compiler-internal helpers, tightly coupled runtime modules, same-language SDK packages and closely related infrastructure modules may benefit from a focused monorepo. Independent compiler backends and cross-backend conformance suites can retain separate ownership and qualification boundaries; public and private infrastructure must not be combined in ways that expose private source. These are candidate categories, not approved repository migrations. Nested AGENTS.md and path-scoped CI can preserve local context inside a monorepo.",
+    [0, 1, 2, 3],
+    "Consolidation candidates should be identified from actual co-change history, dependency cycles, shared build graphs, ownership, access policy and release cadence. Compiler-internal helpers, tightly coupled runtime modules, same-language SDK packages and closely related infrastructure modules may benefit. Independent compiler backends and cross-backend conformance suites can retain separate ownership and qualification boundaries; public and private infrastructure must not be combined in ways that expose private source. These are candidate categories, not approved repository migrations. Nested AGENTS.md and path-scoped CI can preserve local context inside a monorepo.",
     "Look for components that must change atomically and share security and release boundaries."
   ],
   [
-    "In \"Atto PL\" or \"AttoPL\", what does PL stand for?",
+    "In 'Atto PL' or 'AttoPL', what does PL stand for?",
     [
       "Programming language",
       "Partial limitation",
@@ -756,220 +626,312 @@ const questions = [
       "Panda lambda",
       "Privileged loanshark"
     ],
-    [
-      0
-    ],
+    [0],
     "PL stands for programming language. Atto PL identifies the Atto programming language, distinguishing it from other projects in the broader Atto ecosystem.",
     "Think about what kind of software Atto itself is."
   ],
   [
-    "Which potential benefits follow from Atto's actor-owned heaps and strict typed message boundaries?",
+    "Which are potential target benefits of actor-owned heaps and strict typed actor message boundaries? (Pick true statements; these are design hypotheses, not measured guarantees.)",
     [
-      "Local ownership, borrow and lifetime analysis",
-      "Actor-level incremental compilation alongside packages and namespaces",
-      "Parallel compilation of independent actor units",
-      "Early cutoff when a private edit leaves interface fingerprints unchanged",
-      "Actor-scoped verification with reusable certificates",
-      "Independent actor upgrades with compatibility checks",
-      "Automatic elimination of all data races, including host code",
+      "Localized ownership, borrow and lifetime analysis within each actor heap",
+      "Actor-level incremental compilation alongside package and namespace boundaries",
+      "Parallel analysis and code generation of independent actor units where dependencies permit",
+      "Early cutoff or cache reuse when a private edit leaves public interface fingerprints unchanged",
+      "Actor-scoped verification or proof reuse when contracts, assumptions and trusted base are validated",
+      "Compatible independent actor upgrades with protocol, schema and fencing checks",
+      "Automatic elimination of all data races including host and foreign code",
       "Guaranteed faster cold builds than every other language",
-      "Reduced cross-actor mutable aliasing",
-      "No need to validate message schemas or effects"
+      "Reduced cross-actor mutable aliasing when enforced by compiler and runtime",
+      "No need to validate message schemas, effects, capabilities or shared dependencies"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      8
-    ],
-    "Isolation partitions ownership and alias analysis. Typed interfaces can also define compilation dependencies, proof contracts and deployment boundaries. A private implementation edit can potentially rebuild only its actor while unchanged contracts permit reuse of dependent results. This requires compiler, proof and loader support; heap isolation alone does not guarantee speed, safety of host code or independent upgrades.",
-    "Think of memory, compilation, verification and deployment as four boundaries that could align."
+    [0, 1, 2, 3, 4, 5, 8],
+    "Paper 71 presents the actor boundary law as a research and design thesis: the law, artifact identities, proof composition, benchmarks and hot-upgrade results are proposals, not implemented or qualified results. Actor-owned heaps can localize ownership analysis and provide additional compilation boundaries, and typed contracts can support incremental reuse, parallel work, scoped verification and compatible upgrades. Heap isolation alone does not guarantee speed, host/FFI safety or upgrades, and changed message, schema, effect or proof dependencies still require validation and invalidation. These are potential benefits under explicit assumptions, not measured guarantees.",
+    "Read potential benefits as hypotheses requiring compiler, proof and loader support."
   ],
   [
-    "What must hold for actor-granular compilation, verification and hot deployment to be sound?",
+    "What must hold for actor-granular compilation, verification and hot deployment to be sound? (Pick true statements.)",
     [
       "No mutable references into another actor heap",
-      "Owned transfers, frozen immutable values or explicit capability handles",
-      "Typed and versioned message protocols",
-      "Separate interface, implementation and proof fingerprints",
-      "Dependency cycles handled as strongly connected components where necessary",
+      "Owned transfers, frozen immutable values or explicit capability handles for cross-actor sharing",
+      "Typed, versioned message protocols with matching effects and capabilities",
+      "Separate fingerprints and dependencies for API, ABI, implementation, embedding, effects, ownership and proof",
+      "Dependency cycles handled as strongly connected components or by validated joint analysis where necessary",
       "Explicit versioned shared dependencies and foreign-code boundaries",
-      "Composable proofs keyed to code, contracts and trusted base",
-      "Protocol and state compatibility, migration and generation fencing",
+      "Proof certificates keyed to code, contracts, assumptions and trusted base, with valid composition",
+      "Protocol and state compatibility, migration, queued-mail disposition and generation fencing on upgrade",
       "Unrestricted cross-actor specialization without dependency tracking",
-      "Treat every private edit as a guaranteed zero-cost rebuild"
+      "Treating every private edit as a guaranteed zero-cost rebuild"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7
-    ],
-    "Separate heaps are necessary but not sufficient. The compiler must enforce sendability and track protocol, effects, capabilities, ABI, target and shared dependencies. Cyclic dependencies may require joint analysis. Proof reuse requires valid assumptions, and upgrades require compatible protocols and state plus fencing. Actor-local specialization is useful; cross-boundary specialization must not silently defeat invalidation.",
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    "Separate heaps are necessary but not sufficient. Sound actor-granular compilation requires enforced sendability, no mutable cross-actor references, typed versioned protocols and matching effects/capabilities, plus dependency tracking across API, ABI, implementation, embedding, effects, ownership and proof. Cycles may need SCC or joint analysis; shared dependencies and foreign code must be versioned and bounded; proofs are reusable only when code, contracts, assumptions and trusted base match. Upgrades need compatible protocol/state, migration and fencing, and cross-boundary specialization must not silently bypass invalidation. All of this is proposal-level design, not demonstrated compiler/proof implementation.",
     "Look for enforceable boundaries and explicit dependencies, not unconditional performance promises."
   ],
   [
-    "Which measurements would substantiate the claim that isolation is the build system?",
+    "Which measurements would substantiate the claim that isolation is the build system? (Pick true statements; the claim is a research hypothesis.)",
     [
       "Number of actors recompiled after one private handler edit",
-      "Number of downstream actors re-typechecked",
-      "Proof certificates reused and rechecked",
-      "Incremental rebuild latency at p50 and p95",
-      "Live upgrade latency and message loss under a defined workload",
-      "Exact affected protocol dependencies after a schema change",
-      "Cold-build time and binary size alongside incremental results",
+      "Number of downstream actors re-typechecked or re-verified",
+      "Proof certificates reused versus rechecked, with validity assumptions",
+      "Incremental rebuild latency at p50 and p95, including linking and deployment",
+      "Live upgrade latency, compatibility outcome and message loss or rejection under a defined workload",
+      "Exact affected protocol and interface dependencies after a schema change",
+      "Cold-build time and artifact size alongside incremental results",
       "Reproducible comparison against relevant language and runtime baselines",
       "A claim that every actor is always independently deployable",
       "Counting repository stars as proof of compiler speed"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5,
-      6,
-      7
-    ],
-    "A useful benchmark would use a large typed actor graph, change one private handler, and measure whether only that actor rebuilds and re-verifies while other results are reused. Then change a schema and measure the actual invalidation set. Include cold builds, linking, runtime versions, workload, delivery guarantees and reproducible baselines. The one-actor rebuild and zero-message-loss upgrade are targets to demonstrate, not established results.",
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    "A useful benchmark would use a large typed actor graph, change one private handler, and measure whether only that actor rebuilds and re-verifies while other results are reused. Then change a schema and measure the actual invalidation set. Report cold builds, linking, runtime versions, workload, delivery guarantees and reproducible baselines. Paper 71's one-actor rebuild and zero-message-loss upgrade are targets to demonstrate, not established results; repository stars and universal deployability assertions are not measurements.",
     "Prefer reproducible measurements of the actual edit-to-deployment path."
   ],
   [
-    "How is Atto application code organized? (Pick true statements)",
+    "How is Atto application code organized at the manifest and namespace level? (Pick true statements.)",
     [
-      "Applications are composed of packages",
-      "Packages contain namespaces",
-      "Namespaces contain modules",
-      "Modules organize declarations and implementations such as actors, functions and types",
+      "A package is a folder with exactly one manifest; a nested manifest starts a new package",
+      "Packages own namespaces and incremental cache domains; a namespace is a compile-time scope inside exactly one package",
+      "Applications, libraries and CLI tools are all package kinds with different importability and entry-point rules",
+      "Modules are intended to organize declarations and implementations such as actors, functions and types; the module hierarchy is a design description, not a verified implementation invariant",
+      "File-local namespace scope is the default; being in a package does not by itself enroll a file in a shared namespace",
       "Every namespace must be a separate application",
       "Every module must run in a separate OS process",
-      "Logical code organization and runtime actor isolation are distinct concepts"
+      "Logical code organization and runtime actor isolation are the same boundary"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      6
-    ],
-    "The intended logical hierarchy is application → package → namespace → module. Modules organize declarations and implementations. This hierarchy does not imply a separate process for each module or prescribe a one-to-one mapping to source files. Actor isolation is a separate runtime and semantic boundary. The v3 specification confirms namespaces belong to exactly one package, and app, CLI and library are all package kinds. File-local namespaces are the default; named scopes may span files within a package. The module hierarchy is an intended teaching model, not independently established by that specification.",
-    "Think from the complete application down to its code organization units."
+    [0, 1, 2, 3, 4],
+    "Package manifests and namespace scopes v3 defines a package as a folder holding exactly one manifest; a nested manifest starts a new package. All three kinds (app .atto.toml, library .atto.pkg.toml, CLI .atto.cli.toml) are packages that own namespaces, package identity, pub[pkg] visibility and incremental cache domains; only libraries are importable and entry points differ. Namespaces never span packages. File-local scope remains the default, and bare use default namespace; now means the package-root namespace, not file-local as in v2; use folder namespace; uses the full package-relative folder path and does not recurse. The application to package to namespace to module hierarchy is an intended teaching model, while actor isolation is a separate runtime and semantic boundary. Java reports implementation of v3 parser/layout/invalidation, with app/CLI import rejection not yet enforced; other backends are NOT_EXECUTED.",
+    "Think from a folder manifest down to namespace scope and module declarations."
   ],
   [
-    "How do Atto modules compare with Rust modules? (Pick true statements)",
+    "How do Atto modules and packages compare with Rust modules and packages? (Pick true statements.)",
     [
       "Both languages use modules to organize code and declarations",
-      "Rust modules form a potentially nested tree within a crate",
-      "Atto's intended hierarchy explicitly places modules within namespaces within packages",
-      "Rust modules can be declared inline or loaded from source files",
-      "A Rust Cargo package may contain multiple crates",
+      "Rust modules form a crate-rooted tree and may be declared inline or loaded from source files",
+      "A Rust Cargo package may contain a library crate plus one or more binary crates",
+      "Atto's intended hierarchy distinguishes applications, packages, namespaces and modules, with packages owning namespace scopes and only library packages importable",
       "Atto modules automatically create isolated actor heaps",
       "Rust modules cannot contain functions or types",
-      "Atto actor boundaries provide an additional intended ownership and incremental compilation boundary beyond code organization"
+      "Rust lacks incremental or parallel compilation, which only Atto proposes",
+      "Atto actor boundaries are proposed as an additional analysis and ownership boundary beyond code organization"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      7
-    ],
-    "Both languages organize code into modules. Rust uses a crate-rooted module tree; a Cargo package can contain a library crate and binary crates. Atto's intended organization distinguishes applications, packages, namespaces and modules. Actor isolation is a separate semantic boundary, not a property of every module. Rust also supports incremental and parallel compilation; the proposed Atto distinction is actor-granular analysis, not exclusive access to those techniques. The Atto hierarchy is a design description, not a claim of verified implementation parity.",
-    "Compare logical code organization with compilation and runtime isolation boundaries."
+    [0, 1, 2, 3, 7],
+    "Both ecosystems organize code with modules. Rust uses a crate-rooted module tree with inline or file-backed modules; a Cargo package can contain a library crate and binary crates. Atto's v3 package model defines app, library and CLI packages with package-owned namespace scopes, and the intended hierarchy places modules inside namespaces inside packages. Actor isolation is a separate semantic boundary, not a property of every module, and Atto actor-granular analysis is a design proposal. Rust also supports incremental and parallel compilation; the hoped-for Atto difference is actor-granular analysis, not exclusive access to those techniques. Atto hierarchy is a design description, not verified implementation parity.",
+    "Compare code organization with package boundaries, runtime isolation and compilation models."
   ],
   [
-    "How do Atto manifests compare with manifests in other languages? (Pick true statements)",
+    "How do Atto's v3 package manifests compare with manifests in other languages? (Pick true statements.)",
     [
-      ".atto.toml is an Atto application manifest",
-      ".atto.pkg.toml identifies an importable library or SDK package",
-      ".atto.cli.toml identifies a runnable CLI tool package",
-      "package.json describes a Node.js package or application project, including dependencies and scripts",
-      "Cargo.toml describes a Rust package or workspace and its configuration",
-      "go.mod declares a Go module and its module dependencies",
+      ".atto.toml declares an application/project package with entrypoints.main and is not importable by other packages",
+      ".atto.pkg.toml declares an importable library or SDK package with no runnable entry",
+      ".atto.cli.toml declares a CLI command package with cli.name and is not importable",
+      "Exactly one manifest is allowed per package folder; nested manifests start new packages; all kinds own namespaces and incremental cache domains",
+      "Java reports implementation of manifest/scope support, while rejecting imports of app/CLI packages is not yet enforced; other backends are NOT_EXECUTED",
+      "Node.js package.json, Rust Cargo.toml and Go go.mod describe package or module metadata and dependencies with ecosystem-specific semantics",
       "All these manifest formats have identical semantics",
       "Every Atto package manifest must describe an independently running application"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      5
-    ],
-    "The package manifests v3 specification defines three package kinds: .atto.toml for an app/project with [entrypoints].main; .atto.pkg.toml for an importable library/SDK with no runnable entry; .atto.cli.toml for a CLI command with [cli].name. Exactly one manifest is allowed per package folder. Only libraries are intended to be importable; nested manifests start new packages. All three kinds own namespaces and incremental cache domains. Java implementation is reported in the specification, with app/CLI import rejection not yet enforced; other backends are marked NOT_EXECUTED. Node.js package.json describes metadata, dependencies and scripts; Rust Cargo.toml describes packages/workspaces; Go go.mod defines a module and dependency requirements. Source: https://github.com/atto-lang/atto-spec/blob/main/language/package-manifests-and-namespace-scopes-v3.md.",
-    "Distinguish application, package and CLI configuration from other ecosystems' package or module manifests."
+    [0, 1, 2, 3, 4, 5],
+    "Package manifests and namespace scopes v3 defines three package kinds: .atto.toml for an app/project with [entrypoints].main; .atto.pkg.toml for an importable library/SDK with no runnable entry; .atto.cli.toml for a CLI command with [cli].name. Exactly one manifest is allowed per package folder, two or more are ambiguous, and nested manifests start new packages. Only libraries are importable; app/CLI import rejection is reported not-yet-enforced on Java, and other backends are NOT_EXECUTED. All three own namespaces and incremental cache domains. package.json, Cargo.toml and go.mod have their own ecosystem semantics and are not identical. Source: atto-spec language/package-manifests-and-namespace-scopes-v3.md.",
+    "Distinguish manifest kind, importability and entry point instead of assuming one universal manifest."
   ],
   [
-    "How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements)",
+    "How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements.)",
     [
       "A mutex normally permits one holder at a time",
       "A reader-writer lock permits concurrent readers or an exclusive writer",
       "Left-Right maintains two representations so readers can access a published side while a writer updates the other",
       "Before modifying the formerly published side, a writer must ensure its previous readers have departed",
-      "Left-Right can be attractive for read-heavy workloads but adds memory and update costs",
+      "Left-Right can suit read-heavy workloads but adds memory and update or drain costs",
       "Left-Right automatically makes all writes wait-free",
-      "Left-Right guarantees that every read sees the newest uncommitted write",
-      "Actor-local state and message passing may eliminate the need for shared-memory synchronization in some designs"
+      "Left-Right guarantees readers see the newest uncommitted write",
+      "Actor-local state and message passing may avoid some shared-memory synchronization, but concurrent actors and host resources still need appropriate synchronization"
     ],
-    [
-      0,
-      1,
-      2,
-      3,
-      4,
-      7
-    ],
-    "A mutex serializes access; a reader-writer lock allows multiple readers but excludes writers while readers hold the lock. A typical Left-Right design serializes writers, updates an inactive replica, publishes it, waits for readers of the former active replica to depart, and brings that replica up to date. Readers observe a consistent published representation, not uncommitted changes. Reader progress guarantees depend on the implementation; writers may wait for readers. Replication and repeated updates cost memory and work. Actor isolation can avoid some shared-memory synchronization, but concurrent actors and host resources still need appropriate synchronization. This is a general data-structure comparison, not a claim that Atto currently ships a qualified Left-Right primitive.",
+    [0, 1, 2, 3, 4, 7],
+    "A mutex serializes access; a reader-writer lock allows multiple readers or one exclusive writer. A typical Left-Right design serializes writers, updates an inactive replica, publishes it, waits for readers of the former active replica to depart, then brings that replica up to date. Readers observe a consistent published representation, not uncommitted changes. Reader progress guarantees depend on implementation, writers may wait for readers, and replication/update/drain work adds memory and cost. Actor isolation may avoid some shared-memory synchronization, but shared host resources and concurrent actors still need appropriate synchronization. This is a general data-structure comparison, not a claim that Atto currently ships a qualified Left-Right primitive.",
     "Consider whether readers and writers access the same representation at the same time."
+  ],
+  [
+    "What does the proposed grouped actor spawn surface require for schedule, resources and init options? (Pick true statements.)",
+    [
+      "Options are evaluated once in caller context in lexical order; admission validates closed key schemas, authority, limits and init data before publishing readiness",
+      "Resource requests are positive checked integers for bytes or messages; malformed, overflowed, zero, negative or unsupported requests fail closed rather than being silently clamped or granted",
+      "The init section requires an actor-declared nominal typed startup schema; take_init is a proposed compiler-owned one-shot accessor valid only in that incarnation's authenticated init body",
+      "Startup is transactional: failure or cancellation before publication reclaims reservations, payloads, stacks and mailbox exactly once and never exposes a partially initialized actor as ready",
+      "Spawn options may raise declaration caps, downgrade isolation or confer new host capabilities",
+      "Init payload may carry unchecked mutable aliases, escaping loans or foreign raw pointers into another actor's heap",
+      "A bare or await spawn may run receive handlers before initialization finishes"
+    ],
+    [0, 1, 2, 3],
+    "Grouped actor spawn options v1 has a user-approved caller surface (spawn ... with { schedule { ... } resources { ... } init { ... } }), while the detailed semantics remain proposed for review and are NOT compiler or runtime verified. Each section occurs at most once; unknown sections/keys, duplicates, missing required init fields, invalid types and unsupported targets fail closed. Expressions run once in lexical order. Resource limits are authoritative; options never raise caps, weaken confinement or confer capabilities. Init uses a declared nominal schema with required v1 fields and self.take_init(), which is one-shot, compiler-owned and invalid in helpers, receives, tasks, supervisors, foreign actors or after initialization. Failure before publication fences, cleans up exactly once and settles readiness; DATA never executes before ready. await spawn waits for successful initialization/readiness, not termination. No reflection or runtime source evaluation is allowed.",
+    "Check option evaluation, authority, resource limits and the one-shot init boundary."
+  ],
+  [
+    "Which statements about Atto's proposed actor execution classes and trust domains are correct? (Pick true statements.)",
+    [
+      "The declared domain is shared (default), isolated or untrusted; serial is a concurrency modifier and does not confer confinement",
+      "shared gives actor-private mutable state on a shared pool but is not a hostile-code sandbox; isolated adds scheduling separation, not by itself hostile memory confinement",
+      "untrusted requires an independently validated sandbox boundary and fails closed with UNSUPPORTED or DENIED when unavailable rather than running unconfined on a trusted pool",
+      "The declared domain is only a request: the host-authenticated principal floor is authoritative and cannot be raised by annotations, metadata, casts, traits or spawning",
+      "Serializable alone makes a value safe for cross-tenant delivery without broker authorization or wire validation",
+      "A compiled artifact's signed metadata alone grants live runtime authority without host admission",
+      "An untrusted guest has ambient filesystem, raw socket, FFI and environment access by default"
+    ],
+    [0, 1, 2, 3],
+    "Actor execution classes v1 is proposed normative syntax/semantics, not parser, compiler or guest execution evidence. Every actor declares exactly one domain: shared (default), isolated or untrusted; serial only limits concurrency and does not confer confinement. Shared uses a bounded VM-wide trusted carrier pool; isolated requests a private actor pool subject to quota but is not by itself a hostile memory boundary; untrusted requires an independently enforced sandbox and fails closed if unavailable, never silently downgrading to a trusted pool. The host-authenticated principal floor is authoritative: guest declarations, artifact metadata, ActorRef casts, traits and spawning cannot raise it. Cross-tenant delivery is broker-only with bounded versioned wire payloads, and untrusted guests have no ambient OS I/O or FFI; socket access is default-deny and brokered. Sendable is not automatically Serializable.",
+    "Separate scheduling policy, declared domain requests and host-enforced trust."
+  ],
+  [
+    "During a proposed actor hot upgrade from generation N to N+1, what happens to stacks, heaps and queued mail? (Pick true statements.)",
+    [
+      "Running and suspended generation-N invocations drain and finish on generation-N code; stacks are never rewritten or migrated, and timeout policy may cancel at safepoints or roll back",
+      "If state schemas differ, a compiler-checked migrate(N -> N+1) runs as one CONTROL turn after drain, total and bounded with no I/O or await, writing a new heap",
+      "The switch publishes new code, heap and epoch atomically after drain; failed or over-budget migration leaves generation N and its unchanged old heap installed, retires the new heap and allows rollback",
+      "Queued generation-N mail is delivered only if its message type is unchanged or a declared migration converts it; unconvertible mail is rejected to the sender as a typed failure, never silently dropped or delivered against the wrong type",
+      "Stacks are migrated frame-by-frame onto generation N+1 code while old continuations resume",
+      "A failed migration may leave the actor on a half-upgraded heap mixing old and new layouts",
+      "Hot upgrade is permitted for arbitrary standalone functions, classes, modules and foreign libraries independently"
+    ],
+    [0, 1, 2, 3],
+    "Chapter 27 hot upgrade freezes new generation-N admission, drains running/suspended invocations on generation-N code without migrating or rewriting frames, and only then handles state. Identical schemas keep the heap; differing schemas invoke a compiler-checked total bounded migrate(N -> N+1) CONTROL turn with no I/O or await, translating actor-relative offsets into a new heap. Copy-then-switch publishes new code, heap and epoch atomically; failure or budget overrun rolls back and retires the new heap. Unconvertible queued mail is rejected with a typed failure to the sender. Only actor implementations (and actor-supervisors) are eligible; dynamic linking is not hot loading, and ordinary functions/classes/modules are not independently hot-upgradeable. Java host Behaviors support some upgrade features, compiled source actors fail closed until state schemas exist, and other backends mostly lack it.",
+    "Drain old stacks, migrate with copy-then-switch, and classify queued mail explicitly."
+  ],
+  [
+    "Under the candidate copy and ownership contract, what happens for val b = copy! a; when a has mutable nested descendants whose read-only sharing cannot be verified? (Pick true statements.)",
+    [
+      "copy! is shallow: it creates a fresh concrete root and copies immediate fields, not an automatic deep graph",
+      "Retaining mutable descendants by sharing requires verified transactional read-only sharing across every alias; otherwise the compiler rejects with E_COPY_SHALLOW_ALIAS",
+      "copy! is never silently upgraded to copy!! or copy-on-write merely because shallow sharing is unsafe",
+      "copy!! requires explicit DeepCopyable consent and a verified graph-copy plan preserving internal aliasing and cycles where supported, with rollback on failure",
+      "Copyable and DeepCopyable are the same single capability, so copy! always implies deep-copy consent",
+      "A failed copy! returns a partial object whose mutable descendants alias the source",
+      "copy!! may reuse one shared mutable object across the source and all recipients to save memory"
+    ],
+    [0, 1, 2, 3],
+    "Copyable ownership v1 is a candidate contract, NOT implemented across compilers. copy! is shallow: it evaluates its operand once, creates a fresh concrete root and copies immediate fields (embedded values by value; immutable references may be reused). Mutable descendants may be retained only by verified transactional conversion to transitively read-only sharing across every alias; unfreezable or unproved edges reject with E_COPY_SHALLOW_ALIAS. Do not silently change copy! into copy!! or copy-on-write. copy!! is an explicit opt-in deep copy requiring DeepCopyable, using one invocation-wide copy context/memo to preserve repeated references and cycles where a verified graph copier is admitted, with rollback releasing unpublished allocations on failure. Copyable and DeepCopyable are separate capabilities; failed operations never expose partial aliasing graphs, and mutable graphs are never shared across recipients.",
+    "Fresh outer root is not automatic deep copy; unverified mutable sharing fails closed."
+  ],
+  [
+    "Which statements about generated semantic interfaces and caching are correct under the proposal? (Pick true statements.)",
+    [
+      ".attoh is a generated human-readable semantic interface report and .attoi is canonical generated semantic metadata derived from resolved declarations, not a textual source scan",
+      "Source is authoritative; .attoh is not independently editable source and its text is never trusted metadata or a cache key",
+      "Fingerprints separate API, ABI, embedding, implementation, effects, ownership and proof dependencies, using domain-separated versioned SHA-256 over canonical fields; a digest alone is not provenance",
+      "The report-only scalar pilot is diagnostic-only and is not .attoi, ABI metadata, an effect proof, a cache key or a linker input",
+      "A matching interface digest authenticates the publisher and proves dynamic-loader compatibility by itself",
+      "Static, dynamic and hybrid linking are tied to compilation granularity, and dynamic AOT requires JIT",
+      "Private body edits always invalidate every importer regardless of dependency witnesses"
+    ],
+    [0, 1, 2, 3],
+    "Generated semantic interfaces v1 is a candidate proposal with no backend or AOT certification. Source is authoritative; a compiler emits .attoh as a generated human-readable report and .attoi as canonical semantic metadata from resolved declarations, covering exports, transitive type identities, ordered parameters/defaults, generics, constants, ownership/lifetimes, effects, actor protocols and capabilities. Missing coverage is explicitly unsupported, never inferred absent. .attoh is never accepted as trusted metadata or a cache key. Versioned domain-separated SHA-256 fingerprints separate API, ABI, implementation, embedding, effects, ownership and proof dependencies; a digest is not publisher authentication. Static/dynamic/hybrid linking is independent of compilation granularity, and unchanged ABI does not prove behavior equivalence. The scalar report-only pilot is diagnostic-only and is not .attoi, ABI/effect metadata, a cache key or linker input. All compiler profiles remain NOT_EXECUTED until demonstrated.",
+    "Trust source and resolved declarations, not a generated report or a bare digest."
+  ],
+  [
+    "When an actor generation panics under the proposed supervision contract, what happens? (Pick true statements.)",
+    [
+      "panic is not catchable or locally recoverable; it produces one fatal CONTROL notification for that actor_id, generation and failure_epoch to the immediate supervisor, independent of DATA mailbox capacity",
+      "The supervisor receives an immutable capability-reduced ActorFailure snapshot, not the failed actor's Error pointer, mutable state, closure or stack; it may stop, restart, escalate or apply bounded policy",
+      "The failed actor cannot run on_panic as a local catch, mask state, continue the interrupted turn or revive the dead generation; siblings continue unless policy says otherwise",
+      "A restart uses a fresh generation, clean heap or state and new stacks; old-generation references, tickets and in-flight messages are rejected, and supervision authority cannot be obtained by casting ActorRef",
+      "A parent actor's ordinary catch or DATA receive can intercept a child's panic across the actor boundary",
+      "A supervisor handler that panics may recursively invoke itself in the same generation to retry immediately",
+      "A full DATA mailbox may drop the failure notice, and a failed child may reuse its old mutable heap after quiescence"
+    ],
+    [0, 1, 2, 3],
+    "Actor failures and supervision v1 is a proposed normative contract, not compiled guest evidence. Panic cannot be caught or recovered by ordinary language constructs: the runtime snapshots a bounded failure record before disposing the continuation/arena, then admits exactly one fatal CONTROL notification for that actor_id/generation/failure_epoch to the immediate supervisor, independent of DATA capacity. The supervisor's on_panic is a supervisor-owned CONTROL handler receiving a capability-reduced immutable snapshot, not the failed actor's Error, state, closure or stack. A failed actor cannot revive its generation or mask its state. Siblings continue unless policy spans them; parent DATA/catch cannot intercept child panic. Restart creates a fresh generation, clean state and heap, fences old refs/tickets/continuations and requires quiescence/cleanup; supervision authority never comes from ActorRef casts. A supervisor whose handler panics is not recursively reinvoked in the same generation; it fails and sends at most one new CONTROL notice to the next authoritative supervisor. Cleanup-incomplete failures remain published while resources stay quarantined.",
+    "Panic is terminal CONTROL, not a local catch; restart fences the old generation."
+  ],
+  [
+    "How do Sendable and Serializable differ in Atto's proposed actor model? (Pick true statements.)",
+    [
+      "Same-tenant messaging uses ownership-based sendability with checked move (take!), frozen sharing (share!) or safe copy; Sendable is not automatically Serializable",
+      "Cross-tenant delivery is trusted-broker-only with bounded versioned wire representations; Serializable alone does not make a value cross-tenant safe",
+      "Native pointers, mutable graph aliases, borrowed references, file or socket handles and executable callbacks are rejected in cross-tenant wire payloads",
+      "A compiler-verified or derived TenantWire, if introduced, must cover a closed safe payload graph rather than an unchecked user escape hatch",
+      "Any type can serialize arbitrary host objects and reflectively reconstruct them cross-tenant without a wire schema",
+      "Sending a value to another actor implicitly performs copy!! or grants access to the sender's private mutable heap",
+      "Sendability allows bypassing actor isolation and checked state-loan rules within the same TenantVM"
+    ],
+    [0, 1, 2, 3],
+    "Actor execution classes v1 states that Sendable is not automatically Serializable. Same-tenant messaging uses checked exclusive move (take!), frozen sharing (share!), or safe copy under the ownership model, with atomic mailbox rejection rolling back pending transfer. Cross-tenant delivery is trusted-broker-only with bounded versioned wire representations and quotas; Serializable alone does not make a value cross-tenant safe. Native pointers, mutable graph aliases, borrowed references, file/socket handles and executable callbacks are rejected. A future TenantWire must be compiler-verified or derived for a closed safe payload graph, not a user escape hatch. Sending does not implicitly deep-copy or grant access to sender-private mutable allocation; callers choose take!, copy!! or explicitly safe sharing. These are proposed semantics, not implementation evidence.",
+    "Same-tenant ownership transfer is not the same as cross-tenant qualification."
+  ],
+  [
+    "Under package manifests and namespace scopes v3, which defaults and scope rules apply? (Pick true statements.)",
+    [
+      "Omitted namespace headers and use file namespace give each source unit file-local scope; being in a package does not by itself enroll a file in a shared namespace",
+      "Bare use default namespace; now joins the package-root namespace, the same as use namespace <package-name>;, rather than the file-local scope of v2",
+      "A namespace belongs to exactly one package; nested manifests start a new package and cut namespace scope at the package boundary",
+      "The invalidation unit is the namespace scope; implementation-only edits leave dependents alone when public interface digests are unchanged, with early cutoff only for portable public surfaces",
+      "Folder namespace scope is the leaf folder name only and recursively includes all subfolders",
+      "Any package kind, including app, library and CLI, may be imported by other packages",
+      "The v3 rules are implemented and verified identically on all backends"
+    ],
+    [0, 1, 2, 3],
+    "Package manifests and namespace scopes v3 is a TARGET (2026-11-29) changing v2's bare use default namespace; meaning to the package-root namespace, named after the package with hyphens spelled as underscores. Omitted and use file namespace; remain file-local, and being in a package never enrolls a file in a shared scope by itself. Namespaces live in exactly one package; nested manifests start a new package and cut the scope. Folder namespaces use the full package-relative path and do not recurse into subfolders. Parsing/caching is per file, with namespace/package invalidation, implementation-only early cutoff and import invalidation; early cutoff beyond that is limited to portable public surfaces. Only library packages are importable; only app/CLI build runnable entry points. Java reports implementation of parser/layout/scope-aware invalidation and atto.* library headers, with app/CLI import rejection not yet enforced; LLVM, Rust, .NET, JS, Cranelift and Forge are NOT_EXECUTED.",
+    "Remember the v3 change to bare default namespace and the file-local default."
   ]
 ];
 const explanationDiagrams = {
-"How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements)": "MUTEX\n Reader OR Writer --> [ lock ] --> [ data ]\n\nREADER-WRITER LOCK\n R1 + R2 --> [ read lock ] --> [ data ]\n Writer waits for exclusive access.\n\nLEFT-RIGHT\n Readers --> [ LEFT: published ]\n Writer  --> [ RIGHT: updating ]\n                  |\n               publish\n                  v\n New readers --> [ RIGHT: published ]\n Old readers --> [ LEFT: drain ]\n Writer waits, then updates LEFT.\n\n Two replicas; serialized writers.",
-  "How do Atto manifests compare with manifests in other languages? (Pick true statements)": "ATTO (intended)\nApplication  --> .atto.toml\n  Package    --> .atto.pkg.toml\nCLI config   --> .atto.cli.toml\n\nOTHER ECOSYSTEMS\nNode.js package/project --> package.json\nRust package/workspace  --> Cargo.toml\nGo module               --> go.mod",
-  "How do Atto modules compare with Rust modules? (Pick true statements)": "RUST                       ATTO (intended)\nCargo package              Application\n  +-- Crate                  +-- Package\n      +-- Root module            +-- Namespace\n          +-- Module                 +-- Module\n              +-- Submodule              +-- Declarations\n\nModules organize code in both languages.\nAtto actor isolation is an additional boundary.",
-  "How is Atto application code organized? (Pick true statements)": "Application\n  +-- Package\n       +-- Namespace\n            +-- Module\n                 +-- Actors / functions / types",
-  "Do all actors live in separate heaps in Atto?": "Actor A [private heap]     Actor B [private heap]\n        |                         ^\n        +---- typed message ------+\n        No shared mutable heap references",
-  "Do all actors have a supervisor in Atto?": "Root supervisor\n  +-- Supervisor A\n  |     +-- Actor A1\n  |     +-- Actor A2\n  +-- Actor B",
-  "Can an actor also be a supervisor?": "Supervisor\n  +-- Actor / supervisor\n        +-- Child actor",
-  "What should happen when a mailbox or stdio channel is full?": "Sender --> [ bounded channel ] --> Receiver\n                    FULL\n                     |\n           suspend / capacity error\n           (according to send contract)",
-  "What is the intended role of OresVM?": "OS process\n  OresVM (host)\n    +-- Scheduler and host capabilities\n    +-- TenantVM A --> Actors\n    +-- TenantVM B --> Actors",
-  "What does copy! represent?": "Owner ----> [ object ] <---- Read view\n                     <---- Read view\n             No writer while shared",
-  "What does copy!! represent?": "Original owner --> [ object A ]\n                         | deep copy\n                         v\nNew owner -------> [ object B ]\n                   Independent storage",
-  "Which ownership arrangements are allowed?": "Exclusive phase:   Writer --> [ value ]\nShared phase:      Reader --> [ value ]\n                   Reader --> [ value ]\n                   No concurrent writer",
-  "Why use separate actor heaps?": "[ Actor A heap ] -- typed transfer --> [ Actor B heap ]\n   local analysis                         local analysis\n                no mutable alias edge",
-  "What does checkpoint! aim to support?": "Actor state --> Consistent checkpoint\n                       |\n                       v\n                 Durable storage\n                       |\n                       v\n                 Restore actor",
-  "What does migrate! aim to support?": "Source actor --> checkpoint / transfer --> Target actor\n     |                                          |\n     +------ fence old generation --------------+\n                      then activate",
-  "What is the purpose of incarnation fencing?": "Generation 7 --> rejected after fence\nAuthority: current generation = 8\nGeneration 8 --> accepted",
-  "Does Atto require one OS process per tenant?": "One OS process\n  +-- Shared runtime\n  +-- TenantVM A --> private actor heaps\n  +-- TenantVM B --> private actor heaps\n  +-- TenantVM C --> private actor heaps",
-  "What is the intended compilation model?": "Atto source --> AOT compiler --> Target executable\n                                      |\n                                      v\n                                Execution\n                                      |\n                              Optional JIT for\n                       optimization / instrumentation\n                            / metadata operations",
-  "Which are useful incremental compilation boundaries?": "Package\n  +-- Namespace\n        +-- Actor A [build unit]\n        +-- Actor B [build unit]\n        +-- Actor C [build unit]",
-  "What does shard! tensor over a mesh aim to express?": "Tensor --> shard across mesh\n          +------+------+ \n          | A    | B    |\n          +------+------+ \n          | C    | D    |\n          +------+------+",
-  "What does atto build do?": "atto build --> attoc --> executable artifact",
-  "How is incremental compilation intended to work in Atto?": "Edit Actor A --> Recompile A --> Interface hash\n                                    |\n                     unchanged -----+----- changed\n                         |                    |\n                     reuse B,C          invalidate dependents",
-  "How does Atto's borrow checking address shallow-copy aliasing problems familiar from Go?": "GO: shallow copy of a slice descriptor\n\n  a ----+\n        +----> [ 10 | 20 | 30 ]  shared backing array\n  b ----+             ^\n                      |\n                 b[1] = 99\n\n  a[1] now reads 99 too.\n\nATTO: copy! (shared readable views)\n\n  a ----+\n        +----> [ 10 | 20 | 30 ]  read-only while shared\n  b ----+\n\n  Write through either view: rejected while shared.\n\nATTO: copy!! (independent owned copy)\n\n  a ---------> [ 10 | 20 | 30 ]\n  b ---------> [ 10 | 99 | 30 ]\n\n  Mutating b does not change a.",
-  "What does atto run do?": "atto run --> attoc --> executable --> launch",
-  "What is a TenantVM in Atto?": "OresVM host\n  +-- TenantVM A [capabilities / lifecycle]\n  |     +-- Actor A [heap]\n  |     +-- Actor B [heap]\n  +-- TenantVM B [capabilities / lifecycle]",
-  "How do Rust Send and Sync relate to Atto actor ownership?": "Rust threads:  Thread A -- Send/Sync -- Thread B\nAtto actors:   Heap A ---- typed send ---> Heap B\n               Local ownership            Local ownership",
-  "Why might Atto potentially compile faster than Rust?": "Actor A edit --> Local ownership check --> Codegen A\n                      |\n               stable interface\n                      |\n               reuse B and C (target)",
-  "What does zero-GC mean in Atto?": "Allocate --> Own / borrow --> Lifetime ends\n                                  |\n                                  v\n                          Compiler-planned reclaim",
-  "How do tasks, actors and native threads differ in Atto? (Pick true statements)": "Actor identity / state\n  +-- Task A\n  +-- Task B\n       |\n       v\nRuntime scheduler --> OS worker threads",
-  "Why distinguish suspending and non-suspending functions?": "Invocation --> work --> suspend --> resume --> finish\n                         |\n                   worker can run other work",
-  "Why support callback invocation cardinality contracts?": "Callback contract --> allowed invocation count\n                       0 / 1 / multiple\n                              |\n                       capture lifetime checks",
-  "What are potential benefits of hot-loading actors and supervisors?": "Actor image v1 --> compatibility check --> Actor image v2\n                          |\n                   state migration / fencing\n                   rollback if needed",
-  "Why can a long-running Atto process contain application and infrastructure actors?": "One Atto process\n  +-- Application actors\n  +-- Infrastructure actors\n  +-- Runtime / supervision\n       External services where required",
-  "Which potential benefits follow from Atto's actor-owned heaps and strict typed message boundaries?": "Actor-owned heap + typed protocol\n          |\n          +-- Local ownership analysis\n          +-- Incremental compilation\n          +-- Composable verification\n          +-- Compatible live upgrade",
-  "What must hold for actor-granular compilation, verification and hot deployment to be sound?": "Actor A <-- typed protocol --> Actor B\n   |                              |\nCode + contract              Code + contract\n   |                              |\nProof certificate            Proof certificate\n   +-------- composition ---------+\n       Versioned dependencies / trusted base",
-  "Which measurements would substantiate the claim that isolation is the build system?": "Private edit --> Build A --> Verify A --> Deploy A\n                    |           |           |\n                count/time   proof reuse   loss/latency\nSchema edit --> Measure affected protocol edges"
+  "What does AttoLang's branding migration contract say about its former name and legacy identifiers?": "BRANDING CONTRACT\n\nAttoLang (formerly Oreslang / ores-lang)\n organization: atto-lang\n driver: atto\n compiler: attoc where implemented\n formatter project: atto-format\n new source: .atto\n\nHistorical / ABI / fixture identifiers\n are label-preserved, not silently renamed.",
+  "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?": "CLI ROLES (naming contract)\n\n atto        developer / driver CLI\n attoc       compiler CLI where implemented\n atto-format formatter project\n\nNaming contract does not certify that every\nbackend exposes every command.",
+  "What does the draft native-header separate-compilation proposal require for consuming a .atto.h interface?": "CLIENT --(generated or validated .atto.h)--> PROVIDER ABI\n\nInterface must include:\n target triple, data layout, calling convention,\n runtime ABI version, qualified symbols,\n parameter/result representations, ownership and borrow\n lifetimes, effects, error convention, actor protocols.\n\nUnknown schema or unsupported types -> fail closed.\nDigest = integrity identifier, not publisher authentication.\nAll tests/proofs NOT_EXECUTED until recorded.",
+  "How should a compiler generate native headers for an Atto library under the proposed contract?": "VALIDATED DECLARATIONS + ABI CONTRACT\n                |\n                v\n         native header (.atto.h)\n\nNot copied machine code.\nNot documentation guesses.\nNot symbol names without layouts/ownership/effects.",
+  "Which file suffixes and roles does the current Atto proposal assign?": "FILE ROLES (proposal)\n\n .atto    canonical source (authoritative)\n .atto.h  proposed native header (ABI-level separate compilation)\n .attoh   generated human-readable semantic report\n .attoi   canonical generated semantic metadata\n .ores    legacy compatibility-preserved suffix\n\n.attoh is not editable source,\ntrusted metadata or a cache key.",
+  "Which statements about actor heaps are correct under the target contract?": "OS PROCESS\n OresVM runtime root\n   Actor A incarnation -> [ one actor heap, <= 4 GiB ]\n   Actor B incarnation -> [ one actor heap, <= 4 GiB ]\n   Non-actor supervisor -> runtime CONTROL state (no actor heap)\n\nHeap references: unsigned 32-bit actor-relative offsets\nOnly owning incarnation's turns touch its heap\nRetirement: physical quiescence + payload scrub",
+  "Which statements about supervision structure are correct under the proposed contract?": "Runtime / tenant\n  Runtime-minted root supervisor\n    +-- Supervisor A\n    |     +-- Actor A1\n    |     +-- Actor A2\n    +-- Actor B\n\nExactly one parent per non-root supervisor.\nExactly one owning supervisor per actor incarnation.\nSpawning actor is not automatically supervising parent.\nFailure notices: reserved CONTROL lane, never DATA.",
+  "Can an actor also be a supervisor under Atto's proposed model?": "Supervisor role\n  +-- non-actor supervisor: no DATA inbox, no actor heap\n  +-- actor-supervisor: own heap/stacks, may have DATA mailbox\n\nSupervisorRef and CONTROL authority are never\nobtained by casting ActorRef.\nActor-supervisor source grammar is still unspecified.",
+  "Which statements accurately compare Atto's target design with Erlang?": "ERLANG                         ATTO TARGET\nBEAM bytecode, optional JIT     full AOT\nTracing GC                     compiler-managed reclamation (no required tracing GC)\nUnbounded mailboxes by default bounded channels / backpressure\n\nPriority alone does not guarantee fairness.\nTarget/design differences, not full implementation parity.",
+  "What should happen when a bounded mailbox or stdio channel is full?": "Sender --> [ bounded channel ] --> Receiver\n                   FULL\n                    |\n      +-------------+-------------+\n      v                           v\n suspend/wait               capacity failure\n (when allowed)             (nonblocking send)\n\nNo silent loss, no unbounded memory default.",
+  "What is OresVM's role in the target runtime architecture?": "OS process\n  OresVM (trusted runtime root)\n    +-- supervision / capability brokering / carrier pools\n    +-- TenantVM A --> actors (private state)\n    +-- TenantVM B --> actors (private state)\n\nNot a source interpreter or hardware VM by default.",
+  "What does copy! represent under the candidate copy and ownership contract?": "copy! on a:\n  fresh concrete root b\n  immediate fields copied; embedded values by value\n  immutable refs may be reused\n  mutable descendants: read-only sharing only when verified\n\nIf sharing cannot be verified -> reject (E_COPY_SHALLOW_ALIAS).\nNo implicit deep copy or copy-on-write.",
+  "What does copy!! represent under the candidate copy and ownership contract?": "copy!! on a:\n  fresh mutable graph b\n  explored with one memo/context per invocation\n  internal repeated refs and cycles preserved where supported\n  failure -> rollback unpublished allocations\n\nRequires DeepCopyable; separate from Copyable.\nNot implicit on send.",
+  "Which access arrangements does Atto's intended ownership model allow?": "Allowed phases:\n  Exclusive:  Writer --> [ value ]\n  Shared:     Reader --> [ value ]\n              Reader --> [ value ]\n              (no writer)\n\nNot allowed: writer + shared reader,\nor mutation through a shared view.",
+  "What does define serial actor request under the proposed scheduling contract?": "define serial actor\n  one live DATA receive (including suspended)\n  at most Fixed(1) physically executing carrier\n\nSuspended receive releases carrier but retains\nlogical stack, receive permit and quota.\nNon-receive methods/Tasks may interleave on that carrier,\nnever run simultaneously on another carrier.\nAffinity and confinement are separate. PROPOSED target.",
+  "Are ordinary Atto actors concurrently executable by default under the proposed scheduling policy?": "Ordinary actor default: PoolSize\n  bounded queue/live/stack/tenant quotas\n  multiple admitted receives with separate invocation stacks\n  checked state-loan arbitration\n\nSerial actor is explicit, not the default.\nSuspension releases carrier, not stack/quota.\nPROPOSED target, not guest verification.",
+  "What does the suspends fnc effect communicate?": "suspends fnc\n  may suspend 0..N times\n  not a must-suspend marker\n  no artificial yield or thread required\n\nStatic effect still travels with the callable\nso callers reason about lifetimes and cancellation.",
+  "Why give actors separate heaps? (Pick true statements.)": "[ Actor A heap ] -- typed transfer ---> [ Actor B heap ]\n   local ownership analysis                  local ownership analysis\n\nNo arbitrary mutable alias edge.\nNot a guarantee of deadlock freedom or\nelimination of message/effect/capability checks.",
+  "What does checkpoint! aim to support?": "Actor state --> consistent checkpoint --> durable storage\n                      |\n                      v\n              later restore/recovery\n\nRequires consistency, message settlement,\nschema compatibility and generation fencing.",
+  "What does migrate! aim to support?": "Source actor/authority -- fence old owner --> target actor\n        |                                        |\n        +--- settle messages / recovery ---------+\n                  then activate new owner\n\nCopying bytes alone is not migration; placement migration\nand hot-upgrade heap migration are separate operations.",
+  "What is the purpose of incarnation fencing?": "Old incarnation refs/tickets/continuations\n  generation 7 --> rejected after fence\n  current generation 8 --> accepted\n\nRestart = new generation/heap.\nHot upgrade = same incarnation, new code generation.",
+  "Does Atto require one OS process per tenant?": "One OS process\n  OresVM\n    +-- TenantVM A (principal, generation, authority)\n    |     +-- tenant-private symbols/grants/actors\n    +-- TenantVM B\n\nLogical isolation depends on validated profile;\noptional OS sandbox may add defense in depth.",
+  "What is Atto's intended compilation model?": "Atto source --> AOT compiler --> target executable\n                                     |\n                                     v\n                                 execution\n\nOptional host-side JIT for optimization,\ninstrumentation or metadata only.\nNo mandatory runtime guest JIT/interpreter.",
+  "Which are plausible incremental compilation boundaries in Atto?": "Package\n  +-- Namespace scope\n        +-- Actor interface / unit [proposed boundary]\n        +-- Actor interface / unit\n\nPackages and namespaces have explicit invalidation;\nactor boundaries are proposed additional units.\nChanged contracts invalidate dependents.",
+  "What does the deep-learning computation proposal say about actors, tensors, graphs and kernels?": "Actors coordinate coarse-grained work\n  e.g. expert workers, routing, batching, supervision\n\nTensors hold numerical data (shape, dtype, placement)\nGraphs represent mathematical dependencies\nKernels execute numerical operations\n\nNo actor per neuron/tensor element/kernel launch.\nDesign proposal; backends NOT_VERIFIED.",
+  "What is the role of the atto build command in the illustrative CLI workflow?": "Illustrative CLI (proposed):\n  atto build --aot --> compile AOT artifacts\n\nBuild/compile is distinct from deploy/run.\nAtto run launcher is reported implemented;\nnot every illustrative flag is shipped.",
+  "How is incremental compilation intended to work in Atto? (Pick true statements.)": "Edit implementation --> parse/check changed unit\n                       |\n          public interface unchanged? --- no --> invalidate importers\n                       | yes\n                 reuse dependents\n\nContracts: API/ABI/effects/ownership/proofs.\nActor-level boundaries remain proposal-level.",
+  "How does Atto's ownership model address shallow-copy aliasing problems familiar from Go? (Pick true statements.)": "GO: shallow slice descriptor copy shares backing array\n\n  a ----+\n        +----> [ 10 | 20 | 30 ]\n  b ----+             ^\n                 b[1] = 99 also visible via a\n\nATTO candidate:\n  copy!  fresh root + verified read-only sharing;\n         unproved mutable sharing -> E_COPY_SHALLOW_ALIAS\n  copy!! explicit fresh mutable graph (DeepCopyable)\n\nTracing GC alone does not enforce access rules.",
+  "What does the atto run entry point do, and what is its implementation status?": "atto run (build/run entry point)\n   |\n   +--> build/compile via toolchain\n   +--> launch resulting program\n\nReported implemented as launcher;\nscheduler policy schema not consumed by built CLI.\nNot an interpreter.",
+  "Which compiler is described as lightweight Cranelift AOT, actor-free, and intended for serverless lambdas and CLI tools?": "atto-source.mini\n  Cranelift AOT, actor-free (just tasks)\n  intended for serverless lambdas and CLI tools\n  actors rejected pre-IR\n  restricted Linux x86_64 scalar bootstrap\n  no full-language AOT certified",
+  "Which are suitable use cases for long-running actors? (Pick all that apply.)": "Long-lived logical actor identity/state\n  +-- persistent connections and sessions\n  +-- durable workflows and recovery\n  +-- agents, devices, multiplayer state\n  +-- recovery/replay with recorded events\n\nNot guaranteed by lifetime alone:\nexactly-once external effects without protocol/idempotency.",
+  "What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)": "Serial policy (proposed)         Affinity policy (separate)\n one live DATA receive            none / sticky / pinned / dedicated\n Fixed(1) carrier cap             worker placement preference/constraint\n suspended receive:              pinned = one shared nominated worker\n  carrier released,              dedicated = exclusive reserved carrier\n  stack/quota retained\n\nAffinity is not OS CPU pinning or hard real-time.\nPinned worker does not make actor semantically serial.",
+  "What is a TenantVM in Atto? (Pick true statements.)": "OS process\n  OresVM (trusted root)\n    +-- TenantVM(tenant=acme, gen=7)\n    |     tenant-private symbols/grants/budgets/actors\n    |     identity = principal + generation + opaque authority\n    +-- TenantVM(tenant=globex, gen=4)\n\nShared process is not automatically a hardware VM.\nUntrusted profile requires validated sandbox; fail closed.",
+  "How does Atto's target design compare with Rust? (Pick true statements.)": "RUST                          ATTO TARGET\nstatic ownership/borrowing     borrow-by-default profile (opt-in target)\nexplicit Send/Sync bounds      actor heaps + typed messages + supervision\nno required tracing GC         no required tracing GC (shared goal)\nmodules/crates/packages        packages, namespaces, proposed actor boundaries\n\nRust can implement actors/heaps via libraries.\nAtto designs not certified across all compilers.",
+  "What does rebind permit in Atto's opt-in borrow-default profile? (Pick true statements.)": "Caller binding ----------> Object A\n                              ^\n                              |\nBorrowed formal p ------------+  (no local rebinding by default)\n\nWith rebind:\n  set p <- bob;   // changes only local binding\n                  // caller still holds original\n\nrebind != caller write-back, != field mutation,\n!= deep copy, != overload selection.\nTarget profile; guest execution unverified.",
+  "How do Rust Send and Sync compare with Atto actor ownership? (Pick true statements.)": "RUST THREADS              ATTO ACTOR / TENANT MODEL\nSend: transfer ownership    same-tenant: take! / share! / safe copy\nSync: shared refs safe       actor heap isolation + typed messages\n                              Sendable != Serializable\n\nCross-tenant: trusted broker only,\nbounded versioned wire payloads, no pointers/aliases/handles/callbacks.\nNative threads still need synchronization.",
+  "Why might Atto potentially compile faster than Rust? (Pick plausible architectural reasons, not measured results.)": "Actor A edit --> local ownership check --> codegen A\n                      |\n             stable interface/digest\n                      |\n              reuse B and C (target)\n\nPotential architectural benefit only.\nRust also supports incremental/parallel builds.\nRequires reproducible benchmarks before any speed claim.",
+  "What does zero-GC mean in Atto's target design? (Pick true statements.)": "Allocate --> ownership/lifetime --> compiler-emitted drop\n                                          or actor heap retirement\n\nNo required tracing GC for guest-owned memory.\nCaveats: managed host facades/metadata may use GC;\nJava/.NET zero-GC or guest-AOT claims need qualification.\nNo guarantee that every program is leak-free.",
+  "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)": "Logical concurrency\n  Task: computation / suspend-resume\n  Actor: identity + mailbox + sealed state + supervision\n        |\n        v\nRuntime carrier pools --> OS native threads\n\nActors/tasks do not own a thread each.\nSerialization, affinity and one-heap-per-incarnation\nare distinct constraints.",
+  "Why distinguish suspending and non-suspending functions? (Pick true statements.)": "Invocation --> work --> may suspend 0..N times --> finish\n                         (not mandatory; no artificial yield)\n\nCompiler tracks effect for:\n  resource retention, borrow validity across await,\n  cancellation, cleanup and scheduler behavior.\n\nA possibly suspending closure cannot fill a\nnonsuspending callback slot.",
+  "Why support callback invocation cardinality contracts? (Pick true statements.)": "Callback contract --> allowed invocation count\n                        0 / 1 / multiple\n                              |\n                 capture ownership + cleanup analysis\n\nPossibly-never-called callback needs cleanup path.\nLinear/owned capture cannot be consumed twice.\nExactly-once is not automatic; check normal,\nfailure and cancellation paths.",
+  "What are potential benefits and requirements of hot-upgrading actor implementations and actor-supervisors? (Pick true statements.)": "Actor incarnation, generation N\n  freeze new admission\n  drain running/suspended stacks ON generation N (no rewrite)\n  keep heap OR run bounded migrate(N -> N+1) CONTROL turn\n       (total, no I/O/await, new heap, copy-then-switch)\n  atomically publish code + heap + epoch\n  compatible/migrated mail proceeds; unconvertible -> typed reject\n  failure -> rollback to N, retire new heap\n\nOnly actor implementations / actor-supervisors eligible.\nRestart is different: new incarnation, new heap, old refs fenced.",
+  "Why can a long-running Atto process contain application and infrastructure actors? (Pick true statements.)": "One Atto process / fleet\n  +-- application actors\n  +-- infrastructure actors (routing, storage, placement, rollout)\n  +-- runtime supervision / TenantVM isolation\n\nDesign target; may share immutable runtime infrastructure.\nExternal durable storage and stronger isolation remain\nwhere required. Shared process is not automatic security guarantee.",
+  "Why does the Atto ecosystem use many repositories? Select all that apply.": "Focus repositories by:\n  ownership / permissions / security boundaries\n  AGENTS.md context\n  release cadence and independent evolution\n  manageable build/navigation\n\nAutomation helps coordination but does not\nreplace integration tests or dependency management.",
+  "What are downsides of managing many repositories? Select all that apply.": "Multiple repositories trade autonomy for coordination:\n  coordinated PRs and versions\n  dependency skew / incompatible interfaces\n  duplicated CI / config / governance\n  cross-repo refactoring and integration testing\n\nLayout does not determine runtime performance.",
+  "Which components are reasonable candidates for consolidation into a focused monorepo? Select all that apply.": "Consolidation candidates: evidence of co-change\n  shared build/version/release/ownership/access\n  e.g. compiler-internal helpers, coupled runtime modules,\n       same-language SDKs, closely related infra modules\n\nKeep independent backends/conformance boundaries\nand public/private access separation.\nCandidate categories, not approved migrations.",
+  "In 'Atto PL' or 'AttoPL', what does PL stand for?": "Atto PL = Atto Programming Language\n\nDistinguishes the language from other\nprojects in the broader Atto ecosystem.",
+  "Which are potential target benefits of actor-owned heaps and strict typed actor message boundaries? (Pick true statements; these are design hypotheses, not measured guarantees.)": "Paper 71 thesis (proposals, not measured results)\n\nActor-owned heap + typed interfaces\n  +-- localized ownership/borrow analysis\n  +-- actor-level incremental compilation\n  +-- parallel independent actor work\n  +-- early cutoff when public contracts unchanged\n  +-- actor-scoped verification / proof reuse\n  +-- compatible independent upgrades\n\nRequires compiler, proof and loader support.\nNot automatic elimination of host races or speed guarantees.",
+  "What must hold for actor-granular compilation, verification and hot deployment to be sound? (Pick true statements.)": "Soundness obligations:\n  no mutable cross-actor references\n  owned transfer / frozen value / capability handle\n  typed versioned protocols + matching effects/capabilities\n  dependency tracking across API/ABI/impl/effects/ownership/proof\n  cycles -> SCC or joint analysis\n  versioned shared dependencies + foreign boundaries\n  proofs bound to code/contracts/assumptions/trusted base\n  upgrade compatibility + migration + fencing\n\nAll are design requirements, not established implementation.",
+  "Which measurements would substantiate the claim that isolation is the build system? (Pick true statements; the claim is a research hypothesis.)": "Private handler edit --> Build/verify A --> Deploy A\n                         |       |         |\n                     count/time  proof    latency/loss\n\nSchema change --> measure exact affected protocol/interface edges\n\nAlso measure cold build, artifact size, p50/p95, baselines.\nTargets to demonstrate, not claimed results.",
+  "How is Atto application code organized at the manifest and namespace level? (Pick true statements.)": "Package (folder with exactly one manifest)\n  +-- Namespace (scope inside one package)\n        +-- Module (declarations: actors/functions/types)\n\nKinds: app .atto.toml | library .atto.pkg.toml | CLI .atto.cli.toml\nOnly libraries importable; all own namespaces/cache domains.\nFile-local namespace default; bare use default namespace;\nnow joins package root in v3 (target).\nActor isolation is a separate runtime boundary.",
+  "How do Atto modules and packages compare with Rust modules and packages? (Pick true statements.)": "RUST                           ATTO (intended / v3)\nCargo package                  Package (app/library/CLI)\n  +-- library/binary crates      +-- Namespace scope\n      +-- crate-rooted modules        +-- Module\n          +-- submodules                  +-- declarations\n\nBoth organize code into modules and support\nincremental/parallel compilation.\nAtto actor boundary is an additional proposed boundary.",
+  "How do Atto's v3 package manifests compare with manifests in other languages? (Pick true statements.)": "ATTO v3 MANIFESTS (one per package folder)\n .atto.toml      app/project; [entrypoints].main; not importable\n .atto.pkg.toml  library/SDK; importable; no runnable entry\n .atto.cli.toml  CLI; [cli].name; not importable\n\nNested manifest starts a new package.\nAll kinds own namespaces and cache domains.\nJava reports implementation (app/CLI import rejection not yet enforced);\nother backends NOT_EXECUTED.\n\nOTHER ECOSYSTEMS: package.json / Cargo.toml / go.mod\nhave their own semantics.",
+  "How do Left-Right data structures compare with mutexes and reader-writer locks? (Pick true statements.)": "MUTEX\n  Reader OR Writer --> [ lock ] --> [ data ]\n\nREADER-WRITER LOCK\n  Readers --> [ read lock ] --> [ data ]\n  Writer waits for exclusive access.\n\nLEFT-RIGHT\n  Readers --> [ published replica ]\n  Writer  --> [ inactive replica ]\n                 |\n              publish + wait for old readers to drain\n                 v\n  Former active replica updated and becomes inactive.\n\nTwo replicas; serialized writers; memory/update/drain costs.",
+  "What does the proposed grouped actor spawn surface require for schedule, resources and init options? (Pick true statements.)": "spawn Actor() with {\n  schedule { max_parallelism = ...; affinity = ...; }\n  resources { heap_size = ...; stack_size = ...; mailbox_capacity = ...; }\n  init { required_nominal_fields = ...; }\n}\n\nEvaluate once in lexical order; closed schemas; fail closed.\nResource limits authoritative; no capability escalation.\nStartup transactional: reserve -> build -> init(take_init one-shot)\n-> publish readiness; failure cleans exactly once.\nNo DATA before ready. PROPOSED semantics, not verified.",
+  "Which statements about Atto's proposed actor execution classes and trust domains are correct? (Pick true statements.)": "Actor execution domains (proposed)\n\n  shared     default; VM-wide trusted pool; own mutable arena;\n             NOT hostile-code sandbox\n  isolated   private actor pool under quota; scheduling separation,\n             not by itself hostile memory confinement\n  untrusted  requires validated sandbox; fail closed if unavailable;\n             scoped tenant pool/process, no ambient OS I/O/FFI\n\nDeclared domain is a request; host principal floor is authoritative.\nserial is concurrency policy, not confinement.",
+  "During a proposed actor hot upgrade from generation N to N+1, what happens to stacks, heaps and queued mail? (Pick true statements.)": "Generation N + N+1 actor upgrade\n\n  freeze new admissions\n  drain generation-N stacks (never rewrite/migrate frames)\n  schemas same -> keep heap\n  schemas differ -> total bounded migrate CONTROL turn (no I/O/await)\n  copy-then-switch publish code + heap + epoch\n  queued mail: keep/migrate or typed reject\n  failure -> rollback to N and retire new heap\n\nOnly actor implementations / actor-supervisors; no silent restart.",
+  "Under the candidate copy and ownership contract, what happens for val b = copy! a; when a has mutable nested descendants whose read-only sharing cannot be verified? (Pick true statements.)": "val b = copy! a;\n\n  a --copy!--> fresh outer root b\n                immediate fields copied\n                mutable descendants:\n                  verified transactional read-only sharing\n                  across every alias\n                  OR reject E_COPY_SHALLOW_ALIAS\n\nNo implicit deep copy / copy-on-write.\ncopy!! is explicit opt-in deep copy with DeepCopyable\nand verified graph memo/rollback.",
+  "Which statements about generated semantic interfaces and caching are correct under the proposal? (Pick true statements.)": "SOURCE (authoritative)\n   | resolve declarations\n   +--> .attoh  generated human-readable report (not source/cache key)\n   +--> .attoi  canonical generated semantic metadata\n\nFingerprints: API / ABI / impl / embedding / effects /\nownership / proof (domain-separated canonical SHA-256)\nDigest != publisher authentication.\nSource/declarations trust > generated text.\nReport-only scalar pilot: diagnostic only, not .attoi/ABI/cache/linker.",
+  "When an actor generation panics under the proposed supervision contract, what happens? (Pick true statements.)": "Actor generation panics\n   | snapshot bounded failure record before disposal\n   v\nImmediate supervisor CONTROL lane (never DATA)\n   | capability-reduced immutable ActorFailure\n   +--> stop / restart / escalate / bounded policy\n\npanic not catchable; parent DATA/catch cannot intercept.\nRestart: fresh generation + clean heap; old refs fenced.\nFailed actor cannot revive generation or mask state.\nSupervisor handler panic -> at most one new CONTROL notice upward.",
+  "How do Sendable and Serializable differ in Atto's proposed actor model? (Pick true statements.)": "SAME TENANT                     CROSS TENANT\nSendable ownership rules          trusted broker only\n  take! / share! / safe copy      bounded versioned wire\n  atomic rejection rollback       Serializable alone insufficient\n                                  reject pointers / mutable aliases /\n                                  borrowed refs / handles / callbacks\n\nSendable != Serializable\nTenantWire (if introduced) must be compiler-verified/derived\nclosed safe payload graph.\nNo implicit copy!! or private-heap access on send.",
+  "Under package manifests and namespace scopes v3, which defaults and scope rules apply? (Pick true statements.)": "PACKAGE (one manifest per folder)\n  file-local default (no header / use file namespace)\n  use default namespace; -> PACKAGE ROOT (v3 change from v2)\n  use folder namespace; -> full relative folder path, non-recursive\n  use namespace x.y.z;  -> named scope inside package\n\nNested manifest -> new package, cuts namespace scope.\nInvalidation: namespace scope / package interface;\nimplementation-only early cutoff; imports re-check on interface change.\nJava implemented (app/CLI import rejection not yet enforced);\nother backends NOT_EXECUTED."
 };
 const $ = id => document.getElementById(id);
 let i=0, score=0, answered=false;
@@ -982,7 +944,7 @@ shuffle(questions);
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|rebind|atto-source\.mini)\b|(?<![\w.])\.atto(?:h|\.h)?\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -995,7 +957,7 @@ function formatCode(node,text){
 const hintSamples=[
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
  [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
- [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p = bob; }\n    return p.value;\n}"],
+ [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
  [/What does define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
 function renderHintSample(question){

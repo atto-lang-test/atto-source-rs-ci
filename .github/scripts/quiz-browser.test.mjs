@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count===54,'question count');
+ check(count===62,'question count');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  for(const q of questions){check(q.length===5&&q[2].length>0&&new Set(q[2]).size===q[2].length&&q[2].every(x=>Number.isInteger(x)&&x>=0&&x<q[1].length),'valid answer indices');}
  for(const key of Object.keys(explanationDiagrams))check(questions.some(q=>q[0]===key),'diagram has question');
@@ -28,6 +28,8 @@ try {
   if(sample){check($('hint-code').textContent===sample,'hint sample content');check($('hint-code').querySelector('.syntax-keyword'),'hint syntax highlighting');}
   const inputs=[...$('options').querySelectorAll('input')];
   if(questions[n][0].includes('checkpoint!'))check([...$('question').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
+  if(questions[n][1].some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
+  if(questions[n][1].some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
   check(inputs.length===questions[n][1].length,'all options rendered');
   if(questions[n][1].length===10)check($('difficulty').textContent==='Advanced','advanced difficulty follows question');
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();

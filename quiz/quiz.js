@@ -1324,7 +1324,20 @@ const questions = [
   "Suppose a checkout handler sends a payment request and awaits the reply. The suspends fnc effect tells callers that a function may pause. At an await point, a ready result lets execution continue immediately.\n\nIf the reply is pending, the invocation can suspend. Its continuation records the next step and keeps the values needed there, such as the order ID. The worker is free to handle other eligible work while the order waits.\n\nWhen the reply arrives, the scheduler can make the continuation runnable. A worker resumes the same logical invocation at the await point with the result. It can now update the right order without sending a second payment request. A different worker may resume it when the scheduling policy permits.",
   "While a payment is pending, what must survive so the handler can finish the right order? Does the worker thread itself have to wait?"
 ],
-["How does a single-threaded guest differ from a single-threaded host?",["Guest execution can be restricted while host services use multiple threads","They are always identical","The guest owns all host threads","The host cannot perform I/O"],[0],"Guest policy and runtime worker topology are independent.",null],
+[
+  "Your compiled Atto app is the guest. OresVM, the runtime managing it, is the host. You limit the app to one worker, but a profiler shows several threads in the process. How is that possible?",
+  [
+    "One worker runs the app’s actors and tasks. OresVM can use other threads for network I/O and message delivery.",
+    "Each actor gets its own worker. The one-worker limit applies separately to every actor.",
+    "The limit applies only while the app starts. Once requests arrive, several threads can run its handlers in parallel.",
+    "The profiler proves the limit failed because every thread in the process runs application code."
+  ],
+  [
+    0
+  ],
+  "A profiler counts all the threads in a process. The guest setting limits how many workers can execute this app’s code at once. To check the limit, look at what each thread is actually doing.",
+  "A socket receives a payment reply. Is detecting incoming bytes the same job as running the checkout actor’s payment logic?"
+],
 ["Why protect wake-up identities against replay?",["To prevent stale completions from resuming retired or unrelated invocations","To increase mailbox size","To avoid compiling code","To make every message durable"],[0],"Wake identity must bind to the correct invocation and suspension generation.",null],
 ["Can an exclusive mutable borrow survive suspension?",["Only when lifetime, exclusivity and suspension rules establish safety","Always","Never in any possible design","Only if converted to an integer"],[0],"Suspension can expose interference; the compiler must enforce the relevant contract.",null],
 ["How do checkpoint!, fork! and migrate! differ?",["Save state, create a derived instance, and relocate execution respectively","All mean terminate","All mean copy executable instructions","All mean spawn a thread"],[0],"These are intended durable actor operations with distinct lifecycle contracts.",null],
@@ -1760,7 +1773,6 @@ const explanationDiagrams = {
 "Does define serial actor require a dedicated OS thread?": "TIME ─────────────────────────────────►\nWorker 1   [A: receive 1]   [other work]\nWorker 2                    [A: receive 2]\n\nActor A    ├── receive 1 ──┤├─ receive 2 ─┤\n           No overlapping live receives.\n           Worker identity may change.\nSerial ≠ pinned ≠ dedicated.",
 "Why isolate blocking filesystem work from scheduler workers?": "Scheduler workers        Blocking pool\n┌─────────────────┐      ┌──────────────┐\n│ runnable tasks  ├─────►│ blocking I/O │\n│ other actors    │      │ waits on OS  │\n│ keep executing  │◄─────┤ completion   │\n└─────────────────┘      └──────────────┘\nBounded submission + completion notification.",
 "An actor awaits a network reply. What can happen to the invocation and its worker thread? (Pick true statements.)": "| Pending reply | Invocation | Worker |\n| --- | --- | --- |\n| Send | Await reply | Runs handler |\n| Suspend | Save order ID and next step | Runs other work |\n| Resume | Use reply | Runs next step |",
-"How does a single-threaded guest differ from a single-threaded host?": "┌────────────── OresVM host ──────────────┐\n│ Worker 1     Worker 2      Worker 3     │\n│     │            │             │       │\n│ [Guest A]    [Guest B]    [host work]   │\n│ one lane     one lane                  │\n└────────────────────────────────────────┘\nGuest concurrency limits ≠ host thread count.",
 "Why protect wake-up identities against replay?": "Wake token {invocation, generation, identity}\n                     │\n               ┌─────▼─────┐\n               │ Validate  │\n               └──┬─────┬──┘\n          current │     │ stale / consumed\n                  ▼     ▼\n               Resume  Reject\nNever resume a retired invocation.",
 "Can an exclusive mutable borrow survive suspension?": "Owner ── exclusive loan ──► invocation\n                              │ await\n                              ▼\n                      [suspended stack]\nOther access ────── × ─────► borrowed value\n                              │ resume\n                              ▼\n                       loan ends / returns\nAllowed only if exclusivity and lifetime remain valid.",
 "How do checkpoint!, fork! and migrate! differ?": "                     Actor A\n                        │\n       ┌────────────────┼────────────────┐\n       ▼                ▼                ▼\n checkpoint!          fork!           migrate!\n [saved state]    [A] + [new B]    Host 1 → Host 2\n recovery point    distinct identity  same logical ID\n                                      fenced authority\nEach operation has its own consistency contract.",

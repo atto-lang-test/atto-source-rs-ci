@@ -209,6 +209,7 @@ try {
    ['An Atto photo app needs','#infra-map','durable queue'],
    ['An Atto ML job needs','#memory-map','4 GiB'],
    ['Can OresVM load a new actor','#loading-map','compiled handler'],
+   ['Your compiled Atto app is the guest','#guest-host-map','Host mailbox I/O'],
    ['Which Atto compilers could power','#native-app-map','GraalVM Native Image'],
    ['Is a separate actor heap by itself','#tenant-security-diagram',null]
   ]){
@@ -232,6 +233,11 @@ try {
    const diagram=page.locator(id);
    assert.ok(await diagram.isVisible());
    assert.equal(await page.locator('figure[data-question]:visible').count(),1);
+   if(id==='#guest-host-map'){
+    assert.equal(await diagram.locator('.flow-line').count(),3);
+    assert.match(await page.innerText('#question'),/OresVM.*host/);
+    assert.match(await page.innerText('#hint-box'),/payment reply/);
+   }
    if(example)assert.ok((await diagram.innerText()).includes(example));
    assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
   }

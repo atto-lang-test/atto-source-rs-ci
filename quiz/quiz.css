@@ -34,3 +34,27 @@
 #supervision-tree span{display:block;background:#193f55;color:#a6e2ff;border-radius:6px;padding:.55rem .75rem;font-weight:650}
 #supervision-tree ul ul span{background:#48335c;color:#eed4ff}
 #supervision-tree ul ul ul span{background:#15483e;color:#a6f6d4}
+
+.quiz .concept-map{background:#171e28;border:1px solid #465669;border-radius:14px;padding:clamp(.65rem,3vw,1.3rem);font-size:1rem;line-height:1.45}
+.quiz .concept-map figcaption{font-size:1.2rem;font-weight:700;margin:0 0 1rem;line-height:1.25}
+.concept-map small{display:block;font-size:.92rem}
+.orders-node,.actor-pair>div{text-align:center;padding:.7rem .35rem;border-radius:9px}
+.orders-node{background:#41335a;color:#ead8ff;max-width:21rem;margin:auto}
+.actor-pair{display:grid;grid-template-columns:1fr 1fr;position:relative;padding-top:2rem}
+.actor-pair:before,.actor-pair:after{content:"";position:absolute;top:0;left:50%;height:1rem;border-left:2px solid #b9a3da}
+.actor-pair:after{top:1rem;left:25%;width:50%;border:2px solid #b9a3da;border-bottom:0;border-radius:7px 7px 0 0;box-sizing:border-box}
+.actor-pair>div{background:#16443f;color:#abf3dd;margin:0 .2rem}
+.quiz .siblings{text-align:center;font-size:.94rem;margin:.5rem 0 1rem}
+.flow-line,.concept-map li{background:#232f3e;padding:.75rem;border-radius:8px;margin-top:.6rem;border-left:4px solid var(--accent)}
+.flow-line strong,.concept-map li strong{display:block;color:var(--accent);font-size:1.07rem}
+.request,.concept-map li:nth-child(1){--accent:#8fd0ff}
+.failure,.concept-map li:nth-child(3){--accent:#ffbb86}
+.concept-map li:nth-child(2){--accent:#91e4d2}
+.concept-map li:nth-child(4){--accent:#d6b0ff}
+.concept-map li:nth-child(5){--accent:#f6dc84}
+.order-state{display:flex;align-items:center;justify-content:space-between;gap:.15rem;font-size:clamp(.82rem,3.5vw,1rem)}
+.order-state span{background:#17433e;color:#adf6dd;padding:.45em .3em;border-radius:6px;text-align:center;flex:1}
+.concept-map ol{padding:0;margin:1rem 0 0;list-style:none;counter-reset:pillar}
+.concept-map li{position:relative;counter-increment:pillar}
+.concept-map li strong:before{content:counter(pillar) "  ·  "}
+.concept-map li small{font-weight:650;margin:.15rem 0 .25rem}

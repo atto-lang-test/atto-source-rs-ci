@@ -1,4 +1,4 @@
-//! Opt-in v1 single-actor component. The host supplies the supervisor, mailbox,
+//! Opt-in single-actor component. The host supplies the supervisor, mailbox,
 //! timer and output sink. No entrypoint, shared state, handles or user calls.
 //! The only value live across suspension is an owned i64 mail payload.
 use super::*;
@@ -8,7 +8,10 @@ fn invalid(at: usize) -> String {
     format!("E_ACTOR_RECEIVE_V1 unsupported actor component at byte {at}")
 }
 
-fn parse_component(source: &str) -> Result<Program, String> {
+mod machine;
+use machine::Plan;
+
+fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(invalid(MAX_SOURCE_BYTES));
     }
@@ -64,11 +67,6 @@ fn parse_component(source: &str) -> Result<Program, String> {
         ":",
         "void",
         "{",
-        "await",
-        "time",
-        ".",
-        "sleep",
-        "(",
     ] {
         take!(w);
     }
@@ -81,20 +79,34 @@ fn parse_component(source: &str) -> Result<Program, String> {
             None => Err(invalid(source.len())),
         }
     };
-    let (digits, delay_at, _) = tokens
-        .peek()
-        .copied()
-        .ok_or_else(|| invalid(source.len()))?;
-    let delay = number(tokens.next())?;
-    if !(1..=60_000).contains(&delay) {
-        return Err(invalid(delay_at));
+    let mut delays = Vec::new();
+    loop {
+        if delays.len() >= max_waits {
+            return Err(invalid(tokens.peek().map_or(source.len(), |t| t.1)));
+        }
+        for w in ["await", "time", ".", "sleep", "("] {
+            take!(w);
+        }
+        let (digits, delay_at, _) = tokens
+            .peek()
+            .copied()
+            .ok_or_else(|| invalid(source.len()))?;
+        let delay = number(tokens.next())?;
+        if !(1..=60_000).contains(&delay) {
+            return Err(invalid(delay_at));
+        }
+        if tokens.peek().map(|t| t.1) != Some(delay_at + digits.len()) {
+            return Err(invalid(delay_at));
+        }
+        for w in ["ms", ")", ";"] {
+            take!(w);
+        }
+        delays.push(delay * 1_000_000);
+        if !tokens.peek().is_some_and(|t| t.0 == "await") {
+            break;
+        }
     }
-    if tokens.peek().map(|t| t.1) != Some(delay_at + digits.len()) {
-        return Err(invalid(delay_at));
-    }
-    for w in [
-        "ms", ")", ";", "self", ".", "send", "(", "mail", ".", "value",
-    ] {
+    for w in ["self", ".", "send", "(", "mail", ".", "value"] {
         take!(w);
     }
     let value = Expr::Name("payload".into());
@@ -130,32 +142,75 @@ fn parse_component(source: &str) -> Result<Program, String> {
     };
     // The closed grammar has no state operations, aliasing or captures.
     // Unknown operations are rejected above, never assigned empty access.
-    Ok(Program {
-        functions: vec![
-            export(
-                "atto_actor_serial_v1",
-                vec![],
-                Expr::Integer(i64::from(serial)),
-            ),
-            export(
-                "atto_actor_park_ns_v1",
-                vec![],
-                Expr::Integer(delay * 1_000_000),
-            ),
-            export("atto_actor_reply_v1", vec!["payload".into()], result),
-        ],
-        exports: Vec::new(),
-    })
+    Ok((
+        Program {
+            functions: vec![
+                export(
+                    "atto_actor_serial_v1",
+                    vec![],
+                    Expr::Integer(i64::from(serial)),
+                ),
+                export("atto_actor_park_ns_v1", vec![], Expr::Integer(delays[0])),
+                export("atto_actor_reply_v1", vec!["payload".into()], result),
+            ],
+            exports: Vec::new(),
+        },
+        delays,
+    ))
 }
 
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
-    let module = mir::lower(parse_component(source)?).map_err(|e| e.to_string())?;
+    let module = mir::lower(parse_component(source, 1)?.0).map_err(|e| e.to_string())?;
     codegen::emit_object_checked_i64(&module)
+}
+
+fn plan(source: &str) -> Result<Plan, String> {
+    let (program, delays) = parse_component(source, 32)?;
+    let module = mir::lower(program).map_err(|e| e.to_string())?;
+    Plan::checked(&module, delays)
+}
+
+pub fn compile_v2(source: &str) -> Result<Vec<u8>, String> {
+    plan(source)?.object()
+}
+pub fn emit_llvm_v2(source: &str) -> Result<Vec<u8>, String> {
+    Ok(plan(source)?.llvm().into_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_mutated_state_effects_before_emission() {
+        let source = include_str!("../../tests/fixtures/receive_multi.atto");
+        let (program, delays) = parse_component(source, 32).unwrap();
+        let mut m = mir::lower(program).unwrap();
+        assert!(Plan::checked(&m, vec![]).is_err());
+        assert!(Plan::checked(&m, vec![0]).is_err());
+        m.functions[2].return_value = Expr::Name("balance".into());
+        assert!(Plan::checked(&m, delays.clone()).is_err());
+        m.functions[2].return_value = Expr::Call {
+            name: "unknown".into(),
+            args: vec![],
+        };
+        assert!(Plan::checked(&m, delays).is_err());
+    }
+    #[test]
+    fn versioned_wait_limit() {
+        let source = include_str!("../../tests/fixtures/receive_concurrent.atto");
+        let repeated = |count| {
+            source.replace(
+                "await time.sleep(1ms);",
+                &"await time.sleep(1ms);".repeat(count),
+            )
+        };
+        assert!(compile(&repeated(2)).is_err());
+        for count in [0, 33] {
+            assert!(compile_v2(&repeated(count)).is_err());
+            assert!(emit_llvm_v2(&repeated(count)).is_err());
+        }
+        assert!(compile_v2(&repeated(32)).is_ok());
+    }
     #[test]
     fn reject_unknown_effects_and_partial_input() {
         let valid = include_str!("../../tests/fixtures/receive_concurrent.atto");
@@ -173,6 +228,8 @@ mod tests {
             format!("{valid} define actor Other as end"),
             format!("// hidden\0\n{valid}"),
         ] {
+            assert!(compile_v2(&bad).is_err());
+            assert!(emit_llvm_v2(&bad).is_err());
             assert!(compile(&bad).is_err(), "accepted {bad}");
         }
     }

@@ -1,5 +1,7 @@
 # Native receive component pilot
 
+## V1 single-wait component
+
 Run `bash tests/actor_receive/run.sh` from the native crate on Linux with Cargo,
 rustc and a system linker. The script builds oresc, emits native objects with
 `--actor-receive-v1`, links a fresh driver for each object and checks every reply.
@@ -42,3 +44,48 @@ The paired run changes only the serial qualifier. The negative case must return
 a diagnostic and leave no object. The test checks a local quiescence predicate
 only. No checkpoint bytes, migration, OresScheduler integration or independent
 backend parity are exercised.
+
+## V2 continuation ABI
+
+Use `oresc --actor-receive-v2 source.atto worker.o` for a native Cranelift
+object or `oresc --actor-receive-llvm-v2 source.atto worker.ll` for LLVM IR.
+The Rust compiler owns both emitters. They share the checked component plan.
+V1 still accepts exactly one wait. V2 accepts 1–32 consecutive constant
+timer waits before the single reply. No branching source, loops or stateful
+actors are admitted. The mode and reply use scalar MIR. The delay sequence
+is kept separately in the checked plan.
+
+The trusted host loads one component. It calls `atto_actor_serial_v2()`,
+`atto_actor_reads_v2()` and `atto_actor_writes_v2()` with no arguments.
+The latter two return empty 64-bit masks only for the closed stateless
+profile. Never trust such metadata from arbitrary native libraries.
+
+Call `int64_t atto_actor_step_v2(int64_t pc, int64_t payload, int64_t *out)`
+with an aligned writable output word valid for the call. The trusted frame
+starts at PC 0. A positive result supplies the next PC and writes the delay
+in nanoseconds. Zero writes the terminal reply. Invalid PC (-1) and checked
+overflow (-2) leave the word unchanged. A PC is not a wake capability.
+Only the dispatcher may advance a live frame using a validated wait ticket.
+Retire the frame on completion or error.
+
+Run `bash tests/actor_receive/multi.sh` on Linux with Clang, Rust and Cargo.
+The paired test uses virtual time and reversed delivery for equal deadlines.
+It cancels every seventh frame on the second wait and injects stale wakes,
+duplicate wakes, invalid PCs and overflow. It includes a one-wait regression.
+The driver does not claim a durable checkpoint or a second independent frontend.
+
+## Optional OresScheduler probe
+
+Build the matching Java runtime from atto-lang/atto-source.java PR #3980
+(revision 532e8a503ba3778078c792eaf290e0c963ea1b7e). Set ORES_CLASSPATH to
+its absolute runtime classpath with dependencies. Run
+`bash tests/actor_receive/scheduler.sh` with the project's JDK (22 or newer).
+For isolated Java 21 scheduler tests append `--enable-preview -source 21`.
+Use only locally compiled trusted test objects. Each process loads a shared
+library, passes owned integers across the foreign function boundary, and
+uses OresScheduler.sleepNanos for real timers. The single scheduling worker
+runs 1,000 receives per mode. The serial driver waits for retirement before
+submitting the next message. Peak live admission includes queued frames.
+This checks the scheduler bridge independently of full ActorCell dispatch.
+The cross-repository test requires an existing classpath and is separate
+from the Rust repository's standalone CI.

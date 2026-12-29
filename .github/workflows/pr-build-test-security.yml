@@ -63,6 +63,7 @@ jobs:
           node .github/scripts/package-playground.mjs
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:e2e
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:project
+          ATTO_QUIZ_STATIC_ROOT="$PWD/_site" node --test .github/scripts/quiz-browser.test.mjs
           cmp play/public/atto_compiler.wasm _site/play/public/atto_compiler.wasm
           test -s _site/whitepapers/index.html
           test -s _site/whitepapers/11-async-programming-and-structured-concurrency.html
@@ -132,6 +133,7 @@ jobs:
           node .github/scripts/package-playground.mjs
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:e2e
           ATTO_STATIC_ROOT="$PWD/_site/play" npm --prefix play run test:project
+          ATTO_QUIZ_STATIC_ROOT="$PWD/_site" node --test .github/scripts/quiz-browser.test.mjs
           node .github/scripts/verify-staged-release.mjs
   # Compatibility check: the active no-bypass main ruleset still requires
   # "verify-public-artifact". Until an administrator migrates that required

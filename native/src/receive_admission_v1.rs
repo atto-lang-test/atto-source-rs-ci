@@ -78,10 +78,20 @@ impl<const N: usize> Admission<N> {
         self.set(t, Entry { ticket: t, kind, phase: Phase::Ready, cancelled: false });
         Ok(t)
     }
+    // D4 counts physical execution across lanes, including the unwind
+    // between wait publication and return. Suspended frames retain only quota.
+    fn check_carrier(&self) -> Result<(), Error> {
+        if self.mode == Mode::Serial && self.slots.iter().flatten().any(|e|
+            matches!(e.phase, Phase::Running(_) | Phase::Parking(..) | Phase::Cleaning(_))) {
+            return Err(Error::Capacity);
+        }
+        Ok(())
+    }
     /// Caller separately acquires a physical worker and any required state loans.
     pub fn begin(&mut self, t: Invocation) -> Result<Turn, Error> {
         let mut e = self.entry(t)?;
         if e.phase != Phase::Ready { return Err(Error::WrongPhase); }
+        self.check_carrier()?;
         let turn = Turn { invocation: t, sequence: self.issue()? };
         e.phase = Phase::Running(turn);
         self.set(t, e);
@@ -141,6 +151,7 @@ impl<const N: usize> Admission<N> {
     pub fn begin_cleanup(&mut self, t: Invocation) -> Result<Turn, Error> {
         let mut e = self.entry(t)?;
         if e.phase != Phase::CleanupReady { return Err(Error::WrongPhase); }
+        self.check_carrier()?;
         let turn = Turn { invocation: t, sequence: self.issue()? };
         e.phase = Phase::Cleaning(turn);
         self.set(t, e);
@@ -181,12 +192,17 @@ mod tests {
         let w = g.prepare_wait(turn).unwrap();
         assert_eq!(g.admit(Kind::Data), Err(Error::Capacity));
         let m = g.admit(Kind::Method).unwrap();
-        let mt = g.begin(m).unwrap();
-        g.finish_turn(mt).unwrap(); drain(&mut g, m);
+        assert_eq!(g.begin(m), Err(Error::Capacity));
         g.wake(w).unwrap(); // early signal cannot enter before physical return
         assert_eq!(g.wake(w), Err(Error::WrongPhase));
         assert_eq!(g.begin(t), Err(Error::WrongPhase));
         g.confirm_park_returned(turn).unwrap();
+        let mt = g.begin(m).unwrap();
+        assert_eq!(g.begin(t), Err(Error::Capacity));
+        g.finish_turn(mt).unwrap();
+        let cleanup = g.begin_cleanup(m).unwrap();
+        assert_eq!(g.begin(t), Err(Error::Capacity));
+        g.finish_cleanup(cleanup, true).unwrap();
         let turn2 = g.begin(t).unwrap();
         let w2 = g.prepare_wait(turn2).unwrap();
         assert_ne!(w, w2);
@@ -286,3 +302,173 @@ mod tests {
         assert_eq!(a.entry(t).unwrap().phase, Phase::Ready);
     }
 }
+
+
+/// Host adapter for an externally scheduled, bounded set of owned frames.
+/// The caller supplies workers, ingress authentication and state-loan arbitration.
+/// A callback executes outside the ledger lock. A panic retains the outstanding
+/// turn and prevents reuse or checkpoint, requiring supervisor intervention.
+pub struct FrameDispatcher<F, const N: usize> {
+    state: std::sync::Mutex<FrameState<F, N>>,
+}
+struct FrameState<F, const N: usize> {
+    gate: Admission<N>,
+    frames: [Option<F>; N],
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Suspended(Wait),
+    CleanupReady,
+}
+impl<F, const N: usize> FrameDispatcher<F, N> {
+    pub fn new(actor: u64, incarnation: u64, mode: Mode, data: usize, methods: usize)
+        -> Result<Self, Error> {
+        Ok(Self { state: std::sync::Mutex::new(FrameState {
+            gate: Admission::new(actor, incarnation, mode, data, methods)?,
+            frames: std::array::from_fn(|_| None),
+        }) })
+    }
+    /// On backpressure the caller retains ownership of the original frame.
+    pub fn submit(&self, kind: Kind, frame: F) -> Result<Invocation, (Error, F)> {
+        let mut s = self.state.lock().expect("frame ledger poisoned");
+        match s.gate.admit(kind) {
+            Err(e) => Err((e, frame)),
+            Ok(t) => {
+                s.frames[t.slot] = Some(frame);
+                Ok(t)
+            }
+        }
+    }
+    /// Return true to park. Publish the returned wait to a producer only
+    /// after this function returns. Producer registration must observe readiness
+    /// that predates registration (e.g. a settled future).
+    pub fn dispatch(&self, t: Invocation, run: impl FnOnce(&mut F) -> bool)
+        -> Result<Outcome, Error> {
+        let (turn, mut frame) = {
+            let mut s = self.state.lock().expect("frame ledger poisoned");
+            let turn = s.gate.begin(t)?;
+            (turn, s.frames[t.slot].take().expect("admitted frame"))
+        };
+        let park = run(&mut frame);
+        let mut s = self.state.lock().expect("frame ledger poisoned");
+        s.frames[t.slot] = Some(frame);
+        if park && !s.gate.entry(t)?.cancelled {
+            let wait = match s.gate.prepare_wait(turn) {
+                Ok(wait) => wait,
+                Err(error) => {
+                    s.gate.finish_turn(turn)?;
+                    return Err(error);
+                }
+            };
+            s.gate.confirm_park_returned(turn)?;
+            Ok(Outcome::Suspended(wait))
+        } else {
+            s.gate.finish_turn(turn)?;
+            Ok(Outcome::CleanupReady)
+        }
+    }
+    pub fn wake(&self, wait: Wait) -> Result<(), Error> {
+        self.state.lock().expect("frame ledger poisoned").gate.wake(wait)
+    }
+    pub fn cancel(&self, t: Invocation) -> Result<(), Error> {
+        self.state.lock().expect("frame ledger poisoned").gate.cancel(t)
+    }
+    /// Retire only after the owned frame's synchronous destructor returns.
+    /// External resources require separate authenticated retirement barriers.
+    pub fn retire(&self, t: Invocation) -> Result<(), Error> {
+        let (cleanup, frame) = {
+            let mut s = self.state.lock().expect("frame ledger poisoned");
+            let cleanup = s.gate.begin_cleanup(t)?;
+            (cleanup, s.frames[t.slot].take().expect("cleanup frame"))
+        };
+        drop(frame);
+        self.state.lock().expect("frame ledger poisoned").gate.finish_cleanup(cleanup, true)
+    }
+    pub fn fence(&self) {
+        self.state.lock().expect("frame ledger poisoned").gate.fence();
+    }
+    pub fn checkpoint_ready(&self) -> bool {
+        self.state.lock().expect("frame ledger poisoned").gate.checkpoint_ready()
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use std::sync::{mpsc, Barrier};
+    use std::time::Duration;
+    #[test]
+    fn real_workers_overlap_with_distinct_frames() {
+        let d = FrameDispatcher::<u32, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
+        let a = d.submit(Kind::Data, 11).unwrap();
+        let b = d.submit(Kind::Data, 22).unwrap();
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let d = &d;
+            for (ticket, expected, tx, rx) in [(a,11,tx1,rx2),(b,22,tx2,rx1)] {
+                scope.spawn(move || {
+                    let result = d.dispatch(ticket, |frame| {
+                        assert_eq!(*frame, expected);
+                        tx.send(()).unwrap();
+                        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        false
+                    });
+                    assert_eq!(result, Ok(Outcome::CleanupReady));
+                    d.retire(ticket).unwrap();
+                });
+            }
+        });
+        d.fence();
+        assert!(d.checkpoint_ready());
+    }
+    #[test]
+    fn parked_serial_frame_survives_method_and_stale_wake() {
+        let d = FrameDispatcher::<u32, 2>::new(1, 1, Mode::Serial, 1, 1).unwrap();
+        let a = d.submit(Kind::Data, 40).unwrap();
+        let Outcome::Suspended(first) = d.dispatch(a, |f| { *f += 1; true }).unwrap()
+            else { panic!() };
+        assert_eq!(d.submit(Kind::Data, 99), Err((Error::Capacity, 99)));
+        let m = d.submit(Kind::Method, 10).unwrap();
+        d.dispatch(m, |f| { assert_eq!(*f, 10); false }).unwrap();
+        d.retire(m).unwrap();
+        d.wake(first).unwrap();
+        let Outcome::Suspended(second) = d.dispatch(a, |f| { *f += 1; true }).unwrap()
+            else { panic!() };
+        assert_eq!(d.wake(first), Err(Error::WrongPhase));
+        d.wake(second).unwrap();
+        d.dispatch(a, |f| { assert_eq!(*f, 42); false }).unwrap();
+        d.retire(a).unwrap();
+        assert_eq!(d.retire(a), Err(Error::Stale));
+    }
+    #[test]
+    fn cancellation_racing_worker_and_destructor_holds_capacity() {
+        #[derive(Debug)]
+        struct Frame<'a>(&'a Barrier);
+        impl Drop for Frame<'_> {
+            fn drop(&mut self) { self.0.wait(); self.0.wait(); }
+        }
+        let sync = Barrier::new(2);
+        let d = FrameDispatcher::<Frame, 1>::new(1, 1, Mode::Serial, 1, 0).unwrap();
+        let a = d.submit(Kind::Data, Frame(&sync)).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(d.dispatch(a, |_| { sync.wait(); sync.wait(); true }),
+                    Ok(Outcome::CleanupReady));
+                d.retire(a).unwrap();
+            });
+            sync.wait();
+            d.cancel(a).unwrap();
+            d.fence();
+            assert_eq!(d.retire(a), Err(Error::WrongPhase));
+            assert!(!d.checkpoint_ready());
+            sync.wait();
+            sync.wait();
+            assert!(!d.checkpoint_ready());
+            assert_eq!(d.retire(a), Err(Error::WrongPhase));
+            sync.wait();
+        });
+        assert!(d.checkpoint_ready());
+    }
+}
+

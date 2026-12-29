@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseInterval, permission, obligation, isConsuming, isExactlyOnce, checkCounts,
-  analyzeProgram, checkCaptures, checkEscape, CallableInstance, milestone, exploreInterleavings,
+  checkedLowering, analyzeProgram, checkCaptures, checkEscape, CallableInstance, milestone, exploreInterleavings,
   validateFfiContract, checkPreservation, loweringPlan,
 } from '../tools/callable-contract-v1.mjs';
 
@@ -102,7 +102,7 @@ test('optimization preservation and AOT lowering erasure', () => {
   const dce = { blocks: { b: { calls: [], exit: 'success' } } };
   assert.equal(checkPreservation(before, dce, 'dce')[0].code, 'dce-removed-retirement');
   assert.deepEqual(checkPreservation(before, before, 'inline'), []);
-  assert.deepEqual(loweringPlan({ interval: 'never', noescape: true, concurrency: 'serial', captures: [{ name: 'x' }] }), { strategy: 'closure-elimination', runtimeChecks: [], reason: 'never-invoked proven' });
+  assert.deepEqual(loweringPlan({ interval: 'never', staticallyProved: true, noescape: true, concurrency: 'serial', captures: [{ name: 'x' }] }), { strategy: 'closure-elimination', runtimeChecks: [], preserveCaptureEffects: true });
   assert.deepEqual(loweringPlan({ interval: 'optional', noescape: true, concurrency: 'serial', captures: [{ name: 'x' }], staticallyProved: true }).runtimeChecks, []);
   assert.equal(loweringPlan({ interval: 'many', noescape: false, concurrency: 'concurrent', captures: [{ name: 'x' }] }).runtimeSync, 'lease-counter');
 });
@@ -182,4 +182,74 @@ test('duplicate, foreign and malformed completions cannot drain a live sibling',
 test('bounds do not silently round or overflow to infinity', () => {
   assert.throws(() => parseInterval('exactly<9007199254740993>'));
   assert.throws(() => parseInterval('constructor'));
+});
+
+const call = (instance, effect) => ({instance, effect});
+const local = { noescape: true, concurrency: 'serial', suspends: false };
+const ordered = {
+  entry: 'e', aliases: { a: 'cb', b: 'a' }, producers: { committed: 'commit' },
+  after: {cb:['committed']},
+  blocks: {
+    e: { calls:[call('commit','start')], succ:['ok','caught'] },
+    ok: { calls:[call('commit','success')], succ:['notify'] },
+    caught: { calls:[call('commit','complete')], exit:'exceptional' },
+    notify: { calls:[call('b','start'),call('a','success')], exit:'success' },
+  },
+};
+const lower = (p, cb = local) => checkedLowering(p, {commit:'optional',cb:'once'}, {commit:local,cb});
+test('normal completion authorizes aliases, a caught failure supplies a bypass witness', () => {
+  assert.deepEqual(lower(ordered).plans.cb.runtimeChecks, []);
+  const p = structuredClone(ordered);
+  p.blocks.caught = {calls:[call('commit','complete')],succ:['notify']};
+  const r = lower(p);
+  assert.equal(r.plans,null);
+  assert.deepEqual(r.violations[0].path,['e','caught','notify']);
+  assert.equal(r.violations[0].event,'committed');
+});
+test('aliases share a budget and cannot create their own producer fact', () => {
+  const p = structuredClone(ordered);
+  p.blocks.notify.calls.push(start,success);
+  assert.equal(lower(p).violations[0].code,'permission-exceeded');
+  p.blocks.e.calls.push(publish);
+  assert.throws(() => lower(p),/manual publication/);
+  assert.throws(() => lower({...ordered, aliases:{a:'b',b:'a'}}),/cyclic/);
+});
+test('scheduling before callback is insufficient until observed success', () => {
+  const p = structuredClone(ordered);
+  p.blocks.ok.calls = [...p.blocks.notify.calls,call('commit','success')];
+  p.blocks.notify.calls = [];
+  assert.equal(lower(p).violations[0].code,'missing-prerequisite');
+});
+test('capture-free escaping, concurrent and suspended callbacks retain enforcement', () => {
+  for (const variant of [{noescape:false},{concurrency:'concurrent'},{suspends:true}]) {
+    const plan = lower(ordered,{...local,...variant,orderProved:true,staticallyProved:true}).plans.cb;
+    assert.deepEqual(plan.runtimeChecks,['admission-guard','prerequisite-guard','retirement-fence','lease-count']);
+  }
+  assert.deepEqual(loweringPlan({...local, interval:'once'}).runtimeChecks,['admission-guard']);
+  assert.ok(loweringPlan({...local, interval:'never'}).runtimeChecks.length);
+});
+test('optimizer rejects changed order, dependency, target, multiplicity or topology', () => {
+  for (const mutate of [p=>p.blocks.notify.calls.reverse(), p=>p.after.cb.pop(),
+    p=>p.producers.committed='cb',p=>p.aliases.a='commit',p=>p.blocks.notify.calls.push(start),
+    p=>p.blocks.e.succ.pop()]) {
+    const p = structuredClone(ordered);
+    mutate(p);
+    for (const pass of ['inline','dce','vectorize','unroll'])
+      assert.ok(checkPreservation(ordered,p,pass).length);
+  }
+});
+test('malformed exits and invalid count evidence cannot discharge a contract', () => {
+  for (const block of [{},{exit:'ok'},{succ:['toString']},{succ:['e'],exit:'success'}])
+    assert.throws(()=>analyzeProgram({entry:'e',blocks:{e:block}},{cb:'once'}));
+  for (const n of [-1,NaN,Infinity,0.5,undefined])
+    assert.equal(checkCounts(parseInterval('once'),{starts:n,completions:n,successfulCompletions:n,exitKind:'success'})[0].code,'invalid-count');
+});
+test('serial overlap and unfinished local calls block lowering even across joins', () => {
+  const p = {entry:'e',blocks:{e:{succ:['a','b']},a:{calls:[start],succ:['j']},b:{succ:['j']},
+    j:{calls:[start,success],exit:'cancelled'}}};
+  const result = checkedLowering(p,{cb:'many'},{cb:local});
+  assert.equal(result.plans,null);
+  assert.deepEqual(result.violations.map(v=>v.code),['serial-overlap','live-at-scope-exit']);
+  p.blocks.a.calls.push(success);
+  assert.deepEqual(checkedLowering(p,{cb:'many'},{cb:local}).violations,[]);
 });

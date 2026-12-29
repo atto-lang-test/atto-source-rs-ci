@@ -1,5 +1,5 @@
 //! Opt-in single-actor component. The host supplies the supervisor, mailbox,
-//! timer and output sink. No entrypoint, shared state, handles or user calls.
+//! timer and output sink. V3 admits one sealed counter and no escaping handles.
 //! The only value live across suspension is an owned i64 mail payload.
 use super::*;
 use crate::{codegen, mir};
@@ -12,6 +12,10 @@ mod machine;
 use machine::Plan;
 
 fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>), String> {
+    parse_profile(source, max_waits, false)
+}
+
+fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Program, Vec<i64>), String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(invalid(MAX_SOURCE_BYTES));
     }
@@ -23,7 +27,7 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
     for (kind, span) in Kind::lexer(&text).spanned() {
         let word = &text[span.clone()];
         // Dot is a member separator only in this component grammar.
-        if (kind.is_err() && word != ".") || words.len() >= MAX_TOKENS {
+        if (kind.is_err() && word != "." && !(counter && word == "|")) || words.len() >= MAX_TOKENS {
             return Err(invalid(span.start));
         }
         words.push((word, span.start, kind.ok()));
@@ -53,8 +57,13 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
         Some((_, at, _)) => return Err(invalid(at)),
         None => return Err(invalid(source.len())),
     }
+    take!("as");
+    if counter {
+        for w in ["state", "{", "let", "int", "total", "=", "0", ";", "}"] {
+            take!(w);
+        }
+    }
     for w in [
-        "as",
         "suspends",
         "receive",
         "(",
@@ -106,30 +115,44 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
             break;
         }
     }
-    for w in ["self", ".", "send", "(", "mail", ".", "value"] {
-        take!(w);
-    }
-    let value = Expr::Name("payload".into());
-    let result = match tokens.peek().map(|t| t.0) {
-        Some("+") => {
-            take!("+");
-            Expr::Add(
-                Box::new(value),
-                Box::new(Expr::Integer(number(tokens.next())?)),
-            )
+    let (symbol, params, result) = if counter {
+        // The only state operation is the final synchronous critical scope.
+        // No pre-wait snapshot or borrowed reference is stored in the frame.
+        for w in ["self", ".", "handle_state", "(", "critical", "-", "write",
+                  "|", "s", "|", "->", "{", "self", ".", "total", "=", "self",
+                  ".", "total", "+", "mail", ".", "value", ";", "}", ")", ";",
+                  "return", ";", "}", "end"] {
+            take!(w);
         }
-        Some("-") => {
-            take!("-");
-            Expr::Subtract(
-                Box::new(value),
-                Box::new(Expr::Integer(number(tokens.next())?)),
-            )
+        ("atto_counter_update_v3", vec!["total".into(), "payload".into()],
+            Expr::Add(Box::new(Expr::Name("total".into())), Box::new(Expr::Name("payload".into()))))
+    } else {
+        for w in ["self", ".", "send", "(", "mail", ".", "value"] {
+            take!(w);
         }
-        _ => value,
+        let value = Expr::Name("payload".into());
+        let result = match tokens.peek().map(|t| t.0) {
+            Some("+") => {
+                take!("+");
+                Expr::Add(
+                    Box::new(value),
+                    Box::new(Expr::Integer(number(tokens.next())?)),
+                )
+            }
+            Some("-") => {
+                take!("-");
+                Expr::Subtract(
+                    Box::new(value),
+                    Box::new(Expr::Integer(number(tokens.next())?)),
+                )
+            }
+            _ => value,
+        };
+        for w in [")", ";", "return", ";", "}", "end"] {
+            take!(w);
+        }
+        ("atto_actor_reply_v1", vec!["payload".into()], result)
     };
-    for w in [")", ";", "return", ";", "}", "end"] {
-        take!(w);
-    }
     if let Some((_, at, _)) = tokens.next() {
         return Err(invalid(at));
     }
@@ -140,7 +163,7 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
         locals: Vec::new(),
         expression,
     };
-    // The closed grammar has no state operations, aliasing or captures.
+    // Profiles use distinct symbols and signatures checked again after MIR.
     // Unknown operations are rejected above, never assigned empty access.
     Ok((
         Program {
@@ -151,7 +174,7 @@ fn parse_component(source: &str, max_waits: usize) -> Result<(Program, Vec<i64>)
                     Expr::Integer(i64::from(serial)),
                 ),
                 export("atto_actor_park_ns_v1", vec![], Expr::Integer(delays[0])),
-                export("atto_actor_reply_v1", vec!["payload".into()], result),
+                export(symbol, params, result),
             ],
             exports: Vec::new(),
         },
@@ -177,9 +200,41 @@ pub fn emit_llvm_v2(source: &str) -> Result<Vec<u8>, String> {
     Ok(plan(source)?.llvm().into_bytes())
 }
 
+pub fn compile_counter(source: &str, llvm: bool) -> Result<Vec<u8>, String> {
+    let (program, delays) = parse_profile(source, 32, true)
+        .map_err(|e| e.replacen("E_ACTOR_RECEIVE_V1", "E_ACTOR_COUNTER_V3", 1))?;
+    let module = mir::lower(program).map_err(|e| e.to_string())?;
+    let plan = Plan::counter(&module, delays)?;
+    if llvm { Ok(plan.llvm().into_bytes()) } else { plan.object() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counter_profile_requires_exclusive_scoped_update() {
+        let source = include_str!("../../tests/fixtures/receive_counter.atto");
+        assert!(compile_v2(source).is_err());
+        for bad in [
+            source.replace("critical-write", "critical-read"),
+            source.replace("self.total =", "self.other ="),
+            source.replace("self.total +", "self.other +"),
+            source.replace("0;", "1;"),
+            source.replace("|s| -> {", "|s| -> { await time.sleep(1ms);"),
+            source.replace("return;", "self.send(self.total); return;"),
+            source.replace("return;", "self.total = 1; return;"),
+        ] {
+            for llvm in [false, true] {
+                assert!(compile_counter(&bad, llvm).is_err(), "accepted {bad}");
+            }
+        }
+        let (program, delays) = parse_profile(source, 32, true).unwrap();
+        let mut m = mir::lower(program).unwrap();
+        assert!(Plan::checked(&m, delays.clone()).is_err());
+        m.functions[2].return_value = Expr::Name("payload".into());
+        assert!(Plan::counter(&m, delays).is_err());
+    }
+
     #[test]
     fn reject_mutated_state_effects_before_emission() {
         let source = include_str!("../../tests/fixtures/receive_multi.atto");

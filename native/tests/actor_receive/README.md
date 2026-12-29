@@ -89,3 +89,26 @@ submitting the next message. Peak live admission includes queued frames.
 This checks the scheduler bridge independently of full ActorCell dispatch.
 The cross-repository test requires an existing classpath and is separate
 from the Rust repository's standalone CI.
+
+## Stateful counter (opt-in V3)
+
+From native, run `bash tests/actor_receive/counter.sh`. The Rust compiler
+emits Cranelift objects and LLVM IR for the same restricted source shape
+as tests/fixtures/receive_counter.atto. It allows 1–32 literal waits and
+one terminal critical-write adding the integer payload to a zero-initialized
+total. This is a narrow scalar check, not general ownership verification.
+
+The host reads atto_counter_serial_v3(), atto_counter_initial_v3() and
+atto_counter_write_pc_v3(). All values are i64. Start at PC 0 and call
+atto_counter_step_v3(pc, payload, total, out) with a valid aligned writable
+i64 output pointer. A positive result is the next PC with a delay in ns
+in out. Validate the matching wake before resuming. Only at the write PC,
+take exclusive access, read the current total, compute, then commit out
+on status 0 before releasing access. Never retain a state loan across a
+wait. Invalid PC (-1) and overflow (-2) leave out untouched.
+
+The one-worker test host uses virtual timers, reverses each admitted
+batch and cancels every seventh frame at the second wait. Both modes
+must commit 857 updates, cancel 143 and total 429286. Peak live frames
+are 1000 for concurrent and 1 for serial. This does not exercise durable
+storage, production mailbox dispatch or the standalone compiler repos.

@@ -19,10 +19,19 @@ pub(super) struct Plan {
     serial: i64,
     delays: Vec<i64>,
     delta: i64,
+    counter: bool,
 }
 
 impl Plan {
     pub(super) fn checked(module: &mir::Module, delays: Vec<i64>) -> Result<Self, String> {
+        Self::validate(module, delays, false)
+    }
+
+    pub(super) fn counter(module: &mir::Module, delays: Vec<i64>) -> Result<Self, String> {
+        Self::validate(module, delays, true)
+    }
+
+    fn validate(module: &mir::Module, delays: Vec<i64>, counter: bool) -> Result<Self, String> {
         let deny = || "E_ACTOR_UNVERIFIED_ACCESS".to_owned();
         let [mode, first, reply] = module.functions.as_slice() else {
             return Err(deny());
@@ -36,8 +45,6 @@ impl Plan {
             || !mode.params.is_empty()
             || first.symbol != "atto_actor_park_ns_v1"
             || !first.params.is_empty()
-            || reply.symbol != "atto_actor_reply_v1"
-            || reply.params != ["payload"]
             || !(1..=32).contains(&delays.len())
             || delays
                 .iter()
@@ -49,6 +56,22 @@ impl Plan {
         let Expr::Integer(serial @ (0 | 1)) = mode.return_value else {
             return Err(deny());
         };
+        if counter {
+            let update = Expr::Add(
+                Box::new(Expr::Name("total".into())),
+                Box::new(Expr::Name("payload".into())),
+            );
+            if reply.symbol != "atto_counter_update_v3"
+                || reply.params != ["total", "payload"]
+                || reply.return_value != update
+            {
+                return Err(deny());
+            }
+            return Ok(Self { serial, delays, delta: 0, counter: true });
+        }
+        if reply.symbol != "atto_actor_reply_v1" || reply.params != ["payload"] {
+            return Err(deny());
+        }
         // Only local payload and constants can appear. No calls, state paths,
         // references or unknown nodes may be classified as empty state access.
         let payload = Expr::Name("payload".into());
@@ -73,6 +96,7 @@ impl Plan {
             serial,
             delays,
             delta,
+            counter: false,
         })
     }
 
@@ -90,16 +114,29 @@ impl Plan {
             .map_err(|e| e.to_string())?,
         );
         let config = module.isa().frontend_config();
-        for (name, constant) in [
+        let functions = if self.counter {
+            [
+                ("atto_counter_serial_v3", Some(self.serial)),
+                ("atto_counter_initial_v3", Some(0)),
+                ("atto_counter_write_pc_v3", Some(self.delays.len() as i64)),
+                ("atto_counter_step_v3", None),
+            ]
+        } else {
+            [
             ("atto_actor_serial_v2", Some(self.serial)),
             ("atto_actor_reads_v2", Some(0)),
             ("atto_actor_writes_v2", Some(0)),
             ("atto_actor_step_v2", None),
-        ] {
+            ]
+        };
+        for (name, constant) in functions {
             let mut ctx = module.make_context();
             let sig = &mut ctx.func.signature;
             sig.returns.push(AbiParam::new(types::I64));
             if constant.is_none() {
+                if self.counter {
+                    sig.params.push(AbiParam::new(types::I64));
+                }
                 for ty in [types::I64, types::I64, config.pointer_type()] {
                     sig.params.push(AbiParam::new(ty));
                 }
@@ -119,7 +156,7 @@ impl Plan {
             } else {
                 let pc = b.block_params(entry)[0];
                 let payload = b.block_params(entry)[1];
-                let out = b.block_params(entry)[2];
+                let out = b.block_params(entry)[if self.counter { 3 } else { 2 }];
                 for (i, &ns) in self.delays.iter().enumerate() {
                     let park = b.create_block();
                     let next = b.create_block();
@@ -146,7 +183,11 @@ impl Plan {
                 b.ins().return_(&[err]);
                 b.switch_to_block(finish);
                 b.seal_block(finish);
-                let delta = b.ins().iconst(types::I64, self.delta);
+                let delta = if self.counter {
+                    b.block_params(entry)[2] // current total supplied under the terminal loan
+                } else {
+                    b.ins().iconst(types::I64, self.delta)
+                };
                 let (value, overflow) = b.ins().sadd_overflow(payload, delta);
                 let fail = b.create_block();
                 let reply = b.create_block();
@@ -170,19 +211,23 @@ impl Plan {
     }
 
     pub(super) fn llvm(&self) -> String {
-        let mut ir = format!(
-            "define i64 @atto_actor_serial_v2() {{ ret i64 {} }}\n",
-            self.serial
-        );
-        ir.push_str(
-            "define i64 @atto_actor_reads_v2() { ret i64 0 }
-define i64 @atto_actor_writes_v2() { ret i64 0 }
-declare {i64,i1} @llvm.sadd.with.overflow.i64(i64,i64)
-define i64 @atto_actor_step_v2(i64 %pc, i64 %payload, ptr %out) {
-entry:
-  switch i64 %pc, label %invalid [
-",
-        );
+        let mut ir = String::new();
+        if self.counter {
+            writeln!(ir, "define i64 @atto_counter_serial_v3() {{ ret i64 {} }}", self.serial).unwrap();
+            writeln!(ir, "define i64 @atto_counter_initial_v3() {{ ret i64 0 }}").unwrap();
+            writeln!(ir, "define i64 @atto_counter_write_pc_v3() {{ ret i64 {} }}", self.delays.len()).unwrap();
+        } else {
+            writeln!(ir, "define i64 @atto_actor_serial_v2() {{ ret i64 {} }}", self.serial).unwrap();
+            writeln!(ir, "define i64 @atto_actor_reads_v2() {{ ret i64 0 }}").unwrap();
+            writeln!(ir, "define i64 @atto_actor_writes_v2() {{ ret i64 0 }}").unwrap();
+        }
+        ir.push_str("declare {i64,i1} @llvm.sadd.with.overflow.i64(i64,i64)\n");
+        if self.counter {
+            ir.push_str("define i64 @atto_counter_step_v3(i64 %pc, i64 %payload, i64 %total, ptr %out) {\n");
+        } else {
+            ir.push_str("define i64 @atto_actor_step_v2(i64 %pc, i64 %payload, ptr %out) {\n");
+        }
+        ir.push_str("entry:\n  switch i64 %pc, label %invalid [\n");
         for i in 0..self.delays.len() {
             writeln!(ir, "    i64 {i}, label %park{i}").unwrap();
         }
@@ -213,7 +258,7 @@ reply:
   store i64 %value, ptr %out, align 8
   ret i64 0
 }}",
-            self.delta
+            if self.counter { "%total".into() } else { self.delta.to_string() }
         )
         .unwrap();
         ir

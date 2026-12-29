@@ -16,9 +16,11 @@ try {
     const label=document.querySelector('#difficulty span');
     return [label.textContent,getComputedStyle(label).color];
    });
+   history.clear(); // Discard answer orders from the tier samples before reordering.
    i=0;
-   return {order,samples};
+   return {order,samples,gpu:difficultyByQuestion.get('Why is tensor ownership important on GPUs?')};
   });
+  assert.equal(levels.gpu,'Advanced');
   assert.deepEqual(levels.order,[...levels.order].sort((a,b)=>a-b));
   assert.deepEqual(levels.samples,[
    ['Easy / Fundamentals','rgb(134, 239, 172)'],
@@ -56,7 +58,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -67,6 +69,11 @@ try {
     assert.match(await page.innerText('#difficulty'),/Intermediate/);
     await page.click('#hint-box summary');
     if(prefix==='You call choose')assert.match(await page.innerText('#hint-code'),/choose\(rebind Person p, Person bob\): int \{\s+set p <- bob;/);
+   }
+   const colorless=prefix==='Two helpers each wait';
+   if(colorless){
+    await page.click('#hint-box summary');
+    assert.match(await page.innerText('#clue'),/only one worker/);
    }
    const ownership=prefix==='A cart owns';
    if(ownership){
@@ -93,6 +100,10 @@ try {
    const diagram=page.locator(spawn?'#spawn-map':pillars?'#pillar-map':tree?'#supervision-tree':'#placement-tables');
    assert.ok(await diagram.isVisible());
    assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
+   if(colorless){
+    assert.deepEqual(await diagram.locator('tr td:last-child').allTextContents(),['Can run','Must wait']);
+    assert.deepEqual(await page.locator('#explanation code').allTextContents(),['async fn','std::thread::sleep','tokio::time::sleep','suspends fnc']);
+   }
    if(prefix==='A server runs Atto'){
     assert.match(await page.innerText('#explanation'),/serializes the outgoing message.*deserializes/);
     assert.deepEqual(await diagram.locator('tr td:first-of-type').allTextContents(),['Socket I/O','Mailbox I/O','A pauses, B runs']);
@@ -125,7 +136,7 @@ try {
     assert.equal(await diagram.locator('li').evaluateAll(items=>new Set(items.map(el=>getComputedStyle(el).borderLeftColor)).size),5);
    }else if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
-   }else assert.equal(await diagram.locator('table').count(),multi||branding||build||grant||cart?1:2);
+   }else assert.equal(await diagram.locator('table').count(),multi||colorless||branding||build||grant||cart?1:2);
    if(await page.isEnabled('#back')){
     await page.click('#back');
     if(tree||spawn||pillars)assert.ok(!(await diagram.isVisible()));

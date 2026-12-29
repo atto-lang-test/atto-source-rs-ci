@@ -1350,7 +1350,20 @@ const questions = [
 ["Why configure tenant security policy externally?",["Operators can enforce policy independently of untrusted application code","Applications should self-grant authority","External policy eliminates all risks","Policy must be embedded in every actor"],[0],"Trusted configuration or a broker can supply policy; application declarations cannot override ceilings.","Consider the distinction shown by the question: Why configure tenant security policy externally."],
 ["What are the five correctness-by-construction pillars?",["Representation, construction, transition, capability and verification (see explanation)","Syntax, formatting, logging, storage and networking","Threads, processes, sockets, disks and CPUs","Parsing, linking, loading, running and exiting"],[0],"Imagine a store with one rule. Every order must be paid before it ships. The five pillars address different parts of enforcing that rule. They work together throughout the design.\n\nFor example, even a caller with shipping authority must wait for payment. And a paid order still requires an authorized caller. The diagram shows how to design and check both conditions.","Think about valid states, how they begin and change, who can change them and how you check the rules."],
 ["Why distinguish fnc, mtd and routine contracts?",["To preserve explicit execution and effect information","To hide suspension","To make all declarations identical","To eliminate types"],[0],"Declaration forms must preserve their semantic execution contracts.","Consider the distinction shown by the question: Why distinguish fnc, mtd and routine contracts."],
-["Why reject completely colorless functions?",["Suspension, blocking and relevant effects should remain visible","All functions must block","All functions must suspend","Effects are irrelevant"],[0],"Execution polymorphism must not hide semantic effects.","Consider the distinction shown by the question: Why reject completely colorless functions."],
+[
+  "Two helpers each wait one second. One suspends the task and the other blocks its worker thread. Why does Atto reject “colorless” functions that hide this difference?",
+  [
+    "Callers and the compiler need to know whether the worker can run other tasks during the wait (see explanation).",
+    "Both helpers return the same result, so the scheduler can safely swap them without checking how they wait.",
+    "Calling either helper from an async function automatically frees the worker during the wait.",
+    "Marking a function as suspending guarantees that every call yields to another task."
+  ],
+  [
+    0
+  ],
+  "Imagine two tasks on one worker. A waits one second before retrying a request. B is ready to answer a customer. If A suspends, B can run during that second. If A blocks the thread, B has to wait too.\n\nRust already distinguishes async fn from ordinary functions. The gap is that an ordinary helper can call std::thread::sleep, and its signature gives no warning that it blocks. Calling it inside async code still ties up the worker. In Tokio, awaiting tokio::time::sleep lets the executor run B while the timer is pending.\n\nAtto calls this information a function’s “color”. Its design keeps suspension and blocking visible to callers, even through wrappers. That lets the compiler check whether a call is allowed in a given context. A suspends fnc may pause, but a result that is ready immediately needs no pause.",
+  "There is only one worker. A timer starts, then a customer request arrives. Does the request have to wait for the timer?"
+],
 ["What does exactly-once callback cardinality mean?",["The declared invocation contract requires one invocation","It may run any number of times","It must never run","It guarantees exactly-once distributed effects"],[0],"Invocation cardinality describes calls under the specified contract, not arbitrary external effects.","Consider the distinction shown by the question: What does exactly-once callback cardinality mean."],
 ["How can callback cardinality help reclamation?",["It can constrain capture lifetimes and retirement obligations","It removes all lifetime analysis","It makes all captures immortal","It guarantees callbacks never escape"],[0],"Cardinality combines with escape, cancellation and ownership analysis.","Consider the distinction shown by the question: How can callback cardinality help reclamation."],
 ["How can types prevent invalid state transitions?",["Represent allowed states and expose only valid transitions","Use unchecked integer casts","Allow every transition","Remove state information"],[0],"Typed state APIs can make invalid transitions unrepresentable or rejected.","Consider the distinction shown by the question: How can types prevent invalid state transitions."],
@@ -1610,7 +1623,7 @@ const explanationDiagrams = {
 "Why configure tenant security policy externally?": "Trusted config -> admission -> tenant",
 "What are the five correctness-by-construction pillars?": "Representation -> construction -> transition -> capability -> verification",
 "Why distinguish fnc, mtd and routine contracts?": "Declaration -> explicit effects -> checked call",
-"Why reject completely colorless functions?": "Caller -> visible effect contract -> callee",
+"Two helpers each wait one second. One suspends the task and the other blocks its worker thread. Why does Atto reject “colorless” functions that hide this difference?": "| A waits | Worker | Task B |\n| --- | --- | --- |\n| Suspends | Available | Can run |\n| Blocks | Tied up | Must wait |",
 "What does exactly-once callback cardinality mean?": "Callback contract -> one invocation",
 "How can callback cardinality help reclamation?": "Capture -> invocation contract -> safe retirement",
 "How can types prevent invalid state transitions?": "Pending -> Accepted; invalid edge rejected",
@@ -1646,12 +1659,13 @@ const difficultyOrder=['Easy','Intermediate','Advanced'];
 const difficultyByQuestion=new Map(questions.map((q,n)=>[q[0],({E:'Easy',I:'Intermediate',A:'Advanced'})["EEIIIEIEIEEEEEEEEEEEIEEIIEIIEIEIIIAAAEIAAIIIIIEAAAIIIIIAAAAIIIIAAAAAAAAIAAAAAAAIAAEEIIEIAAAIAEIIAAAIIEEAIEIEIAAEIIIIAAAAIEIEIIAIIIIEIEAIAAIIEIIEAIEAAAAEEIIAIIAEEEEIIAEEIIIAAAIII"[n]]]));
 difficultyByQuestion.set("What does define mesh represent in the ML proposal?",'Intermediate');
 difficultyByQuestion.set("What is the difference between serial actor execution and single-thread affinity? (Pick true statements.)",'Advanced');
+difficultyByQuestion.set("Why is tensor ownership important on GPUs?",'Advanced');
 function shuffleQuestions(){const tiers=new Map(difficultyOrder.map(level=>[level,[]]));for(const q of questions)tiers.get(difficultyByQuestion.get(q[0])).push(q);questions.splice(0,questions.length,...difficultyOrder.flatMap(level=>shuffle(tiers.get(level))));}
 shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1744,8 +1758,8 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if(cell.tagName==="TD"){
      const label=cell.textContent;
-     if(label==="Conflict")cell.className="conflict";
-     else if(label==="Mailbox I/O"||label==="Bob"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
+     if(label==="Must wait"||label==="Conflict")cell.className="conflict";
+     else if(label==="Mailbox I/O"||label==="Bob"||label==="Can run"||label==="Allowed"||label==="Primary"||label==="Rows 1–8"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
      else if(label==="Alice"||label==="Socket I/O"||label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 5–8"||head.includes("Bob")&&index===2)cell.className="purple";
     }
     row.append(cell);

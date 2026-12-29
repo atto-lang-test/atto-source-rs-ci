@@ -1,16 +1,18 @@
 "use strict";
 const questions = [
   [
-    "What does AttoLang's branding migration contract say about its former name and legacy identifiers?",
+    "You’re contributing to AttoLang and find ores and oreslang in older files. Where did those names come from?",
     [
-      "AttoLang was formerly Oreslang / ores-lang; legacy .ores sources and historical ABI, wire or fixture identifiers are preserved, not silently renamed",
-      "AttoLang was formerly OresVM; all .ores files and historical ABI identifiers must be renamed to .atto immediately",
-      "AttoLang was formerly Lima; only the organization name changed and command names are unaffected",
-      "AttoLang was formerly Oreslang; the contract certifies that every backend already exposes the atto and attoc commands"
+      "AttoLang started as Oreslang. Names like ores and ores-lang still appear in older project files.",
+      "Oreslang is a separate language that AttoLang uses to build its compiler.",
+      "Ores and Oreslang are the names of two optional AttoLang backends.",
+      "Oreslang is the current name for AttoLang programs that run on OresVM."
     ],
-    [0],
-    "AttoLang was formerly Oreslang / ores-lang. The organization is atto-lang, the developer CLI is atto, the compiler CLI is attoc where implemented, the formatter project is atto-format, and new source uses .atto. This is a naming contract, not certification that every backend exposes those commands. Historical identifiers (H), ABI/wire compatibility identifiers (B) and pinned fixtures (P) are label-preserved; legacy .ores and historical identifiers must not be silently renamed. OresVM remains the runtime root name.",
-    "Separate the naming contract from compatibility-preserved historical artifacts."
+    [
+      0
+    ],
+    "Before the project became AttoLang, it was called Oreslang (also written ores-lang). That’s why you may see ores in an old path, oreslang in a comment or a source file ending in .ores.\n\nUse AttoLang and .atto for new examples. If an old README uses Oreslang to describe the current language, update the wording. If a test checks that a legacy .ores file still loads, keep the original filename. Other programs may also depend on old names in binary interfaces or network messages.\n\nOresVM is still the runtime’s name. Check what a reference means before renaming it.",
+    "Look at when the file was written. What might an old README and a .ores example tell you about the project’s history?"
   ],
   [
     "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?",
@@ -1360,7 +1362,7 @@ const questions = [
 ["What does successful JVM or .NET library interoperability prove about Atto's other backends?",["Only the tested backend, library, profile and contract are qualified","All native backends automatically support the library","Every TenantVM can import arbitrary code","AOT and isolation are automatically verified everywhere"],[0],"Interop evidence is scoped to exact artifacts, backend and trust profile. Native AOT, JVM/CLR hosting and restricted guests need independent qualification.","Separate a passing interoperability test from universal portability."]
 ];
 const explanationDiagrams = {
-  "What does AttoLang's branding migration contract say about its former name and legacy identifiers?": "BRANDING CONTRACT\n\nAttoLang (formerly Oreslang / ores-lang)\n organization: atto-lang\n driver: atto\n compiler: attoc where implemented\n formatter project: atto-format\n new source: .atto\n\nHistorical / ABI / fixture identifiers\n are label-preserved, not silently renamed.",
+  "You’re contributing to AttoLang and find ores and oreslang in older files. Where did those names come from?": "| Found in | Example | Contributor action |\n| --- | --- | --- |\n| Current guide | Oreslang | Use AttoLang |\n| Legacy test | demo.ores | Keep filename |\n| Runtime docs | OresVM | Keep name |",
   "Under the branding contract, which command and project names correspond to the Atto driver, compiler and formatter?": "CLI ROLES (naming contract)\n\n atto        developer / driver CLI\n attoc       compiler CLI where implemented\n atto-format formatter project\n\nNaming contract does not certify that every\nbackend exposes every command.",
   "What does the draft native-header separate-compilation proposal require for consuming a .atto.h interface?": "CLIENT --(generated or validated .atto.h)--> PROVIDER ABI\n\nInterface must include:\n target triple, data layout, calling convention,\n runtime ABI version, qualified symbols,\n parameter/result representations, ownership and borrow\n lifetimes, effects, error convention, actor protocols.\n\nUnknown schema or unsupported types -> fail closed.\nDigest = integrity identifier, not publisher authentication.\nAll tests/proofs NOT_EXECUTED until recorded.",
   "How should a compiler generate native headers for an Atto library under the proposed contract?": "VALIDATED DECLARATIONS + ABI CONTRACT\n                |\n                v\n         native header (.atto.h)\n\nNot copied machine code.\nNot documentation guesses.\nNot symbol names without layouts/ownership/effects.",
@@ -1541,7 +1543,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

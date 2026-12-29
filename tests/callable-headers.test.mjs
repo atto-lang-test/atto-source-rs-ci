@@ -3,6 +3,31 @@ import assert from 'node:assert/strict';
 import {normalize_callable_headers} from '../src/callable-headers.mjs';
 const cases = [
   [
+    "multi-argument pipe application and grouped reverse arrow-body methods",
+    "define class Arithmetic as\n  fnc subtract(int value, int adjustment): int -> value - adjustment;\n  method apply(int x): int -> subtract(2) <| (x |> double);\n  fnc tail(int x): int -> x |> subtract(2);\nend",
+    "define class Arithmetic as\n  subtract(int value, int adjustment): int -> value - adjustment;\n  apply(int x): int -> subtract(2) <| (x |> double);\n  tail(int x): int -> x |> subtract(2);\nend"
+  ],
+  [
+    "top-level multiarg application never accidentally reformatted",
+    "fnc subtract(int value, int adjustment): int -> value - adjustment;\npub fnc main(): int { val a = 42 |> subtract(2); val b = subtract(1) <| 22; return a+b; }",
+    "fnc subtract(int value, int adjustment): int -> value - adjustment;\npub fnc main(): int { val a = 42 |> subtract(2); val b = subtract(1) <| 22; return a+b; }"
+  ],
+  [
+    "inline-arrow method keeps functional pipelines and next method visible",
+    "define class Pipeline as\n  fnc double(int x): int -> x * 2;\n  method apply(int x): int -> double <| (x |> increment);\n  static fnc keep(int x): int -> x;\n  fnc after(): int { return 5; }\nend",
+    "define class Pipeline as\n  double(int x): int -> x * 2;\n  apply(int x): int -> double <| (x |> increment);\n  static fnc keep(int x): int -> x;\n  after(): int { return 5; }\nend",
+  ],
+  [
+    "inline-arrow top-level function unchanged",
+    "pub fnc double(int x): int -> x * 2;\npub fnc main(): int -> double <| 21;",
+    "pub fnc double(int x): int -> x * 2;\npub fnc main(): int -> double <| 21;",
+  ],
+  [
+    "incomplete inline-arrow method fails unchanged",
+    "define class C as fnc broken(int x): int -> x + 1\n fnc after(): int { return 5; } end",
+    "define class C as fnc broken(int x): int -> x + 1\n fnc after(): int { return 5; } end",
+  ],
+  [
     "named legacy",
     "mtd (Calculator self) square(int x) -> int :: x*x end",
     "mtd (self: Calculator) square(int x) -> int :: x*x end"
@@ -88,3 +113,46 @@ for (const [name,input,expected] of cases) {
     assert.equal(normalize_callable_headers(output), output, 'format twice equals format once');
   });
 }
+
+test('canonical public generic class factory and methods omit fnc, free and static functions retain it', () => {
+  const input = `define pub class Container[T]
+    implements Newable[Container[T]] as
+  pub fnc new(): Container[T] { return new Container[T](); }
+  val int count = 21;
+  val bool ready = true;
+  val string label = "fnc fake()";
+  fnc hidden(T value): T { return value; }
+  pub fnc echo(T value): T { return value; }
+  pub fnc get_count(): int { return self.count; }
+  pub static fnc helper(): int { return 42; }
+end
+pub fnc main(): int { return 42; }`;
+  const expected = input.replace('pub fnc new(', 'pub new(')
+    .replace('fnc hidden(', 'hidden(').replace('pub fnc echo(', 'pub echo(')
+    .replace('pub fnc get_count(', 'pub get_count(');
+  assert.equal(normalize_callable_headers(input), expected);
+  assert.equal(normalize_callable_headers(expected), expected);
+});
+test('unclosed generic header cannot capture later free callable', () => {
+  const input = 'define pub class Box[T implements Newable[Box[T]] as\nend\npub fnc main(): int { return 42; }';
+  assert.equal(normalize_callable_headers(input), input);
+});
+test('generic factory comment boundary remains unchanged', () => {
+  const input = 'define pub class Box[T] implements Newable[Box[T]] as pub fnc /* keep */ new(): Box[T] { return new Box[T](); } end';
+  assert.equal(normalize_callable_headers(input), input);
+});
+
+test('all four suspension modifier spellings survive header normalization unchanged', () => {
+  for (const spelling of ['suspends','susp','⧖','∂']) {
+    const source = [
+      'pub '+spelling+' fnc fetch() -> int { return 42; }',
+      'pub '+spelling+' routine read() -> int { return 42; }',
+      'pub '+spelling+' mtd (self: Calculator) square(int x) -> int :: x*x end',
+      '// '+spelling+' fnc comment()',
+      'fnc literal() -> String { return "'+spelling+' fnc"; }'
+    ].join('\n');
+    const formatted = normalize_callable_headers(source);
+    assert.equal(formatted, source, spelling);
+    assert.equal(normalize_callable_headers(formatted), formatted, spelling);
+  }
+});

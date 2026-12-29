@@ -29,7 +29,10 @@ run_actor(){
     ATTO_ENTRY="$dir/entry.rs" rustc -D warnings --edition 2024 -O lifecycle.rs "$@" -o "$dir/actor"
     if [ "$name" != changed ]; then
         ATTO_ENTRY="$dir/entry.rs" rustc -D warnings --edition 2024 --test lifecycle.rs "$@" -o "$dir/cancel"
-        "$dir/cancel" --exact suspended_cancel_fences_wake_and_preserves_other_child | grep "1 passed"
+        "$dir/cancel" > "$dir/results" || { cat "$dir/results"; exit 1; }
+        grep -Fx "test suspended_cancel_fences_wake_and_preserves_other_child ... ok" "$dir/results"
+        grep -Fx "test direct_mail_survives_tenant_revocation ... ok" "$dir/results"
+        grep "test result: ok" "$dir/results"
     fi
     "$dir/actor" > "$dir/out" 2> "$dir/trace"
     printf '%s' "$expected" | cmp - "$dir/out"

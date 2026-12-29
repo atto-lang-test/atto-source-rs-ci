@@ -43,6 +43,9 @@ struct Supervisor {
 }
 impl Supervisor {
     fn spawn(&mut self) {
+        self.spawn_direct(Dispatch::Shared);
+    }
+    fn spawn_direct(&mut self, dispatch: Dispatch) {
         assert!(self.child.is_none());
         let mut cfg = Config::new(65536, 65536);
         cfg.commit_granule = 4096;
@@ -50,14 +53,7 @@ impl Supervisor {
         cfg.handle_generation_bits = 2;
         let a = self
             .broker
-            .spawn(
-                Trust::Trusted,
-                Placement::Direct(Dispatch::Shared),
-                cfg,
-                2,
-                2,
-                CAP,
-            )
+            .spawn(Trust::Trusted, Placement::Direct(dispatch), cfg, 2, 2, CAP)
             .unwrap();
         let mode = if SERIAL {
             Mode::Serial
@@ -159,4 +155,62 @@ fn suspended_cancel_fences_wake_and_preserves_other_child() {
     assert!(host.broker.wake(old.grant, w).is_err());
     assert_eq!(host.dispatch(), INPUT + DELTA);
     host.stop();
+}
+
+#[test]
+fn direct_mail_survives_tenant_revocation() {
+    use actor_slab_temporal_heap::Error;
+    for dispatch in [Dispatch::Shared, Dispatch::Isolated] {
+        let mut host = Supervisor {
+            broker: Broker::new(3 * CAP),
+            child: None,
+        };
+        host.spawn_direct(dispatch);
+        host.send(INPUT);
+        let direct = host.child.as_ref().unwrap();
+        assert_eq!(
+            host.broker.placement(direct.actor).unwrap(),
+            Placement::Direct(dispatch)
+        );
+        let tenant = host.broker.tenant(2 * CAP).unwrap();
+        let hosted = Placement::Hosted(tenant);
+        let spawn = |broker: &mut Broker, trust, placement| {
+            let mut cfg = Config::new(65536, 65536);
+            cfg.commit_granule = 4096;
+            cfg.handle_capacity = 2;
+            cfg.handle_generation_bits = 2;
+            broker.spawn(trust, placement, cfg, 2, 2, CAP)
+        };
+        for place in [Placement::Direct(dispatch), hosted] {
+            assert_eq!(
+                spawn(&mut host.broker, Trust::Untrusted, place),
+                Err(Error::Authority)
+            );
+        }
+        let a = spawn(&mut host.broker, Trust::Trusted, hosted).unwrap();
+        let b = spawn(&mut host.broker, Trust::Trusted, hosted).unwrap();
+        let first = host.broker.allocate(a, 8).unwrap();
+        let second = host.broker.allocate(b, 8).unwrap();
+        assert_eq!(first.word(), second.word());
+        assert!(
+            host.broker
+                .with_loan(b, &first, Loan::Read, |_| ())
+                .is_err()
+        );
+        assert!(
+            host.broker
+                .with_loan(a, &direct.mail, Loan::Write, |_| ())
+                .is_err()
+        );
+        host.broker.revoke(tenant).unwrap();
+        for actor in [a, b] {
+            assert!(host.broker.allocate(actor, 8).is_err());
+        }
+        assert_eq!(
+            spawn(&mut host.broker, Trust::Trusted, hosted),
+            Err(Error::Authority)
+        );
+        assert_eq!(host.dispatch(), INPUT + DELTA);
+        host.stop();
+    }
 }

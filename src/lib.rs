@@ -135,6 +135,8 @@ pub mod buffered_stdio;
 pub mod stdio_scheduler;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
+/// Opt-in native literal output qualification backend.
+pub mod ordered_output;
 pub mod target_syntax;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;

@@ -413,3 +413,200 @@ mod tests {
         assert!(!g.checkpoint_ready());
     }
 }
+
+/// Trusted single-owner adapter for one supervisor-actor and its fixed child
+/// slots. Slots cannot be reused during this adapter's lifetime. The parent
+/// authenticates the stream and assigns contiguous notice IDs starting at 1.
+/// This models local decisions only. Dispatch, persistent acknowledgements,
+/// schema validation and authority checks belong to the embedding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailurePolicy {
+    Escalate,
+    RestartWithinBudget,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Decision {
+    pub notice: u64,
+    pub child: usize,
+    pub generation: u64,
+    pub restart: bool,
+}
+pub struct SupervisorActor<const N: usize, const C: usize, const Q: usize> {
+    gate: Admission<N>,
+    remaining: [u32; C],
+    pending: std::collections::VecDeque<(u64, usize)>,
+    last: u64,
+    policy: FailurePolicy,
+    staged: Option<(Replacement, FailurePolicy)>,
+}
+impl<const N: usize, const C: usize, const Q: usize> SupervisorActor<N, C, Q> {
+    pub fn new(
+        actor: u64,
+        incarnation: u64,
+        mode: Mode,
+        budgets: [u32; C],
+        policy: FailurePolicy,
+    ) -> Result<Self, Error> {
+        if C == 0 || Q == 0 {
+            return Err(Error::InvalidConfig);
+        }
+        let limit = if mode == Mode::Serial { 1 } else { N };
+        Ok(Self {
+            gate: Admission::new(actor, incarnation, mode, limit, 0)?,
+            remaining: budgets,
+            pending: std::collections::VecDeque::new(),
+            last: 0,
+            policy,
+            staged: None,
+        })
+    }
+    /// The caller retains an unaccepted notice and must retry on capacity.
+    pub fn record_failure(&mut self, notice: u64, child: usize) -> Result<(), Error> {
+        if self.gate.fenced {
+            return Err(Error::Fenced);
+        }
+        if child >= C || self.last.checked_add(1) != Some(notice) {
+            return Err(Error::Stale);
+        }
+        if self.pending.len() >= Q {
+            return Err(Error::Capacity);
+        }
+        self.pending.try_reserve(1).map_err(|_| Error::Capacity)?;
+        self.pending.push_back((notice, child));
+        self.last = notice;
+        Ok(())
+    }
+    pub fn decide(&mut self) -> Result<Option<Decision>, Error> {
+        if self.gate.fenced || self.staged.is_some() {
+            return Err(Error::Fenced);
+        }
+        let Some((notice, child)) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        let restart =
+            self.policy == FailurePolicy::RestartWithinBudget && self.remaining[child] > 0;
+        if restart {
+            self.remaining[child] -= 1;
+        }
+        Ok(Some(Decision {
+            notice,
+            child,
+            restart,
+            generation: self.gate.generation(),
+        }))
+    }
+    pub fn stage(&mut self, expected: u64, policy: FailurePolicy) -> Result<Replacement, Error> {
+        let op = self.gate.begin_replacement(expected)?;
+        self.staged = Some((op, policy));
+        Ok(op)
+    }
+    pub fn publish(&mut self, op: Replacement) -> Result<u64, Error> {
+        let (active, policy) = self.staged.ok_or(Error::Stale)?;
+        if active != op {
+            return Err(Error::Stale);
+        }
+        let generation = self.gate.commit_replacement(op)?;
+        self.policy = policy;
+        self.staged = None;
+        Ok(generation)
+    }
+    pub fn abort(&mut self, op: Replacement) -> Result<(), Error> {
+        self.gate.abort_replacement(op)?;
+        self.staged = None;
+        Ok(())
+    }
+    pub fn stop(&mut self) {
+        self.gate.fence();
+        self.staged = None;
+    }
+    pub fn begin_data(&mut self) -> Result<Invocation, Error> {
+        self.gate.admit(Kind::Data)
+    }
+    pub fn cancel_data(&mut self, t: Invocation) -> Result<(), Error> {
+        self.gate.cancel(t)
+    }
+    pub fn dispatch(&mut self, t: Invocation) -> Result<Turn, Error> {
+        self.gate.begin(t)
+    }
+    pub fn returned(&mut self, turn: Turn) -> Result<(), Error> {
+        self.gate.finish_turn(turn)
+    }
+    pub fn cleanup(&mut self, t: Invocation) -> Result<Turn, Error> {
+        self.gate.begin_cleanup(t)
+    }
+    pub fn retired(&mut self, turn: Turn, proven: bool) -> Result<(), Error> {
+        self.gate.finish_cleanup(turn, proven)
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use FailurePolicy::*;
+    #[test]
+    fn child_runs_across_policy_cutover_and_notices_survive() {
+        let mut s = SupervisorActor::<2, 1, 1>::new(1, 1, Mode::Concurrent, [1], Escalate).unwrap();
+        let t = s.begin_data().unwrap();
+        let turn = s.dispatch(t).unwrap();
+        let op = s.stage(1, RestartWithinBudget).unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let child = std::thread::spawn(move || {
+            send.send((1, std::thread::current().id())).unwrap();
+            wait.recv().unwrap();
+            send.send((2, std::thread::current().id())).unwrap();
+        });
+        let (id, thread) = recv.recv().unwrap();
+        s.record_failure(id, 0).unwrap();
+        assert_eq!(s.decide(), Err(Error::Fenced));
+        assert_eq!(s.record_failure(2, 0), Err(Error::Capacity));
+        assert_eq!(s.publish(op), Err(Error::WrongPhase));
+        s.returned(turn).unwrap();
+        let cleanup = s.cleanup(t).unwrap();
+        assert_eq!(s.publish(op), Err(Error::WrongPhase));
+        s.retired(cleanup, true).unwrap();
+        assert_eq!(s.publish(op), Ok(2));
+        assert_eq!(s.publish(op), Err(Error::Stale));
+        assert_eq!(s.record_failure(1, 0), Err(Error::Stale));
+        assert_eq!(
+            s.decide().unwrap(),
+            Some(Decision {
+                notice: 1,
+                child: 0,
+                restart: true,
+                generation: 2
+            })
+        );
+        resume.send(()).unwrap();
+        assert_eq!(recv.recv().unwrap(), (2, thread));
+        child.join().unwrap();
+        let op = s.stage(2, RestartWithinBudget).unwrap();
+        s.record_failure(2, 0).unwrap();
+        s.publish(op).unwrap();
+        assert!(!s.decide().unwrap().unwrap().restart);
+        assert_eq!(s.decide(), Ok(None));
+    }
+    #[test]
+    fn abort_keeps_old_policy_and_stop_wins() {
+        let mut s = SupervisorActor::<1, 1, 2>::new(1, 1, Mode::Serial, [1], Escalate).unwrap();
+        let op = s.stage(1, RestartWithinBudget).unwrap();
+        assert_eq!(s.record_failure(2, 0), Err(Error::Stale));
+        s.record_failure(1, 0).unwrap();
+        s.abort(op).unwrap();
+        assert_eq!(
+            s.decide().unwrap(),
+            Some(Decision {
+                notice: 1,
+                child: 0,
+                restart: false,
+                generation: 1
+            })
+        );
+        let next = s.stage(1, RestartWithinBudget).unwrap();
+        assert_eq!(s.abort(op), Err(Error::Stale));
+        s.stop();
+        assert!(s.publish(next).is_err());
+        assert!(s.abort(next).is_err());
+        assert_eq!(s.begin_data(), Err(Error::Fenced));
+    }
+}

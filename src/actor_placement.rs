@@ -28,8 +28,14 @@ pub enum Placement {
 
 fn fresh() -> Result<u64, Error> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_add(1))
-        .map_err(|_| Error::Closed)
+    let mut current = NEXT.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(Error::Closed)?;
+        match NEXT.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(id) => return Ok(id),
+            Err(actual) => current = actual,
+        }
+    }
 }
 struct Domain {
     remaining: usize,

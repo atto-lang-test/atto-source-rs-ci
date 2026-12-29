@@ -124,8 +124,8 @@ oresc --use-packages multi.atto selected \
 cc -Wl,-z,text selected/*.o -o multi
 ```
 
-The driver may supply up to 16 packages and 64 MiB of objects in total.
-The compiler rejects duplicate package identities, unused packages,
+The driver may supply up to 16 artifacts and 64 MiB of objects in total.
+The compiler rejects duplicate provider, package and module identities, unused packages,
 duplicate bindings and more than 128 imported functions after expansion.
 
 Flat scalar headers expose one root module named after the package's last
@@ -139,8 +139,70 @@ pub fnc main(): int { return other.twice(math.bump(20)); }
 
 Only public header entries are callable through the qualifier. Bare calls
 require a separate function import or a local declaration. Local functions,
-parameters and bindings cannot shadow a module. Nested namespaces and
-multiple declared modules per package require richer header metadata.
+parameters and bindings cannot shadow a module.
 
 Run `cargo test --locked --test separate` in native/ to exercise the
 compiler and the Linux archive relink and mismatch tests.
+
+### Declared modules and offline builds (SC-01 v3)
+
+Each declared module occupies one source file and produces one header and
+object. Use the same provider and package for several separately compiled
+modules. A dotted module path is matched in full. Its last component is the
+default local name. Importing a parent does not grant access to descendants.
+
+```atto
+define module front.lexer {
+    pub fnc run(int x): int { return x + 1; }
+}
+```
+
+```atto
+define module api {
+    import module front.lexer from pkg '@acme.compiler.core';
+    pub fnc compute(int x): int { return lexer.run(x); }
+}
+```
+
+```atto
+import module api from pkg '@acme.tools.driver';
+pub fnc main(): int { return api.compute(41); }
+```
+
+Build these files locally with a trusted compiler and sources.
+
+```sh
+L=$(oresc --emit-library pkg @acme.compiler.core lexer.atto lexer)
+D=$(oresc --emit-library pkg @acme.tools.driver driver.atto driver \
+    "$L" lexer/library.atto.h lexer/library.o)
+oresc --use-packages app.atto selected \
+    "$D" driver/library.atto.h driver/library.o \
+    "$L" lexer/library.atto.h lexer/library.o
+cc -Wl,-z,text selected/*.o -o app
+```
+
+The v3 ABI keeps the checked synchronous i64 contract. Canonical JSON adds
+`module` and, when nonempty, `requires` before `exports`. The latter holds
+sorted unique direct artifact pins. Both symbol prefixes use v3 in place
+of v2 and the first hash appends `|module` to the identity. Pins are excluded
+from symbol names. Replacing a dependency still requires refreshing the
+dependent header and its pin. Flat sources continue to emit v2.
+
+Supply the entire reachable graph to each compilation. Missing pins,
+unreachable extras and duplicate module identities fail before output.
+Transitive objects provide linkage only. Import modules explicitly for
+source visibility. Single-header modes reject v3.
+
+For offline builds, a trusted driver can export the selected graph to
+a native lock projection. Its first line is `atto-native-lock-v1`, followed
+by one lowercase pair pin per line in strictly ascending byte order. Store
+each pair as `<pin>.atto.h` and `<pin>.o` under a trusted cache directory.
+
+```sh
+oresc --use-locked app.atto selected native.lock cache
+```
+
+This local input format does not resolve versions, authenticate publishers,
+download artifacts or parse the Zed-Pkg registry lockfile. Trust the lock
+independently of the cache. The Linux integration test covers three packages,
+four modules, deleted sources and an altered cache object.

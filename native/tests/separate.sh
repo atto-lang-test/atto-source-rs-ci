@@ -159,3 +159,66 @@ for change in 's/math.bump/bump/' 's/math.bump/other.bump/' 's/math.bump/math.pr
     sed "$change" modules.atto >negative.atto
     deny_import "${first[@]}" "${second[@]}"
 done
+
+# Two declared modules share one package and export the same member.
+core=@acme.compiler.core
+echo 'define module front.lexer { pub fnc run(int x): int { return x+1; } }' >lexer.atto
+echo 'define module back.parser { pub fnc run(int x): int { return x*2; } }' >parser.atto
+lp=$("$CC_ATTO" --emit-library pkg "$core" lexer.atto lexer)
+pp=$("$CC_ATTO" --emit-library pkg "$core" parser.atto parser)
+rm lexer.atto parser.atto
+leaves=("$lp" lexer/library.atto.h lexer/library.o "$pp" parser/library.atto.h parser/library.o)
+cat >driver.atto <<'SRC'
+define module api {
+  import module front.lexer from pkg '@acme.compiler.core';
+  import module back.parser as parse from pkg:zed '@acme.compiler.core';
+  pub fnc compute(int x): int { return parse.run(lexer.run(x)); }
+}
+SRC
+dp=$("$CC_ATTO" --emit-library pkg @acme.tools.driver driver.atto driver "${leaves[@]}")
+rm driver.atto
+driver=("$dp" driver/library.atto.h driver/library.o)
+echo 'define module facade { import module api from pkg @acme.tools.driver; pub fnc answer(): int { return api.compute(20); } }' >wrapper.atto
+wp=$("$CC_ATTO" --emit-library pkg @acme.tools.wrapper wrapper.atto wrapper "${driver[@]}" "${leaves[@]}")
+rm wrapper.atto
+wrapper=("$wp" wrapper/library.atto.h wrapper/library.o)
+echo 'import module facade from pkg @acme.tools.wrapper; pub fnc main(): int { return facade.answer(); }' >consumer.atto
+"$CC_ATTO" --use-packages consumer.atto final "${leaves[@]}" "${wrapper[@]}" "${driver[@]}"
+cc -Wl,-z,text final/*.o -o chain
+result=0
+./chain || result=$?
+test "$result" = 42
+cp consumer.atto negative.atto
+deny_import "${wrapper[@]}" "${driver[@]}"
+grep -q 'missing transitive' err
+sed 's/facade.answer()/api.compute(20)/' consumer.atto >negative.atto
+deny_import "${wrapper[@]}" "${driver[@]}" "${leaves[@]}"
+grep -q unknown_name err
+sed 's/module facade/module wrapper/' consumer.atto >negative.atto
+deny_import "${wrapper[@]}" "${driver[@]}" "${leaves[@]}"
+grep -q 'absent from pinned' err
+
+mkdir cache
+cache_pair() {
+    cp "$2/library.atto.h" "cache/$1.atto.h"
+    cp "$2/library.o" "cache/$1.o"
+}
+cache_pair "$lp" lexer
+cache_pair "$pp" parser
+cache_pair "$dp" driver
+cache_pair "$wp" wrapper
+echo atto-native-lock-v1 >native.lock
+printf '%s\n' "$lp" "$pp" "$dp" "$wp" | LC_ALL=C sort >>native.lock
+"$CC_ATTO" --use-locked consumer.atto locked native.lock cache
+cmp locked/app.o final/app.o
+cc -Wl,-z,text locked/*.o -o offline
+result=0
+./offline || result=$?
+test "$result" = 42
+cp "cache/$lp.o" "cache/$pp.o"
+if "$CC_ATTO" --use-locked consumer.atto rejected native.lock cache 2>err; then exit 1; fi
+grep -q 'pin mismatch' err
+echo '../invalid' >>native.lock
+if "$CC_ATTO" --use-locked consumer.atto rejected native.lock cache 2>err; then exit 1; fi
+grep -q 'invalid or unsorted' err
+test ! -e rejected

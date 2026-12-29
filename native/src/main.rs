@@ -126,52 +126,68 @@ fn new_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+// Driver-generated native artifact selection. Never interpret paths from the lock.
+fn compile_locked(args: &[String]) -> Result<(), String> {
+    let [source, out, lock, cache] = args else {
+        return Err("expected SOURCE OUT LOCK CACHE".into());
+    };
+    let manifest = bounded_read(lock)?;
+    let mut lines = manifest.lines();
+    if lines.next() != Some("atto-native-lock-v1") {
+        return Err("unknown native lock format".into());
+    }
+    let mut expanded = vec![source.clone(), out.clone()];
+    let mut previous = "";
+    for (index, pin) in lines.enumerate() {
+        if index >= oreslang_source_rs::separate::MAX_PACKAGES
+            || pin <= previous
+            || pin.len() != 64
+            || !pin
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err("invalid or unsorted native lock pin".into());
+        }
+        previous = pin;
+        expanded.push(pin.to_owned());
+        for suffix in ["atto.h", "o"] {
+            let path = Path::new(cache).join(format!("{pin}.{suffix}"));
+            expanded.push(path.to_str().ok_or("invalid cache path")?.to_owned());
+        }
+    }
+    compile_packages(&expanded)
+}
+
 fn compile_packages(args: &[String]) -> Result<(), String> {
-    use oreslang_source_rs::separate::{self, PackageInput};
+    use oreslang_source_rs::separate;
     let [source, out, triples @ ..] = args else {
         return Err("missing package inputs".into());
     };
-    let (triples, remainder) = triples.as_chunks::<3>();
-    if triples.is_empty() || triples.len() > separate::MAX_PACKAGES || !remainder.is_empty() {
-        return Err("expected 1..16 sets of PIN HEADER OBJECT".into());
+    if triples.is_empty() {
+        return Err("missing package inputs".into());
     }
-    let mut remaining = separate::TOTAL_OBJECT_BYTES;
-    let mut snapshots = Vec::new();
-    for triple in triples {
-        let header = bounded_read(&triple[1])?;
-        let object = bounded_bytes(&triple[2], remaining.min(separate::MAX_OBJECT_BYTES))?;
-        remaining -= object.len();
-        snapshots.push((triple[0].as_str(), header, object));
-    }
-    snapshots.sort_by_key(|s| s.0);
-    let inputs: Vec<_> = snapshots
-        .iter()
-        .map(|(pin, header, object)| PackageInput {
-            pin,
-            header,
-            object,
-        })
-        .collect();
-    let app = separate::packages(&inputs, &bounded_read(source)?)?;
-    let dir = Path::new(out);
-    fs::create_dir(dir).map_err(|e| e.to_string())?;
-    let mut published = Vec::new();
-    for (name, bytes) in inputs
-        .iter()
-        .map(|s| (format!("dep-{}.o", s.pin), s.object))
-        .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
-    {
-        let path = dir.join(name);
-        if let Err(e) = new_output(&path, bytes) {
-            for old in published {
-                let _ = fs::remove_file(old);
+    with_inputs(triples, |inputs| {
+        let app = separate::packages(inputs, &bounded_read(source)?)?;
+        let dir = Path::new(out);
+        fs::create_dir(dir).map_err(|e| e.to_string())?;
+        let mut published = Vec::new();
+        for (name, bytes) in inputs
+            .iter()
+            .map(|s| (format!("dep-{}.o", s.pin), s.object))
+            .chain(std::iter::once(("app.o".to_string(), app.as_slice())))
+        {
+            let path = dir.join(name);
+            if let Err(e) = new_output(&path, bytes) {
+                for old in published {
+                    let _ = fs::remove_file(old);
+                }
+                let _ = fs::remove_dir(dir);
+                return Err(e);
             }
-            let _ = fs::remove_dir(dir);
-            return Err(e);
+            published.push(path);
         }
-        published.push(path);
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn separate(args: &[String]) -> Result<(), String> {
@@ -187,8 +203,10 @@ fn separate(args: &[String]) -> Result<(), String> {
             .ok_or("expected pkg or pkg:provider")?
     };
     match (mode.as_str(), rest) {
-        ("--emit-library", [source, out]) => {
-            let (header, bytes) = separate::library(provider, package, &bounded_read(source)?)?;
+        ("--emit-library", [source, out, triples @ ..]) => {
+            let (header, bytes) = with_inputs(triples, |inputs| {
+                separate::library_with_inputs(provider, package, &bounded_read(source)?, inputs)
+            })?;
             let dir = Path::new(out);
             fs::create_dir(dir).map_err(|e| e.to_string())?;
             let obj = dir.join("library.o");
@@ -245,6 +263,9 @@ fn separate(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        if raw_args.get(1).is_some_and(|s| s == "--use-locked") {
+            return compile_locked(&raw_args[2..]);
+        }
         if raw_args.get(1).is_some_and(|s| s == "--use-packages") {
             return compile_packages(&raw_args[2..]);
         }
@@ -480,4 +501,33 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn with_inputs<T>(
+    triples: &[String],
+    f: impl FnOnce(&[oreslang_source_rs::separate::PackageInput<'_>]) -> Result<T, String>,
+) -> Result<T, String> {
+    use oreslang_source_rs::separate::{self, PackageInput};
+    let (triples, remainder) = triples.as_chunks::<3>();
+    if triples.len() > separate::MAX_PACKAGES || !remainder.is_empty() {
+        return Err("expected 1..16 sets of PIN HEADER OBJECT".into());
+    }
+    let mut remaining = separate::TOTAL_OBJECT_BYTES;
+    let mut snapshots = Vec::new();
+    for triple in triples {
+        let header = bounded_read(&triple[1])?;
+        let object = bounded_bytes(&triple[2], remaining.min(separate::MAX_OBJECT_BYTES))?;
+        remaining -= object.len();
+        snapshots.push((triple[0].as_str(), header, object));
+    }
+    snapshots.sort_by_key(|s| s.0);
+    let inputs: Vec<_> = snapshots
+        .iter()
+        .map(|(pin, header, object)| PackageInput {
+            pin,
+            header,
+            object,
+        })
+        .collect();
+    f(&inputs)
 }

@@ -4,11 +4,13 @@ use crate::{codegen, effects, frontend, mir, static_facts::sha256_hex};
 use serde::{Deserialize, Serialize};
 const LEGACY_ABI: &str = "atto-sc01-v1:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
 const ABI: &str = "atto-sc01-v2:baseline:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
+const V3: &str = "atto-sc01-v3:baseline:checked-i64-by-value:sync:nonblocking:noheap:may-trap";
+type Imports = Vec<(String, usize, String)>;
 const RESERVED: &str = "__atto_sc01_";
 
 pub(crate) enum Boundary {
-    Producer(String),
-    Consumer(Vec<(String, usize, String)>),
+    Producer(String, Imports),
+    Consumer(Imports),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -18,6 +20,10 @@ struct Header {
     target: String,
     provider: String,
     package: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    module: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    requires: Vec<String>,
     exports: Vec<(String, usize)>,
 }
 
@@ -36,8 +42,32 @@ fn target() -> Result<String, String> {
 impl Header {
     fn canonical(&self) -> Result<String, String> {
         let name = self.package.strip_prefix('@').unwrap_or(&self.package);
-        if (self.abi != ABI && self.abi != LEGACY_ABI)
-            || self.target != target()?
+        if self.abi == V3 {
+            if self.module.len() > 255
+                || !self.module.split('.').all(|n| {
+                    identifier(n)
+                        && frontend::import_identifier(n)
+                        && !n.starts_with(RESERVED)
+                        && n != "main"
+                })
+                || self.requires.len() >= MAX_PACKAGES
+                || self.requires.windows(2).any(|w| w[0] >= w[1])
+                || self.requires.iter().any(|p| {
+                    p.len() != 64
+                        || !p
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                })
+            {
+                return Err("invalid module or dependency pins".into());
+            }
+        } else if !self.module.is_empty()
+            || !self.requires.is_empty()
+            || (self.abi != ABI && self.abi != LEGACY_ABI)
+        {
+            return Err("invalid scalar ABI".into());
+        }
+        if self.target != target()?
             || !identifier(&self.provider)
             || name.len() > 255
             || !name.contains('.')
@@ -64,6 +94,12 @@ fn prefix(h: &Header, header: &str) -> String {
         return format!("{RESERVED}{}_", sha256_hex(header.as_bytes()));
     }
     let identity = format!("{}|{}|{}|{}", h.abi, h.target, h.provider, h.package);
+    if h.abi == V3 {
+        return format!(
+            "{RESERVED}v3_{}",
+            sha256_hex(format!("{identity}|{}", h.module).as_bytes())
+        );
+    }
     format!("{RESERVED}v2_{}", sha256_hex(identity.as_bytes()))
 }
 
@@ -72,7 +108,15 @@ pub(crate) fn symbol(prefix: &str, name: &str, arity: usize) -> String {
         return format!("{prefix}{name}");
     }
     let signature = format!("{prefix}|{name}|{arity}");
-    format!("{RESERVED}v2_{}_{name}", sha256_hex(signature.as_bytes()))
+    let version = if prefix.starts_with("__atto_sc01_v3_") {
+        "v3"
+    } else {
+        "v2"
+    };
+    format!(
+        "{RESERVED}{version}_{}_{name}",
+        sha256_hex(signature.as_bytes())
+    )
 }
 
 /// Build-time content pin for a canonical header and the exact native bytes.
@@ -123,7 +167,55 @@ fn parse(src: &str) -> Result<frontend::Program, String> {
 
 /// Export checked public functions. Private helpers retain local linkage.
 pub fn library(provider: &str, package: &str, src: &str) -> Result<(String, Vec<u8>), String> {
-    let module = mir::lower(parse(src)?).map_err(|e| e.to_string())?;
+    library_with_inputs(provider, package, src, &[])
+}
+
+pub fn library_with_inputs(
+    provider: &str,
+    package: &str,
+    src: &str,
+    inputs: &[PackageInput<'_>],
+) -> Result<(String, Vec<u8>), String> {
+    if src.len() > frontend::MAX_SOURCE_BYTES
+        || src.bytes().any(|b| matches!(b, 0 | 0x1b | 0x7f))
+        || inputs.len() >= MAX_PACKAGES
+    {
+        return Err("invalid library input or budget".into());
+    }
+    let prepared = frontend::without_block_comments(src).map_err(|e| e.to_string())?;
+    // Braces inside line comments cannot open or close a module.
+    let mut clean = String::with_capacity(prepared.len());
+    for line in prepared.split_inclusive(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        if let Some((before, _)) = line.split_once("//") {
+            clean.push_str(before);
+            clean.push('\n');
+        } else {
+            clean.push_str(line);
+        }
+    }
+    let text = skip_trivia(&clean);
+    let (path, body, imports, requires) = if text.split_whitespace().next() == Some("define") {
+        let (decl, rest) = text.split_once('{').ok_or("missing module body")?;
+        let words: Vec<_> = decl.split_whitespace().take(4).collect();
+        let ["define", "module", path] = words.as_slice() else {
+            return Err("invalid module declaration".into());
+        };
+        let (body, after) = rest.rsplit_once('}').ok_or("missing module close")?;
+        if !skip_trivia(after).is_empty() {
+            return Err("unexpected text after module".into());
+        }
+        let (body, imports, requires) = resolve(inputs, body, Some((provider, package, path)))?;
+        (*path, body, imports, requires)
+    } else {
+        if !inputs.is_empty() {
+            return Err("library imports require a declared module".into());
+        }
+        ("", src.to_owned(), vec![], vec![])
+    };
+    let ast = parse_importing(&body, &imports)?;
+    let signatures: Vec<_> = imports.iter().map(|(n, a, _)| (n.clone(), *a)).collect();
+    let module =
+        mir::lower_importing(ast, Default::default(), &signatures).map_err(|e| e.to_string())?;
     if module.functions.iter().any(|f| f.symbol == "main") {
         return Err("library cannot define main".into());
     }
@@ -136,21 +228,23 @@ pub fn library(provider: &str, package: &str, src: &str) -> Result<(String, Vec<
         .collect();
     exports.sort();
     let h = Header {
-        abi: ABI.into(),
+        abi: if path.is_empty() { ABI } else { V3 }.into(),
+        module: path.into(),
+        requires,
         target: target()?,
         provider: provider.into(),
         package: package.into(),
         exports,
     };
     let header = h.canonical()?;
-    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&h, &header)))?;
+    let bytes = codegen::emit_separate(&module, &Boundary::Producer(prefix(&h, &header), imports))?;
     Ok((header, bytes))
 }
 
 /// Import signatures into MIR without adding synthetic function bodies.
 pub fn consumer(provider: &str, package: &str, header: &str, src: &str) -> Result<Vec<u8>, String> {
     let h = decode(header)?;
-    if h.provider != provider || h.package != package {
+    if h.abi == V3 || h.provider != provider || h.package != package {
         return Err("mismatched scalar interface".into());
     }
     let base = prefix(&h, header);
@@ -178,24 +272,7 @@ fn decode(header: &str) -> Result<Header, String> {
 }
 
 fn compile_client(src: &str, imports: Vec<(String, usize, String)>) -> Result<Vec<u8>, String> {
-    let modules: std::collections::BTreeSet<_> = imports
-        .iter()
-        .filter_map(|(name, _, _)| name.split_once('.').map(|v| v.0))
-        .collect();
-    let ast = if modules.is_empty() {
-        parse(src)?
-    } else {
-        let ast = frontend::parse_modules(src).map_err(|e| e.to_string())?;
-        if ast.functions.iter().any(|f| {
-            f.name.starts_with(RESERVED)
-                || modules.contains(f.name.as_str())
-                || f.params.iter().any(|n| modules.contains(n.as_str()))
-                || f.locals.iter().any(|l| modules.contains(l.name.as_str()))
-        }) {
-            return Err("reserved name or shadowed module".into());
-        }
-        ast
-    };
+    let ast = parse_importing(src, &imports)?;
     if !ast
         .functions
         .iter()
@@ -242,8 +319,21 @@ fn skip_trivia(mut s: &str) -> &str {
 /// Bounded leading import declarations only. Keep source offsets for
 /// diagnostics and never derive a filesystem path from the package name.
 pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, String> {
+    if inputs.is_empty() {
+        return Err("missing packages".into());
+    }
+    let (body, imports, _) = resolve(inputs, src, None)?;
+    compile_client(&body, imports)
+}
+
+fn resolve(
+    inputs: &[PackageInput<'_>],
+    src: &str,
+    owner: Option<(&str, &str, &str)>,
+) -> Result<(String, Imports, Vec<String>), String> {
     use std::collections::{BTreeMap, BTreeSet};
-    if inputs.is_empty() || inputs.len() > MAX_PACKAGES || src.len() > frontend::MAX_SOURCE_BYTES {
+    let mut graph = BTreeMap::new();
+    if inputs.len() > MAX_PACKAGES || src.len() > frontend::MAX_SOURCE_BYTES {
         return Err("package or source budget exceeded".into());
     }
     let mut available = BTreeMap::new();
@@ -255,8 +345,20 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
         check_pin(input.pin, input.header, input.object)?;
         let h = decode(input.header)?;
         let base = prefix(&h, input.header);
+        let path = if h.abi == V3 {
+            h.module
+        } else {
+            h.package.rsplit('.').next().unwrap().to_owned()
+        };
+        if owner == Some((&h.provider, &h.package, &path)) {
+            return Err("self dependency".into());
+        }
+        graph.insert(input.pin.to_owned(), h.requires);
         if available
-            .insert((h.provider, h.package), (base, h.exports))
+            .insert(
+                (h.provider, h.package, path),
+                (base, h.exports, input.pin, h.abi == V3),
+            )
             .is_some()
         {
             return Err("duplicate package identity".into());
@@ -283,9 +385,13 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
             ["import", "fnc", name, "from", selector, raw] => {
                 (false, *name, *name, *selector, *raw)
             }
-            ["import", "module", name, "from", selector, raw] => {
-                (true, *name, *name, *selector, *raw)
-            }
+            ["import", "module", name, "from", selector, raw] => (
+                true,
+                *name,
+                name.rsplit('.').next().unwrap(),
+                *selector,
+                *raw,
+            ),
             ["import", "module", name, "as", alias, "from", selector, raw] => {
                 (true, *name, *alias, *selector, *raw)
             }
@@ -312,15 +418,16 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .unwrap_or(raw);
-        let key = (provider.to_owned(), package.to_owned());
-        let (base, exports) = available
+        let path = if module {
+            name
+        } else {
+            package.rsplit('.').next().unwrap()
+        };
+        let key = (provider.to_owned(), package.to_owned(), path.to_owned());
+        let (base, exports, pin, explicit) = available
             .get(&key)
-            .ok_or("package absent from pinned inputs")?;
+            .ok_or("package or module absent from pinned inputs")?;
         if module {
-            // Flat headers expose exactly one root module.
-            if package.rsplit('.').next() != Some(name) {
-                return Err("module is not exported".into());
-            }
             if selected.len() + exports.len() > 128 {
                 return Err("import budget exceeded".into());
             }
@@ -331,22 +438,59 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
                 );
             }
         } else {
+            if *explicit {
+                return Err("declared module requires qualified import".into());
+            }
             let (_, arity) = exports
                 .iter()
                 .find(|(n, _)| n == name)
                 .ok_or("function is not exported")?;
             selected.insert(name.to_owned(), (*arity, symbol(base, name, *arity)));
         }
-        used.insert(key);
+        used.insert((*pin).to_owned());
         rest = skip_trivia(tail);
+    }
+    let direct = used.iter().cloned().collect();
+    // Only pinned, reachable objects are link inputs. Transitive edges
+    // never add names to the source scope.
+    let mut pending: Vec<_> = used.iter().cloned().collect();
+    while let Some(pin) = pending.pop() {
+        for child in graph.get(&pin).ok_or("missing transitive dependency pin")? {
+            if used.insert(child.clone()) {
+                pending.push(child.clone());
+            }
+        }
     }
     if used.len() != available.len() {
         return Err("unused package input".into());
     }
     let offset = prepared.len() - rest.len();
     let body = " ".repeat(offset) + &src[offset..];
-    compile_client(
-        &body,
+    Ok((
+        body,
         selected.into_iter().map(|(n, (a, l))| (n, a, l)).collect(),
-    )
+        direct,
+    ))
+}
+
+fn parse_importing(src: &str, imports: &Imports) -> Result<frontend::Program, String> {
+    let modules: std::collections::BTreeSet<_> = imports
+        .iter()
+        .filter_map(|(name, _, _)| name.split_once('.').map(|v| v.0))
+        .collect();
+    let ast = if modules.is_empty() {
+        parse(src)?
+    } else {
+        let ast = frontend::parse_modules(src).map_err(|e| e.to_string())?;
+        if ast.functions.iter().any(|f| {
+            f.name.starts_with(RESERVED)
+                || modules.contains(f.name.as_str())
+                || f.params.iter().any(|n| modules.contains(n.as_str()))
+                || f.locals.iter().any(|l| modules.contains(l.name.as_str()))
+        }) {
+            return Err("reserved name or shadowed module".into());
+        }
+        ast
+    };
+    Ok(ast)
 }

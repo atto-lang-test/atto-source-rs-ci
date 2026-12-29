@@ -115,7 +115,11 @@ fn emit(
 
     // Declare every function before compiling any bodies: forward calls work.
     let mut ids = std::collections::BTreeMap::<String, FuncId>::new();
-    if let Some(crate::separate::Boundary::Consumer(imports)) = boundary {
+    if let Some(
+        crate::separate::Boundary::Consumer(imports)
+        | crate::separate::Boundary::Producer(_, imports),
+    ) = boundary
+    {
         for (name, arity, link_name) in imports {
             let mut sig = module.make_signature();
             sig.params.resize(*arity, AbiParam::new(types::I64));
@@ -147,7 +151,7 @@ fn emit(
             .declare_function(
                 if mode.observer_entry() && function.symbol == "main" {
                     "atto_guest_main"
-                } else if let Some(crate::separate::Boundary::Producer(prefix)) =
+                } else if let Some(crate::separate::Boundary::Producer(prefix, _)) =
                     boundary.filter(|_| function.exported)
                 {
                     qualified =

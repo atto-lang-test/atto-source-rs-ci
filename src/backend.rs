@@ -2634,7 +2634,13 @@ mod scoped_call_optimizer_contract {
     fn optimized(source: &Program, level: &str) -> Compiled {
         let mut flags = settings::builder();
         flags.set("opt_level", level).unwrap();
-        flags.set("is_pic", "true").unwrap();
+        // cranelift-jit accepts position-independent code only on x86_64.
+        let is_pic = if cfg!(target_arch = "x86_64") {
+            "true"
+        } else {
+            "false"
+        };
+        flags.set("is_pic", is_pic).unwrap();
         let isa = cranelift_native::builder()
             .unwrap()
             .finish(settings::Flags::new(flags))

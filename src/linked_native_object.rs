@@ -317,7 +317,7 @@ mod qualified_consumer_tests {
         let a = "pkg_a:pkg:1.0.0:billing:value".to_owned();
         let b = "pkg_b:pkg:2.0.0:billing:value".to_owned();
         let obj = emit_qualified_consumer(source, &[a.clone(), b.clone()]).unwrap();
-        assert!(obj.starts_with(b"\x7fELF"));
+        assert!(obj.starts_with(crate::namespace_provider::NATIVE_OBJECT_MAGIC));
         assert_eq!(
             obj,
             emit_qualified_consumer(source, &[b.clone(), a.clone()]).unwrap()

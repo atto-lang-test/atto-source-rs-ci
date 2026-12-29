@@ -4,6 +4,7 @@
 //! No guest access, automatic registry trust or default CLI cache activation.
 
 /// Pinned Rust host allocator substrate; not guest integration.
+pub mod actor_scalar_profile_v1;
 pub mod actor_slab_heap;
 pub mod actor_slab_temporal_heap;
 /// Trusted host terminal drain gate; not guest scheduling or release authority.
@@ -34,6 +35,8 @@ pub mod isolate;
 pub mod layout;
 /// Bounded lifetime host solver; not guest admission.
 pub mod lifetime_regions_v1;
+/// Trusted-host logical invocation admission, not guest scheduling.
+pub mod receive_admission_v1;
 pub mod sha256;
 /// Restricted compiler-host identity-aware temporal CFG analysis.
 pub mod temporal_identity_plan_v2;

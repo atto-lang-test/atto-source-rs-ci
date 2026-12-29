@@ -126,8 +126,21 @@ cc -Wl,-z,text selected/*.o -o multi
 
 The driver may supply up to 16 packages and 64 MiB of objects in total.
 The compiler rejects duplicate package identities, unused packages,
-duplicate function names and more than 128 imports. This mode supports
-individual scalar functions only. Module imports and aliases are pending.
+duplicate bindings and more than 128 imported functions after expansion.
+
+Flat scalar headers expose one root module named after the package's last
+segment in this pilot. Use an alias when two providers share a module name.
+
+```atto
+import module math from pkg '@org.project.math';
+import module math as other from pkg:internal '@org.project.math';
+pub fnc main(): int { return other.twice(math.bump(20)); }
+```
+
+Only public header entries are callable through the qualifier. Bare calls
+require a separate function import or a local declaration. Local functions,
+parameters and bindings cannot shadow a module. Nested namespaces and
+multiple declared modules per package require richer header metadata.
 
 Run `cargo test --locked --test separate` in native/ to exercise the
 compiler and the Linux archive relink and mismatch tests.

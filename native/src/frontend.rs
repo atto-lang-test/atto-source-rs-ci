@@ -445,26 +445,35 @@ fn is_ownership_bang(source: &str, offset: usize) -> bool {
 }
 
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, false).map(|p| p.0)
+    parse_scalar(source, false, false, false, false, false).map(|p| p.0)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true, false, false, false).map(|p| p.0)
+    parse_scalar(source, true, false, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, true, false, false).map(|p| p.0)
+    parse_scalar(source, false, true, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
-    parse_scalar(source, false, true, true, false)
+    parse_scalar(source, false, true, true, false, false)
 }
 
 /// Explicit opt-in scalar mutation profile; no ordinary parser relaxation.
 pub(crate) fn parse_explicit_ssa_i64(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, true).map(|p| p.0)
+    parse_scalar(source, false, false, false, true, false).map(|p| p.0)
+}
+
+pub(crate) fn parse_modules(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false, false, true).map(|p| p.0)
+}
+
+pub(crate) fn import_identifier(name: &str) -> bool {
+    let mut lexer = Kind::lexer(name);
+    lexer.next() == Some(Ok(Kind::Identifier)) && lexer.slice() == name
 }
 
 fn parse_scalar(
@@ -473,6 +482,7 @@ fn parse_scalar(
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
 ) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
@@ -593,6 +603,7 @@ fn parse_scalar(
         narrow_i32,
         guarded,
         explicit_ssa,
+        qualified_calls,
         guard: None,
     };
     let mut functions = Vec::new();
@@ -665,6 +676,7 @@ struct Parser {
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
     guard: Option<Guard>,
 }
 impl Parser {
@@ -1331,8 +1343,12 @@ impl Parser {
                 Ok(Expr::Integer(integer))
             }
             Some(Kind::Identifier) => {
-                let name = self.expect(Kind::Identifier)?.text;
-                if self.peek() != Some(Kind::LParen) {
+                let mut name = self.expect(Kind::Identifier)?.text;
+                if self.qualified_calls && self.peek() == Some(Kind::Dot) {
+                    self.expect(Kind::Dot)?;
+                    name.push('.');
+                    name.push_str(&self.expect(Kind::Identifier)?.text);
+                } else if self.peek() != Some(Kind::LParen) {
                     return Ok(Expr::Name(name));
                 }
                 self.expect(Kind::LParen)?;

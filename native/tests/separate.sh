@@ -143,3 +143,19 @@ deny_import "${first[@]}" "${first[@]}"
 grep -q 'duplicate package' err
 deny_import "${first[@]}" "$other" internal/library.atto.h checked/library.o
 grep -q 'pin mismatch' err
+
+# Both pins use the same package leaf. Keep each provider's members scoped.
+cat >modules.atto <<'SRC'
+import module math from pkg '@org.project.math';
+import module math as other from pkg:internal '@org.project.math';
+pub fnc main(): int { return other.twice(math.bump(20)); }
+SRC
+"$CC_ATTO" --use-packages modules.atto modules "${first[@]}" "${second[@]}"
+cc -Wl,-z,text modules/*.o -o scoped
+result=0
+./scoped || result=$?
+test "$result" = 42
+for change in 's/math.bump/bump/' 's/math.bump/other.bump/' 's/math.bump/math.private/' 's/math.bump(20)/math.bump()/' 's/ as other//' 's/module math from/module fake from/' 's/ as other/ as main/' 's/math.bump/math.inner.bump/'; do
+    sed "$change" modules.atto >negative.atto
+    deny_import "${first[@]}" "${second[@]}"
+done

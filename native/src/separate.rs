@@ -178,7 +178,24 @@ fn decode(header: &str) -> Result<Header, String> {
 }
 
 fn compile_client(src: &str, imports: Vec<(String, usize, String)>) -> Result<Vec<u8>, String> {
-    let ast = parse(src)?;
+    let modules: std::collections::BTreeSet<_> = imports
+        .iter()
+        .filter_map(|(name, _, _)| name.split_once('.').map(|v| v.0))
+        .collect();
+    let ast = if modules.is_empty() {
+        parse(src)?
+    } else {
+        let ast = frontend::parse_modules(src).map_err(|e| e.to_string())?;
+        if ast.functions.iter().any(|f| {
+            f.name.starts_with(RESERVED)
+                || modules.contains(f.name.as_str())
+                || f.params.iter().any(|n| modules.contains(n.as_str()))
+                || f.locals.iter().any(|l| modules.contains(l.name.as_str()))
+        }) {
+            return Err("reserved name or shadowed module".into());
+        }
+        ast
+    };
     if !ast
         .functions
         .iter()
@@ -245,6 +262,10 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
             return Err("duplicate package identity".into());
         }
     }
+    if src.bytes().any(|b| matches!(b, 0 | 0x1b | 0x7f)) {
+        return Err("invalid source control".into());
+    }
+    let mut bindings = BTreeSet::new();
     let prepared = frontend::without_block_comments(src).map_err(|e| e.to_string())?;
     let mut rest = skip_trivia(&prepared);
     let mut selected = BTreeMap::new();
@@ -257,27 +278,29 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
             return Err("import budget exceeded".into());
         }
         let (line, tail) = rest.split_once(';').ok_or("unterminated package import")?;
-        let mut words = line.split_whitespace();
-        let (
-            Some("import"),
-            Some("fnc"),
-            Some(name),
-            Some("from"),
-            Some(selector),
-            Some(raw),
-            None,
-        ) = (
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-        )
-        else {
-            return Err("expected import fnc NAME from pkg[:PROVIDER] PACKAGE;".into());
+        let words: Vec<_> = line.split_whitespace().take(9).collect();
+        let (module, name, alias, selector, raw) = match words.as_slice() {
+            ["import", "fnc", name, "from", selector, raw] => {
+                (false, *name, *name, *selector, *raw)
+            }
+            ["import", "module", name, "from", selector, raw] => {
+                (true, *name, *name, *selector, *raw)
+            }
+            ["import", "module", name, "as", alias, "from", selector, raw] => {
+                (true, *name, *alias, *selector, *raw)
+            }
+            _ => return Err("expected function or module import".into()),
         };
+        if !identifier(alias)
+            || !frontend::import_identifier(alias)
+            || alias.starts_with(RESERVED)
+            || alias == "main"
+        {
+            return Err("invalid import binding".into());
+        }
+        if !bindings.insert(alias) {
+            return Err("ambiguous or duplicate import binding".into());
+        }
         let provider = if selector == "pkg" {
             "zed"
         } else {
@@ -293,15 +316,26 @@ pub fn packages(inputs: &[PackageInput<'_>], src: &str) -> Result<Vec<u8>, Strin
         let (base, exports) = available
             .get(&key)
             .ok_or("package absent from pinned inputs")?;
-        let (_, arity) = exports
-            .iter()
-            .find(|(n, _)| n == name)
-            .ok_or("function is not exported")?;
-        if selected
-            .insert(name.to_owned(), (*arity, symbol(base, name, *arity)))
-            .is_some()
-        {
-            return Err("ambiguous or duplicate function import".into());
+        if module {
+            // Flat headers expose exactly one root module.
+            if package.rsplit('.').next() != Some(name) {
+                return Err("module is not exported".into());
+            }
+            if selected.len() + exports.len() > 128 {
+                return Err("import budget exceeded".into());
+            }
+            for (member, arity) in exports {
+                selected.insert(
+                    format!("{alias}.{member}"),
+                    (*arity, symbol(base, member, *arity)),
+                );
+            }
+        } else {
+            let (_, arity) = exports
+                .iter()
+                .find(|(n, _)| n == name)
+                .ok_or("function is not exported")?;
+            selected.insert(name.to_owned(), (*arity, symbol(base, name, *arity)));
         }
         used.insert(key);
         rest = skip_trivia(tail);

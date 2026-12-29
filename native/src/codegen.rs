@@ -80,6 +80,7 @@ fn emit_object_with_arithmetic_mode(
             ));
         }
     }
+    verify_scalar_execution(program)?;
     let isa = native::builder()
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))
@@ -315,5 +316,107 @@ fn compile_expr(
                 Ok(builder.ins().ineg(value))
             }
         }
+    }
+}
+
+/// All current object modes share this closed scalar language. Derive edges
+/// from the actual retained expressions, including nested arguments. There
+/// are no host imports or indirect calls. A new opcode needs an explicit rule.
+/// Guard-only expressions are validated call-free by lower_guarded_i32.
+fn verify_scalar_execution(program: &Module) -> Result<(), String> {
+    use crate::execution_boundary_v1::{check_calls, Callable, Effect, Profile};
+    if program.functions.is_empty() || program.functions.len() > 4096 {
+        return Err("E_EXECUTION_GRAPH: invalid function count".into());
+    }
+    let mut ids = HashMap::new();
+    for (id, f) in program.functions.iter().enumerate() {
+        if f.symbol.is_empty() || ids.insert(f.symbol.as_str(), id).is_some() {
+            return Err(format!("E_EXECUTION_GRAPH: invalid or duplicate symbol '{}'", f.symbol));
+        }
+    }
+    let mut budget = 100_000usize;
+    let mut edges = vec![Vec::new(); ids.len()];
+    for (id, f) in program.functions.iter().enumerate() {
+        let mut pending = Vec::new();
+        for root in f.locals.iter().map(|(_, value)| value).chain(std::iter::once(&f.return_value)) {
+            pending.push((root, 1usize));
+            while let Some((expr, depth)) = pending.pop() {
+                if depth > 64 || budget == 0 {
+                    return Err("E_EXECUTION_GRAPH: scalar effect budget exceeded".into());
+                }
+                budget -= 1;
+                match expr {
+                    Expr::Name(_) | Expr::Integer(_) => {}
+                    Expr::Negate(e) => pending.push((e, depth + 1)),
+                    Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) => {
+                        pending.push((a,depth + 1));
+                        pending.push((b,depth + 1));
+                    }
+                    Expr::Call { name, args } => {
+                        let target = *ids.get(name.as_str()).ok_or_else(|| {
+                            format!("E_EXECUTION_GRAPH: '{}' calls unresolved target '{name}'", f.symbol)
+                        })?;
+                        if args.len() != program.functions[target].params.len() {
+                            return Err(format!("E_EXECUTION_GRAPH: wrong argument count for '{name}'"));
+                        }
+                        edges[id].push(target);
+                        pending.extend(args.iter().map(|a| (a,depth + 1)));
+                    }
+                }
+            }
+        }
+    }
+    // All retained symbols (even unexported helpers) must be admissible.
+    let roots: Vec<_> = (0..edges.len()).collect();
+    edges.push(roots);
+    let nodes: Vec<_> = edges.iter().map(|callees| Callable {
+        effects: &[Effect::Pure], callees,
+    }).collect();
+    check_calls(&nodes, ids.len(), Profile::Unsupported, false)
+        .map_err(|why| format!("E_EXECUTION_GRAPH: {why:?}"))
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use super::*;
+
+    fn sample() -> Module {
+        let src = "pub fnc main(): int { return helper(); } fnc helper(): int { return 42; }";
+        crate::mir::lower(crate::frontend::parse(src).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn all_retained_bodies_checked_before_emission() {
+        let mut m = sample();
+        m.functions[0].return_value = Expr::Integer(42);
+        m.functions[1].locals.push(("unused".into(), Expr::Call {
+            name: "std.thread.spawn".into(), args: vec![],
+        }));
+        for emit in [emit_object, emit_object_checked_i64] {
+            let error = emit(&m).unwrap_err();
+            assert!(error.contains("E_EXECUTION_GRAPH") && error.contains("std.thread.spawn"));
+        }
+    }
+
+    #[test]
+    fn direct_mir_cannot_spoof_call_shape_or_symbol_identity() {
+        let mut m = sample();
+        m.functions[1].params.push("x".into());
+        assert!(emit_object(&m).unwrap_err().contains("wrong argument count"));
+        m.functions[1].symbol = "main".into();
+        assert!(emit_object(&m).unwrap_err().contains("duplicate symbol"));
+    }
+
+    #[test]
+    fn recursive_scalar_graph_terminates_and_missing_nested_target_fails() {
+        let mut m = sample();
+        m.functions[1].return_value = Expr::Call { name: "main".into(), args: vec![] };
+        verify_scalar_execution(&m).unwrap();
+        m.functions[1].params.push("x".into());
+        m.functions[0].return_value = Expr::Call {
+            name: "helper".into(),
+            args: vec![Expr::Call { name: "unknown".into(), args: vec![] }],
+        };
+        assert!(emit_object(&m).unwrap_err().contains("unknown"));
     }
 }

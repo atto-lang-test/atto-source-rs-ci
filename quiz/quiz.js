@@ -490,16 +490,19 @@ const questions = [
     "What does zero-GC mean in Atto's target design? (Pick true statements.)",
     [
       "The intended model reclaims guest-owned memory through compiler-planned ownership, lifetimes, drops and actor heap lifecycle without requiring a tracing GC",
-      "Backends may still use host-managed GC for facades or metadata, or run tracing GC on managed hosts; zero-GC or guest-AOT claims require exact backend qualification",
+      "The target is to eliminate dependence on garbage collection across all backends, including JVM and .NET, using compiler-managed reclamation and qualifying each backend independently",
       "Every allocation must be manually freed by the programmer",
       "Memory leaks are impossible in every program",
-      "Actor heap retirement after physical quiescence and payload scrubbing is part of the target reclamation lifecycle",
-      "Zero-GC is already certified identically on Java, .NET and every backend"
+      "Actor heap retirement after physical quiescence and payload scrubbing is part of the target reclamation lifecycle"
     ],
-    [0, 1, 4],
-    "Atto targets automatic compiler-managed reclamation without requiring a tracing GC, using ownership/lifetime analysis, compiler-emitted drops, bounded arenas and actor heap lifecycle. Oversized heaps, loans, pins and retirement quiescence still matter; the target does not promise leak-freedom for every program or manual freeing. Managed hosts complicate the claim: Java/GraalVM uses JVM-managed facades and metadata (minimum GC, not zero GC), and .NET NativeAOT still has managed GC; backend bookkeeping may be managed while heap payload bytes may not. Zero-GC/guest AOT support must be qualified per backend and is not universal parity.",
-    "Automatic reclamation without tracing GC has backend caveats and no leak-proof guarantee."
-  ],
+    [
+      0,
+      1,
+      4
+    ],
+    "Atto targets automatic compiler-managed reclamation without dependence on garbage collection, including for runtime bookkeeping and metadata. Ownership and lifetime analysis, compiler-emitted drops, bounded arenas and actor heap retirement provide the intended reclamation mechanisms. JVM and .NET targets must avoid reliance on managed GC and use a supported GC-disabled or equivalent non-collecting execution configuration with bounded, explicitly reclaimed storage. Disabling collection alone is insufficient: allocations must remain safely reclaimable and the runtime must not depend on collector services. Existing JVM and .NET implementations may still rely on managed GC; the zero-GC target is not a claim of current backend certification. Each backend must demonstrate the required behavior independently. Zero-GC does not mean manual freeing or guaranteed absence of leaks.",
+    "Distinguish automatic compiler-managed reclamation from tracing garbage collection and from manual memory management."
+  ]
   [
     "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)",
     [
@@ -1327,7 +1330,7 @@ const explanationDiagrams = {
   "What does rebind permit in Atto's opt-in borrow-default profile? (Pick true statements.)": "Caller binding ----------> Object A\n                              ^\n                              |\nBorrowed formal p ------------+  (no local rebinding by default)\n\nWith rebind:\n  set p <- bob;   // changes only local binding\n                  // caller still holds original\n\nrebind != caller write-back, != field mutation,\n!= deep copy, != overload selection.\nTarget profile; guest execution unverified.",
   "How do Rust Send and Sync compare with Atto actor ownership? (Pick true statements.)": "RUST THREADS              ATTO ACTOR / TENANT MODEL\nSend: transfer ownership    same-tenant: take! / share! / safe copy\nSync: shared refs safe       actor heap isolation + typed messages\n                              Sendable != Serializable\n\nCross-tenant: trusted broker only,\nbounded versioned wire payloads, no pointers/aliases/handles/callbacks.\nNative threads still need synchronization.",
   "Why might Atto potentially compile faster than Rust? (Pick plausible architectural reasons, not measured results.)": "Actor A edit --> local ownership check --> codegen A\n                      |\n             stable interface/digest\n                      |\n              reuse B and C (target)\n\nPotential architectural benefit only.\nRust also supports incremental/parallel builds.\nRequires reproducible benchmarks before any speed claim.",
-  "What does zero-GC mean in Atto's target design? (Pick true statements.)": "Allocate --> ownership/lifetime --> compiler-emitted drop\n                                          or actor heap retirement\n\nNo required tracing GC for guest-owned memory.\nCaveats: managed host facades/metadata may use GC;\nJava/.NET zero-GC or guest-AOT claims need qualification.\nNo guarantee that every program is leak-free.",
+  "What does zero-GC mean in Atto's target design? (Pick true statements.)": "Allocation → ownership / lifetime analysis\n                       │\n                       ▼\n             compiler-emitted cleanup\n                       │\n                       ▼\n              reclaimed storage\n\nActor retirement → quiesce → scrub → reclaim\n\nALL BACKENDS (target)\n Native / JVM / .NET → no GC dependency\n                       │\n              independent qualification\n\nDisabling GC alone ≠ safe reclamation.",
   "How do tasks, actors and native threads differ in Atto's target model? (Pick true statements.)": "Logical concurrency\n  Task: computation / suspend-resume\n  Actor: identity + mailbox + sealed state + supervision\n        |\n        v\nRuntime carrier pools --> OS native threads\n\nActors/tasks do not own a thread each.\nSerialization, affinity and one-heap-per-incarnation\nare distinct constraints.",
   "Why distinguish suspending and non-suspending functions? (Pick true statements.)": "Invocation --> work --> may suspend 0..N times --> finish\n                         (not mandatory; no artificial yield)\n\nCompiler tracks effect for:\n  resource retention, borrow validity across await,\n  cancellation, cleanup and scheduler behavior.\n\nA possibly suspending closure cannot fill a\nnonsuspending callback slot.",
   "Why support callback invocation cardinality contracts? (Pick true statements.)": "Callback contract --> allowed invocation count\n                        0 / 1 / multiple\n                              |\n                 capture ownership + cleanup analysis\n\nPossibly-never-called callback needs cleanup path.\nLinear/owned capture cannot be consumed twice.\nExactly-once is not automatic; check normal,\nfailure and cancellation paths.",

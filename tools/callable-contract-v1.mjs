@@ -59,6 +59,8 @@ export const isExactlyOnce = (iv) => iv.min === 1 && iv.max === 1;
 /** Check observed counts against a contract for one exit path. */
 export function checkCounts(iv, { starts, completions, successfulCompletions, exitKind }) {
   const violations = [];
+  if (![starts, completions, successfulCompletions].every(n => Number.isSafeInteger(n) && n >= 0))
+    return [{ code: 'invalid-count' }];
   if (!EXIT_KINDS.includes(exitKind)) violations.push({ code: 'unknown-exit-kind', exitKind });
   if (starts > iv.max) violations.push({ code: 'permission-exceeded', starts, max: iv.max });
   if (completions > starts) violations.push({ code: 'completion-without-start', completions, starts });
@@ -80,12 +82,13 @@ export function checkCounts(iv, { starts, completions, successfulCompletions, ex
 // ---------------------------------------------------------------------------
 function zeroState(instances) {
   const s = Object.create(null);
-  for (const id of instances) s[id] = { activeMin: 0, starts: [0, 0], completions: [0, 0], successes: [0, 0] };
+  for (const id of instances) s[id] = { activeMin: 0, activeMax: 0, starts: [0, 0], completions: [0, 0], successes: [0, 0] };
   return s;
 }
 function hull(a, b) {
   const out = Object.create(null);
   for (const id of Object.keys(a)) out[id] = {
+    activeMax: Math.max(a[id].activeMax, b[id].activeMax),
     activeMin: Math.min(a[id].activeMin, b[id].activeMin),
     starts: [Math.min(a[id].starts[0], b[id].starts[0]), Math.max(a[id].starts[1], b[id].starts[1])],
     completions: [Math.min(a[id].completions[0], b[id].completions[0]), Math.max(a[id].completions[1], b[id].completions[1])],
@@ -99,6 +102,7 @@ function widen(prev, next) {
   const out = Object.create(null);
   for (const id of Object.keys(next)) {
     out[id] = {
+      activeMax: next[id].activeMax > prev[id].activeMax ? INF : next[id].activeMax,
       activeMin: next[id].activeMin,
       starts: [next[id].starts[0], next[id].starts[1] > prev[id].starts[1] ? INF : next[id].starts[1]],
       completions: [next[id].completions[0], next[id].completions[1] > prev[id].completions[1] ? INF : next[id].completions[1]],
@@ -113,6 +117,7 @@ function transfer(state, block) {
     if (call.effect === 'publish' || call.target === 'unknown') continue; // handled as unknown below
     const c = out[call.instance];
     if (!Object.hasOwn(out, call.instance)) throw new Error('unknown callable');
+    c.activeMax = Math.max(0, c.activeMax + (call.effect === 'start' ? 1 : -1));
     c.activeMin = Math.max(0, c.activeMin + (call.effect === 'start' ? 1 : -1));
     if (call.effect === 'start') { c.starts[0] += 1; c.starts[1] += 1; }
     else if (call.effect === 'complete') { c.completions[0] += 1; c.completions[1] += 1; }
@@ -122,7 +127,60 @@ function transfer(state, block) {
   return out;
 }
 
+// Normalize immutable references only. Ambiguous targets require a dynamic check.
+function resolveGraph(program, contracts) {
+  const { aliases = {}, blocks, entry } = program;
+  const name = x => typeof x === 'string' && x.length > 0;
+  const resolved = new Map(Object.keys(contracts).map(id => [id, id]));
+  for (const alias of Object.keys(aliases)) {
+    if (!name(alias) || Object.hasOwn(contracts, alias)) throw new Error('ambiguous alias');
+    let id = alias;
+    const path = new Set();
+    while (!resolved.has(id)) {
+      if (!name(id) || !Object.hasOwn(aliases, id) || path.has(id)) throw new Error('unresolved or cyclic alias');
+      path.add(id);
+      id = aliases[id];
+    }
+    for (const ref of path) resolved.set(ref, id);
+  }
+  if (!name(entry) || !Object.hasOwn(blocks, entry)) throw new Error('missing entry');
+  const normalized = Object.create(null);
+  for (const [id, block] of Object.entries(blocks)) {
+    const { calls = [], succ = [], exit } = block;
+    if (!name(id) || !Array.isArray(calls) || !Array.isArray(succ) ||
+        !succ.every(x => name(x) && Object.hasOwn(blocks, x)) ||
+        (succ.length ? exit !== undefined : !EXIT_KINDS.includes(exit)))
+      throw new Error('invalid successors or exit at ' + id);
+    normalized[id] = { ...block, calls: calls.map(c => {
+      if (c.effect === 'publish') return c;
+      if (!resolved.has(c.instance)) throw new Error('unknown callable');
+      return { ...c, instance: resolved.get(c.instance) };
+    }) };
+  }
+  return { ...program, blocks: normalized };
+}
+
+// Shortest path to the offending instruction that avoids this publication.
+function bypass(program, dest, event) {
+  const queue = [program.entry], prev = new Map([[program.entry, null]]);
+  for (const id of queue) {
+    if (id === dest) {
+      const path = [];
+      for (let cur = id; cur !== null; cur = prev.get(cur)) path.push(cur);
+      return path.reverse();
+    }
+    const b = program.blocks[id];
+    if (b.calls.some(c => c.effect === 'publish' && c.event === event)) continue;
+    for (const next of b.succ ?? []) if (!prev.has(next)) {
+      prev.set(next, id);
+      queue.push(next);
+    }
+  }
+  throw new Error('missing witness for order diagnostic');
+}
+
 export function analyzeProgram(program, contracts) {
+  program = resolveGraph(program, contracts);
   const instances = Object.keys(contracts);
   const intervals = Object.create(null);
   for (const id of instances) intervals[id] = parseInterval(contracts[id]);
@@ -189,7 +247,7 @@ export function analyzeProgram(program, contracts) {
         active++;
         if (++hi > iv.max) violations.push({ code: 'permission-exceeded', instance: id, block: bid, index, startsHi: hi, max: iv.max });
         for (const event of Object.hasOwn(after, id) ? after[id] : []) {
-          if (!seen.has(event)) violations.push({ code: 'missing-prerequisite', instance: id, block: bid, index, event });
+          if (!seen.has(event)) violations.push({ code: 'missing-prerequisite', instance: id, block: bid, index, event, path: bypass(program, bid, event) });
         }
       }
       if (block.exit) {
@@ -266,7 +324,8 @@ export class CallableInstance {
       return observers.get(token);
     });
     this.id = id;
-    this.interval = parseInterval(interval);
+    if (!['serial', 'concurrent'].includes(concurrency)) throw new TypeError('unknown concurrency');
+    this.interval = Object.freeze(parseInterval(interval));
     this.concurrency = concurrency;
     this.reentrant = reentrant;
     this.state = 'created'; // created -> registered -> active -> closing -> retired -> reclaimed
@@ -385,49 +444,102 @@ export function validateFfiContract(c) {
 // ---------------------------------------------------------------------------
 // Optimization preservation: observable projection must be preserved.
 // ---------------------------------------------------------------------------
+// Conservative structural equivalence. CFG rewrites need an independent proof.
+// Sort block keys only. Within a block, order, target and event identity matter.
 export function observableProjection(program) {
-  const effects = [];
-  for (const [bid, block] of Object.entries(program.blocks)) {
-    for (const c of block.calls ?? []) effects.push(`${bid}:${c.instance}:${c.effect}`);
-    if (block.exit) effects.push(`${bid}:exit:${block.exit}`);
-    if (block.retire) effects.push(`${bid}:retire:${block.retire}`);
-  }
-  return effects;
+  const sorted = o => Object.entries(o ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return [program.entry, sorted(program.aliases), sorted(program.after), sorted(program.producers),
+    sorted(program.blocks).map(([id, b]) => [
+      id, b.succ ?? [], b.exit, b.retire,
+      (b.calls ?? []).map(c => sorted(c)),
+    ])];
 }
+
 export function checkPreservation(before, after, transform) {
   const violations = [];
-  const b = observableProjection(before), a = observableProjection(after);
   if (transform === 'dce') {
-    for (const e of b) if (e.includes(':retire:') && !a.includes(e)) violations.push({ code: 'dce-removed-retirement', effect: e });
-    for (const e of b) if (e.includes(':exit:') && !a.includes(e)) violations.push({ code: 'dce-removed-exit', effect: e });
+    for (const [id, b] of Object.entries(before.blocks)) {
+      const a = after.blocks[id];
+      if (b.retire && b.retire !== a?.retire) violations.push({ code: 'dce-removed-retirement', block: id });
+      if (b.exit && b.exit !== a?.exit) violations.push({ code: 'dce-removed-exit', block: id });
+    }
   }
-  if (transform === 'inline') {
-    const idsB = new Set(b.map((e) => e.split(':')[1])), idsA = new Set(a.map((e) => e.split(':')[1]));
-    if (idsB.size !== idsA.size) violations.push({ code: 'inline-merged-instances', before: [...idsB], after: [...idsA] });
-  }
-  if (transform === 'vectorize') {
-    const orderB = b.filter((e) => e.includes(':start') || e.includes(':success'));
-    const orderA = a.filter((e) => e.includes(':start') || e.includes(':success'));
-    if (JSON.stringify(orderB) !== JSON.stringify(orderA)) violations.push({ code: 'vectorize-reordered-effects' });
-  }
+  if (!violations.length && JSON.stringify(observableProjection(before)) !== JSON.stringify(observableProjection(after)))
+    violations.push({ code: 'callback-preservation-unproved', transform });
   return violations;
 }
 
-// ---------------------------------------------------------------------------
-// AOT lowering plan. Verified contracts are erased (no runtime check);
-// runtime synchronisation only for concurrent / escaping callables.
-// ---------------------------------------------------------------------------
-export function loweringPlan({ interval, noescape, concurrency, captures = [], suspends = false, staticallyProved = false }) {
+// Storage optimization is independent of order and lifetime enforcement.
+// A count proof alone cannot remove an ordering guard or active-lease tracking.
+export function loweringPlan({ interval, noescape, concurrency, captures = [], suspends = false,
+                               staticallyProved = false, requires = [], orderProved = false }) {
   const iv = parseInterval(interval);
-  if (iv.max === 0) return { strategy: 'closure-elimination', runtimeChecks: [], reason: 'never-invoked proven' };
-  if (captures.length === 0) return { strategy: 'scalar-replacement', runtimeChecks: [], reason: 'no captures' };
-  if (noescape && concurrency === 'serial' && !suspends) {
-    return { strategy: 'stack-allocation', runtimeChecks: staticallyProved ? [] : ['admission-guard'], reason: 'noescape serial' };
-  }
+  if (!Array.isArray(requires) || !['serial','concurrent'].includes(concurrency))
+    throw new TypeError('invalid lowering contract');
+  const local = noescape === true && concurrency === 'serial' && suspends === false;
+  if (iv.max === 0 && local && staticallyProved === true)
+    return { strategy: 'closure-elimination', runtimeChecks: [], preserveCaptureEffects: true };
+  const runtimeChecks = [];
+  if (staticallyProved !== true) runtimeChecks.push('admission-guard');
+  if (requires.length && orderProved !== true) runtimeChecks.push('prerequisite-guard');
+  if (!local) runtimeChecks.push('retirement-fence', 'lease-count');
   return {
-    strategy: 'heap-closure',
-    runtimeChecks: staticallyProved ? [] : ['admission-guard', 'lease-count'],
-    runtimeSync: concurrency === 'concurrent' ? 'lease-counter' : 'none',
-    reason: 'escaping or concurrent',
+    strategy: !local ? 'heap-closure' : captures.length ? 'stack-allocation' : 'scalar-replacement',
+    runtimeChecks,
+    runtimeSync: local ? 'none' : 'lease-counter',
+    preserveCaptureEffects: true,
   };
+}
+
+// Normalized input from a trusted frontend. Derive publication from a
+// successful completion rather than accepting a marker on an arbitrary edge.
+// Each event denotes the first success in this activation, never a later epoch.
+export function checkedLowering(program, contracts, layouts) {
+  const graph = resolveGraph(program, contracts);
+  const producers = new Map(Object.entries(program.producers ?? {}));
+  for (const [event, id] of producers)
+    if (!event || typeof id !== 'string' || !Object.hasOwn(contracts, id))
+      throw new TypeError('unknown producer');
+  for (const requirements of Object.values(graph.after ?? {}))
+    for (const event of requirements)
+      if (!producers.has(event)) throw new TypeError('undeclared prerequisite');
+  for (const block of Object.values(graph.blocks)) {
+    block.calls = block.calls.flatMap(c => {
+      if (c.effect === 'publish') throw new TypeError('manual publication');
+      if (c.target === 'unknown') throw new TypeError('unresolved producer or consumer');
+      const events = [c];
+      if (c.effect === 'success') {
+        for (const [event, id] of producers)
+          if (id === c.instance) events.push({ effect: 'publish', event });
+      }
+      return events;
+    });
+  }
+  const { violations, states } = analyzeProgram(graph, contracts);
+  for (const [bid, state] of Object.entries(states)) {
+    const block = graph.blocks[bid];
+    for (const id of Object.keys(contracts)) {
+      const layout = layouts[id];
+      let live = state[id].activeMax;
+      for (const [index, c] of block.calls.entries()) {
+        if (c.instance !== id) continue;
+        if (c.effect === 'start') {
+          if (live && layout.concurrency === 'serial')
+            violations.push({code:'serial-overlap', instance:id, block:bid, index});
+          live++;
+        } else live = Math.max(0, live - 1);
+      }
+      if (block.exit && layout.noescape === true && live)
+        violations.push({code:'live-at-scope-exit', instance:id, block:bid});
+    }
+  }
+  if (violations.length) return { violations, plans: null };
+  const plans = Object.create(null);
+  for (const [id, interval] of Object.entries(contracts)) {
+    const layout = layouts[id];
+    const local = layout.noescape === true && layout.concurrency === 'serial' && layout.suspends === false;
+    plans[id] = loweringPlan({ ...layout, interval, requires: Object.hasOwn(graph.after ?? {}, id) ? graph.after[id] : [],
+      staticallyProved: local, orderProved: local });
+  }
+  return { violations, plans };
 }

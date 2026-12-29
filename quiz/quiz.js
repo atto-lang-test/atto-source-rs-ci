@@ -1371,16 +1371,16 @@ const explanationDiagrams = {
   "In Atto's proposed Open Infra model, how is application/user code placed in the supervision tree when infrastructure shares its OS process? (Pick true statements.)": "IN-PROCESS INFRA + USER CODE (PROPOSED)\n\nOne OS process\n  OresVM runtime root supervisor (runtime-minted)\n    +-- tenant / hosted application root policy\n          +-- user/application actors (rooms, carts, agents)\n          +-- infrastructure actors (sync, routing, queues)\n          +-- nested supervisors / children (one owner each)\n\nUser code is inside the supervision tree, not beside it.\nSharing the process != sharing heaps or failure domains.\nSeparate processes remain available for stronger boundaries.",
   "Under Atto's proposed TenantVM security contract, what access can an untrusted tenant have, and how are speculative side channels such as Spectre handled? (Pick true statements.)": "UNTRUSTED TenantVM (PROPOSED TARGET)\n  no ambient FS / env / process / FFI / syscalls /\n  sockets / descriptors\n\n  actor -> scoped capability request -> trusted host broker\n            (generation + destination + operation checks)\n                 |\n                 v\n            granted resource\n\nShared OS process:\n  memory/capability confinement -> target, NOT certified\n  Spectre / timing side channels -> NOT ADDRESSED\n  stronger boundary: separate process/VM or verified mitigations",
   "In Atto's intended AOT architecture, where should host infrastructure and tenant application instructions reside when many actors execute the same code?": "ONE OS PROCESS / OresVM (TARGET)\n  RX: [Host code] [App A v1] [App B v1]\n          ^          ^   ^       ^\n      Host actors   T1   T2      T3\n      own heaps    own heaps per actor\n\nT1 and T2 share compatible code, not mutable state.\nOld code survives until its last invocation retires.",
-"Can actors execute identical instructions while retaining separate heaps?": "RX code -> actor A heap / actor B heap",
+"Can actors execute identical instructions while retaining separate heaps?": "             ┌─────────────────────┐\n             │ Shared AOT code (RX)│\n             └───────┬─────┬───────┘\n                     │     │\n          ┌──────────▼─┐ ┌─▼──────────┐\n          │ Actor A    │ │ Actor B    │\n          │ Heap A     │ │ Heap B     │\n          └────────────┘ └────────────┘\n              No shared mutable heap",
 "What happens to shared instructions when one actor terminates?": "Actor A exits -> code remains -> actor B",
 "Why distinguish actor heaps from TenantVM memory?": "TenantVM -> actor A heap | actor B heap",
-"Can an actor directly dereference another actor's private heap pointer?": "Actor A -> message -> Actor B",
-"How can Atto reclaim memory without tracing GC?": "Ownership ends -> reclamation",
-"When is zero-copy ownership transfer possible?": "Sender owns -> transfer -> receiver owns",
+"Can an actor directly dereference another actor's private heap pointer?": "┌────────────────┐       ┌────────────────┐\n│ Actor A        │       │ Actor B        │\n│ Private heap A │   ×   │ Private heap B │\n└───────┬────────┘       └────────▲───────┘\n        └── typed message ────────┘\n        No direct private-pointer access",
+"How can Atto reclaim memory without tracing GC?": "┌──────────┐   ┌──────────────────┐\n│ Allocate │ → │ Owned value live │\n└──────────┘   └────────┬─────────┘\n                        │ lifetime ends\n                        ▼\n               ┌──────────────────┐\n               │ Compiler cleanup │\n               └────────┬─────────┘\n                        ▼\n                  Storage reclaimed",
+"When is zero-copy ownership transfer possible?": " BEFORE                 AFTER ACCEPTANCE\n┌────────────┐          ┌────────────┐\n│ Sender     │          │ Receiver   │\n│ owns value │          │ owns value │\n└─────┬──────┘          └─────┬──────┘\n      │    checked transfer   │\n      └──────► [payload] ◄────┘\n Sender loses access; no second mutable owner.",
 "Why is zero-copy transfer across TenantVMs harder?": "Domain A -> validated transfer -> Domain B",
 "What must happen if a sender terminates during ownership transfer?": "Owned -> pending -> accepted OR reclaimed",
 "Why can immutable shared data coexist with exclusive ownership?": "Readers A+B -> immutable value; writer excluded",
-"Why might actor boundaries improve incremental compilation?": "Package -> namespace -> actor -> local analysis",
+"Why might actor boundaries improve incremental compilation?": "┌──────────────────┐     ┌──────────────────┐\n│ Actor A changed  │     │ Actor B unchanged│\n│ Recheck + codegen│     │ Reuse artifact   │\n└────────┬─────────┘     └────────▲─────────┘\n         └── stable typed contract ┘\n Contract change? Invalidate affected dependents.",
 "Which three boundaries may support incremental compilation?": "Package -> namespace -> actor",
 "Does dynamic linking contradict AOT compilation?": "Source -> AOT artifact -> dynamic loader",
 "Does dynamically loading actors require an interpreter?": "AOT module -> loader -> actor",
@@ -1390,9 +1390,9 @@ const explanationDiagrams = {
 "Why maintain multiple compiler implementations?": "Spec -> compiler A/B -> conformance",
 "Can different backends emit different instructions with identical semantics?": "Spec -> x86 / ARM / other target",
 "How does OresVM differ from a traditional interpreter?": "AOT code -> OresVM runtime services",
-"In Atto, how do OS threads, tasks and actors differ?": "OS threads (execute instructions)\n  |-- tasks: scheduled work, permitted shared memory\n  |-- actors: scheduled work, separate heaps\n       Actor A <-> messages <-> Actor B",
+"In Atto, how do OS threads, tasks and actors differ?": "          ┌────────────────────────┐\n          │ OS threads: execution  │\n          └──────┬─────────┬───────┘\n                 │         │ multiplex\n        ┌────────▼───┐ ┌───▼──────────┐\n        │ Task A / B │ │ Actor A / B  │\n        └──────┬─────┘ └────┬─────────┘\n               ▼            ▼\n        [Shared memory] [Heap A] [Heap B]\n        checked access     ◄─ mail ─►\n                         separate heaps",
 "How do Rust Send and Sync differ from actor transfer semantics?": "Rust threads -> shared value | actors -> messages",
-"Can a concurrent actor have multiple suspended invocations?": "Invocation A suspended | B running",
+"Can a concurrent actor have multiple suspended invocations?": "Time ───────────────────────────────►\nA:   [run] ── suspended ── [resume]\nB:         [run] ── suspended ── [resume]\nC:               [run] [finish]\n\nEach live invocation retains its own stack.\nWorkers may execute other eligible work.",
 "Does define serial actor require a dedicated OS thread?": "Actor turns -> shared worker pool",
 "Why isolate blocking filesystem work from scheduler workers?": "Scheduler -> blocking pool -> completion",
 "What happens when an actor invocation awaits network I/O?": "Run -> suspend -> ready -> resume",
@@ -1499,7 +1499,7 @@ function show(){
  const [question,options,correct,explanation,hint]=questions[i];
  $("progress").textContent="Question "+(i+1)+" of "+questions.length;
  $("bar").max=questions.length; $("bar").value=[...history.values()].filter(s=>s.graded).length;
- formatCode($("question"),question); $("difficulty").textContent="Level: "+difficultyByQuestion.get(question);
+ formatCode($("question"),question); const level=difficultyByQuestion.get(question);const levelValue=document.createElement("span");levelValue.className="level-"+level.toLowerCase();levelValue.textContent=level;$("difficulty").replaceChildren(document.createTextNode("Level: "),levelValue);
  $("hint").textContent=correct.length>1?"Select all that apply.":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
  $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];$("text-diagram").hidden=!diagram;$("text-diagram").textContent=diagram||""; $("explanation-box").open=false; $("explanation-box").hidden=true;

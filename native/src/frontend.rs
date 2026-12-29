@@ -537,8 +537,10 @@ fn parse_scalar(
         match kind {
             // Only a contiguous '<-' following the scalar type can pass
             // the ordinary lexer gate. Parser declaration context rechecks it.
-            Kind::Lt if !guarded && prepared.as_bytes().get(range.end) == Some(&b'-')
-                && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
+            Kind::Lt
+                if !guarded
+                    && prepared.as_bytes().get(range.end) == Some(&b'-')
+                    && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -792,8 +794,11 @@ impl Parser {
         };
         let return_first = if self.peek() == Some(Kind::Int) {
             if self.unsigned || self.narrow_i32 || self.guarded || self.explicit_ssa {
-                return Err(ParseError {offset:self.pos(),class:"syntax_error",
-                    message:"return-first header requires signed scalar profile".into()});
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "return-first header requires signed scalar profile".into(),
+                });
             }
             self.expect(Kind::Int)?;
             match self.peek() {
@@ -808,12 +813,16 @@ impl Parser {
                         });
                     }
                 }
-                Some(Kind::ReturnFirstBullet) => { self.expect(Kind::ReturnFirstBullet)?; }
-                _ => return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "return-first scalar fnc requires <- or •".into(),
-                }),
+                Some(Kind::ReturnFirstBullet) => {
+                    self.expect(Kind::ReturnFirstBullet)?;
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "return-first scalar fnc requires <- or •".into(),
+                    })
+                }
             };
             true
         } else {
@@ -852,7 +861,10 @@ impl Parser {
         let uses_end = if return_first {
             let begin = self.expect(Kind::Begin)?;
             let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
-            if !gap.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+            if !gap
+                .chars()
+                .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+            {
                 return Err(ParseError {
                     offset: begin.start,
                     class: "syntax_error",
@@ -861,7 +873,10 @@ impl Parser {
             }
             if let Some(next) = self.tokens.get(self.cursor) {
                 let after = &self.source[begin.start + begin.text.len()..next.start];
-                if !after.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                if !after
+                    .chars()
+                    .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+                {
                     return Err(ParseError {
                         offset: next.start,
                         class: "syntax_error",
@@ -872,29 +887,37 @@ impl Parser {
             true
         } else {
             match self.peek() {
-            Some(Kind::Arrow) | Some(Kind::Colon) => {
-                if self.peek() == Some(Kind::Arrow) {
-                    self.expect(Kind::Arrow)?;
-                } else {
-                    self.expect(Kind::Colon)?;
+                Some(Kind::Arrow) | Some(Kind::Colon) => {
+                    if self.peek() == Some(Kind::Arrow) {
+                        self.expect(Kind::Arrow)?;
+                    } else {
+                        self.expect(Kind::Colon)?;
+                    }
+                    self.scalar_type()?;
+                    self.expect(Kind::LBrace)?;
+                    false
                 }
-                self.scalar_type()?;
-                self.expect(Kind::LBrace)?;
-                false
+                Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
+                    self.expect(Kind::As)?;
+                    true
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "expected ': int {', '-> int {' or 'as'".into(),
+                    })
+                }
             }
-            Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
-                self.expect(Kind::As)?;
-                true
-            }
-            _ => {
-                return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "expected ': int {', '-> int {' or 'as'".into(),
-                })
-            }
-        }};
-        if self.explicit_ssa {
+        };
+        // The legacy signed rebind fixtures use an initial let/mut and
+        // direct writes. Keep the opt-in explicit-set profile independent.
+        if self.explicit_ssa
+            || (!self.unsigned
+                && !self.narrow_i32
+                && !self.guarded
+                && (self.word("let") || self.word("mut")))
+        {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
             return Ok(Function {
@@ -977,7 +1000,9 @@ impl Parser {
         };
         if uses_end {
             self.expect(Kind::End)?;
-            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) { self.cursor += 1; }
+            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) {
+                self.cursor += 1;
+            }
         } else {
             self.expect(Kind::RBrace)?;
         }
@@ -1015,8 +1040,16 @@ impl Parser {
         let mut next_version = 0usize;
         let mut locals = Vec::new();
         while self.peek() != Some(Kind::Return) {
-            if self.word("set") {
-                self.require_word("set")?;
+            let direct = !self.explicit_ssa
+                && self.peek() == Some(Kind::Identifier)
+                && !self.word("let")
+                && !self.word("mut")
+                && !self.word("set")
+                && !self.scalar_type_ahead();
+            if direct || (self.explicit_ssa && self.word("set")) {
+                if !direct {
+                    self.require_word("set")?;
+                }
                 let target = self.expect(Kind::Identifier)?;
                 let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
                     self.ssa_error("unknown_name", "set requires an existing scalar")
@@ -1059,10 +1092,14 @@ impl Parser {
                 });
                 current.insert(target.text, (true, version));
             } else {
-                let mutable = self.word("mut");
+                let mutable = self.word("mut") || (!self.explicit_ssa && self.word("let"));
+                let mut typed_mut = false;
                 if mutable {
-                    self.require_word("mut")?;
-                    self.scalar_type()?;
+                    self.cursor += 1;
+                    typed_mut = self.explicit_ssa || self.scalar_type_ahead();
+                    if typed_mut {
+                        self.scalar_type()?;
+                    }
                 } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
                     self.cursor += 1;
                     if self.scalar_type_ahead() {
@@ -1083,7 +1120,7 @@ impl Parser {
                         "scalar shadowing is outside this profile",
                     ));
                 }
-                if !mutable && self.peek() == Some(Kind::Colon) {
+                if !typed_mut && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
                     self.scalar_type()?;
                 }
@@ -1097,6 +1134,9 @@ impl Parser {
                 });
                 current.insert(name.text.clone(), (mutable, name.text));
             }
+        }
+        if !self.explicit_ssa && next_version == 0 {
+            return Err(self.ssa_error("syntax_error", "expected a scalar rebind"));
         }
         let pos = self.pos();
         let mut result = self.terminal_return()?;

@@ -42,3 +42,39 @@ as a hard-real-time proof.
 ## Native routine source-ID candidate (forward port of #456)
 
 The original native compiler moved from the repository root into `native/`. The browser crate remains dependency-free and unchanged. From `native/`, `cargo run --locked --bin atto_telemetry_ids -- check examples/source-ids-main.atto examples/source-ids-main.registry.json` verifies the registry against the checked scalar MIR; `locate` and `sync` retain the original routine-only lookup and exclusive proposal semantics. `oresc --compile-with-source-ids` emits the paired native object and source-map sidecar, with exclusive output creation, but the pair is not transactional and no embedded instrumentation or artifact attestation is claimed. The candidate retains all original registry/CLI regressions. Current source path and regular-file checks are best-effort, not proof against hostile concurrent directory replacement. Native crate tests, formatting, lint and actual linked guest qualification remain required.
+
+## SC-01 local separate compilation pilot
+
+Run from a fresh build directory with the native oresc binary on PATH.
+Use authenticated local inputs and a trusted directory. This example targets Linux.
+
+```sh
+echo 'pub fnc bump(int x): int { return x + 1; }' > dep.atto
+oresc --emit-library pkg @org.project.math dep.atto lib
+ar rcs libmath.a lib/library.o
+rm dep.atto
+echo 'pub fnc main(): int { return bump(41); }' > app.atto
+oresc --use-header pkg:zed @org.project.math lib/library.atto.h app.atto app.o
+cc -Wl,-z,text app.o libmath.a -o app
+./app  # exit status 42
+```
+
+The CLI accepts one provider label and dotted package per build. Bare
+`pkg` selects `zed`. Other labels require an exact match. The driver supplies
+files directly. Registry resolution, authority validation, lock verification
+and source import syntax are outside this experiment.
+
+The candidate header is canonical compact JSON with ordered fields abi,
+target, provider, package and exports. Each sorted export gives a name and
+positional arity (up to 16, at most 128 exports). All arguments and results
+are signed i64 values. Calls are synchronous and nonblocking, use no guest
+heap and can trap on overflow. Unsupported types, actors, generics and
+suspension have no encoding. The public link symbol includes SHA-256 of
+the entire header. Any contract change requires recompilation, even an
+additional export. Private edits permit relinking against a compatible
+replacement. The digest cannot authenticate a binary or certify its
+behavior. Keep CPU features compatible with the producer host. Use fresh
+outputs and discard partial output directories after interruptions.
+
+Run `cargo test --locked --test separate` in native/ to exercise the
+compiler and the Linux archive relink and mismatch tests.

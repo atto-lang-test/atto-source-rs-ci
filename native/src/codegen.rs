@@ -96,9 +96,14 @@ fn emit(
             ));
         }
     }
+    let mut flags = settings::builder();
+    if boundary.is_some() {
+        use settings::Configurable;
+        flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+    }
     let isa = native::builder()
         .map_err(|e| e.to_string())?
-        .finish(settings::Flags::new(settings::builder()))
+        .finish(settings::Flags::new(flags))
         .map_err(|e| e.to_string())?;
     let obj_builder = ObjectBuilder::new(
         isa,

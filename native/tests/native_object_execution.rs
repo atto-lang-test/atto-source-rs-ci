@@ -19,10 +19,8 @@ impl TemporaryBuild {
             .duration_since(UNIX_EPOCH)
             .expect("system clock before epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "oresc-compiler-e2e-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("oresc-compiler-e2e-{}-{nonce}", std::process::id()));
         fs::create_dir(&path).expect("cannot create isolated compiler test dir");
         Self(path)
     }
@@ -38,8 +36,8 @@ fn run_guest(source: &str, expected_exit: i32) {
     let build = TemporaryBuild::new();
     let object = build.0.join("guest.o");
     let executable = build.0.join("guest");
-    let bytes = compile(source)
-        .unwrap_or_else(|error| panic!("native object compilation failed: {error}"));
+    let bytes =
+        compile(source).unwrap_or_else(|error| panic!("native object compilation failed: {error}"));
     assert!(bytes.starts_with(b"\x7fELF"), "expected ELF machine object");
     fs::write(&object, bytes).expect("cannot persist compiled object");
     let link = Command::new("cc")
@@ -74,8 +72,10 @@ fn return_first_all_twelve_variants_compile_link_and_execute_native() {
     // Unlike AST/MIR-only assertions, run_guest compiles the unmodified
     // source to an ELF object, links it with cc, and executes the guest.
     for header in [
-        "int <- main()", "int• main()",
-        "fnc int <- main()", "fnc int• main()",
+        "int <- main()",
+        "int• main()",
+        "fnc int <- main()",
+        "fnc int• main()",
     ] {
         for closer in ["end", "end.", "end;"] {
             let source = format!("{header}\nbegin\n  return 42;\n{closer}\n");
@@ -181,10 +181,7 @@ fn native_guest_exact_high_precision_subtraction_with_underscores() {
 
 #[test]
 fn native_guest_nested_negative_signs_preserve_meaning() {
-    run_guest(
-        "pub fnc main(): int { return -(-((6*7))); }",
-        42,
-    );
+    run_guest("pub fnc main(): int { return -(-((6*7))); }", 42);
 }
 
 #[test]
@@ -211,9 +208,8 @@ fn native_guest_executes_atto_immutable_default_binding_forms() {
         "int x = 7; const y = x * 6; return y;",
         "const x = add(20, 22); return x;",
     ] {
-        let source = format!(
-            "pub fnc main(): int {{ {body} }} fnc add(int a,int b): int {{ return a+b; }}"
-        );
+        let source =
+            format!("pub fnc main(): int {{ {body} }} fnc add(int a,int b): int {{ return a+b; }}");
         run_guest(&source, 42);
     }
 }
@@ -255,8 +251,11 @@ fn run_full_width_scalar_guest(source: &str, expected: i64) {
     let object = build.0.join("scalar.o");
     let driver = build.0.join("probe.c");
     let executable = build.0.join("probe");
-    fs::write(&object, compile(source).expect("real Cranelift native scalar object"))
-        .expect("persist native object");
+    fs::write(
+        &object,
+        compile(source).expect("real Cranelift native scalar object"),
+    )
+    .expect("persist native object");
     // Host-side C driver observes the full return value, unlike the
     // lossy 8-bit POSIX process exit status in historical scalar tests.
     let c_driver = r#"#include <stdio.h>
@@ -275,14 +274,25 @@ int main(void) {
         .arg(&executable)
         .output()
         .expect("native linker available");
-    assert!(link.status.success(), "native link failed: {}",
-        String::from_utf8_lossy(&link.stderr));
-    let guest = Command::new(&executable).output().expect("run native probe");
-    assert!(guest.status.success(), "guest invocation failed: {}",
-        String::from_utf8_lossy(&guest.stderr));
+    assert!(
+        link.status.success(),
+        "native link failed: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let guest = Command::new(&executable)
+        .output()
+        .expect("run native probe");
+    assert!(
+        guest.status.success(),
+        "guest invocation failed: {}",
+        String::from_utf8_lossy(&guest.stderr)
+    );
     let observed = String::from_utf8(guest.stdout).expect("UTF-8 decimal result");
-    assert_eq!(observed.trim(), expected.to_string(),
-        "full-width signed i64 result drifted");
+    assert_eq!(
+        observed.trim(),
+        expected.to_string(),
+        "full-width signed i64 result drifted"
+    );
 }
 
 #[test]

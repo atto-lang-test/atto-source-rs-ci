@@ -12,9 +12,9 @@ pub mod receive_admission_v1;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
+mod scalar_wrapper_elision;
 pub mod separate;
 mod source_identity;
-mod scalar_wrapper_elision;
 pub mod static_facts;
 pub mod tiering;
 

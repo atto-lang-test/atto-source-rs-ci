@@ -204,6 +204,31 @@ try {
    if(tenant)assert.deepEqual(await diagram.locator(':scope > li > ul > li > span').allTextContents(),['Shared by both tenants','Acme TenantVM · generation 7','Globex TenantVM · generation 4']);
    if(!prefix.startsWith('What does the draft'))assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
   }
+  for(const [prefix,id,example] of [
+   ['How can Atto prevent invalid state','#state-map','PaidOrder'],
+   ['An Atto photo app needs','#infra-map','durable queue'],
+   ['An Atto ML job needs','#memory-map','4 GiB'],
+   ['Can OresVM load a new actor','#loading-map','compiled handler'],
+   ['Is a separate actor heap by itself','#tenant-security-diagram',null]
+  ]){
+   await page.evaluate(prefix=>{
+    i=questions.findIndex(q=>q[0].startsWith(prefix));
+    if(i<0)throw Error(prefix);
+    history.delete(i);
+    show();
+   },prefix);
+   await page.click('#hint-box summary');
+   assert.ok(await page.isVisible('#clue'));
+   await page.check('#options input[value="0"]');
+   await page.click('#check');
+   assert.equal(await page.textContent('#feedback'),'Correct!');
+   await page.click('#explanation-box summary');
+   const diagram=page.locator(id);
+   assert.ok(await diagram.isVisible());
+   assert.equal(await page.locator('figure[data-question]:visible').count(),1);
+   if(example)assert.ok((await diagram.innerText()).includes(example));
+   assert.ok(await diagram.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  }
   assert.deepEqual(errors,[]);
   await page.close();
  }

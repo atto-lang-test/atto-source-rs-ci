@@ -1280,7 +1280,20 @@ const questions = [
 ["Why might actor boundaries improve incremental compilation?",["They can constrain ownership analysis to local state and validated protocols","They eliminate ownership analysis","They force global recompilation","They require runtime-only checking"],[0],"Separate heaps and typed contracts may reduce invalidation scope; benchmark before claiming speedups.",null],
 ["Which three boundaries may support incremental compilation?",["Packages, namespaces and actors","Threads, CPUs and disks","Files, sockets and timers only","Tenants, browsers and databases only"],[0],"These are candidate compilation boundaries; dependencies still need validation.",null],
 ["Does dynamic linking contradict AOT compilation?",["No; already compiled code can be linked or loaded dynamically","Yes; dynamic linking is interpretation","Yes; all AOT must be static","Only if source is interpreted"],[0],"AOT concerns when instructions are generated, not when symbols are linked.",null],
-["Does dynamically loading actors require an interpreter?",["No; validated AOT modules can be loaded","Yes, always","Only on multicore systems","Only with separate heaps"],[0],"Native or target-appropriate AOT loading is distinct from interpreting source or bytecode.",null],
+[
+  "Can OresVM load a new actor while the app is running without interpreting its code?",
+  [
+    "Yes. OresVM can load a validated actor compiled ahead of time and schedule its compiled handlers.",
+    "No. Code added after startup must run through an interpreter until the app restarts.",
+    "No. The first message must trigger JIT compilation of the actor’s handler.",
+    "Yes. Loading the new code automatically replaces all running instances and their state."
+  ],
+  [
+    0
+  ],
+  "Ahead-of-time (AOT) describes when the compiler generates instructions. Dynamic loading describes when OresVM brings those instructions into a running system. A compiler can build an actor on another machine and deliver it to a server that is already running.",
+  "A server starts at noon. At 2 pm it receives an actor compiled that morning. Which step still needs to happen?"
+],
 ["When may an old executable image be unloaded?",["After all live and suspended references have safely retired","As soon as a new version is loaded","When any actor exits","When its filename changes"],[0],"Version retirement must account for active frames, suspended tasks and callbacks.",null],
 ["Can two versions of an actor implementation coexist?",["Yes, if versioned code and state contracts support it","No, never","Only by sharing writable instructions","Only by disabling supervision"],[0],"Version coexistence enables staged upgrades but requires compatibility and lifecycle checks.",null],
 ["What must cross an independently compiled actor boundary?",["Validated protocol, representation, ownership and effect contracts","The entire private heap","Every source file","Only a method name"],[0],"Independent compilation still requires compatible communication and ABI contracts.",null],
@@ -1357,7 +1370,20 @@ const questions = [
 ["What does local hosting is the first shard mean?",["Start with local ownership and extend placement across hosts","Every app must start distributed","Local actors cannot persist","A shard is a CPU instruction"],[0],"The design aims for a progression from local to distributed placement.",null],
 ["How could infrastructure actors be upgraded independently?",["With versioned lifecycle transitions and validated compatibility","By overwriting executing instructions","By restarting every tenant unconditionally","By ignoring in-flight work"],[0],"Safe hot upgrades require draining, migration or compatible coexistence.",null],
 ["How does a supervisor differ from an infrastructure reconciler?",["Supervisor manages lifecycle; reconciler drives actual state toward desired state","They are always identical","A reconciler is a compiler","A supervisor is a database"],[0],"Roles can cooperate without conflating lifecycle and desired-state control.",null],
-["How could applications declare infrastructure requirements?",["Through typed declarations or validated configuration","By hardcoding unrestricted host access","By writing raw pointers","By disabling reconciliation"],[0],"Declarative contracts can describe dependencies and constraints; implementation remains a target.",null],
+[
+  "An Atto photo app needs private image storage and a queue for resize jobs. How could it declare those requirements before deployment?",
+  [
+    "Describe the bucket, queue and required permissions in typed declarations or validated configuration.",
+    "List the storage and queue SDKs as dependencies. Their package names specify the resources and limits.",
+    "Give the app the production bucket URL. The deployment system can infer which operations it may perform.",
+    "Start the app and record the resources it touches on the first request. Use that trace as the full requirements list."
+  ],
+  [
+    0
+  ],
+  "A declaration describes what the app needs. The deployment system can check whether the environment can supply it and whether policy allows the requested access.",
+  "Installing a storage library lets the app make requests. How would a deployer know which bucket to provide or who may write to it?"
+],
 ["Why use infrastructure ontologies?",["To represent resources and relationships in machine-readable form","To replace all runtime code","To remove security policy","To make every resource identical"],[0],"Structured relationships support planning, validation and reconciliation.",null],
 ["How does Atto infrastructure differ from Kubernetes?",["It targets in-process actor supervision alongside optional external orchestration","Kubernetes is an actor language","Atto cannot use containers","Both require one process per actor"],[0],"The approaches can coexist; they operate at different abstraction boundaries.",null],
 ["Is a separate actor heap by itself a security sandbox?",["No; separate actor heaps provide ownership isolation, while untrusted code requires a TenantVM with enforced security boundaries and capabilities","Yes, always","For shared actors no, for isolated actors yes","Only if the actor is serial"],[0],"Separate actor heaps prevent arbitrary cross-actor mutable aliasing under Atto's ownership contract, but do not by themselves provide an adversarial security sandbox. Both shared and isolated actors are trusted execution classes; isolated actors have private execution pools, not automatically a security sandbox. Untrusted actors require a TenantVM with validated execution, memory confinement, capability enforcement and mediated host access, with stronger process isolation when required by policy. These are target security contracts, not implementation certification.","Distinguish actor heap isolation, execution-pool isolation and TenantVM security isolation."],
@@ -1413,7 +1439,20 @@ const questions = [
 ],
 ["What does exactly-once callback cardinality mean?",["The declared invocation contract requires one invocation","It may run any number of times","It must never run","It guarantees exactly-once distributed effects"],[0],"Invocation cardinality describes calls under the specified contract, not arbitrary external effects.",null],
 ["How can callback cardinality help reclamation?",["It can constrain capture lifetimes and retirement obligations","It removes all lifetime analysis","It makes all captures immortal","It guarantees callbacks never escape"],[0],"Cardinality combines with escape, cancellation and ownership analysis.",null],
-["How can types prevent invalid state transitions?",["Represent allowed states and expose only valid transitions","Use unchecked integer casts","Allow every transition","Remove state information"],[0],"Typed state APIs can make invalid transitions unrepresentable or rejected.",null],
+[
+  "How can Atto prevent invalid state transitions through correctness by construction and check the state machine with formal methods?",
+  [
+    "Require a paid order before shipping, then check whether any sequence of allowed transitions can bypass payment.",
+    "Store the status in an enum. Listing valid states automatically rules out invalid transitions.",
+    "Test one successful payment and shipment. That proves every path through the state machine is safe.",
+    "Let any order ship and use a type check afterward to detect an unpaid shipment."
+  ],
+  [
+    0
+  ],
+  "Types can enforce a rule at the call site. Formal methods can check whether the state machine preserves that rule across every path covered by the model.",
+  "An enum can name Unpaid, Paid and Shipped. What prevents a direct jump from Unpaid to Shipped?"
+],
 ["How does formal verification differ from testing?",["Proof establishes a property under assumptions; tests exercise cases","They are identical","Tests prove every possible execution","Proof needs no assumptions"],[0],"Both are valuable and neither automatically certifies the entire system.",null],
 ["Why use ownership MIR?",["To represent ownership obligations before backend lowering","To store screenshots","To eliminate parsing","To replace all runtime checks"],[0],"A common semantic representation supports analysis and verification across backends.",null],
 ["What is translation validation?",["Checking that a particular transformation preserves specified semantics","Comparing source filenames","Testing only compiler startup","Assuming all optimizations are correct"],[0],"Validation checks transformations under a defined model and assumptions.",null],
@@ -1436,7 +1475,20 @@ const questions = [
 ["Can an actor own GPU memory?",["The target can model device allocations as owned resources","No resource can be owned","Only if GPU memory is copied to CPU","Only if all actors share pointers"],[0],"Device ownership requires backend and capability support; not a universal implementation claim.",null],
 ["How could Atto distribute ML across machines?",["Through typed actor communication and device-aware placement","By sharing raw pointers over networks","By requiring one global heap","By ignoring network failures"],[0],"Distributed execution needs transport, placement, synchronization and recovery contracts.",null],
 ["How can MPI relate to Atto actors?",["MPI can provide interoperable distributed communication where supported","MPI is a replacement for ownership","MPI automatically makes actors durable","MPI is a compiler backend"],[0],"MPI interop needs explicit buffer ownership and completion contracts.",null],
-["Why budget VRAM, RAM and SSD separately?",["They have different capacity, latency and transfer characteristics","They are identical resources","SSD is always faster than VRAM","Only RAM has capacity limits"],[0],"Placement should respect device budgets and transfer costs.",null],
+[
+  "An Atto ML job needs 12 GiB of data on a GPU at once. The GPU has 8 GiB of free VRAM, the host has 64 GiB of free RAM and the SSD has 1 TiB free. Why might the job still fail?",
+  [
+    "The job needs more local GPU memory than is available. Free RAM and SSD space cannot guarantee that allocation.",
+    "The job fits because the scheduler can add the free capacity of all three tiers together.",
+    "Storing the model on SSD removes the need to allocate its active data on the GPU.",
+    "Splitting the input batch always solves the problem, even if the model weights alone require 12 GiB of VRAM."
+  ],
+  [
+    0
+  ],
+  "Each budget answers a different question. Can the data be stored, can the host prepare it, and can the GPU work on it? The peak demand in each place matters.",
+  "Consider which bytes must be on the GPU simultaneously. Would a larger SSD change that limit?"
+],
 ["Why might an MLIR backend benefit Atto?",["It can support multi-level lowering for heterogeneous computation","It guarantees every optimization is correct","It replaces actor semantics","It requires interpretation"],[0],"MLIR is a candidate compiler infrastructure; semantic and backend qualification remain necessary.",null],
 ["What makes Atto truly special as a programming language? (Pick one.)",["Ahead-of-time (AOT) compilation of an actor-native programming model","Actors having separate heaps and their own execution stacks","Borrow checking, ownership enforcement and static analysis","The Atto Indexer","Atto macros","Optional JIT optimizations and instrumentation"],[1],"The defining architectural feature emphasized here is actors having separate heaps and their own execution stacks. Actor-local heaps establish ownership boundaries, while logical invocation stacks allow work to suspend and resume independently of OS threads. Concurrent actors may have multiple live invocation stacks. AOT compilation and static ownership and borrow analysis are essential complementary features, but are not the single answer sought here. Erlang also uses separate process heaps, so this is not a claim that Atto invented the concept. The target combines these boundaries with AOT and compiler-managed reclamation.","Focus on the actor's memory and execution architecture rather than compiler techniques or supporting tools."],
 ["Can an application actor exist without an owning supervisor under the explicit-assignment proposal?",["No; every admitted actor incarnation has one owner (one supervisor)","Yes, if serial","Yes, if durable","Yes, if AOT"],[0],"The runtime root is a supervisor bootstrap exception, not an orphan application actor.","Distinguish runtime bootstrap, explicit selection and lifecycle authority."],
@@ -1574,6 +1626,7 @@ const questions = [
 for(const q of questions){
  if(q[4]===null)q[4]="Consider the distinction shown by the question: "+q[0].replace(/\?$/,".");
 }
+const supervisorPath="Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.";
 const explanationDiagrams = {
 "A function finishes using a temporary list. How does Atto’s memory-management goal differ from tracing garbage collection in Java or .NET?": "| Approach | Key question | When? |\n| --- | --- | --- |\n| Tracing GC | Reachable? | Collection |\n| Borrow check | Safe to release? | Compilation |\n| Cleanup | Lifetime over? | Execution |",
 "In Cart::new() and Point::make(2, 3), what does Atto mean by a virtual construction method?": "| Type | Virtual call | Equivalent |\n| --- | --- | --- |\n| Class | C::new() | new C() |\n| Struct | S::make(x) | make S(x) |",
@@ -1676,7 +1729,6 @@ const explanationDiagrams = {
 "Why might actor boundaries improve incremental compilation?": "┌──────────────────┐     ┌──────────────────┐\n│ Actor A changed  │     │ Actor B unchanged│\n│ Recheck + codegen│     │ Reuse artifact   │\n└────────┬─────────┘     └────────▲─────────┘\n         └── stable typed contract ┘\n Contract change? Invalidate affected dependents.",
 "Which three boundaries may support incremental compilation?": "Package -> namespace -> actor",
 "Does dynamic linking contradict AOT compilation?": "Source -> AOT artifact -> dynamic loader",
-"Does dynamically loading actors require an interpreter?": "AOT module -> loader -> actor",
 "When may an old executable image be unloaded?": "v1 live -> drain -> unload; v2 active",
 "Can two versions of an actor implementation coexist?": "v1 -> old invocations | v2 -> new invocations",
 "What must cross an independently compiled actor boundary?": "Actor A -> typed protocol -> Actor B",
@@ -1709,10 +1761,8 @@ const explanationDiagrams = {
 "What does local hosting is the first shard mean?": "Local shard -> additional host shards",
 "How could infrastructure actors be upgraded independently?": "Infra v1 -> drain -> v2; app stays active",
 "How does a supervisor differ from an infrastructure reconciler?": "Desired -> reconciler -> supervisor -> actual",
-"How could applications declare infrastructure requirements?": "Declaration -> validation -> provisioning",
 "Why use infrastructure ontologies?": "Resource graph -> planner -> reconciler",
 "How does Atto infrastructure differ from Kubernetes?": "Atto actor tree | Kubernetes workload orchestration",
-"Is a separate actor heap by itself a security sandbox?": "TRUSTED ACTORS\n Shared actor   → own heap + shared worker pool\n Isolated actor → own heap + private worker pool\n Neither is automatically a security sandbox.\n\nUNTRUSTED ACTORS\n┌────────────── TenantVM ──────────────┐\n│ Validated execution + memory bounds │\n│  [Actor A heap]    [Actor B heap]   │\n│ Capability checks + mediated calls  │\n└──────────────────┬──────────────────┘\n                   ▼ authorized access\n              Host resources\nStronger process isolation if policy requires.",
 "Why restrict arbitrary native FFI in untrusted TenantVMs?": "Untrusted guest ── arbitrary native FFI ── ×\n       │\n       ▼ typed host request\n┌─────────────────────────────┐\n│ Validate bounds + capability│\n└──────────────┬──────────────┘\n               ▼ authorized operation\n          Host resource\nReject unsupported or unauthorized requests.",
   "An actor needs to read a file but lacks permission. Can it grant itself access? Who can authorize it?": "| Who | Role | Example |\n| --- | --- | --- |\n| Trusted host | Sets limits and grants | Reports folder |\n| Supervisor | Delegates within limits | One report |\n| Child actor | Uses the grant | Read only |",
 "Why use a separate secret broker process?": "┌──── Application process ────┐\n│ Actor → scoped request       │\n└──────────────┬───────────────┘\n               │ authenticated IPC\n┌──────────────▼───────────────┐\n│ Separate broker process      │\n│ policy check → secret access │\n└──────────────────────────────┘\nReturn only authorized results; audit access.",
@@ -1721,12 +1771,10 @@ const explanationDiagrams = {
 "Why might different trust domains require separate CPU placement?": "Trust A -> CPU resources A | Trust B -> B",
 "A host cannot enforce the sandbox required by an untrusted TenantVM. Policy allows a separate process as a fallback. What must OresVM verify before running the tenant?": "| Fallback | Full policy | Decision |\n| --- | --- | --- |\n| Forbidden | Any | Reject |\n| Allowed | Unknown | Reject |\n| Allowed | Verified | Admit |",
 "Why configure tenant security policy externally?": "Trusted config -> admission -> tenant",
-"What are the five correctness-by-construction pillars?": "Representation -> construction -> transition -> capability -> verification",
 "Why distinguish fnc, mtd and routine contracts?": "Declaration -> explicit effects -> checked call",
 "Two helpers each wait one second. One suspends the task and the other blocks its worker thread. Why does Atto reject “colorless” functions that hide this difference?": "| A waits | Worker | Task B |\n| --- | --- | --- |\n| Suspends | Available | Can run |\n| Blocks | Tied up | Must wait |",
 "What does exactly-once callback cardinality mean?": "Callback contract -> one invocation",
 "How can callback cardinality help reclamation?": "Capture -> invocation contract -> safe retirement",
-"How can types prevent invalid state transitions?": "Pending -> Accepted; invalid edge rejected",
 "How does formal verification differ from testing?": "Model -> proof | implementation -> tests",
 "Why use ownership MIR?": "Parsed AST → resolved AST → typed HIR\n                                │\n                                ▼\n                    ┌───────────────────┐\n                    │ Ownership MIR     │\n                    │ loans / moves     │\n                    │ cleanup / effects │\n                    └─────────┬─────────┘\n                              ▼\n                    Verified MIR → backend IR",
 "What is translation validation?": "Before IR ── optimization ──► After IR\n    │                            │\n    └──────────┬─────────────────┘\n               ▼\n       [Semantic validator]\n          ├ equivalent → accept\n          └ failed/unknown → policy rejection\nValidate the transformation, not just its syntax.",
@@ -1738,15 +1786,13 @@ const explanationDiagrams = {
 "Can an actor own GPU memory?": "Actor -> device allocation -> kernel",
 "How could Atto distribute ML across machines?": "Host A actors -> transport -> Host B actors",
 "How can MPI relate to Atto actors?": "Actor -> MPI adapter -> peer",
-"Why budget VRAM, RAM and SSD separately?": "VRAM <-> RAM <-> SSD",
 "Why might an MLIR backend benefit Atto?": "Atto IR -> MLIR dialects -> CPU/GPU",
 "What makes Atto truly special as a programming language? (Pick one.)": "          Shared AOT instructions / worker pool\n                   │               │\n          ┌────────▼──────┐ ┌──────▼────────┐\n          │ Actor A       │ │ Actor B       │\n          │ Private heap A│ │ Private heap B│\n          │ Stack A1 / A2 │ │ Stack B1      │\n          └────────┬──────┘ └──────▲────────┘\n                   └── typed mail ─┘\n\nSeparate heaps + logical invocation stacks\nare the architectural focus of this question.\nAOT and ownership analysis complement them.\nNo dedicated OS thread required.",
-"Can an application actor exist without an owning supervisor under the explicit-assignment proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
-"Who creates the parentless root supervisor?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
-"If a checkout actor spawns a payment actor, does checkout automatically become its supervisor?": "- Root supervisor\n  - Orders supervisor\n    - Checkout actor · requested spawn\n    - Payment actor · newly created",
-"Should bare actor spawn silently inherit a supervisor under the new proposal?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
-"Can an actor have two owning supervisors?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13.",
-"How should migration and hot replacement preserve supervision?": "Runtime root -> authorized supervisor -> actor incarnation\nExplicit selection; no implicit fallback.\nAtto spec, Chapter 13."
+"Can an application actor exist without an owning supervisor under the explicit-assignment proposal?": supervisorPath,
+"Who creates the parentless root supervisor?": supervisorPath,
+"Should bare actor spawn silently inherit a supervisor under the new proposal?": supervisorPath,
+"Can an actor have two owning supervisors?": supervisorPath,
+"How should migration and hot replacement preserve supervision?": supervisorPath
 };
 const $ = id => document.getElementById(id);
 let i=0, score=0, answered=false;
@@ -1806,12 +1852,14 @@ function show(){
  const multi=correct.length>1;
  $("hint").hidden=multi;$("hint").textContent=multi?"":"Select one answer.";
  formatCode($("clue"),hint);renderHintSample(question); $("hint-box").open=state.hint;
- $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];const tenantSecurity=question==="Is a separate actor heap by itself a security sandbox?";$("tenant-security-diagram").hidden=!tenantSecurity;$("text-diagram").hidden=!diagram||tenantSecurity;$("text-diagram").textContent=diagram||"";const spawnMap=question.startsWith("If a checkout actor spawns");
- $("spawn-map").hidden=!spawnMap;
- const pillarMap=question==="What are the five correctness-by-construction pillars?";
- $("pillar-map").hidden=!pillarMap;
- renderMarkdownDiagram(spawnMap||pillarMap?null:diagram);
- if(spawnMap||pillarMap)$("text-diagram").hidden=true; $("explanation-box").open=false; $("explanation-box").hidden=true;
+ $("actor-diagram").hidden=!(question.includes("define serial actor")||question.includes("single-thread affinity")); $("rebind-diagram").hidden=!question.startsWith("What does rebind"); formatCode($("explanation"),explanation);const diagram=explanationDiagrams[question];
+ $("text-diagram").hidden=!diagram;
+ $("text-diagram").textContent=diagram||"";
+ renderMarkdownDiagram(diagram);
+ for(const figure of document.querySelectorAll("#explanation-box [data-question]")){
+  figure.hidden=!question.startsWith(figure.dataset.question);
+ }
+ $("explanation-box").open=false; $("explanation-box").hidden=true;
  const field=$("options"); field.replaceChildren();
  const legend=document.createElement("legend"); legend.textContent="Choose your answer";
  if(multi){

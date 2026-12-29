@@ -82,12 +82,13 @@ export function checkCounts(iv, { starts, completions, successfulCompletions, ex
 // ---------------------------------------------------------------------------
 function zeroState(instances) {
   const s = Object.create(null);
-  for (const id of instances) s[id] = { activeMin: 0, activeMax: 0, starts: [0, 0], completions: [0, 0], successes: [0, 0] };
+  for (const id of instances) s[id] = { closed: false, activeMin: 0, activeMax: 0, starts: [0, 0], completions: [0, 0], successes: [0, 0] };
   return s;
 }
 function hull(a, b) {
   const out = Object.create(null);
   for (const id of Object.keys(a)) out[id] = {
+    closed: a[id].closed || b[id].closed,
     activeMax: Math.max(a[id].activeMax, b[id].activeMax),
     activeMin: Math.min(a[id].activeMin, b[id].activeMin),
     starts: [Math.min(a[id].starts[0], b[id].starts[0]), Math.max(a[id].starts[1], b[id].starts[1])],
@@ -102,6 +103,7 @@ function widen(prev, next) {
   const out = Object.create(null);
   for (const id of Object.keys(next)) {
     out[id] = {
+      closed: next[id].closed,
       activeMax: next[id].activeMax > prev[id].activeMax ? INF : next[id].activeMax,
       activeMin: next[id].activeMin,
       starts: [next[id].starts[0], next[id].starts[1] > prev[id].starts[1] ? INF : next[id].starts[1]],
@@ -124,6 +126,9 @@ function transfer(state, block) {
     else if (call.effect === 'success') { c.completions[0]++; c.completions[1]++; c.successes[0] += 1; c.successes[1] += 1; }
     else throw new Error(`unknown call effect ${call.effect}`);
   }
+  // A block's retire terminator follows its instructions. A different
+  // ordering is represented by splitting the block at the fence.
+  if (block.retire !== undefined) out[block.retire].closed = true;
   return out;
 }
 
@@ -151,7 +156,8 @@ function resolveGraph(program, contracts) {
         !succ.every(x => name(x) && Object.hasOwn(blocks, x)) ||
         (succ.length ? exit !== undefined : !EXIT_KINDS.includes(exit)))
       throw new Error('invalid successors or exit at ' + id);
-    normalized[id] = { ...block, calls: calls.map(c => {
+    if (block.retire !== undefined && !resolved.has(block.retire)) throw new Error('unknown retirement target');
+    normalized[id] = { ...block, retire: resolved.get(block.retire), calls: calls.map(c => {
       if (c.effect === 'publish') return c;
       if (!resolved.has(c.instance)) throw new Error('unknown callable');
       return { ...c, instance: resolved.get(c.instance) };
@@ -234,6 +240,8 @@ export function analyzeProgram(program, contracts) {
       for (const [index, c] of (block.calls ?? []).entries()) {
         if (c.effect === 'publish') { seen.add(c.event); continue; }
         if (c.instance !== id) continue;
+        if (st[id].closed && (c.effect === 'start' || c.target === 'unknown'))
+          violations.push({ code: 'admission-closed', instance: id, block: bid, index });
         if (c.target === 'unknown') {
           if (!isExactlyOnce(iv) && (iv.max !== INF || iv.min || after[id]?.length))
             violations.push({ code: 'unproved-indirect-call', instance: id, block: bid, index });
@@ -282,12 +290,18 @@ export function checkCaptures(captures) {
 }
 
 export function checkEscape({ captures, sinks }) {
-  const byName = Object.fromEntries(captures.map((c) => [c.name, c]));
+  const byName = new Map();
   const violations = [];
+  for (const c of captures) {
+    if (typeof c.name !== 'string' || !c.name || byName.has(c.name))
+      violations.push({ code: 'ambiguous-capture', capture: c.name });
+    else byName.set(c.name, c);
+  }
   for (const sink of sinks) {
-    const c = byName[sink.capture];
+    const c = byName.get(sink.capture);
     if (!c) { violations.push({ code: 'unknown-capture', capture: sink.capture }); continue; }
-    if (c.mode === 'borrow!' && sink.sink !== 'local') {
+    // Omitted scope on both sides denotes the current lexical activation.
+    if (c.mode === 'borrow!' && (sink.sink !== 'local' || c.scope !== sink.scope)) {
       violations.push({ code: 'borrow-escapes-scope', capture: c.name, sink: sink.sink });
     }
     if (c.mode === 'copy!' && sink.sink === 'foreign' && !c.foreignRetentionBound) {
@@ -327,6 +341,8 @@ export class CallableInstance {
     if (!['serial', 'concurrent'].includes(concurrency)) throw new TypeError('unknown concurrency');
     this.interval = Object.freeze(parseInterval(interval));
     this.concurrency = concurrency;
+    // An unqualified admission cannot prove it is on the same call stack.
+    // Reentry does not authorize unrelated overlapping serial invocations.
     this.reentrant = reentrant;
     this.state = 'created'; // created -> registered -> active -> closing -> retired -> reclaimed
     this.admissionOpen = true;
@@ -344,7 +360,7 @@ export class CallableInstance {
     // Atomic admission decision: no third outcome between fence and grant.
     if (!this.admissionOpen || this.state === 'closing' || this.state === 'retired' || this.state === 'reclaimed') return { admitted: false, reason: 'admission-closed' };
     if (this.starts + 1 > this.interval.max) return { admitted: false, reason: 'permission-exceeded' };
-    if (this.concurrency === 'serial' && this.active > 0 && !this.reentrant) return { admitted: false, reason: 'serial-active' };
+    if (this.concurrency === 'serial' && this.active > 0) return { admitted: false, reason: 'serial-active' };
     if (!this.#requires.every(ready => ready())) return { admitted: false, reason: 'missing-prerequisite' };
     const lease = Symbol();
     this.#leases.add(lease);
@@ -394,6 +410,7 @@ export class CallableInstance {
 /** Bounded interleaving exploration of admission/retire/lease steps. */
 export function exploreInterleavings({ maxStarts = 3, mode = 'multithreaded' } = {}) {
   if (!SCHEDULING_MODES.includes(mode)) throw new RangeError(`unknown scheduling mode ${mode}`);
+  // This exploration uses synchronous non-suspending bodies only.
   // Abstract state: [admissionOpen, active, starts, dropped, retired]
   const start = [true, 0, 0, 0, false];
   const seen = new Set([JSON.stringify(start)]);
@@ -402,15 +419,10 @@ export function exploreInterleavings({ maxStarts = 3, mode = 'multithreaded' } =
   const steps = (s) => {
     const [open, active, starts, dropped, retired] = s;
     const out = [];
-    if (open && !retired && starts < maxStarts) out.push([true, active + 1, starts + 1, dropped, retired]); // admit+start
+    if (open && !retired && starts < maxStarts && (mode === 'multithreaded' || active === 0)) out.push([true, active + 1, starts + 1, dropped, retired]); // admit+start
     if (active > 0) out.push([open, active - 1, starts, dropped, retired]); // complete
     if (!retired) out.push([false, active, starts, dropped, true]); // retire: fence first
     if (retired && active === 0 && dropped === 0) out.push([false, active, starts, 1, true]); // drop once
-    if (mode === 'single-threaded') {
-      // Single-threaded guest: admit and complete are not interleaved with
-      // retire in the same step; the same invariants must hold.
-      return out.filter((t) => !(t[0] === false && t[1] > 0 && s[0] === true && t[1] !== s[1]));
-    }
     return out;
   };
   while (queue.length) {
@@ -419,8 +431,8 @@ export function exploreInterleavings({ maxStarts = 3, mode = 'multithreaded' } =
     if (dropped > 1) throw new Error('invariant: double drop');
     if (dropped === 1 && !retired) throw new Error('invariant: drop before retirement');
     if (dropped === 1 && active > 0) throw new Error('invariant: drop with active lease');
-    if (!open && starts > 0 && false) throw new Error('unreachable');
     for (const t of steps(s)) {
+      if (!open && (t[0] || t[2] !== starts)) throw new Error('admission after retirement');
       transitions += 1;
       const k = JSON.stringify(t);
       if (!seen.has(k)) { seen.add(k); queue.push(t); }
@@ -471,7 +483,7 @@ export function checkPreservation(before, after, transform) {
 
 // Storage optimization is independent of order and lifetime enforcement.
 // A count proof alone cannot remove an ordering guard or active-lease tracking.
-export function loweringPlan({ interval, noescape, concurrency, captures = [], suspends = false,
+export function loweringPlan({ interval, noescape, concurrency, captures = [], suspends,
                                staticallyProved = false, requires = [], orderProved = false }) {
   const iv = parseInterval(interval);
   if (!Array.isArray(requires) || !['serial','concurrent'].includes(concurrency))
@@ -516,6 +528,19 @@ export function checkedLowering(program, contracts, layouts) {
     });
   }
   const { violations, states } = analyzeProgram(graph, contracts);
+  for (const id of Object.keys(contracts)) {
+    const { captures = [], sinks = [], noescape, suspends } = layouts[id];
+    for (const v of [...checkCaptures(captures), ...checkEscape({captures, sinks})])
+      violations.push({ ...v, instance: id });
+    for (const c of captures) {
+      if (c.mode !== 'borrow!') continue;
+      if (c.exclusive && layouts[id].concurrency === 'concurrent' && parseInterval(contracts[id]).max > 1)
+        violations.push({code:'concurrent-exclusive-borrow', capture:c.name, instance:id});
+      if (noescape !== true) violations.push({code:'borrow-escapes-scope', capture:c.name, instance:id});
+      if (suspends !== false && c.pinned !== true)
+        violations.push({code:'borrow-across-suspension', capture:c.name, instance:id});
+    }
+  }
   for (const [bid, state] of Object.entries(states)) {
     const block = graph.blocks[bid];
     for (const id of Object.keys(contracts)) {

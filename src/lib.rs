@@ -1858,8 +1858,10 @@ pub mod stdio_scheduler;
 /// Canonical content-addressed dependency lock graph; no network authority (#522).
 pub mod dependency_lock;
 /// Actor spawn reservation accounting (#714); not runtime lowering.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod actor_spawn_reservation;
 /// Candidate effect header vocabulary only; not checked lowering (#2007).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod callable_effect_spelling_v1;
 pub mod hosted_stdin_match_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
@@ -1874,8 +1876,10 @@ mod stdin_lease_trace_tests;
 /// Serialized descriptor-local stdin broker, not guest lowering.
 pub mod stdin_descriptor_broker;
 /// Host-only stage/replay gate; not an authenticated wire or compiled Atto guest ABI.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod proxy_receipt_gate_v1;
 /// Host-only bounded per-mail scheduler receipt model; not compiled guest IPC.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod proxy_mailbox_ticket_v1;
 /// Bounded finite positive ontology host candidate; no guest or authority claim.
 pub mod finite_ontology_v1;

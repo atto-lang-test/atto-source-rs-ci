@@ -720,20 +720,23 @@ const questions = [
     "Prefer reproducible measurements of the actual edit-to-deployment path."
   ],
   [
-    "How is Atto application code organized at the manifest and namespace level? (Pick true statements.)",
+    "How do packages, namespaces, files and modules fit together in an Atto app? Use the shop example in the hint. (Pick true statements.)",
     [
-      "A package is a folder with exactly one manifest; a nested manifest starts a new package",
-      "Packages own namespaces and incremental cache domains; a namespace is a compile-time scope inside exactly one package",
-      "Applications, libraries and CLI tools are all package kinds with different importability and entry-point rules",
-      "Modules are intended to organize declarations and implementations such as actors, functions and types; the module hierarchy is a design description, not a verified implementation invariant",
-      "File-local namespace scope is the default; being in a package does not by itself enroll a file in a shared namespace",
-      "Every namespace must be a separate application",
-      "Every module must run in a separate OS process",
-      "Logical code organization and runtime actor isolation are the same boundary"
+      "shop/.atto.toml makes shop the root of an application package. That package can contain several namespaces.",
+      "Both invoice.atto and tax.atto join the billing namespace by declaring use namespace billing; in the same package.",
+      "The billing namespace contains the Invoices and Taxes modules declared in its files. Each module can group related functions and types.",
+      "Without a namespace header, notes.atto has its own file-local scope, even beside the billing files.",
+      "Moving tax.atto into a subfolder automatically changes its explicit billing namespace, even if it stays in the shop package.",
+      "A library with its own manifest can join the app’s billing namespace by using the same namespace name."
     ],
-    [0, 1, 2, 3, 4],
-    "Package manifests and namespace scopes v3 defines a package as a folder holding exactly one manifest; a nested manifest starts a new package. All three kinds (app .atto.toml, library .atto.pkg.toml, CLI .atto.cli.toml) are packages that own namespaces, package identity, pub[pkg] visibility and incremental cache domains; only libraries are importable and entry points differ. Namespaces never span packages. File-local scope remains the default, and bare use default namespace; now means the package-root namespace, not file-local as in v2; use folder namespace; uses the full package-relative folder path and does not recurse. The application to package to namespace to module hierarchy is an intended teaching model, while actor isolation is a separate runtime and semantic boundary. Java reports implementation of v3 parser/layout/invalidation, with app/CLI import rejection not yet enforced; other backends are NOT_EXECUTED.",
-    "Think from a folder manifest down to namespace scope and module declarations."
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    "Start with the manifest. The shop package owns its namespaces. A nested manifest starts another package, so a namespace named billing in that package is separate.\n\nA namespace groups declarations from the files that join it. Here, invoice.atto contributes the Invoices module and tax.atto contributes Taxes. A file stores source code. A module is a named group of declarations inside that code. Its name need not match the filename.\n\nIn the v3 design, a file without a namespace header stays local. To join the package’s shared root namespace, write use default namespace; explicitly.",
+    "Compare the first line of each file. Which files explicitly choose the same namespace?"
   ],
   [
     "How do Atto modules and packages compare with Rust modules and packages? (Pick true statements.)",
@@ -1608,7 +1611,7 @@ const explanationDiagrams = {
   "Which are potential target benefits of actor-owned heaps and strict typed actor message boundaries? (Pick true statements; these are design hypotheses, not measured guarantees.)": "Paper 71 thesis (proposals, not measured results)\n\nActor-owned heap + typed interfaces\n  +-- localized ownership/borrow analysis\n  +-- actor-level incremental compilation\n  +-- parallel independent actor work\n  +-- early cutoff when public contracts unchanged\n  +-- actor-scoped verification / proof reuse\n  +-- compatible independent upgrades\n\nRequires compiler, proof and loader support.\nNot automatic elimination of host races or speed guarantees.",
   "What must hold for actor-granular compilation, verification and hot deployment to be sound? (Pick true statements.)": "Soundness obligations:\n  no mutable cross-actor references\n  owned transfer / frozen value / capability handle\n  typed versioned protocols + matching effects/capabilities\n  dependency tracking across API/ABI/impl/effects/ownership/proof\n  cycles -> SCC or joint analysis\n  versioned shared dependencies + foreign boundaries\n  proofs bound to code/contracts/assumptions/trusted base\n  upgrade compatibility + migration + fencing\n\nAll are design requirements, not established implementation.",
   "Which measurements would substantiate the claim that isolation is the build system? (Pick true statements; the claim is a research hypothesis.)": "Private handler edit --> Build/verify A --> Deploy A\n                         |       |         |\n                     count/time  proof    latency/loss\n\nSchema change --> measure exact affected protocol/interface edges\n\nAlso measure cold build, artifact size, p50/p95, baselines.\nTargets to demonstrate, not claimed results.",
-  "How is Atto application code organized at the manifest and namespace level? (Pick true statements.)": "Package (folder with exactly one manifest)\n  +-- Namespace (scope inside one package)\n        +-- Module (declarations: actors/functions/types)\n\nKinds: app .atto.toml | library .atto.pkg.toml | CLI .atto.cli.toml\nOnly libraries importable; all own namespaces/cache domains.\nFile-local namespace default; bare use default namespace;\nnow joins package root in v3 (target).\nActor isolation is a separate runtime boundary.",
+  "How do packages, namespaces, files and modules fit together in an Atto app? Use the shop example in the hint. (Pick true statements.)": "- shop · application package\n  - billing · shared namespace\n    - invoice.atto\n      - Invoices module\n    - tax.atto\n      - Taxes module\n  - File-local namespace\n    - notes.atto",
   "How do Atto modules and packages compare with Rust modules and packages? (Pick true statements.)": "RUST                           ATTO (intended / v3)\nCargo package                  Package (app/library/CLI)\n  +-- library/binary crates      +-- Namespace scope\n      +-- crate-rooted modules        +-- Module\n          +-- submodules                  +-- declarations\n\nBoth organize code into modules and support\nincremental/parallel compilation.\nAtto actor boundary is an additional proposed boundary.",
   "How do Atto's v3 package manifests compare with manifests in other languages? (Pick true statements.)": "ATTO v3 MANIFESTS (one per package folder)\n .atto.toml      app/project; [entrypoints].main; not importable\n .atto.pkg.toml  library/SDK; importable; no runnable entry\n .atto.cli.toml  CLI; [cli].name; not importable\n\nNested manifest starts a new package.\nAll kinds own namespaces and cache domains.\nJava reports implementation (app/CLI import rejection not yet enforced);\nother backends NOT_EXECUTED.\n\nOTHER ECOSYSTEMS: package.json / Cargo.toml / go.mod\nhave their own semantics.",
 "Suppose OresVM workers frequently read a shared routing table and updates are rare. How would Left-Right compare with a mutex or a reader-writer lock here? (Pick true statements.)": "| Stage | Left | Right |\n| --- | --- | --- |\n| Prepare | Readers see A | Write B |\n| Publish | Old readers | New readers |\n| Catch up | Update to B | Readers see B |",
@@ -1743,7 +1746,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|\b(?:Cart::new\(\)|Point(?:::make\(2, 3\)|(?:::|\.)diagonal\(2\))|shop(?:::pricing::|\.pricing\.)total\(cart\)|fnc square\(int x\) -> int ::|x \* x)|::(?:new|make)?|\b(?:new Cart\(\)|make Point\(2, 3\)|fnc|mtd)\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:ores-lang|oreslang|ores)\b|&(?:mut )?T\b|\binout\b|choose\(alice, bob\)|p\.value\b|&x\b|\*p\b|\b(?:std::thread::sleep|tokio::time::sleep|async fn)\b|\b(?:Cart::new\(\)|Point(?:::make\(2, 3\)|(?:::|\.)diagonal\(2\))|shop(?:::pricing::|\.pricing\.)total\(cart\)|fnc square\(int x\) -> int ::|x \* x)|::(?:new|make)?|\b(?:new Cart\(\)|make Point\(2, 3\)|fnc|mtd)\b|use (?:namespace billing|default namespace);|(?:invoice|tax|notes)\.atto\b|--compiler\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine (?:serial actor|mesh)\b|\bsuspends fnc\b|\b(?:atto build(?: --aot)?|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -1754,6 +1757,7 @@ function formatCode(node,text){
 
 
 const hintSamples=[
+ [/^How do packages, namespaces/, "// shop/.atto.toml is the app manifest\n\n// shop/invoice.atto\nuse namespace billing;\ndefine module Invoices as\n  // Invoice declarations\nend\n\n// shop/tax.atto\nuse namespace billing;\ndefine module Taxes as\n  // Tax declarations\nend\n\n// shop/notes.atto\n// No namespace header"],
  [/^In Cart::new/, "val cart = Cart::new();\nval p = Point::make(2, 3);"],
  [/^What does ::/, "// Atto examples\nval cart = Cart::new();\nval p = Point::make(2, 3);\nval d = Point.diagonal(2);\n\nfnc square(int x) -> int ::\n  return x * x\nend\n\n// Atto\nshop.pricing.total(cart);\n\n// Rust\nshop::pricing::total(cart);"],
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
@@ -1765,7 +1769,7 @@ const hintSamples=[
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end|use|namespace|module|as)\b|::|->|\bcopy!!?|\b\d+\b|\b(?:Invoices|Taxes|Cart|Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;
@@ -1804,7 +1808,7 @@ function renderMarkdownDiagram(markdown){
   pre.hidden=true;
   const root=document.createElement("ul");
   root.id="supervision-tree";
-  root.setAttribute("aria-label","Example supervision tree");
+  root.setAttribute("aria-label",markdown.startsWith("- shop ·")?"Shop package structure":"Example supervision tree");
   const levels=[root];
   for(const line of markdown.split("\n")){
    const depth=line.indexOf("- ")/2;

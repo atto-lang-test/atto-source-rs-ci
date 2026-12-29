@@ -58,7 +58,7 @@ try {
    await page.click('#check');
    await page.click('#next');
   }
-  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait','A cart actor saves','Why does the Atto ecosystem','What does ::']){
+  for(const prefix of ['When Atto starts another','In a typical Atto supervision','An actor awaits','An actor declared','One ordinary Atto','You’re contributing','When you run atto build','An actor needs to read','A checkout actor has','If a checkout actor spawns','What are the five correctness','A cart owns','You build the same','A server runs Atto','You call choose','Two helpers each wait','A cart actor saves','Why does the Atto ecosystem','What does ::','How do packages, namespaces']){
    await page.evaluate(prefix=>{
     i=questions.findIndex(q=>q[0].startsWith(prefix));
     if(i<0)throw Error(prefix);
@@ -86,8 +86,15 @@ try {
     const code=await page.innerText('#hint-code');
     for(const sample of ['Cart::new()', 'Point::make(2, 3)', '-> int ::', 'Point.diagonal(2)', 'shop.pricing.total(cart)', 'shop::pricing::total(cart)'])assert.ok(code.includes(sample));
    }
+   const packages=prefix==='How do packages, namespaces';
+   if(packages){
+    await page.click('#hint-box summary');
+    const code=await page.innerText('#hint-code');
+    assert.equal(code.split('use namespace billing;').length,3);
+    assert.match(code,/define module Taxes/);
+   }
    const repos=prefix==='Why does the Atto ecosystem';
-   const correctCount=repos?7:colon||ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose'].includes(prefix)?4:1;
+   const correctCount=repos?7:colon||ownership||prefix==='An actor declared'?3:['An actor awaits','One ordinary Atto','You build the same','A server runs Atto','You call choose','How do packages, namespaces'].includes(prefix)?4:1;
    const multi=correctCount>1;
    assert.equal(await page.locator('#options input[type=checkbox]').count(),repos?10:multi?6:0);
    await page.check('#options input[value="0"]');
@@ -109,7 +116,7 @@ try {
    await page.click('#explanation-box summary');
    const spawn=prefix==='If a checkout actor spawns';
    const pillars=prefix.startsWith('What are the five');
-   const tree=prefix.startsWith('In a typical');
+   const tree=packages||prefix.startsWith('In a typical');
    if(spawn||pillars)assert.ok((await page.locator('.choice-right').innerText()).includes('see explanation'));
    const diagram=page.locator(spawn?'#spawn-map':pillars?'#pillar-map':tree?'#supervision-tree':'#placement-tables');
    assert.ok(await diagram.isVisible());
@@ -148,6 +155,10 @@ try {
    }else if(pillars){
     assert.deepEqual(await diagram.locator('li strong').allTextContents(),['Representation','Construction','Transition','Capability','Verification']);
     assert.equal(await diagram.locator('li').evaluateAll(items=>new Set(items.map(el=>getComputedStyle(el).borderLeftColor)).size),5);
+   }else if(packages){
+    assert.equal(await diagram.getAttribute('aria-label'),'Shop package structure');
+    assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Invoices module','Taxes module']);
+    assert.equal(await diagram.locator('ul > li:last-child > ul > li > span').last().textContent(),'notes.atto');
    }else if(tree){
     assert.deepEqual(await diagram.locator('ul ul ul span').allTextContents(),['Cart actor','Checkout actor']);
    }else assert.equal(await diagram.locator('table').count(),prefix==='A cart actor saves'||multi||colorless||branding||build||grant||cart?1:2);

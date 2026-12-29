@@ -107,7 +107,7 @@ define module test as
     let int skipped_count = 0;
     let int filtered_count = 0;
     let String first_failure = "";
-    let String suite_name = suite.name;
+    let String suite_name = copy! suite.name;
     let List<TestCase> cases = suite.tests;
     let String only = options.only;
     let bool fail_fast = options.fail_fast;

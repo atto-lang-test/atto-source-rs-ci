@@ -1,6 +1,6 @@
 //! Opt-in native AOT qualification subset. The browser ABI has no cooperative
 //! write import. Never silently substitute its unacknowledged print operation.
-//! Accept one closed, zero-argument main with literal writes and one checked
+//! Accept one closed, zero-argument main with literal writes and an optional checked
 //! immediate binding returned to the embedding host. No user formatting,
 //! imports, overloads or shadowable endpoint names in this profile.
 use crate::diag::Diagnostic;
@@ -48,6 +48,7 @@ impl Parser {
 enum Record {
     Ordinary(String),
     Immediate(String),
+    Discard(String),
 }
 
 pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
@@ -72,12 +73,17 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
     } else {
         p.eat(Tok::Colon)?;
     }
-    p.word("Result")?;
-    p.eat(Tok::Lt)?;
-    p.word("ImmediateWrite")?;
-    p.eat(Tok::Comma)?;
-    p.word("IoError")?;
-    p.eat(Tok::Gt)?;
+    let void = p.is("void");
+    if void {
+        p.word("void")?;
+    } else {
+        p.word("Result")?;
+        p.eat(Tok::Lt)?;
+        p.word("ImmediateWrite")?;
+        p.eat(Tok::Comma)?;
+        p.word("IoError")?;
+        p.eat(Tok::Gt)?;
+    }
     p.eat(Tok::LBrace)?;
     let mut ops = Vec::new();
     let mut bind = None;
@@ -85,16 +91,14 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
         direct: ParkingEffects::default(),
         calls: vec![],
     }];
-    while !p.is("return") {
+    while !p.is("return") && p.token().tok != Tok::RBrace {
         if ops.len() >= 256 {
             return Err(p.error("E_OUTPUT_LIMIT"));
         }
-        if p.is("nb") {
-            return Err(p.error("E_UNCHECKED_ADMISSION"));
-        }
-        let immediate = p.is("let");
-        if immediate {
-            if bind.is_some() {
+        let capture = p.is("let");
+        let immediate = capture || p.is("nb");
+        if capture {
+            if void || bind.is_some() {
                 return Err(p.error("E_UNCHECKED_ADMISSION"));
             }
             p.word("let")?;
@@ -110,6 +114,8 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
             bind = Some(name.clone());
             p.i += 1;
             p.eat(Tok::Assign)?;
+        }
+        if immediate {
             p.word("nb")?;
             if !p.is("stdio") {
                 return Err(p.error("E_NONBLOCKING_VARIANT_UNAVAILABLE"));
@@ -147,19 +153,28 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
             },
             calls: vec![],
         });
-        ops.push(if immediate {
+        ops.push(if capture {
             Record::Immediate(text)
+        } else if immediate {
+            Record::Discard(text)
         } else {
             Record::Ordinary(text)
         });
     }
-    p.word("return")?;
-    let name = bind.ok_or_else(|| p.error("E_UNCHECKED_ADMISSION"))?;
-    if !p.is(&name) {
-        return Err(p.error("E_UNCHECKED_ADMISSION"));
+    if void {
+        if p.is("return") {
+            p.word("return")?;
+            p.eat(Tok::Semi)?;
+        }
+    } else {
+        p.word("return")?;
+        let name = bind.ok_or_else(|| p.error("E_UNCHECKED_ADMISSION"))?;
+        if !p.is(&name) {
+            return Err(p.error("E_UNCHECKED_ADMISSION"));
+        }
+        p.i += 1;
+        p.eat(Tok::Semi)?;
     }
-    p.i += 1;
-    p.eat(Tok::Semi)?;
     p.eat(Tok::RBrace)?;
     if p.token().tok != Tok::Eof {
         return Err(p.error("E_OUTPUT_TRAILING"));
@@ -168,7 +183,7 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
         .iter()
         .enumerate()
         .filter_map(|(i, op)| match op {
-            Record::Immediate(_) => Some(ImmediateSite {
+            Record::Immediate(_) | Record::Discard(_) => Some(ImmediateSite {
                 root: i + 1,
                 has_immediate_variant: true,
             }),
@@ -187,16 +202,27 @@ pub fn compile(source: &str) -> Result<NativeOutput, Diagnostic> {
     // frame. Only ordinary writes introduce await points. The checked result
     // stays live across later parking and is returned even for WouldBlock.
     let prefix = if effects.runtime_park { "async " } else { "" };
-    let mut rust =
-        format!("pub {prefix}fn guest(io: &Output) -> Result<ImmediateWrite, Error> {{\n");
+    // A void body with ordinary writes still needs the host's error ABI.
+    let signature = match (void, effects.runtime_park) {
+        (true, false) => "",
+        (true, true) => " -> Result<(), Error>",
+        (false, _) => " -> Result<ImmediateWrite, Error>",
+    };
+    let mut rust = format!("pub {prefix}fn guest(io: &Output){signature} {{\n");
     for op in ops {
         match op {
             Record::Ordinary(s) => writeln!(rust, "    io.write({s:?}).await?;").unwrap(),
+            Record::Discard(s) => writeln!(rust, "    io.write_discard({s:?});").unwrap(),
             Record::Immediate(s) => {
                 writeln!(rust, "    let admission = io.try_write({s:?});").unwrap()
             }
         }
     }
-    rust.push_str("    admission\n}\n");
+    if !void {
+        rust.push_str("    admission\n");
+    } else if effects.runtime_park {
+        rust.push_str("    Ok(())\n");
+    }
+    rust.push_str("}\n");
     Ok(NativeOutput { rust, effects })
 }

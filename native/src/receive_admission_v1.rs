@@ -36,11 +36,19 @@ enum Phase {
 #[derive(Clone, Copy, Debug)]
 struct Entry { ticket: Invocation, kind: Kind, phase: Phase, cancelled: bool }
 
+/// Opaque, process-local tokens. Only the trusted owner may confirm returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replacement { gate: u64, sequence: u64 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin { invocation: Invocation, sequence: u64 }
+
 /// A gate belongs to one authenticated local incarnation. The external owner
 /// must enforce unique durable incarnation authority across processes/restore.
 pub struct Admission<const N: usize> {
     gate: u64, actor: u64, incarnation: u64, mode: Mode,
     data_limit: usize, method_limit: usize, next: u64, fenced: bool,
+    generation: u64, replacing: Option<Replacement>,
+    pins: [Option<Pin>; N],
     slots: [Option<Entry>; N],
 }
 impl<const N: usize> Admission<N> {
@@ -53,7 +61,7 @@ impl<const N: usize> Admission<N> {
         }
         let gate = next_gate(&NEXT_GATE)?;
         Ok(Self { gate, actor, incarnation, mode, data_limit, method_limit,
-            next: 0, fenced: false, slots: [None; N] })
+            next: 0, fenced: false, generation: 1, replacing: None, pins: [None; N], slots: [None; N] })
     }
     fn issue(&mut self) -> Result<u64, Error> {
         self.next = self.next.checked_add(1).ok_or(Error::Exhausted)?;
@@ -69,7 +77,7 @@ impl<const N: usize> Admission<N> {
         self.slots.iter().flatten().filter(|e| e.kind == kind).count()
     }
     pub fn admit(&mut self, kind: Kind) -> Result<Invocation, Error> {
-        if self.fenced { return Err(Error::Fenced); }
+        if self.fenced || self.replacing.is_some() { return Err(Error::Fenced); }
         let limit = match kind { Kind::Data => self.data_limit, Kind::Method => self.method_limit };
         if self.live(kind) >= limit { return Err(Error::Capacity); }
         let slot = self.slots.iter().position(Option::is_none).ok_or(Error::Capacity)?;
@@ -140,6 +148,7 @@ impl<const N: usize> Admission<N> {
     }
     pub fn begin_cleanup(&mut self, t: Invocation) -> Result<Turn, Error> {
         let mut e = self.entry(t)?;
+        if self.pins.iter().flatten().any(|p| p.invocation == t) { return Err(Error::WrongPhase); }
         if e.phase != Phase::CleanupReady { return Err(Error::WrongPhase); }
         let turn = Turn { invocation: t, sequence: self.issue()? };
         e.phase = Phase::Cleaning(turn);
@@ -156,12 +165,65 @@ impl<const N: usize> Admission<N> {
         else { e.phase = Phase::Quarantined; self.set(t, e); }
         Ok(())
     }
+    /// Register before publishing a callback, child or foreign job. Existing
+    /// turns may acquire pins during drain. Capacity failure forbids dispatch.
+    pub fn pin(&mut self, turn: Turn) -> Result<Pin, Error> {
+        let invocation = turn.invocation;
+        let e = self.entry(invocation)?;
+        if self.fenced || e.cancelled || e.phase != Phase::Running(turn) {
+            return Err(Error::WrongPhase);
+        }
+        let slot = self.pins.iter().position(Option::is_none).ok_or(Error::Capacity)?;
+        let pin = Pin { invocation, sequence: self.issue()? };
+        self.pins[slot] = Some(pin);
+        Ok(pin)
+    }
+    /// Confirm physical return, never merely a cancellation or timeout.
+    pub fn unpin_returned(&mut self, pin: Pin) -> Result<(), Error> {
+        let slot = self.pins.iter().position(|p| *p == Some(pin)).ok_or(Error::Stale)?;
+        self.pins[slot] = None;
+        Ok(())
+    }
+    pub fn generation(&self) -> u64 { self.generation }
+    /// Stage only a validated image. The host serializes publication and
+    /// checks external authority, CONTROL and image compatibility separately.
+    pub fn begin_replacement(&mut self, expected: u64) -> Result<Replacement, Error> {
+        if self.fenced { return Err(Error::Fenced); }
+        if self.generation != expected { return Err(Error::Stale); }
+        if self.replacing.is_some() { return Err(Error::WrongPhase); }
+        self.generation.checked_add(1).ok_or(Error::Exhausted)?;
+        let op = Replacement { gate: self.gate, sequence: self.issue()? };
+        self.replacing = Some(op);
+        Ok(op)
+    }
+    fn validate_op(&self, op: Replacement) -> Result<(), Error> {
+        if self.fenced { return Err(Error::Fenced); }
+        if self.replacing != Some(op) { return Err(Error::Stale); }
+        Ok(())
+    }
+    pub fn abort_replacement(&mut self, op: Replacement) -> Result<(), Error> {
+        self.validate_op(op)?;
+        self.replacing = None;
+        Ok(())
+    }
+    fn drained(&self) -> bool {
+        self.slots.iter().all(Option::is_none) && self.pins.iter().all(Option::is_none)
+    }
+    /// Call under the same owner lock as infallible image publication.
+    /// Does not authorize unloading other instances' shared image references.
+    pub fn commit_replacement(&mut self, op: Replacement) -> Result<u64, Error> {
+        self.validate_op(op)?;
+        if !self.drained() { return Err(Error::WrongPhase); }
+        self.generation = self.generation.checked_add(1).ok_or(Error::Exhausted)?;
+        self.replacing = None;
+        Ok(self.generation)
+    }
     /// Fence new work; existing invocations may drain. STOP must separately cancel
     /// live work and revoke external ingress. This is not a durable fence.
-    pub fn fence(&mut self) { self.fenced = true; }
+    pub fn fence(&mut self) { self.fenced = true; self.replacing = None; }
     /// Necessary, never sufficient, condition for quiescent durable checkpoint.
     pub fn checkpoint_ready(&self) -> bool {
-        self.fenced && self.slots.iter().all(Option::is_none)
+        self.fenced && self.drained()
     }
 }
 
@@ -284,5 +346,70 @@ mod tests {
         assert_eq!(a.begin(t), Err(Error::Exhausted));
         assert_eq!(a.live(Kind::Data), 1);
         assert_eq!(a.entry(t).unwrap().phase, Phase::Ready);
+    }
+
+    #[test]
+    fn replacement_waits_for_both_lanes_and_physical_debt() {
+        for mode in [Mode::Serial, Mode::Concurrent] {
+            let mut g = Admission::<2>::new(7, 1, mode, 1, 1).unwrap();
+            let t = g.admit(Kind::Data).unwrap();
+            let m = g.admit(Kind::Method).unwrap();
+            let turn = g.begin(t).unwrap();
+            let op = g.begin_replacement(1).unwrap();
+            assert_eq!(g.admit(Kind::Data), Err(Error::Fenced));
+            let a = g.pin(turn).unwrap();
+            let b = g.pin(turn).unwrap();
+            assert_eq!(g.pin(turn), Err(Error::Capacity));
+            let w = g.prepare_wait(turn).unwrap();
+            g.cancel(t).unwrap();
+            assert!(g.wake(w).is_err());
+            g.confirm_park_returned(turn).unwrap();
+            g.unpin_returned(a).unwrap();
+            assert_eq!(g.unpin_returned(a), Err(Error::Stale));
+            assert_eq!(g.begin_cleanup(t), Err(Error::WrongPhase));
+            assert_eq!(g.commit_replacement(op), Err(Error::WrongPhase));
+            g.unpin_returned(b).unwrap();
+            drain(&mut g, t);
+            assert_eq!(g.commit_replacement(op), Err(Error::WrongPhase));
+            g.cancel(m).unwrap();
+            drain(&mut g, m);
+            assert_eq!(g.commit_replacement(op), Ok(2));
+            assert_eq!(g.commit_replacement(op), Err(Error::Stale));
+            assert_eq!(g.begin_replacement(1), Err(Error::Stale));
+            assert!(g.admit(Kind::Data).is_ok());
+            assert_eq!(g.wake(w), Err(Error::Stale));
+        }
+    }
+    #[test]
+    fn stop_dominates_abort_and_replayed_operations() {
+        let mut g = Admission::<1>::new(1, 1, Mode::Concurrent, 1, 0).unwrap();
+        let mut other = Admission::<1>::new(1, 1, Mode::Concurrent, 1, 0).unwrap();
+        let foreign = other.begin_replacement(1).unwrap();
+        let old = g.begin_replacement(1).unwrap();
+        assert_eq!(g.abort_replacement(foreign), Err(Error::Stale));
+        g.abort_replacement(old).unwrap();
+        let op = g.begin_replacement(1).unwrap();
+        assert_eq!(g.commit_replacement(old), Err(Error::Stale));
+        g.fence();
+        assert_eq!(g.abort_replacement(op), Err(Error::Fenced));
+        assert_eq!(g.commit_replacement(op), Err(Error::Fenced));
+        assert_eq!(g.admit(Kind::Data), Err(Error::Fenced));
+        assert!(g.checkpoint_ready());
+    }
+    #[test]
+    fn uncertain_cleanup_and_generation_exhaustion_fail_closed() {
+        let mut g = Admission::<1>::new(1, 1, Mode::Concurrent, 1, 0).unwrap();
+        let t = g.admit(Kind::Data).unwrap();
+        g.cancel(t).unwrap();
+        let cleanup = g.begin_cleanup(t).unwrap();
+        g.finish_cleanup(cleanup, false).unwrap();
+        let op = g.begin_replacement(1).unwrap();
+        assert_eq!(g.commit_replacement(op), Err(Error::WrongPhase));
+        g.abort_replacement(op).unwrap();
+        g.generation = u64::MAX;
+        assert_eq!(g.begin_replacement(u64::MAX), Err(Error::Exhausted));
+        assert_eq!(g.generation(), u64::MAX);
+        g.fence();
+        assert!(!g.checkpoint_ready());
     }
 }

@@ -2018,3 +2018,50 @@ pub mod proxy_receipt_gate_v1;
 pub mod proxy_mailbox_ticket_v1;
 /// Bounded finite positive ontology host candidate; no guest or authority claim.
 pub mod finite_ontology_v1;
+/// Fixed-capacity trusted native host ready queues; not guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ready_lanes_host;
+
+/// Trusted host pending index; caller owns synchronization and admission.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pending_index_host;
+
+/// Trusted native wake admission; not guest lowering or scheduler integration.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wake_lanes_host;
+
+/// Compile using the ordinary checked scalar task path and return an
+/// advisory per-resume-PC effect projection. This is intentionally NOT
+/// a canonical wait census, wait graph, or a proof of eventual settlement.
+pub fn compile_with_task_wait_sites_v1(
+    source: &str,
+) -> Result<(Vec<u8>, Vec<task_turn_bound::TaskWaitSite>), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WORK_UNPROVEN", "closed scalar task only");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(deny());
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source {
+        return Err(deny());
+    }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(deny)?;
+    let sites = task_turn_bound::wait_sites_from_checked(&program)?;
+    Ok((bytes, sites))
+}
+
+/// Module bytes, observed wait sites and the direct-call rank certificate.
+pub type DirectTaskCallOrder =
+    (Vec<u8>, Vec<task_turn_bound::TaskWaitSite>, Vec<task_turn_bound::TaskCallRank>);
+
+/// Opt-in static call-order certificate over the actual checked task plan.
+/// This preserves ordinary emitted bytes. It is neither a runtime task
+/// incarnation graph nor a general deadlock/livelock or resource proof.
+pub fn compile_with_direct_task_call_order_v1(
+    source: &str,
+) -> Result<DirectTaskCallOrder, Diagnostic> {
+    let (bytes, sites) = compile_with_task_wait_sites_v1(source)?;
+    let ranks = task_turn_bound::direct_task_call_order(&sites)?;
+    Ok((bytes, sites, ranks))
+}

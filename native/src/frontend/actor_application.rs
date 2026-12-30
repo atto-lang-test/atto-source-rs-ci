@@ -171,7 +171,7 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
     // A counter turn consumes under 48 tokens including its output. Preserve the
     // ordinary profile limit and grant bounded space for all 64 turns.
     let token_limit = match prefix.nth(2) {
-        Some((_, r)) if &clean[r] == "state" => 4096,
+        Some((_, r)) if &clean[r.clone()] == "state" => 4096,
         _ => MAX_TOKENS,
     };
     let mut count = 0;

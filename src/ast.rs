@@ -695,6 +695,31 @@ pub struct Expr {
     pub pos: Pos,
 }
 
+impl Expr {
+    /// The parser spells `x && y` as `x ? y : false` and `x || y` as
+    /// `x ? true : y`, giving the literal the position of the whole
+    /// expression. A literal written in source has a position of its own.
+    pub fn is_short_circuit(&self) -> bool {
+        matches!(&self.kind, ExprKind::Ternary(_, yes, no)
+            if (matches!(no.kind, ExprKind::Bool(false)) && no.pos == self.pos)
+                || (matches!(yes.kind, ExprKind::Bool(true)) && yes.pos == self.pos))
+    }
+
+    /// Move the reported position, for example to an opening parenthesis,
+    /// without losing the short-circuit spelling.
+    pub fn at(mut self, pos: Pos) -> Expr {
+        let short_circuit = self.is_short_circuit();
+        if let ExprKind::Ternary(_, yes, no) = &mut self.kind {
+            if short_circuit {
+                let literal = if matches!(no.kind, ExprKind::Bool(false)) && no.pos == self.pos { no } else { yes };
+                literal.pos = pos;
+            }
+        }
+        self.pos = pos;
+        self
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ContractDecl {
     pub name: String,

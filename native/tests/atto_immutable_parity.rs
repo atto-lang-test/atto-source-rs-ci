@@ -71,17 +71,16 @@ fn binding_initializers_remain_closed_world_and_ordered() {
 }
 
 #[test]
-fn unsupported_mutable_spellings_stay_rejected() {
+fn immutable_bindings_reject_reassignment() {
+    // Mutable locals (`let`, `mut`) execute in native_object_execution.rs.
     for body in [
-        "let int x = 7; return x;",
-        "mut int x = 7; return x;",
         "int x = 7; x = 8; return x;",
         "val x = 7; val y = x + 1; y = 9; return y;",
     ] {
         let source = format!("pub fnc main(): int {{ {body} }}");
         assert!(
             compile(&source).is_err(),
-            "{body}: no unimplemented mutable lowering"
+            "{body}: immutable binding was reassigned"
         );
     }
 }

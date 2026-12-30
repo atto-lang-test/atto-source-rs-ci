@@ -1300,7 +1300,17 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         _ => None,
     };
     let member = if word(1) == Some("pub") { 2 } else { 1 };
-    if word(0) == Some("define") && ((word(1) == Some("struct") && (word(3) == Some("as") || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
+    // `define struct X as ... end` alone is an ordinary product declaration.
+    // It is attached syntax only when the file attaches members to a struct or
+    // names one through `X::`. JavaScript output has no other struct lowering.
+    let attached = || javascript || original_tokens.windows(2).any(|w| match (&w[0].tok, &w[1].tok) {
+        (lexer::Tok::Ident(a), lexer::Tok::Ident(b)) => (a == "end" && b == "with")
+            || (matches!(a.as_str(), "constructor" | "mtd") && b == "on"),
+        _ => false,
+    }) || word(2).is_some_and(|name| original_tokens.windows(2).any(|w|
+        matches!((&w[0].tok, &w[1].tok),
+            (lexer::Tok::Ident(owner), lexer::Tok::ColonColon) if owner == name)));
+    if word(0) == Some("define") && ((word(1) == Some("struct") && ((word(3) == Some("as") && attached()) || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
         return emit_struct();
     }

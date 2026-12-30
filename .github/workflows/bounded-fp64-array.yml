@@ -1,10 +1,10 @@
 name: Actual bounded FP64 Array guest
 on:
   pull_request:
-    paths: ['tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   push:
     branches: [main]
-    paths: ['tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
+    paths: ['tests/fp64-network.mjs','tests/fp64-guest.mjs','src/collection_layout_guest.rs','src/wasm.rs','tests/bounded_scalar_float_array.rs','tests/bounded-fp64-array.mjs','tests/bounded-fp64-tensor.mjs','verification/collections/fp64-packed-matmul.smt2','Cargo.toml','Cargo.lock','.github/workflows/bounded-fp64-array.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
           sha256sum target/debug/attoc
           node tests/bounded-fp64-array.mjs
           node tests/bounded-fp64-tensor.mjs
+          node tests/fp64-network.mjs
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
   layout-model:

@@ -469,7 +469,7 @@ fn take_susp_lambda_binds(body: &mut Vec<Stmt>, out: &mut Vec<SuspLambdaBind>, d
             if out.iter().any(|(n, ..)| n == name) {
                 return Err(err(*pos, "E_DUPLICATE", format!("suspending lambda '{name}' is bound twice")));
             }
-            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), *kind == BindKind::Let));
+            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), kind.can_rebind()));
             continue;
         }
         for nested in nested_bodies_mut(&mut s) {
@@ -548,7 +548,7 @@ fn collect_bindings(body: &[Stmt], env: &mut BTreeMap<String, Option<Binding>>,
     rets: &BTreeMap<(String, usize), Type>, depth: usize) -> R<()> {
     let mut binds = Vec::new();
     visit_stmts(body, &mut |s| if let Stmt::Bind { kind, name, ty, init, .. } = s {
-        binds.push((name.clone(), *kind == BindKind::Let, *ty, init.clone()));
+        binds.push((name.clone(), kind.can_rebind(), *ty, init.clone()));
     });
     let _ = depth;
     // These binders do not have a flat, function-wide capture identity.

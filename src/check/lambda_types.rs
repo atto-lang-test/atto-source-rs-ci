@@ -206,7 +206,7 @@ impl Context {
                 if got == Type::Void {
                     return Err(err(init.pos, "E_TYPE", "void cannot initialize a lambda local"));
                 }
-                self.bind(name, got, *kind == BindKind::Let, *pos)?;
+                self.bind(name, got, kind.can_rebind(), *pos)?;
                 Ok(false)
             }
             Stmt::Assign { name, value, pos } => {

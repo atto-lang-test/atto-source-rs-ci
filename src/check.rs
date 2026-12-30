@@ -1024,7 +1024,7 @@ fn generator_count_loop(f: &Func, stmt: &Stmt) -> Option<i64> {
     if f.params.len() != 1 || f.params[0].ty != Type::Int { return None; }
     let Stmt::For { init: Some(init), cond: Some(cond),
                     update: Some(update), body, .. } = stmt else { return None; };
-    let Stmt::Bind { kind: BindKind::Let, name, ty, init: initial, .. } =
+    let Stmt::Bind { kind: BindKind::Let | BindKind::LetMutOwner, name, ty, init: initial, .. } =
         init.as_ref() else { return None; };
     if ty.is_some_and(|t| t != Type::Int) { return None; }
     let ExprKind::Int(Some(start)) = &initial.kind else { return None; };
@@ -5591,7 +5591,7 @@ impl<'a> FnCx<'a> {
                 }
                 if cfg!(feature = "local-owner-permissions") && !writable_referent {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
-                        "direct class field writes require an explicit mut binding"));
+                        "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
                 }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
@@ -5871,7 +5871,7 @@ impl<'a> FnCx<'a> {
         }
         // Only the already-tracked shared handle may be duplicated. A fresh
         // freeze consumes the original exclusive ownership capability.
-        let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
+        let slot = self.declare(name, value.ty, kind.can_rebind(), pos)?;
         if !existing_shared {
             self.moved.insert(source_slot, Some(inner.pos));
         }
@@ -6007,7 +6007,7 @@ impl<'a> FnCx<'a> {
             if !matches!(owner_ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
                 return Err(Diagnostic::new(pos, "E_BORROW", "borrowing this type is not supported by the guest Wasm backend"));
             }
-            let slot = self.declare(name, value.ty, kind == BindKind::Let, pos)?;
+            let slot = self.declare(name, value.ty, kind.can_rebind(), pos)?;
             if let Some(tr) = self.trace.as_mut() { tr.bind(slot, true, false, pos); }
             if let Some(r)=self.loan_census.as_mut(){r.issue(slot,owner,None,crate::loan_binding_census::Kind::ScalarSnapshot);}
             return Ok(TStmt::Set(slot, value));
@@ -7111,7 +7111,7 @@ impl<'a> FnCx<'a> {
                             self.tn(want), self.tn(got))));
                     }
                 }
-                let slot = self.declare(name, got, *kind == BindKind::Let, *pos)?;
+                let slot = self.declare(name, got, kind.can_rebind(), *pos)?;
                 Ok(Some(op.into_stmt(Some(slot))))
             }
             Stmt::Assign { name, value, pos } if is_suspension(value) => {

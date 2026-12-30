@@ -20,9 +20,22 @@ pub(crate) enum HttpOp {
     Claim,
     UnaryResponse,
     ActorEnd,
+    StateReadScalar,
+    StateReadText,
+    StateWriteScalar,
+    StateWriteText,
+    UniqueId,
+    Sleep,
+    FutureDiscard,
     Method,
     Target,
     OperationId,
+    RequestId,
+    ServerTiming,
+    AdmittedNs,
+    MoveToClaimNs,
+    HttpQueuedNs,
+    AcceptReadyNs,
     PipelineId,
     ContractId,
     PathSize,
@@ -62,7 +75,7 @@ impl Ty {
 }
 
 impl Checker<'_> {
-    fn http_value(&mut self, ty: Ty, op: HttpOp, operands: Vec<Value>) -> TypedValue {
+    pub(super) fn http_value(&mut self, ty: Ty, op: HttpOp, operands: Vec<Value>) -> TypedValue {
         self.uses_http = true;
         if ty == Ty::Text {
             self.uses_text = true;
@@ -179,6 +192,12 @@ impl Checker<'_> {
             (Ty::HttpExchange | Ty::HttpRequest, "method") => (HttpOp::Method, Ty::Text),
             (Ty::HttpExchange | Ty::HttpRequest, "target") => (HttpOp::Target, Ty::Text),
             (Ty::HttpExchange, "operation_id") => (HttpOp::OperationId, Ty::Text),
+            (Ty::HttpExchange, "request_id") => (HttpOp::RequestId, Ty::Text),
+            (Ty::HttpExchange, "server_timing") => (HttpOp::ServerTiming, Ty::Text),
+            (Ty::HttpExchange, "admitted_ns") => (HttpOp::AdmittedNs, Ty::Int),
+            (Ty::HttpExchange, "move_to_claim_ns") => (HttpOp::MoveToClaimNs, Ty::Int),
+            (Ty::HttpExchange, "http_queued_ns") => (HttpOp::HttpQueuedNs, Ty::Int),
+            (Ty::HttpExchange, "accept_ready_ns") => (HttpOp::AcceptReadyNs, Ty::Int),
             (Ty::HttpExchange, "pipeline_id") => (HttpOp::PipelineId, Ty::Int),
             (Ty::HttpExchange, "contract_id") => (HttpOp::ContractId, Ty::Int),
             (Ty::HttpExchange | Ty::HttpRequest, "path_size") => (HttpOp::PathSize, Ty::Int),

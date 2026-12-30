@@ -96,6 +96,8 @@ struct TextImports<T> {
     end: T,
     healthy: T,
     literal: T,
+    from_int: T,
+    from_bool: T,
     concat: T,
     equal: T,
     starts_with: T,
@@ -180,6 +182,8 @@ impl Imports<FuncId> {
                 end: import("ores_string_region_end", 0, I64)?,
                 healthy: import("ores_string_region_is_healthy", 0, I32)?,
                 literal: import("ores_string_literal", 2, I64)?,
+                from_int: import("ores_string_from_i64", 1, I64)?,
+                from_bool: import("ores_string_from_bool", 1, I64)?,
                 concat: import("ores_string_concat", 2, I64)?,
                 equal: import("ores_string_equal", 2, I64)?,
                 starts_with: import("ores_string_starts_with", 2, I64)?,
@@ -270,6 +274,8 @@ impl Imports<FuncId> {
                 end: reference(text.end),
                 healthy: reference(text.healthy),
                 literal: reference(text.literal),
+                from_int: reference(text.from_int),
+                from_bool: reference(text.from_bool),
                 concat: reference(text.concat),
                 equal: reference(text.equal),
                 starts_with: reference(text.starts_with),
@@ -291,6 +297,7 @@ struct Lower<'a, 'b> {
     texts: BTreeMap<String, cranelift_codegen::ir::GlobalValue>,
     locals: LocalStorage,
     array_context: Option<Value>,
+    actor_heap: Option<[Value; 3]>,
     depth: Value,
     breaks: Vec<Block>,
     fail: Block,
@@ -884,10 +891,29 @@ impl Lower<'_, '_> {
                 self.allocate_record(*schema, 0, &[tag, payload])?
             }
             Guest::Http(op, args) => self.http_operation(*op, args)?,
+            Guest::StateGuard(body, result) => {
+                if self.actor_heap.is_none() || self.statements(body)? {
+                    return Err("E_HTTP_ACTOR_STATE_GUARD".into());
+                }
+                self.expression(result)?
+            }
             Guest::Await(ty, _) => {
                 return Err(format!(
                     "E_HTTP_SOURCE_CONTINUATION_UNIMPLEMENTED await {ty:?}"
                 ));
+            }
+            Guest::ToText(ty, expression) => {
+                let value = self.expression(expression)?;
+                let text = self.imports.text.as_ref().ok_or("E_NOMINAL_TEXT_RUNTIME")?;
+                let function = if *ty == Ty::Bool {
+                    text.from_bool
+                } else {
+                    text.from_int
+                };
+                let result = call(self.builder, function, &[value]);
+                let valid = self.builder.ins().icmp_imm_s(IntCC::NotEqual, result, 0);
+                guard(self.builder, valid, self.fail);
+                result
             }
             Guest::Print(ty, value) => {
                 let value = self.expression(value)?;
@@ -1089,6 +1115,11 @@ impl Lower<'_, '_> {
                 Instruction::Eval(expr) => {
                     self.expression(expr)?;
                 }
+                Instruction::Panic(message) => {
+                    self.expression(message)?;
+                    self.builder.ins().jump(self.fail, &[]);
+                    return Ok(true);
+                }
                 Instruction::Return(value) => {
                     let value = match value {
                         Some(value) => self.expression(value)?,
@@ -1142,6 +1173,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
         | Guest::Print(_, value)
+        | Guest::ToText(_, value)
         | Guest::InterfaceCast(_, _, value)
         | Guest::Await(_, value)
         | Guest::ArrayPop(_, value) => collect_expr(value, texts, calls),
@@ -1156,6 +1188,10 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
             collect_expr(condition, texts, calls);
             collect_expr(yes, texts, calls);
             collect_expr(no, texts, calls);
+        }
+        Guest::StateGuard(body, value) => {
+            collect_code(body, texts, calls);
+            collect_expr(value, texts, calls);
         }
         Guest::Http(_, args) => {
             for arg in args {
@@ -1194,7 +1230,8 @@ fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &
             Instruction::Let(_, expr)
             | Instruction::Set(_, expr)
             | Instruction::Eval(expr)
-            | Instruction::Return(Some(expr)) => collect_expr(expr, texts, calls),
+            | Instruction::Return(Some(expr))
+            | Instruction::Panic(expr) => collect_expr(expr, texts, calls),
             Instruction::If(condition, yes, no) => {
                 collect_expr(condition, texts, calls);
                 collect_code(yes, texts, calls);
@@ -1308,6 +1345,7 @@ fn emit_function(
         texts,
         locals: LocalStorage::Ssa(locals),
         array_context,
+        actor_heap: None,
         depth,
         breaks: Vec::new(),
         fail,
@@ -1519,6 +1557,11 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
         return Err("E_NOMINAL_TARGET: 64-bit hosted target required".into());
     }
     let mut literals = BTreeMap::new();
+    for actor in &program.actors {
+        for field in &actor.fields {
+            collect_expr(&field.initial, &mut literals, &mut Vec::new());
+        }
+    }
     let mut edges = Vec::new();
     for function in &program.functions {
         let mut graph = Vec::new();

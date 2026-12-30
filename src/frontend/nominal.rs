@@ -67,6 +67,9 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
                 && bytes.get(at + 1) != Some(&b'=')
             {
                 at += 1;
+                if &source[begin..at] == "copy!" && bytes.get(at) == Some(&b'!') {
+                    at += 1;
+                }
             }
         } else if bytes[at].is_ascii_digit() {
             at += 1;
@@ -78,7 +81,7 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
             .any(|op| source[at..].starts_with(op))
         {
             at += 2;
-        } else if b"(){}[]:;,<>.+-*/!?=^".contains(&bytes[at]) {
+        } else if b"(){}[]:;,<>.+-*/!?=^|".contains(&bytes[at]) {
             at += 1;
         } else {
             return Err(error(format!("unexpected lexical token at byte {at}")));
@@ -165,6 +168,9 @@ struct RawActor {
     serial: bool,
     unary: bool,
     receive: RawFunction,
+    fields: Vec<RawField>,
+    receive_effects: (bool, bool),
+    init: Option<(RawFunction, (bool, bool))>,
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +186,8 @@ enum Expr {
     Prefix(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Choose(Box<Expr>, Box<Expr>, Box<Expr>),
+    StateGuard(bool, String, Vec<Stmt>, Option<Box<Expr>>),
+    Sleep(i64),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BindingFlavor {
@@ -196,7 +204,7 @@ impl BindingFlavor {
         matches!(self, Self::MutableValue | Self::RebindMut)
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Stmt {
     Let(String, Option<TypeSyntax>, Expr, BindingFlavor),
     Set(Expr, Expr),
@@ -205,6 +213,7 @@ enum Stmt {
     ForEach(String, Expr, Vec<Stmt>),
     Loop(Vec<Stmt>),
     Break,
+    Panic(Expr),
     Try(Vec<Stmt>, String, Vec<Stmt>),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -405,7 +414,74 @@ impl Parser {
         if depth > MAX_DEPTH {
             return Err(error("expression nesting limit"));
         }
-        let mut value = if self.eat("(") {
+        let mut value = if self.peek() == "self"
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|token| token == ".")
+            && self
+                .tokens
+                .get(self.at + 2)
+                .is_some_and(|token| token == "handle_state")
+        {
+            self.at += 3;
+            self.need("(")?;
+            self.need("critical")?;
+            self.need("-")?;
+            let write = if self.eat("write") {
+                true
+            } else {
+                self.need("read")?;
+                false
+            };
+            self.need("|")?;
+            let binding = self.name()?;
+            self.need("|")?;
+            self.need("->")?;
+            let (body, result) = if self.eat("{") {
+                let mut body = self.statements(&["}"], depth + 1)?;
+                self.need("}")?;
+                let result = match body.last() {
+                    Some(Stmt::Return(_)) => match body.pop().unwrap() {
+                        Stmt::Return(value) => value.map(Box::new),
+                        _ => unreachable!(),
+                    },
+                    _ => None,
+                };
+                (body, result)
+            } else {
+                (Vec::new(), Some(Box::new(self.expr(0, depth + 1)?)))
+            };
+            self.need(")")?;
+            Expr::StateGuard(write, binding, body, result)
+        } else if self.peek() == "sleep"
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|token| token == "(")
+        {
+            self.at += 2;
+            let magnitude: i64 = crate::frontend::integer_digits(self.peek())?
+                .parse()
+                .map_err(|_| error("timer duration"))?;
+            self.at += 1;
+            let scale = match self.peek() {
+                "ns" => 1,
+                "us" => 1000,
+                "ms" => 1000000,
+                "s" => 1000000000,
+                _ => return Err(error("timer requires an explicit duration unit")),
+            };
+            self.at += 1;
+            self.need(")")?;
+            let duration = magnitude
+                .checked_mul(scale)
+                .ok_or_else(|| error("timer overflow"))?;
+            if !(0..=30_000_000_000).contains(&duration) {
+                return Err(error("timer duration exceeds native bound"));
+            }
+            Expr::Sleep(duration)
+        } else if self.eat("(") {
             let result = self.expr(0, depth + 1)?;
             self.need(")")?;
             result
@@ -414,7 +490,15 @@ impl Parser {
             Expr::New(ty, self.arguments(depth + 1)?)
         } else if matches!(
             self.peek(),
-            "!" | "not" | "-" | "share!" | "take!" | "copy!" | "borrow!" | "mut" | "await"
+            "!" | "not"
+                | "-"
+                | "share!"
+                | "take!"
+                | "copy!"
+                | "copy!!"
+                | "borrow!"
+                | "mut"
+                | "await"
         ) {
             let mut op = self.peek().to_owned();
             self.at += 1;
@@ -647,6 +731,10 @@ impl Parser {
                 let catch = self.statements(&["}"], depth + 1)?;
                 self.need("}")?;
                 Stmt::Try(body, failure, catch)
+            } else if self.eat("panic") {
+                let failure = self.expr(0, 0)?;
+                self.need(";")?;
+                Stmt::Panic(failure)
             } else if self.eat("return") || self.eat("^") {
                 let value = if self.peek() == ";" {
                     None
@@ -855,6 +943,61 @@ impl Parser {
             ));
         }
         self.need("as")?;
+        let mut fields = Vec::new();
+        if self.eat("state") {
+            self.need("{")?;
+            while !self.eat("}") {
+                let mutable = if self.eat("let") {
+                    true
+                } else {
+                    self.need("val")?;
+                    false
+                };
+                let ty = self.ty(0)?;
+                let name = self.name()?;
+                self.need("=")?;
+                let init = self.expr(0, 0)?;
+                self.need(";")?;
+                if fields.len() == MAX_FIELDS
+                    || fields.iter().any(|field: &RawField| field.name == name)
+                {
+                    return Err(error("duplicate or excessive actor state field"));
+                }
+                fields.push(RawField {
+                    name,
+                    ty,
+                    public: false,
+                    mutable,
+                    writable_ref: false,
+                    init: Some(init),
+                });
+            }
+        }
+        let init = if self.eat("on_start") {
+            let (params, _) = self.parameters(false)?;
+            self.need(":")?;
+            let result = self.ty(0)?;
+            let effects = self.actor_effects()?;
+            self.need("{")?;
+            let body = self.statements(&["}"], 0)?;
+            self.need("}")?;
+            Some((
+                RawFunction {
+                    name: "$on_start".into(),
+                    public: false,
+                    receiver_mut: false,
+                    routine: false,
+                    suspends: false,
+                    static_method: false,
+                    params,
+                    result,
+                    body,
+                },
+                effects,
+            ))
+        } else {
+            None
+        };
         let suspends = self.eat("susp");
         self.need("receive")?;
         let (params, _) = self.parameters(false)?;
@@ -862,6 +1005,7 @@ impl Parser {
             self.need("->")?;
         }
         let result = self.ty(0)?;
+        let receive_effects = self.actor_effects()?;
         self.need("{")?;
         let body = self.statements(&["}"], 0)?;
         self.need("}")?;
@@ -883,7 +1027,35 @@ impl Parser {
             serial,
             unary,
             receive,
+            fields,
+            receive_effects,
+            init,
         })
+    }
+    fn actor_effects(&mut self) -> Result<(bool, bool), String> {
+        let (mut read, mut write) = (false, false);
+        if self.eat("using") {
+            loop {
+                self.need("state")?;
+                self.need(".")?;
+                if self.eat("read") {
+                    if read {
+                        return Err(error("duplicate state read effect"));
+                    }
+                    read = true;
+                } else {
+                    self.need("write")?;
+                    if write {
+                        return Err(error("duplicate state write effect"));
+                    }
+                    write = true;
+                }
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        Ok((read, write))
     }
     fn unit(mut self, module: bool) -> Result<RawUnit, String> {
         let namespace = if self.eat("namespace") {
@@ -1108,8 +1280,10 @@ pub(crate) enum Value {
     InterfaceCast(usize, usize, Box<Value>),
     InterfaceCall(usize, Vec<(usize, usize)>, Box<Value>, Vec<Value>),
     Print(Ty, Box<Value>),
+    ToText(Ty, Box<Value>),
     Http(HttpOp, Vec<Value>),
     Await(Ty, Box<Value>),
+    StateGuard(Vec<Instruction>, Box<Value>),
     ArrayPop(i64, Box<Value>),
 }
 pub(crate) enum Instruction {
@@ -1120,6 +1294,7 @@ pub(crate) enum Instruction {
     ForEach(usize, usize, usize, Value, Vec<Instruction>),
     Loop(Vec<Instruction>),
     Break,
+    Panic(Value),
     Try(Vec<Instruction>, usize, Vec<Instruction>),
     Return(Option<Value>),
     If(Value, Vec<Instruction>, Vec<Instruction>),
@@ -1242,12 +1417,22 @@ struct Signature {
     result: Ty,
     body: Vec<Stmt>,
 }
+pub(crate) struct ActorStateField {
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
+    pub(crate) mutable: bool,
+    pub(crate) initial: Value,
+}
 pub(crate) struct ActorSignature {
     pub(crate) name: String,
     pub(crate) isolated: bool,
     pub(crate) serial: bool,
     pub(crate) unary: bool,
     pub(crate) function: usize,
+    pub(crate) fields: Vec<ActorStateField>,
+    pub(crate) init: Option<usize>,
+    receive_effects: (bool, bool),
+    init_effects: (bool, bool),
 }
 struct Declarations {
     units: Vec<RawUnit>,
@@ -1796,12 +1981,45 @@ impl Declarations {
                     return Err(error("HTTP actor receive signature mismatch"));
                 }
                 signature.actor = Some(id);
+                let mut fields = Vec::new();
+                for field in actor.fields {
+                    let ty = result.resolve_type(unit, &field.ty)?;
+                    let initial = match (ty, field.init) {
+                        (Ty::Int, Some(Expr::Int(value))) => Value::Int(value),
+                        (Ty::Bool, Some(Expr::Bool(value))) => Value::Int(i64::from(value)),
+                        (Ty::Text, Some(Expr::Text(value))) => Value::Text(value),
+                        _ => return Err(error("unsupported actor state initial value")),
+                    };
+                    fields.push(ActorStateField {
+                        name: field.name,
+                        ty,
+                        mutable: field.mutable,
+                        initial,
+                    });
+                }
+                let (init, init_effects) = if let Some((mut function, effects)) = actor.init {
+                    let index = result.functions.len();
+                    function.name = format!("$actor_init_{id}");
+                    result.register_function(unit, None, function)?;
+                    let signature = &mut result.functions[index];
+                    if signature.result != Ty::Void || !signature.params.is_empty() {
+                        return Err(error("actor on_start must be void without parameters"));
+                    }
+                    signature.actor = Some(id);
+                    (Some(index), effects)
+                } else {
+                    (None, (false, false))
+                };
                 result.actors.push(ActorSignature {
                     name: qualified,
                     isolated: actor.isolated,
                     serial: actor.serial,
                     unary: actor.unary,
                     function: index,
+                    fields,
+                    init,
+                    receive_effects: actor.receive_effects,
+                    init_effects,
                 });
             }
         }
@@ -1879,6 +2097,7 @@ struct Checker<'a> {
     uses_http: bool,
     uses_pop: bool,
     claimed_http: bool,
+    state_guard: Option<(String, bool)>,
     loop_depth: usize,
     temporary_loans: HashSet<usize>,
     temporary_exclusive: HashSet<usize>,
@@ -2165,6 +2384,116 @@ impl Checker<'_> {
             value: Value::Choose(Box::new(condition), Box::new(yes.value), Box::new(no.value)),
         })
     }
+    fn state_member(
+        &self,
+        receiver: &Expr,
+        name: &str,
+    ) -> Result<Option<(usize, Ty, bool)>, String> {
+        let Some((binding, _)) = &self.state_guard else {
+            return Ok(None);
+        };
+        if !matches!(receiver, Expr::Name(receiver_name) if receiver_name == binding) {
+            return Ok(None);
+        }
+        let actor = self
+            .signature
+            .actor
+            .ok_or_else(|| error("state guard outside actor"))?;
+        let (index, field) = self.declarations.actors[actor]
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.name == name)
+            .ok_or_else(|| error("unknown actor state field"))?;
+        Ok(Some((index, field.ty, field.mutable)))
+    }
+
+    fn guard_expression_allowed(expr: &Expr) -> bool {
+        match expr {
+            Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) | Expr::Name(_) => true,
+            Expr::Member(receiver, _) => Self::guard_expression_allowed(receiver),
+            Expr::Prefix(op, operand) => {
+                matches!(op.as_str(), "!" | "not" | "-" | "copy!!")
+                    && Self::guard_expression_allowed(operand)
+            }
+            Expr::Binary(_, left, right) => {
+                Self::guard_expression_allowed(left) && Self::guard_expression_allowed(right)
+            }
+            Expr::Choose(condition, yes, no) => [condition, yes, no]
+                .into_iter()
+                .all(|value| Self::guard_expression_allowed(value)),
+            _ => false,
+        }
+    }
+
+    fn guard_statements_allowed(name: &str, body: &[Stmt]) -> bool {
+        body.iter().all(|stmt| match stmt {
+            Stmt::Set(Expr::Member(receiver, _), rhs) => {
+                matches!(receiver.as_ref(), Expr::Name(binding) if binding == name)
+                    && Self::guard_expression_allowed(rhs)
+            }
+            Stmt::If(condition, yes, no) => {
+                Self::guard_expression_allowed(condition)
+                    && Self::guard_statements_allowed(name, yes)
+                    && Self::guard_statements_allowed(name, no)
+            }
+            _ => false,
+        })
+    }
+
+    fn lower_state_guard(
+        &mut self,
+        scope: &mut Scope,
+        write: bool,
+        name: &str,
+        body: &[Stmt],
+        result: Option<&Expr>,
+    ) -> Result<TypedValue, String> {
+        if self.state_guard.is_some()
+            || scope.contains_key(name)
+            || name == "self"
+            || !Self::guard_statements_allowed(name, body)
+            || result.is_some_and(|expr| !Self::guard_expression_allowed(expr))
+        {
+            return Err(error("critical state loans cannot nest, escape or suspend"));
+        }
+        let actor = self
+            .signature
+            .actor
+            .ok_or_else(|| error("state guard outside actor"))?;
+        let declared = &self.declarations.actors[actor];
+        let effects = if self.signature.name.starts_with("$actor_init_") {
+            declared.init_effects
+        } else {
+            declared.receive_effects
+        };
+        if (write && !effects.1) || (!write && !effects.0) {
+            return Err(error("critical state loan lacks the declared effect"));
+        }
+        self.state_guard = Some((name.to_owned(), write));
+        let lowered = (|| {
+            let (instructions, returned) = self.statements(scope, body)?;
+            if returned {
+                return Err(error("critical state arm cannot return from receive"));
+            }
+            let output = match result {
+                Some(value) => self.expression(scope, value)?,
+                None => TypedValue::plain(Ty::Void, Value::Int(0)),
+            };
+            if !matches!(output.ty, Ty::Void | Ty::Int | Ty::Bool | Ty::Text) {
+                return Err(error(
+                    "critical state arm must return copied scalar or String",
+                ));
+            }
+            Ok(TypedValue::plain(
+                output.ty,
+                Value::StateGuard(instructions, Box::new(output.value)),
+            ))
+        })();
+        self.state_guard = None;
+        lowered
+    }
+
     fn expression(&mut self, scope: &mut Scope, expr: &Expr) -> Result<TypedValue, String> {
         let result = match expr {
             Expr::Int(n) => TypedValue::plain(Ty::Int, Value::Int(*n)),
@@ -2197,6 +2526,18 @@ impl Checker<'_> {
                 value
             }
             Expr::Member(receiver, name) => {
+                if let Some((index, ty, _)) = self.state_member(receiver, name)? {
+                    if ty == Ty::Text {
+                        return Err(error(
+                            "String state must be copied out of the critical loan",
+                        ));
+                    }
+                    return Ok(self.http_value(
+                        ty,
+                        HttpOp::StateReadScalar,
+                        vec![Value::Int(index as i64)],
+                    ));
+                }
                 let receiver = self.expression(scope, receiver)?;
                 if receiver.ty.http_receiver() {
                     return self.http_member(receiver, name);
@@ -2327,6 +2668,19 @@ impl Checker<'_> {
                 TypedValue::owned(ty, Value::New(class, mutable_mask, values))
             }
             Expr::Prefix(op, operand) => match op.as_str() {
+                "copy!!" => {
+                    let Expr::Member(receiver, name) = operand.as_ref() else {
+                        return Err(error("copy!! in native state requires a String field loan"));
+                    };
+                    let Some((index, Ty::Text, _)) = self.state_member(receiver, name)? else {
+                        return Err(error("copy!! requires actor String state"));
+                    };
+                    self.http_value(
+                        Ty::Text,
+                        HttpOp::StateReadText,
+                        vec![Value::Int(index as i64)],
+                    )
+                }
                 "await" => return self.await_value(scope, operand),
                 "take!" => {
                     let Expr::Name(name) = operand.as_ref() else {
@@ -2435,6 +2789,21 @@ impl Checker<'_> {
             Expr::Choose(condition, yes, no) => {
                 self.choose_expected(scope, condition, yes, no, None)?
             }
+            Expr::StateGuard(write, name, body, value) => {
+                self.lower_state_guard(scope, *write, name, body, value.as_deref())?
+            }
+            Expr::Sleep(duration) => {
+                if self.signature.actor.is_none()
+                    || !self.signature.suspends
+                    || self.state_guard.is_some()
+                {
+                    return Err(error(
+                        "sleep requires a suspendable actor segment outside critical state",
+                    ));
+                }
+                let future = self.declarations.future_type(Ty::Void);
+                self.http_value(future, HttpOp::Sleep, vec![Value::Int(*duration)])
+            }
             Expr::Call(callee, args) => {
                 if matches!(callee.as_ref(), Expr::Name(name) if matches!(name.as_str(), "Some" | "Ok" | "Err"))
                 {
@@ -2494,6 +2863,23 @@ impl Checker<'_> {
         args: &[Expr],
     ) -> Result<TypedValue, String> {
         let unit = self.signature.unit;
+        if matches!(callee, Expr::Name(name) if name == "to_string") {
+            if args.len() != 1 {
+                return Err(error("to_string arity"));
+            }
+            let value = self.expression(scope, &args[0])?;
+            if value.ty == Ty::Text {
+                return Ok(value);
+            }
+            if !matches!(value.ty, Ty::Int | Ty::Bool) {
+                return Err(error("to_string requires scalar value"));
+            }
+            self.uses_text = true;
+            return Ok(TypedValue::plain(
+                Ty::Text,
+                Value::ToText(value.ty, Box::new(value.value)),
+            ));
+        }
         let mut actuals = Vec::new();
         let index = match callee {
             Expr::Name(name) => *self
@@ -2502,6 +2888,19 @@ impl Checker<'_> {
                 .get(&(unit, name.clone(), args.len()))
                 .ok_or_else(|| error(format!("unknown function or arity {name}")))?,
             Expr::Member(receiver, name) => {
+                if matches!(receiver.as_ref(), Expr::Name(module) if module == "process")
+                    && name == "unique_id"
+                {
+                    if !args.is_empty()
+                        || self.signature.actor.is_none()
+                        || self.state_guard.is_some()
+                    {
+                        return Err(error(
+                            "process.unique_id requires actor context without a state loan",
+                        ));
+                    }
+                    return Ok(self.http_value(Ty::Text, HttpOp::UniqueId, Vec::new()));
+                }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "http") {
                     return self.http_global(scope, name, args);
                 }
@@ -2888,6 +3287,26 @@ impl Checker<'_> {
                         result.push(Instruction::Set(binding.index, value));
                     }
                     Expr::Member(receiver, name) => {
+                        if let Some((index, ty, mutable)) = self.state_member(receiver, name)? {
+                            if !mutable
+                                || !self.state_guard.as_ref().is_some_and(|(_, write)| *write)
+                            {
+                                return Err(error(
+                                    "state write requires an exclusive critical-write loan",
+                                ));
+                            }
+                            let rhs = self.expression(scope, value)?.expect(ty, false)?;
+                            let op = if ty == Ty::Text {
+                                HttpOp::StateWriteText
+                            } else {
+                                HttpOp::StateWriteScalar
+                            };
+                            result.push(Instruction::Eval(
+                                self.http_value(Ty::Void, op, vec![Value::Int(index as i64), rhs])
+                                    .value,
+                            ));
+                            continue;
+                        }
                         let before = self.temporary_loans.clone();
                         let receiver = self.expression(scope, receiver)?;
                         let (class, index, ty) = self.mutable_field(&receiver, name)?;
@@ -3020,6 +3439,19 @@ impl Checker<'_> {
                     returned = body_returns && catch_returns;
                     result.push(Instruction::Try(body, failure_slot, catch));
                 }
+                Stmt::Panic(expression) => {
+                    let Expr::New(ty, args) = expression else {
+                        return Err(error("panic requires an Error"));
+                    };
+                    if self.declarations.resolve_type(self.signature.unit, ty)? != Ty::Error
+                        || args.len() != 1
+                    {
+                        return Err(error("panic requires Error(String)"));
+                    }
+                    let message = self.expression(scope, &args[0])?.expect(Ty::Text, false)?;
+                    result.push(Instruction::Panic(message));
+                    returned = true;
+                }
                 Stmt::InitField(_, _) => {
                     return Err(error("direct field initialization is constructor-only"));
                 }
@@ -3054,7 +3486,14 @@ impl Checker<'_> {
                 }
                 Stmt::Eval(value) => {
                     let value = self.expression(scope, value)?;
-                    result.push(Instruction::Eval(value.value));
+                    if matches!(value.ty, Ty::Future(_)) {
+                        result.push(Instruction::Eval(
+                            self.http_value(Ty::Void, HttpOp::FutureDiscard, vec![value.value])
+                                .value,
+                        ));
+                    } else {
+                        result.push(Instruction::Eval(value.value));
+                    }
                 }
             }
         }
@@ -3181,7 +3620,10 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
     }
     let root_suspends = signature.suspends;
     let mut functions = Vec::new();
-    let mut uses_text = false;
+    let mut uses_text = declarations
+        .actors
+        .iter()
+        .any(|actor| actor.fields.iter().any(|field| field.ty == Ty::Text));
     let mut uses_arrays = false;
     let mut uses_stdout = false;
     let mut uses_http = false;
@@ -3198,6 +3640,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
             uses_http: false,
             uses_pop: false,
             claimed_http: false,
+            state_guard: None,
             loop_depth: 0,
             temporary_loans: HashSet::new(),
             temporary_exclusive: HashSet::new(),

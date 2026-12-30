@@ -22,6 +22,8 @@ pub(super) struct HttpImports<T> {
     pub(super) await_future: T,
     pub(super) take_void: T,
     pub(super) take_string: T,
+    pub(super) take_bytes: T,
+    pub(super) byte_count: T,
     pub(super) unary_return: T,
     pub(super) actor_request: T,
     pub(super) frame_push: T,
@@ -30,6 +32,9 @@ pub(super) struct HttpImports<T> {
     pub(super) frame_load_string: T,
     pub(super) actor_store: T,
     pub(super) actor_load: T,
+    pub(super) timer_suspend: T,
+    pub(super) state_init_scalar: T,
+    pub(super) state_init_text: T,
 }
 
 fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
@@ -47,9 +52,20 @@ fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
         Claim => ("ores_source_http_actor_claim", 1, true),
         UnaryResponse => ("ores_source_http_unary_response", 3, true),
         ActorEnd => ("ores_source_http_actor_end", 0, false),
+        StateReadScalar => ("ores_actor_i64_heap_field_try_read", 4, true),
+        StateReadText => ("ores_actor_i64_heap_string_field_try_read", 4, true),
+        StateWriteScalar => ("ores_actor_i64_heap_field_try_write", 5, false),
+        StateWriteText => ("ores_actor_i64_heap_string_field_try_write", 5, false),
+        UniqueId => ("ores_actor_i64_heap_unique_id", 3, true),
         Method => ("ores_source_http_exchange_method", 1, true),
         Target => ("ores_source_http_exchange_target", 1, true),
         OperationId => ("ores_source_http_exchange_operation_id", 1, true),
+        RequestId => ("ores_source_http_exchange_request_id", 1, true),
+        ServerTiming => ("ores_source_http_exchange_server_timing", 1, true),
+        AdmittedNs => ("ores_source_http_exchange_admitted_ns", 1, true),
+        MoveToClaimNs => ("ores_source_http_exchange_move_to_claim_ns", 1, true),
+        HttpQueuedNs => ("ores_source_http_exchange_http_queued_ns", 1, true),
+        AcceptReadyNs => ("ores_source_http_exchange_accept_ready_ns", 1, true),
         PipelineId => ("ores_source_http_exchange_pipeline_id", 1, true),
         ContractId => ("ores_source_http_exchange_contract_id", 1, true),
         PathSize => ("ores_source_http_exchange_path_size", 1, true),
@@ -68,10 +84,12 @@ fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
         BodyText => ("ores_source_http_exchange_body_text", 1, true),
         Start => ("ores_source_http_exchange_start", 3, true),
         ReadChunk => ("ores_source_http_exchange_read_chunk", 2, true),
+        WriteBytes => ("ores_source_http_exchange_write_bytes", 3, true),
+        FutureDiscard => ("ores_source_http_future_discard", 1, false),
         WriteText => ("ores_source_http_exchange_write_text", 2, true),
         Finish => ("ores_source_http_exchange_finish", 1, true),
         Abort => ("ores_source_http_exchange_abort", 1, false),
-        MailValue | Accept | Shutdown | WriteBytes => return None,
+        MailValue | Accept | Shutdown | Sleep => return None,
     })
 }
 impl HttpImports<FuncId> {
@@ -79,6 +97,25 @@ impl HttpImports<FuncId> {
         module: &mut ObjectModule,
         used: &BTreeSet<HttpOp>,
     ) -> Result<Self, String> {
+        let mut state_init_signature = module.make_signature();
+        state_init_signature
+            .params
+            .extend([I64, I64, I64, I64, I64, I32].map(AbiParam::new));
+        state_init_signature.returns.push(AbiParam::new(I32));
+        let state_init_scalar = module
+            .declare_function(
+                "ores_actor_i64_heap_field_try_init",
+                Linkage::Import,
+                &state_init_signature,
+            )
+            .map_err(|error| error.to_string())?;
+        let state_init_text = module
+            .declare_function(
+                "ores_actor_i64_heap_string_field_try_init",
+                Linkage::Import,
+                &state_init_signature,
+            )
+            .map_err(|error| error.to_string())?;
         let mut import = |name, count| super::declare(module, name, Linkage::Import, count, &[I32]);
         let mut operations = BTreeMap::new();
         for op in used {
@@ -106,6 +143,8 @@ impl HttpImports<FuncId> {
             await_future: import("ores_source_http_future_await", 2)?,
             take_void: import("ores_source_http_future_take_void", 1)?,
             take_string: import("ores_source_http_future_take_string", 2)?,
+            take_bytes: import("ores_source_http_future_take_bytes", 4)?,
+            byte_count: import("ores_source_http_future_byte_count", 2)?,
             unary_return: import("ores_source_http_unary_return", 1)?,
             actor_request: import("ores_source_http_actor_request", 1)?,
             frame_push: import("oreslang_source_actor_frame_push", 0)?,
@@ -114,6 +153,9 @@ impl HttpImports<FuncId> {
             frame_load_string: import("oreslang_source_actor_frame_load_string", 1)?,
             actor_store: import("oreslang_source_actor_frame_http_store_local", 2)?,
             actor_load: import("oreslang_source_actor_frame_http_load_local", 2)?,
+            timer_suspend: import("oreslang_source_actor_frame_http_suspend_timer", 2)?,
+            state_init_scalar,
+            state_init_text,
         })
     }
     pub(super) fn references(
@@ -148,6 +190,8 @@ impl HttpImports<FuncId> {
             await_future: reference(self.await_future),
             take_void: reference(self.take_void),
             take_string: reference(self.take_string),
+            take_bytes: reference(self.take_bytes),
+            byte_count: reference(self.byte_count),
             unary_return: reference(self.unary_return),
             actor_request: reference(self.actor_request),
             frame_push: reference(self.frame_push),
@@ -156,6 +200,9 @@ impl HttpImports<FuncId> {
             frame_load_string: reference(self.frame_load_string),
             actor_store: reference(self.actor_store),
             actor_load: reference(self.actor_load),
+            timer_suspend: reference(self.timer_suspend),
+            state_init_scalar: reference(self.state_init_scalar),
+            state_init_text: reference(self.state_init_text),
         }
     }
 }
@@ -187,12 +234,130 @@ impl Lower<'_, '_> {
             .ins()
             .load(I64, MemFlagsData::new(), address, 0)
     }
+    // Runtime transport copies staged bytes before returning. These buffers
+    // never become source references and cannot survive a continuation.
+    const BYTE_CHUNK_LIMIT: i64 = 65536;
+
+    fn byte_buffer(&mut self, count: Value) -> Value {
+        let admitted = self.builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual,
+            count,
+            Self::BYTE_CHUNK_LIMIT,
+        );
+        guard(self.builder, admitted, self.fail);
+        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            Self::BYTE_CHUNK_LIMIT as u32,
+            3,
+        ));
+        self.builder.ins().stack_addr(I64, slot, 0)
+    }
+
+    fn http_byte_buffer(&mut self, array: Value) -> Result<(Value, Value), String> {
+        let count = self.array_size(array)?;
+        let buffer = self.byte_buffer(count);
+        let header = self.builder.create_block();
+        let body = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(header, I64);
+        let zero = constant(self.builder, 0);
+        self.builder.ins().jump(header, &[BlockArg::Value(zero)]);
+        self.builder.switch_to_block(header);
+        let index = self.builder.block_params(header)[0];
+        let remaining = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, index, count);
+        self.builder.ins().brif(remaining, body, &[], done, &[]);
+        self.builder.switch_to_block(body);
+        self.builder.seal_block(body);
+        let element = self.array_read(array, index)?;
+        let valid = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, element, 255);
+        guard(self.builder, valid, self.fail);
+        let byte = self.builder.ins().ireduce(types::I8, element);
+        let address = self.builder.ins().iadd(buffer, index);
+        self.builder
+            .ins()
+            .store(MemFlagsData::new(), byte, address, 0);
+        let next = self.builder.ins().iadd_imm_s(index, 1);
+        self.builder.ins().jump(header, &[BlockArg::Value(next)]);
+        self.builder.seal_block(header);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok((buffer, count))
+    }
+
+    pub(super) fn http_take_bytes(&mut self, future: Value) -> Result<Value, String> {
+        let http = self.imports.http.as_ref().ok_or("E_HTTP_ACTOR_RUNTIME")?;
+        let count_callback = http.byte_count;
+        let take_callback = http.take_bytes;
+        let count = self.http_out(count_callback, vec![future]);
+        let buffer = self.byte_buffer(count);
+        let capacity = constant(self.builder, Self::BYTE_CHUNK_LIMIT);
+        let written = self.http_out(take_callback, vec![future, buffer, capacity]);
+        let exact = self.builder.ins().icmp(IntCC::Equal, count, written);
+        guard(self.builder, exact, self.fail);
+        let array = self.array_allocate(&[])?;
+        let (region, token) = self.writable_array(array)?;
+        let add = self
+            .imports
+            .arrays
+            .as_ref()
+            .ok_or("E_NOMINAL_ARRAY_ABI")?
+            .add;
+        let header = self.builder.create_block();
+        let body = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(header, I64);
+        let zero = constant(self.builder, 0);
+        self.builder.ins().jump(header, &[BlockArg::Value(zero)]);
+        self.builder.switch_to_block(header);
+        let index = self.builder.block_params(header)[0];
+        let remaining = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, index, count);
+        self.builder.ins().brif(remaining, body, &[], done, &[]);
+        self.builder.switch_to_block(body);
+        self.builder.seal_block(body);
+        let address = self.builder.ins().iadd(buffer, index);
+        let byte = self
+            .builder
+            .ins()
+            .load(types::I8, MemFlagsData::new(), address, 0);
+        let element = self.builder.ins().uextend(I64, byte);
+        let status = call(self.builder, add, &[region, token, element]);
+        zero_guard(self.builder, status, self.fail);
+        let next = self.builder.ins().iadd_imm_s(index, 1);
+        self.builder.ins().jump(header, &[BlockArg::Value(next)]);
+        self.builder.seal_block(header);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(array)
+    }
+
     pub(super) fn http_operation(
         &mut self,
         op: HttpOp,
         operands: &[Guest],
     ) -> Result<Value, String> {
-        let mut args = Vec::new();
+        let mut args = if matches!(
+            op,
+            HttpOp::StateReadScalar
+                | HttpOp::StateReadText
+                | HttpOp::StateWriteScalar
+                | HttpOp::StateWriteText
+                | HttpOp::UniqueId
+        ) {
+            self.actor_heap
+                .ok_or("E_HTTP_ACTOR_STATE_CONTEXT")?
+                .to_vec()
+        } else {
+            Vec::new()
+        };
         for operand in operands {
             args.push(self.expression(operand)?);
         }
@@ -201,6 +366,13 @@ impl Lower<'_, '_> {
                 .first()
                 .copied()
                 .ok_or_else(|| "E_HTTP_MAIL_VALUE".into());
+        }
+        if op == HttpOp::WriteBytes {
+            let [exchange, array] = args.as_slice() else {
+                return Err("E_HTTP_WRITE_BYTES_ARITY".into());
+            };
+            let (buffer, count) = self.http_byte_buffer(*array)?;
+            args = vec![*exchange, buffer, count];
         }
         let binding = self
             .imports

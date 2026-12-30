@@ -249,7 +249,15 @@ impl Imports<FuncId> {
         };
         let arrays = if let Some((drop, end)) = array_void {
             Some(ArrayImports {
-                begin: import("oreslang_int_array_try_region_open", 1, I32)?,
+                begin: import(
+                    if uses_cli {
+                        "oreslang_int_array_try_region_open_cli"
+                    } else {
+                        "oreslang_int_array_try_region_open"
+                    },
+                    1,
+                    I32,
+                )?,
                 new: import("oreslang_int_array_try_new", 2, I32)?,
                 add: import("oreslang_int_array_try_add", 3, I32)?,
                 size: import("oreslang_int_array_length", 2, I64)?,

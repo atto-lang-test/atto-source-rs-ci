@@ -4176,13 +4176,21 @@ mod tests {
             pub susp fnc main():void { return; }
         "#;
         assert!(nominal_frontend::parse(source, &[]).is_err());
-        let program = nominal_frontend::parse(source, &[imported]).expect("checked client profile");
-        assert!(
-            super::super::emit(&program)
-                .expect("native continuation lowering")
-                .len()
-                > 1000
+        let imports = [imported];
+        let empty_headers = source.replace(
+            "Array.of(Tuple.of(\"Accept\",\"text/plain\"))",
+            "new Array<(String,String)>()",
         );
+        for candidate in [source, empty_headers.as_str()] {
+            let program =
+                nominal_frontend::parse(candidate, &imports).expect("checked client profile");
+            assert!(
+                super::super::emit(&program)
+                    .expect("native continuation lowering")
+                    .len()
+                    > 1000
+            );
+        }
     }
 
     fn actor_source(effects: &str, state: &str, receive: &str) -> String {

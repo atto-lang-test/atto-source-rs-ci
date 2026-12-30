@@ -2,6 +2,7 @@
 use super::*;
 use crate::nominal_frontend::HttpOp;
 use std::collections::{BTreeMap, BTreeSet};
+const CLIENT_HEADER_LIMIT: i64 = 128;
 
 #[derive(Clone, Copy)]
 struct Binding<T> {
@@ -304,10 +305,11 @@ impl Lower<'_, '_> {
             return Err("E_HTTP_CLIENT_HEADER_ARITY".into());
         };
         let count = self.http_out(count_function, args.clone());
-        let admitted = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, count, 64);
+        let admitted = self.builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual,
+            count,
+            CLIENT_HEADER_LIMIT,
+        );
         guard(self.builder, admitted, self.fail);
         let at = self
             .imports
@@ -351,12 +353,13 @@ impl Lower<'_, '_> {
     }
     fn client_header_pairs(&mut self, array: Value, schema: i64) -> Result<(Value, Value), String> {
         let count = self.array_size(array)?;
-        let admitted = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, count, 64);
+        let admitted = self.builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual,
+            count,
+            CLIENT_HEADER_LIMIT,
+        );
         guard(self.builder, admitted, self.fail);
-        let buffer = self.cli_stack(64 * 2);
+        let buffer = self.cli_stack((CLIENT_HEADER_LIMIT * 2) as usize);
         let header = self.builder.create_block();
         let body = self.builder.create_block();
         let done = self.builder.create_block();

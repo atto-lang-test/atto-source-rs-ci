@@ -153,25 +153,30 @@ fn bind_actuals<'a>(args: &'a [Raw], formals: &[String]) -> Result<Vec<(&'a Raw,
     Ok(plan)
 }
 
+#[derive(Default)]
+struct InspectionBudget {
+    nodes: usize,
+    uses_text: bool,
+}
+
 fn inspect_expression(
     expr: &Raw,
     scope: &HashMap<String, ScalarType>,
     functions: &HashMap<String, usize>,
     program: &[ScalarFn],
     dependencies: &mut Vec<String>,
-    nodes: &mut usize,
-    uses_text: &mut bool,
+    budget: &mut InspectionBudget,
     depth: usize,
 ) -> Result<ScalarType, String> {
     if depth > MAX_EXPR_DEPTH {
         return Err("E_LINK_EXPR_DEPTH".into());
     }
-    *nodes += 1;
-    if *nodes > MAX_EXPR_NODES {
+    budget.nodes += 1;
+    if budget.nodes > MAX_EXPR_NODES {
         return Err("E_LINK_EXPR_BUDGET".into());
     }
     use ScalarType::{Bool, Int, Text};
-    *uses_text |= matches!(
+    budget.uses_text |= matches!(
         expr,
         Raw::Text(_) | Raw::Typed(ScalarType::Text, _) | Raw::ReplaceLiteral(..)
     );
@@ -182,8 +187,7 @@ fn inspect_expression(
             functions,
             program,
             dependencies,
-            nodes,
-            uses_text,
+            budget,
             depth + 1,
         )
     };
@@ -214,8 +218,7 @@ fn inspect_expression(
                 functions,
                 program,
                 dependencies,
-                nodes,
-                uses_text,
+                budget,
                 depth + 1,
             )?;
             if ty != Int {
@@ -341,8 +344,7 @@ fn inspect_expression(
                     functions,
                     program,
                     dependencies,
-                    nodes,
-                    uses_text,
+                    budget,
                     depth,
                 );
             }
@@ -489,10 +491,9 @@ fn validate_linked_graph(
         return Err("E_LINK_MAIN_ARITY".into());
     }
     let mut edges = Vec::with_capacity(program.len());
-    let mut nodes = 0;
-    let mut uses_text = false;
+    let mut budget = InspectionBudget::default();
     for func in program {
-        uses_text |=
+        budget.uses_text |=
             func.return_type == ScalarType::Text || func.param_types.contains(&ScalarType::Text);
         let mut scope = HashMap::new();
         for (param, ty) in func.params.iter().zip(&func.param_types) {
@@ -511,8 +512,7 @@ fn validate_linked_graph(
                 &names,
                 program,
                 &mut dependencies,
-                &mut nodes,
-                &mut uses_text,
+                &mut budget,
                 0,
             )?;
             if scope.insert(name.clone(), ty).is_some() {
@@ -525,8 +525,7 @@ fn validate_linked_graph(
             &names,
             program,
             &mut dependencies,
-            &mut nodes,
-            &mut uses_text,
+            &mut budget,
             0,
         )?;
         if actual != func.return_type {
@@ -541,7 +540,7 @@ fn validate_linked_graph(
     for i in 0..program.len() {
         cycle_visit(i, &names, &edges, &mut states, 0)?;
     }
-    Ok((edges, uses_text))
+    Ok((edges, budget.uses_text))
 }
 
 fn fail_on_overflow(builder: &mut FunctionBuilder, overflow: Value, failure: Block) {

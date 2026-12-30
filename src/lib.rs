@@ -270,6 +270,17 @@ pub mod mobile_counter_abi_v1;
 pub mod mobile_step_v1;
 
 pub use diag::{Diagnostic, Pos};
+mod gradual_bounds;
+pub use gradual_bounds::{BoundsPolicy, BoundsSite};
+
+/// Verify fixed-array bounds in one callable while preserving checked Wasm.
+pub fn compile_with_gradual_bounds(
+    source: &str,
+    selected: &str,
+    policy: BoundsPolicy,
+) -> Result<(Vec<u8>, Vec<BoundsSite>), Diagnostic> {
+    gradual_bounds::compile(source, selected, policy)
+}
 
 pub const SOURCE_CAP: usize = 64 * 1024;
 pub const ABI_VERSION: u32 = 2;

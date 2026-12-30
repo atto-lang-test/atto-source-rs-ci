@@ -69,10 +69,11 @@ fn bad_and_duplicate_names_are_rejected() {
 }
 
 #[test]
-fn string_field_never_reaches_generation() {
-    // The parser rejects String before descriptor generation can run.
-    let src = "define class Named as\n    string name: \"x\"\nend\n";
-    let toks = lexer::lex(src).unwrap();
-    let err = Parser::new(toks).parse_program().unwrap_err();
-    assert_eq!(err.code, "E_UNSUPPORTED_TYPE");
+fn string_field_is_rejected_by_generation() {
+    // The parser accepts string fields; the descriptor has no string kind.
+    for ty in ["string", "String"] {
+        let program = parse(&format!("define class Named as\n    {ty} name: \"x\"\nend\n"));
+        let err = descriptor_for_class(&program, "Named").unwrap_err();
+        assert_eq!(err.code, "E_TYPED_AI_UNSUPPORTED_TYPE");
+    }
 }

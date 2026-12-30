@@ -10,14 +10,13 @@
 //! same limits line, same FNV-1a 64. A descriptor generated here must
 //! therefore carry the same digest as the IR crate's descriptor for the
 //! same fields and limits. The `string` kind is deliberately absent:
-//! this compiler rejects `String`/`string` at parse time
-//! (`E_UNSUPPORTED_TYPE`), so a string field can never reach this
-//! module. Generation fails closed with a diagnostic instead of
+//! the parser accepts string fields, but this module has no descriptor
+//! kind for them. Generation fails closed with a diagnostic instead of
 //! inventing a mapping.
 //!
 //! Generation runs on the parsed [`Program`], before checking, so it
-//! only ever sees `Type::Int` / `Type::Bool` for scalar fields; every
-//! other type (named, class, enum, actor reference, void) is rejected.
+//! describes only `Type::Int` / `Type::Bool` fields; every other type
+//! (string, named, class, enum, actor reference, void) is rejected.
 
 use crate::ast::{ClassDecl, Program, Type};
 use crate::diag::{Diagnostic, Pos};
@@ -240,7 +239,7 @@ pub fn descriptor_for_decl(decl: &ClassDecl) -> Result<TypedAiDescriptor, Diagno
                     field.pos,
                     "E_TYPED_AI_UNSUPPORTED_TYPE",
                     format!(
-                        "field '{}' has a non-scalar type; only int and bool can be described (string is not supported by this compiler)",
+                        "field '{}' has a non-scalar type; only int and bool can be described",
                         field.name
                     ),
                 ));

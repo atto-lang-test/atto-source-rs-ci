@@ -1,0 +1,14 @@
+// Alloc • stop generation wrap
+// Inlined from atto-common-source@4b463d741a47, stdlib/alloc/policy/arena_lifecycle.atto
+pub fnc arena_next_generation(int generation, int maximum) -> int {
+  if generation < 1 || maximum < 2 then return -1; fi
+  if generation >= maximum then return -1; fi
+  return generation + 1;
+}
+
+pub fnc main(): int {
+  val last = arena_next_generation(7, 8);
+  // A stale identity must never become valid again.
+  if arena_next_generation(last, 8) eq -1 then return last; fi
+  return 0;
+}

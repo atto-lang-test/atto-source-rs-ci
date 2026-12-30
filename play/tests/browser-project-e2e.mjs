@@ -229,6 +229,20 @@ try {
     await js("document.querySelector('#run-project').click()");
     await until("['success','error'].includes(document.querySelector('#project-status')?.dataset.state)",'execute');
     assert.equal(await js("document.querySelector('#project-output').textContent"),'main() → 42');
+    // Keep Create's other starter files in place, just as when pasting a Play example.
+    const starter = await js("document.querySelector('#file-0').value");
+    const labs = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url), 'utf8'));
+    const patterns = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url), 'utf8'));
+    for (const id of patterns.browser_repairs) labs['patterns/' + id] = 42;
+    for (const [name, expected] of Object.entries(labs)) {
+      await editSource('file-0', await readFile(resolve(root, 'examples', name + '.atto'), 'utf8'));
+      assert.equal(await js("document.querySelector('#project-output').textContent"), '', name);
+      await js("document.querySelector('#run-project').click()");
+      await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", name);
+      assert.equal(await js("document.querySelector('#project-output').textContent"), 'main() → ' + expected, name);
+    }
+    await editSource('file-0', starter);
+    console.log('PASS: Create executed ' + Object.keys(labs).length + ' Play examples');
     assert.equal(await js(`(() => {
       const files = [...document.querySelectorAll('[data-project-file]')];
       for (const file of files) {

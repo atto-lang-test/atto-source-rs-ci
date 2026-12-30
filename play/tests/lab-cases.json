@@ -16,5 +16,10 @@
   "labs/handoff": 16,
   "labs/constructor": 54,
   "labs/partition": 5,
-  "labs/watermark": 15
+  "labs/watermark": 15,
+  "labs/arena-generation": 8,
+  "labs/arena-drain": 1,
+  "labs/byte-budget": 2,
+  "labs/byte-range": 12,
+  "labs/upload-policy": 8
 }

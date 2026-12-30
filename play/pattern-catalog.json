@@ -912,8 +912,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "4c491cea5d91e7ad81c165c60a1f458a2c9b9343",
-    "source_tree": "5b303e0d2235bd146e5a24490c30f958ae2ef408",
+    "source_head": "04c6cfa555c66186f0c9e548f587190d042d73aa",
+    "source_tree": "12022faba7f133e6bce9fa3f168f7c296306464f",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {

@@ -5050,23 +5050,22 @@ impl Checker<'_> {
     fn numeric_continuation_operand(value: &Value) -> bool {
         match value {
             Value::Await(ty, _) => matches!(ty, Ty::Int | Ty::Bool),
-            Value::Binary(op, left, right)
-                if matches!(
-                    op,
-                    Binary::Add
-                        | Binary::Sub
-                        | Binary::Mul
-                        | Binary::Div
-                        | Binary::BitAnd
-                        | Binary::LogicalShiftRight
-                        | Binary::Eq
-                        | Binary::Ne
-                        | Binary::Lt
-                        | Binary::Le
-                        | Binary::Gt
-                        | Binary::Ge
-                ) =>
-            {
+            Value::Binary(
+                Binary::Add
+                | Binary::Sub
+                | Binary::Mul
+                | Binary::Div
+                | Binary::BitAnd
+                | Binary::LogicalShiftRight
+                | Binary::Eq
+                | Binary::Ne
+                | Binary::Lt
+                | Binary::Le
+                | Binary::Gt
+                | Binary::Ge,
+                left,
+                right,
+            ) => {
                 Self::numeric_continuation_operand(left)
                     || Self::numeric_continuation_operand(right)
             }

@@ -588,14 +588,27 @@ struct ActorInfo {
     payload: Type,
 }
 
-/// Program-wide declaration tables shared by every body check.
-fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos) -> R<TE> {
+fn store_string(data: &mut Vec<u8>, text: &str, pos: Pos) -> R<(u32, u32)> {
+    if data.len() + text.len() > MAX_STRING_DATA {
+        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too much string literal data"));
+    }
+    let offset = data.len() as u32;
+    data.extend_from_slice(text.as_bytes());
+    Ok((offset, text.len() as u32))
+}
+
+fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: &mut Vec<u8>) -> R<TE> {
     match (value, ty) {
         (DefaultLiteral::Int(n), Type::Int) => Ok(TE { ty, e: TExpr::I64(*n) }),
         (DefaultLiteral::Int(n), Type::OptionInt) => Ok(TE { ty, e: TExpr::AdtNew {
             tag: 1, payload: Some(Box::new(TE { ty: Type::Int, e: TExpr::I64(*n) })), tmp,
         }}),
-        (DefaultLiteral::None, Type::OptionInt) => Ok(TE { ty, e: TExpr::AdtNew {
+        (DefaultLiteral::Str(text), Type::OptionStr) => {
+            let (offset, len) = store_string(data, text, pos)?;
+            let payload = TE { ty: Type::Str, e: TExpr::StrConst(offset, len) };
+            Ok(TE { ty, e: TExpr::AdtNew { tag: 1, payload: Some(Box::new(payload)), tmp } })
+        }
+        (DefaultLiteral::None, Type::OptionInt | Type::OptionStr) => Ok(TE { ty, e: TExpr::AdtNew {
             tag: 0, payload: None, tmp,
         }}),
         _ => Err(type_err(pos, "default literal does not match formal type")),
@@ -1413,7 +1426,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             // This bounded profile only admits exact, concrete Copy-like
             // caller types. Never select a generator or nominal owner by guess.
             let admitted = |t: Type| matches!(t, Type::Int | Type::Bool | Type::Float
-                | Type::Str | Type::OptionInt | Type::OptionResultIntStr);
+                | Type::Str | Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr);
             let family = overloads.entry(key.clone()).or_insert_with(|| vec![first.clone()]);
             if f.name == "main" || f.is_generator || family.iter().any(|s| p.funcs[s.0 as usize].is_generator)
                 || !params.iter().copied().all(admitted)
@@ -1438,12 +1451,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let mut presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>> = BTreeMap::new();
     for f in &p.funcs {
         for q in &f.params {
-            if (q.none_default.is_some() && (q.ty != Type::OptionInt || q.mutable))
+            if (q.none_default.is_some() && (!matches!(q.ty, Type::OptionInt | Type::OptionStr) || q.mutable))
                 || (q.omission_default.is_some() && (!q.omittable || q.mutable))
-                || (q.omittable && !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) && q.omission_default.is_none()) {
+                || (q.omittable && !matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) && q.omission_default.is_none()) {
                 return Err(type_err(q.pos, "invalid default metadata"));
             }
-            if let Some(value) = &q.omission_default { constant_default(value, q.ty, 0, q.pos)?; }
+            if let Some(value) = &q.omission_default { constant_default(value, q.ty, 0, q.pos, &mut Vec::new())?; }
         }
         if f.params.iter().any(|q| q.omittable || q.none_default.is_some() || q.omission_default.is_some()) {
             if f.name == "main" || f.is_generator || f.params.len() + f.params.iter().filter(|q| q.omittable).count() > crate::parser::MAX_PARAMS {
@@ -1454,8 +1467,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     for (i, f) in p.funcs.iter().enumerate() {
         if let Some(family) = presence_families.get_mut(&f.name) {
-            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
-                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) || (q.ty == Type::Int && q.omission_default.is_some())))) {
+            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
+                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) || (q.ty == Type::Int && q.omission_default.is_some())))) {
                 return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "unsupported omittable overload family"));
             }
             let formals = f.params.iter().map(|q| Ok(crate::call_presence_v2::Formal {
@@ -1849,7 +1862,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         for (j, q) in f.params.iter().enumerate() {
             let omitted_slot = if q.omittable { let s = flag; flag += 1; Some(s) } else { None };
             if let Some(default) = &q.none_default {
-                if q.ty != Type::OptionInt || q.mutable {
+                if !matches!(q.ty, Type::OptionInt | Type::OptionStr) || q.mutable {
                     return Err(type_err(q.pos, "unsupported None default formal"));
                 }
                 if body.1.len() >= MAX_LOCALS {
@@ -1857,7 +1870,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 }
                 let tmp = named.len() as u32 + body.1.len() as u32;
                 body.1.push(q.ty);
-                let value = constant_default(default, q.ty, tmp, q.pos)?;
+                let value = constant_default(default, q.ty, tmp, q.pos, &mut data)?;
                 let is_none = TE { ty: Type::Bool, e: TExpr::AdtIs {
                     obj: Box::new(TE { ty: q.ty, e: TExpr::Local(j as u32) }), tag: 0,
                 }};
@@ -4884,7 +4897,7 @@ impl<'a> FnCx<'a> {
             lowered = a;
             lowered.as_slice()
         } else { arms };
-        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -5224,7 +5237,7 @@ impl<'a> FnCx<'a> {
         match sty {
             Type::Bool => scalar(var()),
             Type::Int => scalar(compare(BinOp::Ne, int(0))),
-            Type::OptionInt | Type::OptionResultIntStr =>
+            Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr =>
                 Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
             Type::ResultIntStr | Type::ResultIntInt =>
                 Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
@@ -5275,8 +5288,9 @@ impl<'a> FnCx<'a> {
                         (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
                         (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
                         (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-                        (Type::OptionInt, "None") => (0, None),
+                        (Type::OptionInt | Type::OptionStr, "None") => (0, None),
                         (Type::OptionInt, "Some") => (1, Some(Type::Int)),
+                        (Type::OptionStr, "Some") => (1, Some(Type::Str)),
                         (Type::OptionResultIntStr, "None") => (0, None),
                         (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
                         _ => return Err(type_err(arm.pos,
@@ -5694,8 +5708,9 @@ impl<'a> FnCx<'a> {
             (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
             (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
             (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-            (Type::OptionInt, "None") => (0, None),
+            (Type::OptionInt | Type::OptionStr, "None") => (0, None),
             (Type::OptionInt, "Some") => (1, Some(Type::Int)),
+            (Type::OptionStr, "Some") => (1, Some(Type::Str)),
             (Type::OptionResultIntStr, "None") => (0, None),
             (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
             _ => return Err(type_err(e.pos,
@@ -5961,7 +5976,7 @@ impl<'a> FnCx<'a> {
                 // A concrete Copy carrier can be read from a named owner,
                 // not borrowed from a temporary. Do not turn borrow! into
                 // a general expression-copy operator for ADT temporaries.
-                if matches!(value.ty, Type::OptionInt | Type::ResultIntStr
+                if matches!(value.ty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr
                     | Type::ResultIntInt | Type::OptionResultIntStr)
                     && !matches!(&inner.kind, ExprKind::Var(_))
                 {
@@ -6573,7 +6588,7 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -7553,8 +7568,8 @@ impl<'a> FnCx<'a> {
     #[inline(never)]
     fn method_on(&mut self, recv: TE, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let predicate = match (recv.ty, name) {
-            (Type::OptionInt | Type::OptionResultIntStr, "is_none") => Some(0),
-            (Type::OptionInt | Type::OptionResultIntStr, "is_some") => Some(1),
+            (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_none") => Some(0),
+            (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_some") => Some(1),
             (Type::ResultIntStr | Type::ResultIntInt, "is_ok") => Some(0),
             (Type::ResultIntStr | Type::ResultIntInt, "is_err") => Some(1),
             _ => None,
@@ -7566,6 +7581,7 @@ impl<'a> FnCx<'a> {
         if name == "expect" {
             let carrier = match recv.ty {
                 Type::OptionInt => Some((1, Type::Int)),
+                Type::OptionStr => Some((1, Type::Str)),
                 Type::OptionResultIntStr => Some((1, Type::ResultIntStr)),
                 Type::ResultIntStr | Type::ResultIntInt => Some((0, Type::Int)),
                 _ => None,
@@ -7717,6 +7733,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Call(name, args) if name == "Some" && args.len() == 1 => {
                 match self.overload_item(&args[0])? {
                     Item::Typed(Type::Int) => Type::OptionInt,
+                    Item::Typed(Type::Str) => Type::OptionStr,
                     Item::Typed(Type::ResultIntStr) => Type::OptionResultIntStr,
                     _ => return Err(type_err(arg.pos, "unsupported Some payload for typed overload")),
                 }
@@ -7954,7 +7971,7 @@ impl<'a> FnCx<'a> {
             let candidates = family.iter().map(|s| s.1.clone()).collect::<Vec<_>>();
             let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
                 Diagnostic::new(pos, match err {
-                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::Ambiguous => "E_AMBIGUOUS_OVERLOAD",
                     Error::NoMatch => "E_ARITY",
                     _ => "E_DUPLICATE",
                 }, format!("omittable overload selection for '{name}' failed: {err:?}"))
@@ -7973,7 +7990,7 @@ impl<'a> FnCx<'a> {
                     Origin::ExplicitHole(_) | Origin::Absent => {
                         if let Some(default) = self.g.omission_defaults[idx as usize][j].clone() {
                             let tmp = if formal.ty == Type::Int { 0 } else { self.temp(formal.ty, pos)? };
-                            typed.push(constant_default(&default, formal.ty, tmp, pos)?);
+                            typed.push(constant_default(&default, formal.ty, tmp, pos, self.data)?);
                         } else {
                             let none = Expr { kind: ExprKind::Var("None".into()), pos };
                             typed.push(self.consume_expected(&none, formal.ty)?);
@@ -8066,12 +8083,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn string(&mut self, s: &str, pos: Pos) -> R<(u32, u32)> {
-        if self.data.len() + s.len() > MAX_STRING_DATA {
-            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too much string literal data"));
-        }
-        let offset = self.data.len() as u32;
-        self.data.extend_from_slice(s.as_bytes());
-        Ok((offset, s.len() as u32))
+        store_string(self.data, s, pos)
     }
 
     /// `Name{a=1, b=true}`: the Java reference's object rendering.
@@ -8215,7 +8227,7 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
 }
 
 // ---------------------------------------------------------------------------

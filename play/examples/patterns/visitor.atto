@@ -1,17 +1,18 @@
 // DESIGN PATTERN — pinned browser guest
-// Visitor: A number node delegates evaluation to a concrete visitor.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Visitor — Calculate the area of a square by sending its side length to an external operation.
+// accept delegates to a concrete visitor. The interface defines the operation separately from the node.
+// Expect 81. Try replacing `visit_square(9)` with `visit_square(7)` to get 49.
 
 define interface Visitor as
-  mtd visit_number(int value): int;
+  mtd visit_square(int value): int;
 end
-define class NumberNode as
-  pub accept(Evaluate visitor): int { return visitor.visit_number(21); }
+define class Square as
+  pub accept(Evaluate visitor): int { return visitor.visit_square(9); }
 end
 define class Evaluate implements Visitor as
-  pub visit_number(int value): int { return value * 2; }
+  pub visit_square(int value): int { return value * value; }
 end
 pub fnc main(): int {
-  const node = new NumberNode();
+  val node = new Square();
   return node.accept(new Evaluate());
 }

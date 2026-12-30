@@ -1,3 +1,5 @@
+// Validate the largest free span before subtracting it from total free space.
+// Expect 24. Try replacing `largest = 40` with `largest = 32` to get 32.
 // atto-common-source@18dfa911 stdlib/alloc/stats.atto
 // Reject inconsistent free-space measurements before subtracting.
 pub fnc fragmented_free_bytes(int free_bytes,

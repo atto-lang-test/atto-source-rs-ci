@@ -1,6 +1,7 @@
 // DESIGN PATTERN — pinned browser guest
-// Entity component system (ECS): Join position and velocity columns by entity in a movement system.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Entity component system (ECS) — Advance two positions with matching velocity components and sum the new positions.
+// Constructors build two columns. A movement function joins them by slot and scales by elapsed ticks.
+// Expect 54. Try replacing `velocities, 2` with `velocities, 0` to get 30.
 
 // Two fixed entity slots keep this example independent of array indexing.
 define class Column as
@@ -21,5 +22,5 @@ fnc movement(Column position, Column velocity, int ticks): int {
 pub fnc main(): int {
   val positions = new Column(10, 20);
   val velocities = new Column(5, 7);
-  return movement(positions, velocities, 1);
+  return movement(positions, velocities, 2);
 }

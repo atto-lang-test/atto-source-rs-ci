@@ -1,3 +1,5 @@
+// Check a byte range and two boolean permissions before admitting the transfer.
+// Expect 8. Try replacing `24, 8, 32, true, true` with `24, 8, 32, true, false` to get 0.
 // Std • check a buffer upload
 // Adapted from atto-common-source@4b463d741a47, stdlib/std/compute.atto
 pub fnc compute_buffer_range_fits(int offset, int count, int total): bool {

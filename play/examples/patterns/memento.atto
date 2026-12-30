@@ -1,21 +1,22 @@
 // DESIGN PATTERN — pinned browser guest
-// Memento: Capture state in a snapshot and restore it after an edit.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Memento — Restore a saved editor zoom after previewing a different magnification.
+// The snapshot stores a scalar. Separate mutable loans isolate the preview and restore steps.
+// Expect 125. Try replacing `zoom = 125` with `zoom = 150` to get 150.
 
 define class Editor as
-  pub let int value = 42;
-  pub save(): int { return self.value; }
+  pub let int zoom = 125;
+  pub save(): int { return self.zoom; }
 end
 pub fnc main(): int {
   let mut editor = new Editor();
-  const snapshot = editor.save();
+  val snapshot = editor.save();
   block {
     val writer = borrow! mut editor;
-    writer.value = 99;
+    writer.zoom = 99;
   }
   if editor.save() eq 99 do
     val restore = borrow! mut editor;
-    restore.value = snapshot;
+    restore.zoom = snapshot;
   fi
   return editor.save();
 }

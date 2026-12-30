@@ -1,3 +1,5 @@
+// Return an error for an invalid port. Match the result to select the fallback or the requested port.
+// Expect 8080. Try replacing `port(65536)` with `port(443)` to get 443.
 // Result • reject an invalid port
 fnc port(int n): Result<int, string> {
   if n < 1 || n > 65535 do return Err("out of range"); fi

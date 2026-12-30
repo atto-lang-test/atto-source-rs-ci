@@ -10,7 +10,7 @@ const required = {
   'result-patterns-typed': ['match<int>', 'Err(error) when', 'on Err()', 'on Ok(value) when', 'on Ok(_)', 'exhaustiveness'],
   'typed-actor-messaging': ['receives int', 'sends never', 'thermometer.send(-40)', 'ActorMail<int>', 'CONTROL', 'INVALID:'],
   'unary-actor-replies': ['unary http actor', 'respond_with(response)', 'send_back(response)', 'INVALID:'],
-  'channel-operators': ['<< writes', '>> reads', 'c << 42', '(c >>)'],
+  'channel-operators': ['<< writes', '>> reads', 'match c << 42', '(c >>)', 'Result<Option<int>, IoError>', 'on Err(error)', 'match new Channel<int>'],
   'caret-return': ['guard x > 0', '^ Err(', '^ Ok(', 'INVALID:'],
   'optional-omittable': ['string? name?', 'name is omitted', 'greet()', 'greet(None)', 'greet(Some("Atto"))', 'INVALID:'],
   'susp-shorthand': ['susp fnc', 'suspends fnc', 'susp |x|', 'INVALID:'],

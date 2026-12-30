@@ -882,3 +882,60 @@ test('Play examples use explicit local rebinding and imperative do', async () =>
     assert.doesNotMatch(source, /(?:^|[;{}]|\belse\b)\s*(?:if|elif|unless|ifnot)\b[^;{}]*?\bthen\b/m, file);
   }
 });
+// A syntax floor complements the behavioral exercises. Exclude comments,
+// strings and the entry point so a description cannot stand in for code.
+const forms = {
+  helper: /\bfnc\s+(?!main\b)\w+\s*\(/,
+  branch: /\b(if|unless|ifnot)\b/,
+  guard: /\bguard\b/,
+  match: /\bmatch\b/,
+  boolean: /&&|\|\|/,
+  comparison: /\b(eq|neq)\b|==|!=|>=|<=/,
+  arithmetic: / [*+/-] /,
+  shift: />>>|<<</,
+  mask: /\^\^| [&|] /,
+  loop: /\b(for|while|loop)\b/,
+  update: /<-|\+=|\brebind\b/,
+  closure: /\|[\w ,]*\|\s*:/,
+  generator: /\byield\b/,
+  type: /\bdefine (class|record|struct|enum|actor)\b/,
+  contract: /\b(implements|interface)\b/,
+  field: /\bself\./,
+  construct: /\bnew |constructor\(/,
+  method: /\.\w+\(/,
+  index: /\[\d+\]/,
+  layout: /\blayout\s*=/,
+  ownership: /\b(borrow|copy|take|freeze|share)!/,
+  propagation: /\w\?/,
+  variant: /\b(Some|None|Ok|Err)\b/,
+  task: /\b(await|spawn|suspends)\b/,
+  quantity: /\bunits in\b/,
+  refinement: /\bwhere\b/,
+  pointer: /\brt (ref|deref)\b/,
+  release: /\brt unref\b|\bdrop!/,
+  metadata: /@\w+/,
+  generic: /\b[A-Z]\w*<\w+/,
+  namespace: /\bnamespace\b/,
+  imports: /\bimport\b/,
+  channel: /\b(writech|readch)\b/,
+  selection: /\bselect</,
+};
+function syntax(source) {
+  const code = source.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+  return Object.keys(forms).filter(key => forms[key].test(code));
+}
+
+test('each picker example combines at least two language forms', async () => {
+  const html = await read('index.html');
+  const picker = html.match(/<select id="example">([\s\S]*?)<\/select>/);
+  assert.ok(picker);
+  const options = [...picker[1].matchAll(/<option value="([a-z0-9/-]+)"/g)];
+  for (const [, name] of options) {
+    const source = await read('examples/' + name + '.atto');
+    const found = syntax(source);
+    assert.ok(found.length >= 2, name + ' only uses ' + found.join(', '));
+  }
+  const sources = (await readdir(new URL('examples/', root), {recursive: true}))
+    .filter(path => path.endsWith('.atto')).map(path => path.slice(0, -5));
+  assert.deepEqual(options.map(([, name]) => name).sort(), sources.sort());
+});

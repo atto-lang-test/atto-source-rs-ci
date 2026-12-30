@@ -1,3 +1,5 @@
+// Check the replacement against the cap before computing remaining bytes.
+// Expect 2. Try replacing `60, 8, 10, 64` with `60, 8, 14, 64` to get -1.
 // Core • resize within a byte budget
 // Inlined from atto-common-source@4b463d741a47, stdlib/core/byte_budget.atto
 pub fnc bytes_left(int used_bytes, int max_bytes): int {

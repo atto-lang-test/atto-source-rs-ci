@@ -40,7 +40,7 @@ let sampleLoading = false;
 let executionFenced = false;
 function updateExampleSupport() {
   if (LABS.has(selector.value) || PATTERN_EXAMPLES.has(selector.value)) {
-    supportLabel.textContent = 'Tested with the pinned Rust/Wasm compiler. Select Execute to run.';
+    supportLabel.textContent = 'Select Execute, then try the edit shown in the opening comments and run again.';
     supportLabel.dataset.support = 'runnable';
   } else if (selector.value === 'preview/trap') {
     supportLabel.textContent = 'Legacy pinned-compiler demonstration: trap returns Option here. Canonical AttoLang uses Result; select the trap-to-Result preview for the current language contract.';

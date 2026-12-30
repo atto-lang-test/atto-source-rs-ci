@@ -1,23 +1,24 @@
 // DESIGN PATTERN — pinned browser guest
-// Strategy: Choose between two concrete implementations of the same strategy contract.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Strategy — Choose between a percentage discount and a fixed voucher for the same basket.
+// A common interface defines apply. Each branch constructs its own concrete strategy.
+// Expect 900. Try replacing `run(true, 1000)` with `run(false, 1000)` to get 850.
 
 define interface Strategy as
   mtd apply(int value): int;
 end
-define class Double implements Strategy as
-  pub apply(int value): int { return value * 2; }
+define class Percent implements Strategy as
+  pub apply(int value): int { return value - value / 10; }
 end
-define class Increment implements Strategy as
-  pub apply(int value): int { return value + 1; }
+define class Voucher implements Strategy as
+  pub apply(int value): int { return value - 150; }
 end
 // Static dispatch on each branch keeps the two concrete types separate.
-fnc run(bool scale, int value): int {
-  if scale do
-    val twice = new Double();
-    return twice.apply(value);
+fnc run(bool percentage, int value): int {
+  if percentage do
+    val percent = new Percent();
+    return percent.apply(value);
   fi
-  val step = new Increment();
-  return step.apply(value);
+  val voucher = new Voucher();
+  return voucher.apply(value);
 }
-pub fnc main(): int { return run(true, run(false, 20)); }
+pub fnc main(): int { return run(true, 1000); }

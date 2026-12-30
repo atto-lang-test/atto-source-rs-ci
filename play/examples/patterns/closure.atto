@@ -1,10 +1,13 @@
 // DESIGN PATTERN — pinned browser guest
-// Closure: Capture immutable context in a local callable.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Closure — Charge the original postage rate even after entering a scope with a different local rate.
+// A lambda captures the outer binding. A block shadows its name and supplies a second quantity.
+// Expect 24. Try replacing `rate = 4` with `rate = 5` to get 30.
 
 pub fnc main(): int {
-  // Compatibility spelling required by the pinned browser compiler for direct captures.
-  val factor = 2;
-  val multiply = |n| : int -> n * factor;
-  return multiply(21);
+  val rate = 4;
+  val postage = |weight| : int -> weight * rate;
+  block {
+    val rate = 9;
+    return postage(2) + postage(4);
+  }
 }

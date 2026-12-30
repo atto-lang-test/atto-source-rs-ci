@@ -1,17 +1,20 @@
 // DESIGN PATTERN — pinned browser guest
-// Composite: Treat leaf and compound values uniformly through a common component interface.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Composite — Count the pages in a folder by summing two documents.
+// A leaf and a branch share a total method. Each document gets its own constructor argument.
+// Expect 17. Try replacing `Document(12)` with `Document(18)` to get 23.
 
 define interface Component as
   mtd total(): int;
 end
-define class Leaf implements Component as
-  pub total(): int { return 21; }
+define class Document implements Component as
+  final int pages;
+  constructor(int pages) { self.pages = pages; }
+  pub total(): int { return self.pages; }
 end
 define class Branch implements Component as
   pub total(): int {
-    const left = new Leaf();
-    const right = new Leaf();
+    val left = new Document(12);
+    val right = new Document(5);
     return left.total() + right.total();
   }
 end

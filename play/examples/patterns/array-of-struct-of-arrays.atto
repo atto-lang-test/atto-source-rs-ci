@@ -1,6 +1,8 @@
 // DESIGN PATTERN — pinned browser guest
-// Array of structures of arrays (AoSoA): Explicit fixed-size AoSoA(4) layout with a logical tail in a second block; no performance claim.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Array of structures of arrays (AoSoA) — Read the first particle in the partially filled second block.
+// The layout groups four lanes. Logical index 4 crosses a block boundary in the x column.
+// Expect 28. Try replacing `columns.x[4]` with `columns.x[3]` to get 4.
+
 define struct Particle {
   x: int;
   y: int;
@@ -12,7 +14,7 @@ fnc main() -> int {
     Particle(x=2, y=3, velocity=4),
     Particle(x=3, y=4, velocity=5),
     Particle(x=4, y=5, velocity=6),
-    Particle(x=42, y=6, velocity=7)
+    Particle(x=28, y=6, velocity=7)
   ];
   return particles.columns.x[4];
 }

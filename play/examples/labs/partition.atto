@@ -1,3 +1,5 @@
+// Recursive subtraction counts partial batches. An early exit rejects an invalid size.
+// Expect 5. Try replacing `batches(33, 8)` with `batches(33, 0)` to get -1.
 // Recursion • split a workload into batches
 fnc batches(int remaining, int size): int {
   if size <= 0 do return -1; fi

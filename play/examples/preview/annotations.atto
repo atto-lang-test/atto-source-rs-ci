@@ -1,11 +1,16 @@
-// PREVIEW ONLY: illustrative proposal, not pinned-compiler support — metadata and override checks.
+// PREVIEW ONLY: metadata marks an old converter for migration.
+// Compare its results against a replacement before switching callers.
 @Deprecated("Use NewWorker")
 define class OldWorker as
-  @Override
-  to_string(): string { return "old"; }
+  pub seconds(int minutes): int { return minutes * 60; }
 end
 @Serializable
-define class Payload as
-  final int id: 42;
+define class NewWorker as
+  pub seconds(int minutes): int { return minutes * 60; }
 end
-pub fnc main(): int { return 42; }
+pub fnc main(): int {
+  val old = new OldWorker();
+  val current = new NewWorker();
+  guard old.seconds(3) eq current.seconds(3) { return -1; }
+  return current.seconds(3);
+}

@@ -1,18 +1,19 @@
 // DESIGN PATTERN — pinned browser guest
-// Applicative (Option lift2): Combine independent optional inputs; absence prevents the combination.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Applicative (Option lift2) — Compute an area only when both independent side measurements are available.
+// Two Option inputs use ? to propagate absence. A match handles the combined result.
+// Expect 63. Try replacing `Some(9)` with `None` to get -1.
 
-fnc lift_add(Option<int> left, Option<int> right): Option<int> {
+fnc area(Option<int> left, Option<int> right): Option<int> {
   val a: int = left?;
   val b: int = right?;
-  return Some(a + b);
+  return Some(a * b);
 }
 pub fnc main(): int {
-  match lift_add(Some(20), None) over
+  match area(Some(7), None) over
     on Some(value) -> { return -2; }
     on None -> { }
   end
-  match lift_add(Some(20), Some(22)) over
+  match area(Some(7), Some(9)) over
     on Some(value) -> { return value; }
     on None -> { return -1; }
   end

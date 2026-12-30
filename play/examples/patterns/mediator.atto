@@ -1,14 +1,25 @@
 // DESIGN PATTERN — pinned browser guest
-// Mediator: Route communication through a mediator rather than direct peer references.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Mediator — Route a doorbell to the lobby during the day and to security at night.
+// The mediator branches on the shift. Each receiver owns its extension mapping.
+// Expect 307. Try replacing `route(7, true)` with `route(7, false)` to get 107.
 
-define class Receiver as
-  pub handle(int message): int { return message * 2; }
+define class Lobby as
+  pub extension(int door): int { return 100 + door; }
 end
-define class Mediator as
-  pub send(int message): int {
-    const receiver = new Receiver();
-    return receiver.handle(message);
+define class Security as
+  pub extension(int door): int { return 300 + door; }
+end
+define class Switchboard as
+  pub route(int door, bool night): int {
+    if night do
+      val guardDesk = new Security();
+      return guardDesk.extension(door);
+    fi
+    val lobby = new Lobby();
+    return lobby.extension(door);
   }
 end
-pub fnc main(): int { const mediator = new Mediator(); return mediator.send(21); }
+pub fnc main(): int {
+  val desk = new Switchboard();
+  return desk.route(7, true);
+}

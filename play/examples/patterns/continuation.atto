@@ -1,6 +1,7 @@
 // DESIGN PATTERN — pinned browser guest
-// Continuation / CPS: Pass the remaining computation as an explicit continuation object.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Continuation / CPS — Price two tickets, then pass the subtotal to a completion object that adds a booking fee.
+// A typed next parameter receives an object with a final field. The last operation delegates to resume.
+// Expect 37. Try replacing `Finish(3)` with `Finish(5)` to get 39.
 
 // compute hands its intermediate result to the continuation in tail position.
 define class Finish as
@@ -14,6 +15,6 @@ fnc compute(int n, Finish next): int {
 }
 
 pub fnc main(): int {
-  val finish = new Finish(2);
-  return compute(20, finish);
+  val finish = new Finish(3);
+  return compute(17, finish);
 }

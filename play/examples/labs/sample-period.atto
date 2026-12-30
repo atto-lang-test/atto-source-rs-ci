@@ -1,3 +1,5 @@
+// A refinement checks the duration. Dividing like units returns a dimensionless count.
+// Expect 42. Try replacing `84<Millis>` with `60<Millis>` to get 30.
 // Measure a duration in sample periods. The units cancel in the quotient.
 // atto-platform-conformance@62cd73798 verified-core-refinements-v1/checked-refinement-quantity.atto
 // A checked conversion requires a positive duration that fits in i32.

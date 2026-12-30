@@ -1,3 +1,5 @@
+// Combine half-open range checks with guards for read, write and move permissions.
+// Expect 8. Try replacing `val half = 8` with `val half = 9` to get -1.
 // atto-common-source@18dfa911 stdlib/core/borrow_ranges.atto
 // Shared Atto core range and loan-slot arithmetic.
 // A bool from this file is NEVER an authenticated borrow or move permit.

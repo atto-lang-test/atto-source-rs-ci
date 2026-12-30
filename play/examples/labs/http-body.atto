@@ -1,3 +1,5 @@
+// Check success separately from body eligibility. A successful response can still forbid a body.
+// Expect 206. Try replacing `partial = 206` with `partial = 204` to get -5.
 // atto-common-source@18dfa911 stdlib/std/http_response_policy.atto
 // Atto hosted std HTTP response decisions: portable pure policy only.
 // This module performs NO DNS, TLS, socket I/O, redirects or host admission.

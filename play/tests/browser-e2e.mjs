@@ -1090,6 +1090,10 @@ try {
   }
   await example('patterns/command');
   await run('success','main() → 42');
+  assert.match(await js("document.querySelector('#example-support').textContent"), /try the edit/);
+  const adjustment = (await view()).source.replace('amount: 2\n', 'amount: 5\n');
+  await source(adjustment);
+  await run('success','main() → 45');
   ok('manual design-pattern selection executes real Wasm and deep links cannot autorun');
 
   // Exercise every dropdown preview, including caller-side trap and Result/Option.

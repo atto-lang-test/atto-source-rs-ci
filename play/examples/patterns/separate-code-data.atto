@@ -1,6 +1,7 @@
 // DESIGN PATTERN — pinned browser guest
-// Separate code from data: A record represents facts while a standalone function interprets them.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Separate code from data — Price a shipment by passing a line item to a separate calculation.
+// Named record fields store quantity and price. A typed function reads both fields.
+// Expect 48. Try replacing `quantity: 6` with `quantity: 2` to get 16.
 
 define record Line as
   int quantity;
@@ -8,6 +9,6 @@ define record Line as
 end
 fnc total(Line line): int { return line.quantity * line.unit_price; }
 pub fnc main(): int {
-  const line = Line{ quantity: 6, unit_price: 7 };
+  val line = Line{ quantity: 6, unit_price: 8 };
   return total(line);
 }

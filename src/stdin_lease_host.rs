@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 fn issue_from(ids: &AtomicU64) -> Result<u64, Error> {
-    ids.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    ids.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| Error::IdentityExhausted)
 }
 #[cfg(test)]
@@ -241,4 +241,10 @@ mod tests {
         b.complete(pb, Ok(Some(b"b"))).unwrap();
         assert_eq!(b.poll(lb), Ok(Read::Record("b".into())));
     }
+}
+
+#[test]
+fn exhausted_test_ids_do_not_escape_their_scope() {
+    assert_eq!(with_exhausted_ids_for_test(issue), Err(Error::IdentityExhausted));
+    assert!(issue().is_ok());
 }

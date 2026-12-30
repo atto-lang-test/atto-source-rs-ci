@@ -102,7 +102,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
@@ -182,6 +182,28 @@ fn write_diagnostic_report(result: Result<(bool, String), &'static str>) -> Exit
         Err(message) => { eprintln!("{message}"); ExitCode::from(2) }
     }
 }
+
+// Only the closed parser can admit a regex guest. It consumes the entire
+// source through EOF. A spelling in a comment or string is insufficient.
+// On rejection, retain the profile diagnostic for typed regex declarations.
+// The ordinary lexer cannot read decimal interpolation in the function body.
+fn closed_regex(source: &str) -> Option<Result<Vec<u8>, atto_compiler::Diagnostic>> {
+    use atto_compiler::lexer::{lex, Tok};
+    if source.len() > atto_compiler::SOURCE_CAP || !source.contains("Regex") || !source.contains("regex!") {
+        return None;
+    }
+    let result = atto_compiler::regex_pattern_v1::compile(source);
+    if result.is_ok() {
+        return Some(result);
+    }
+    let header = source.split_once("@|").map_or(source, |(prefix, _)| prefix);
+    let tokens = lex(header).ok()?;
+    let mut it = tokens.iter().map(|t| &t.tok);
+    matches!((it.next(), it.next()), (Some(Tok::Ident(a)), Some(Tok::Ident(b)))
+        if a == "const" && (b == "Regex" || (b == "Pattern" &&
+            it.any(|t| matches!(t, Tok::Ident(s) if s == "Regex"))))).then_some(result)
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // Separate explicit ABI, no package/import lookup or borrow-report modes.
@@ -235,7 +257,7 @@ fn main() -> ExitCode {
             Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
         };
     }
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
+    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--regex-pattern-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
@@ -244,6 +266,7 @@ fn main() -> ExitCode {
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
         let compiled = match raw[0].as_str() {
             "--hosted-stdin-echo-v1" => atto_compiler::hosted_stdin_match_v1::compile_echo(&source),
+            "--regex-pattern-v1" => atto_compiler::regex_pattern_v1::compile(&source),
             "--hosted-stdin-match-v1" => atto_compiler::hosted_stdin_match_v1::compile(&source),
             "--hosted-dual-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile(&source),
             "--hosted-triple-stdio-v1" => atto_compiler::hosted_dual_stdio_v1::compile_triple(&source),
@@ -512,7 +535,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -595,7 +618,8 @@ fn main() -> ExitCode {
             } else if single_source {
                 // Same closed-source entry as the browser compiler. No filesystem
                 // import resolver, no downgrade after linked-source denial.
-                (path, atto_compiler::compile(&source))
+                (path, if let Some(result) = closed_regex(&source) { result }
+                    else { atto_compiler::compile(&source) })
             } else {
             // A root-relative logical path enables use default namespace(N)
             // without leaking the host's absolute directory into symbol IDs.
@@ -612,7 +636,8 @@ fn main() -> ExitCode {
                 Ok(found) => {
                     no_manifest_root = !found.manifest;
                     let (root, name) = (found.root, found.logical);
-                    if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
+                    if let Some(result) = closed_regex(&source) { result }
+                    else if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
                     else { atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
                         // Do not publish root-only freshness for a linked input.
                         if index_path.is_some() {

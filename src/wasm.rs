@@ -1756,6 +1756,10 @@ pub(crate) fn emit_durable_scalar(p: &TProgram, index: u32) -> Vec<u8> {
     emit_inner(p, EmitProfile { scalar_export: Some(("atto_durable_transition_v1", index)), ..Default::default() })
 }
 
+pub(crate) fn emit_nonzero_mail(p: &TProgram) -> Vec<u8> {
+    emit_inner(p, EmitProfile { nonzero_mail: true, ..Default::default() })
+}
+
 pub fn emit(p: &TProgram) -> Vec<u8> {
     emit_inner(p, EmitProfile::default())
 }
@@ -1896,6 +1900,7 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
 /// Opt-in emission profile; the default is the ordinary browser artifact.
 #[derive(Default)]
 struct EmitProfile {
+    nonzero_mail: bool,
     quantity_division: bool,
     function_coverage: bool,
     sequence_runner: Option<u32>,
@@ -1907,7 +1912,7 @@ struct EmitProfile {
 }
 
 fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
-    let EmitProfile { quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
+    let EmitProfile { nonzero_mail, quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
     // Private panic tag after throw (0) and raise (1); see `panic`.
     let panic_tag = has_panic_cleanup(p).then(|| 1 + u32::from(p.raise_tag));
     let _panic_scope = PanicTagScope::enter(panic_tag);
@@ -2201,6 +2206,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 // Even a foreign host must not forge a negative sequence.
                 // local.get 2; i64.const 0; i64.lt_s; if; unreachable; end.
                 c.extend_from_slice(&[0x20, 2, 0x42, 0, 0x53, 0x04, 0x40, 0x00, 0x0B]);
+
+                if nonzero_mail {
+                    // The admitted handler faults before touching state on zero.
+                    c.extend_from_slice(&[0x20, 1, 0x50, 0x04, 0x40]); // if i64.eqz(mail)
+                    panic(&mut c, 2);
+                    c.push(0x0b);
+                }
 
                 // The i64 mail transport is untagged. Only canonical 0/1
                 // encodes bool; treating any nonzero number as true would

@@ -257,7 +257,7 @@ fn main() -> ExitCode {
             Err(d)=>{eprintln!("{d}");ExitCode::from(1)}
         };
     }
-    if raw.first().is_some_and(|s|s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--regex-pattern-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
+    if raw.first().is_some_and(|s|s=="--nonzero-mail-v1"||s=="--sequence-heap32-wasm-v1"||s=="--private-scalar-memory-v1"||s=="--growing-array-host-backed-v1"||s=="--host-backed-task-v1"||s=="--typed-overflow-recovery-v1"||s=="--checked-task-wakes-v1"||s=="--hosted-dual-stdio-v1"||s=="--hosted-triple-stdio-v1"||s=="--regex-pattern-v1"||s=="--hosted-stdin-match-v1"||s=="--hosted-stdin-echo-v1"){
         if raw.len()!=4||raw[2]!="-o"||raw[1].starts_with('-')||!raw[3].ends_with(".wasm"){return usage();}
         // Do not open directories, symlinks, or named pipes as source input.
         if !std::fs::symlink_metadata(&raw[1]).is_ok_and(|m|m.is_file()) { return ExitCode::from(2); }
@@ -265,6 +265,7 @@ fn main() -> ExitCode {
         if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
         if source.len()>atto_compiler::SOURCE_CAP{return ExitCode::from(2);}
         let compiled = match raw[0].as_str() {
+            "--nonzero-mail-v1" => atto_compiler::compile_nonzero_mail(&source),
             "--hosted-stdin-echo-v1" => atto_compiler::hosted_stdin_match_v1::compile_echo(&source),
             "--regex-pattern-v1" => atto_compiler::regex_pattern_v1::compile(&source),
             "--hosted-stdin-match-v1" => atto_compiler::hosted_stdin_match_v1::compile(&source),

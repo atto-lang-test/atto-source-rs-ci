@@ -329,6 +329,23 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
 }
 
 
+/// Opt-in integer DATA ABI for an elaborated actor whose zero-mail branch
+/// unconditionally divides by zero. Ordinary actor mail still permits zero.
+pub fn compile_nonzero_mail(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_ACTOR_PROFILE", "one integer receiver required");
+    if source.len() > SOURCE_CAP || source.contains('\0') { return Err(deny()); }
+    let mut typed = None;
+    compile_inner_mode(source, None, false, false, Some(&mut typed))?;
+    let p = typed.ok_or_else(deny)?;
+    if p.actors.len() != 1 || p.actors[0].payload != ast::Type::Int
+        || p.actors[0].receive.is_none() || p.task_main || p.guest_eh || p.raise_tag {
+        return Err(deny());
+    }
+    let bytes = wasm::emit_nonzero_mail(&p);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(deny()); }
+    Ok(bytes)
+}
+
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let source = library::expand(source)?;

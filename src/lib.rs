@@ -184,6 +184,12 @@ pub mod shape_lower;
 mod named_aggregate_lower;
 /// Identity-free value classes cannot be compiled as identity-bearing browser classes.
 pub mod value_class_admission;
+/// Compiler-only, non-emitting read-only projection witness preparation.
+pub mod shape_witness;
+/// Non-emitting all-member structural witness, including checked method signatures.
+pub mod structural_member_witness;
+/// Compiler-only static marker/brand constraints; no guest ABI.
+pub mod structural_tags;
 /// Checked source-local trait and class composition.
 pub mod nominal_lower;
 /// Fail-closed owned Dyn<I> monomorphic specialization; no polymorphic ABI.

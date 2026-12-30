@@ -37,9 +37,11 @@ fn explicit_set_denies_invalid_authority_and_preserves_old_profile() {
     assert!(
         compile_explicit_ssa_i64("pub fnc main(int a): int { set a = 42; return a; }").is_err()
     );
+    // The ordinary profile accepts both `x += 2` and `set x += 2`, but never
+    // for an immutable binding.
+    compile_checked_i64("pub fnc main(): int { mut int x = 40; set x += 2; return x; }").unwrap();
     assert!(
-        compile_checked_i64("pub fnc main(): int { mut int x = 40; set x += 2; return x; }")
-            .is_err()
+        compile_checked_i64("pub fnc main(): int { const x = 40; set x += 2; return x; }").is_err()
     );
 }
 

@@ -363,6 +363,8 @@ struct NamedAggregate {
     fields: std::collections::BTreeMap<String, (bool, i64)>,
 }
 
+type ScalarBinding = (String, Option<i64>, usize);
+
 pub(crate) struct Parser<'a> {
     input: &'a str,
     pos: usize,
@@ -377,7 +379,7 @@ pub(crate) struct Parser<'a> {
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
-    bindings: Vec<(String, Option<i64>, usize)>,
+    bindings: Vec<ScalarBinding>,
     local_initializers: Vec<Expr>,
     named_aggregate_types: std::collections::BTreeMap<String, NamedAggregate>,
     named_aggregate_locals: std::collections::BTreeMap<String, NamedAggregate>,
@@ -1224,9 +1226,7 @@ impl<'a> Parser<'a> {
         self.node(Expr::InlineTask(Box::new(body)))
     }
 
-    fn scalar_captures(
-        &mut self,
-    ) -> Result<(Vec<Expr>, Vec<(String, Option<i64>, usize)>), String> {
+    fn scalar_captures(&mut self) -> Result<(Vec<Expr>, Vec<ScalarBinding>), String> {
         let mut captures = Vec::new();
         let mut bindings = Vec::new();
         for (index, name) in self.parameters.clone().into_iter().enumerate() {

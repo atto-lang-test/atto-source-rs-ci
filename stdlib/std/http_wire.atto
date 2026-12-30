@@ -4,6 +4,8 @@
 // ASCII header block. Caller MUST enforce 8192-byte head limit and strict UTF-8
 // before decoding; eventually std/net will own the socket and byte parser.
 // Fail closed on any unrecognized header, framing, or protocol feature.
+// The target admits visible ASCII except '#'. Host admits only the characters
+// of a DNS name, an IPv4 address or a bracketed IPv6 address, plus a port.
 define module http_wire as
   pub define class RequestHead as
     pub val String method;
@@ -11,6 +13,28 @@ define module http_wire as
     pub val String host;
     pub val bool keep_alive;
   end
+
+  // Space, controls, DEL and every non-ASCII scalar are outside 33..126.
+  fnc visible_target(String target): bool {
+    val points = target.codepoints();
+    for (const scalar of points) {
+      if scalar < 33 || scalar > 126 || scalar == 35 do return false; fi
+    }
+    return true;
+  }
+
+  // Character admission only, not a full authority parser.
+  fnc host_characters(String host): bool {
+    val points = host.codepoints();
+    for (const scalar of points) {
+      val bool digit_or_colon = scalar >= 48 && scalar <= 58;
+      val bool upper = scalar >= 65 && scalar <= 90;
+      val bool lower = scalar >= 97 && scalar <= 122;
+      val bool mark = scalar == 45 || scalar == 46 || scalar == 95 || scalar == 91 || scalar == 93;
+      if !(digit_or_colon || upper || lower || mark) do return false; fi
+    }
+    return true;
+  }
 
   pub fnc parse_head(String raw): Result<RequestHead, String> {
     if !raw.ends_with("\r\n\r\n") do
@@ -38,8 +62,7 @@ define module http_wire as
     if version neq "HTTP/1.1" do
       return Err("only HTTP/1.1 is supported");
     fi
-    if !target.starts_with("/") || target.starts_with("//") || target.contains_literal("#") ||
-       target.contains_literal("\r") || target.contains_literal("\n") || target.contains_literal("\t") do
+    if !target.starts_with("/") || target.starts_with("//") || !visible_target(target) do
       return Err("invalid origin-form target");
     fi
 
@@ -58,8 +81,7 @@ define module http_wire as
           return Err("duplicate Host");
         fi
         val parts = line.split_literal(" ");
-        if parts.size != 2 || parts.get(1) eq "" || parts.get(1).contains_literal("/") ||
-           parts.get(1).contains_literal("@") || parts.get(1).contains_literal("\\") do
+        if parts.size != 2 || parts.get(1) eq "" || !host_characters(parts.get(1)) do
           return Err("invalid Host");
         fi
         set host <- parts.get(1);

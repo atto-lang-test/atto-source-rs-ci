@@ -151,13 +151,13 @@ pub fn emit(args: &[OsString]) -> Result<Vec<u8>, String> {
         desc.define(format!("{text}\0").into_bytes().into_boxed_slice());
         module.define_data(data, &desc).map_err(|e| e.to_string())?;
         let addr = module.declare_data_in_func(data, b.func);
-        operands.push(b.ins().global_value(ptr, addr));
+        operands.push(b.ins().symbol_value(ptr, addr));
     }
     let callee = module.declare_func_in_func(launch, b.func);
     let call = b.ins().call(callee, &operands);
     let result = b.inst_results(call)[0];
     b.ins().return_(&[result]);
-    b.finalize();
+    b.finalize(module.target_config());
     module
         .define_function(id, &mut ctx)
         .map_err(|e| e.to_string())?;

@@ -1,11 +1,11 @@
 {
   "schema": "atto.comparator.parity-candidates.v1",
-  "snapshot_date": "2026-12-12",
+  "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "d22099e2868c4c119de59f4a0fb8b754be7fd6dd",
-    "tree": "cb38659cbfa1820c00f9c8726275968c99b60784",
-    "profile_blob": "6b46b728aca62a0ba882c2f89b4545886b384141"
+    "commit": "792ee309932febb4aec930fdc8658e51f2e4af14",
+    "tree": "4a3255424bf3b77287153fc5474b1d05534580f0",
+    "profile_blob": "0d4e2d75d6501be3c38bbdacdc19e20e84d9d85f"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -139,7 +139,7 @@
     {
       "name": "boolean-operators",
       "path": "play/examples/preview/boolean-operators.atto",
-      "blob": "2cfde7a4413bb576e2f60f1552a1c3b6623e2af2",
+      "blob": "8e346b0ce24fcc78edf7f32e64649cff5603c275",
       "return": "0",
       "stdout": "false\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n"
     },
@@ -263,6 +263,20 @@
       "stdout": ""
     },
     {
+      "name": "freeze-share",
+      "path": "play/examples/preview/freeze-share.atto",
+      "blob": "857e6c39e66b1724317421ab5f4e3ef83bffa9bc",
+      "return": "8080",
+      "stdout": "9000\n"
+    },
+    {
+      "name": "copy-deep-copy",
+      "path": "play/examples/preview/copy-deep-copy.atto",
+      "blob": "ad099d8d3e08c0514968e994b38e9e2d005d1970",
+      "return": "42",
+      "stdout": "original\ndifferent\n"
+    },
+    {
       "name": "guard",
       "path": "play/examples/preview/guard.atto",
       "blob": "eb6b95fb74d38ad2969ab7fc1cae6c246ea440a6",
@@ -342,7 +356,7 @@
     {
       "name": "caret-return",
       "path": "play/examples/preview/caret-return.atto",
-      "blob": "54aa26052eb2396eccc285b650f675d48db0e5ec",
+      "blob": "8e91c6796a3ff6f394d9e4b94cff2024d657c0dd",
       "return": "42",
       "stdout": ""
     },
@@ -368,6 +382,13 @@
       "stdout": ""
     },
     {
+      "name": "typeof-operator",
+      "path": "play/examples/preview/typeof-operator.atto",
+      "blob": "6cfea725dd844acdea27f8e42a169d8a5dcf0f50",
+      "return": "42",
+      "stdout": ""
+    },
+    {
       "name": "generic-inference-ascription",
       "path": "play/examples/preview/generic-inference-ascription.atto",
       "blob": "dccf7a47932c3be80b518a7b23c9e8eea1d0d1c5",
@@ -382,6 +403,13 @@
       "stdout": "Atto\n"
     },
     {
+      "name": "core-alloc-stdlib",
+      "path": "play/examples/preview/core-alloc-stdlib.atto",
+      "blob": "79e09cdf49398bc88b56562a42adbe2889ece386",
+      "return": "9",
+      "stdout": ""
+    },
+    {
       "name": "result-question-mark",
       "path": "play/examples/preview/result-question-mark.atto",
       "blob": "4ae9334f73cbaf74ae7b35a6a826bee8c8f8d065",
@@ -394,6 +422,13 @@
       "blob": "38bd75fb0c0bab19b2df3e83ad04281359b64bdb",
       "return": "42",
       "stdout": "finally\ncleanup\n"
+    },
+    {
+      "name": "ownership-bang-operators",
+      "path": "play/examples/preview/ownership-bang-operators.atto",
+      "blob": "4d7a23067cf6d5f87f3fd0c45750ff703f0aca5d",
+      "return": "19",
+      "stdout": "AdaAda\nLin\nGrace\n"
     },
     {
       "name": "copy-doublebang-flat-guest",

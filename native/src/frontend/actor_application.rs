@@ -168,11 +168,17 @@ pub fn parse(source: &str) -> Result<Option<Application>, String> {
     if let Some(i) = source.bytes().position(|b| matches!(b, 0 | 0x1b | 0x7f)) {
         return Err(invalid(i));
     }
+    // A counter turn consumes under 48 tokens including its output. Preserve the
+    // ordinary profile limit and grant bounded space for all 64 turns.
+    let token_limit = match prefix.nth(2) {
+        Some((_, r)) if &clean[r] == "state" => 4096,
+        _ => MAX_TOKENS,
+    };
     let mut count = 0;
     let mut next = || {
         let (k, r) = lex.next().ok_or_else(|| invalid(source.len()))?;
         count += 1;
-        if count > MAX_TOKENS {
+        if count > token_limit {
             return Err(invalid(r.start));
         }
         let spelling = &clean[r.clone()];

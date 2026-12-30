@@ -164,6 +164,7 @@ mod verified_quantities;
 mod measure_prelude;
 mod allocation_guarantees;
 pub mod verified_bounds;
+pub mod units;
 mod quantity_scale;
 /// Lock-pinned registry namespaces and bounded offline direct-function guest linking.
 pub mod registry_namespace;

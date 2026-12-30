@@ -84,7 +84,7 @@ pub(crate) fn lower(source: &str, tokens: &[Token]) -> R<Option<Lowered>> {
     lower_mode(source, tokens, false)
 }
 pub(crate) fn lower_mode(source: &str, tokens: &[Token], strict: bool) -> R<Option<Lowered>> {
-    let scalar_contract_profile = !strict && scalar_contract_header(tokens);
+    let scalar_contract_profile = scalar_contract_header(tokens);
     if !scalar_contract_profile && !has_declarations(tokens) { return Ok(None); }
     let mut p = Parser { tokens, at: 0, lines: source.lines().map(|l| l.chars().collect()).collect(),
         dimensions: BTreeMap::new(), bases: BTreeSet::new(), units: BTreeMap::new(), budget: 256, strict, scalar_contract_profile };

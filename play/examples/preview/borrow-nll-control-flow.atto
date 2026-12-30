@@ -10,10 +10,10 @@ end
 fnc observe_then_update(mut Ledger ledger, bool select_left): int {
   val left_view = borrow! ledger.left;
   let prior = 0;
-  if select_left then
-    prior = left_view;
+  if select_left do
+    set prior <- left_view;
   else
-    prior = left_view + 1;
+    set prior <- left_view + 1;
   fi
   // After BOTH branches join, left_view has no further reachable use.
   ledger.left += 1; // TARGET: same-scope write after non-lexical loan end

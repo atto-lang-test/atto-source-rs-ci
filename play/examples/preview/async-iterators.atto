@@ -10,7 +10,7 @@ suspends fnc measurements(): AsyncGenerator<int> {
 pub suspends fnc main(): int {
   let total = 0;
   for await value in measurements() do
-    total += value;
+    set total <- total + value;
   done
   return total; // 60
 }

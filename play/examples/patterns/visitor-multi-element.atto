@@ -17,7 +17,7 @@ define class FlagElement implements Element as
 end
 define class ScoreVisitor implements Visitor as
   pub visit_number(int n): int { return n * 2; }
-  pub visit_flag(bool value): int { if value then return 2; fi return 0; }
+  pub visit_flag(bool value): int { if value do return 2; fi return 0; }
 end
 pub fnc main(): int {
   const visitor = new ScoreVisitor();

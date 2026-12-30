@@ -1,7 +1,7 @@
 // Option • preserve index zero
 fnc index_of(int key): Option<int> {
-  if key eq 7 then return Some(0); fi
-  if key eq 9 then return Some(1); fi
+  if key eq 7 do return Some(0); fi
+  if key eq 9 do return Some(1); fi
   return None;
 }
 

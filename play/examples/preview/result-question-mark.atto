@@ -4,7 +4,7 @@
 // Err and None propagate early without panic or host-JavaScript simulation.
 // General Result<int,Error>, int.parse and generic ADT ? remain unverified.
 fnc read_number(bool accepted): Result<int,string> {
-  if !accepted then return Err("rejected"); fi
+  if !accepted do return Err("rejected"); fi
   return Ok(40);
 }
 
@@ -14,7 +14,7 @@ fnc calculate(bool accepted): Result<int,string> {
 }
 
 fnc read_option(bool present): Option<int> {
-  if !present then return None; fi
+  if !present do return None; fi
   return Some(12);
 }
 

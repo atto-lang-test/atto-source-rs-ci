@@ -30,7 +30,7 @@ const expected = {
     'const Vector<int> seed = [1, 2];',
     'val Vector<int> next = seed.appended(3);',
     'let Vector<int> current = next;',
-    'current = current.updated(0, 9);',
+    'set current <- current.updated(0, 9);',
     'INVALID: val mut Vector<int>',
   ],
   'immutable-list': [

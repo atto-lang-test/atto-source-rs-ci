@@ -21,7 +21,7 @@ pure fnc add(int a, int b): int {
 }
 
 fnc checked_value(bool valid): int throws(Error) {
-  if !valid then
+  if !valid do
     throw new Error("invalid value");
   fi
   return 42;

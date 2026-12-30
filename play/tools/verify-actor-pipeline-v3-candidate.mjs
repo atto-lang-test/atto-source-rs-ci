@@ -68,8 +68,8 @@ export async function verifyActorPipelineCandidate(candidatePath) {
     'end',
     'define actor Validate as',
     '  receive(ActorMail<' + payload + '> mail): void {',
-    payload === 'bool' ? '    if mail.value then emit(mail.value); fi' :
-      '    if mail.value > 0 then emit(mail.value); fi',
+    payload === 'bool' ? '    if mail.value do emit(mail.value); fi' :
+      '    if mail.value > 0 do emit(mail.value); fi',
     '    return;',
     '  }',
     'end',

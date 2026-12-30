@@ -6,24 +6,24 @@
 
 // stdlib/core/byte_budget.atto
 pub fnc can_fit_bytes(int used_bytes, int extra_bytes, int max_bytes): bool {
-  if used_bytes < 0 then return false; fi
-  if extra_bytes < 0 then return false; fi
-  if max_bytes < 0 then return false; fi
-  if used_bytes > max_bytes then return false; fi
+  if used_bytes < 0 do return false; fi
+  if extra_bytes < 0 do return false; fi
+  if max_bytes < 0 do return false; fi
+  if used_bytes > max_bytes do return false; fi
   return extra_bytes <= max_bytes - used_bytes;
 }
 
 // stdlib/alloc/policy/arena_lifecycle.atto
 pub fnc arena_next_generation(int generation, int maximum) -> int {
-  if generation < 1 || maximum < 2 then return -1; fi
-  if generation >= maximum then return -1; fi
+  if generation < 1 || maximum < 2 do return -1; fi
+  if generation >= maximum do return -1; fi
   return generation + 1;
 }
 
 // stdlib/std/compute.atto
 pub fnc compute_buffer_range_fits(int offset, int count, int total): bool {
-  if offset < 0 || count < 0 || total < 0 then return false; fi
-  if offset > total then return false; fi
+  if offset < 0 || count < 0 || total < 0 do return false; fi
+  if offset > total do return false; fi
   return count <= total - offset;
 }
 
@@ -36,10 +36,10 @@ pub fnc compute_upload_admit(
 }
 
 fnc prepare(int size, int generation, bool permitted): Result<int, string> {
-  if !can_fit_bytes(48, size, 64) then return Err("over budget"); fi
+  if !can_fit_bytes(48, size, 64) do return Err("over budget"); fi
   val next = arena_next_generation(generation, 10);
-  if next < 0 then return Err("generation exhausted"); fi
-  if !compute_upload_admit(48, size, 64, permitted, true) then
+  if next < 0 do return Err("generation exhausted"); fi
+  if !compute_upload_admit(48, size, 64, permitted, true) do
     return Err("upload denied");
   fi
   return Ok(next);
@@ -53,9 +53,9 @@ fnc report(int size, int generation, bool permitted): int {
 }
 
 pub fnc main(): int {
-  if report(17, 8, true) != -1 then return -2; fi
-  if report(16, 10, true) != -1 then return -3; fi
-  if report(16, 8, false) != -1 then return -4; fi
+  if report(17, 8, true) != -1 do return -2; fi
+  if report(16, 10, true) != -1 do return -3; fi
+  if report(16, 8, false) != -1 do return -4; fi
   return report(16, 8, true);
 }
 // INVALID: wrapping a generation counter to reuse a stale identity

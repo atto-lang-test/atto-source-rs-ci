@@ -9,7 +9,7 @@ end
 
 define actor Validate as
   receive(ActorMail<int> mail): void {
-    if mail.value > 0 then emit(mail.value); fi
+    if mail.value > 0 do emit(mail.value); fi
   }
 end
 

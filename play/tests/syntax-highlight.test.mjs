@@ -6,6 +6,7 @@ const find = (src, part) => tokenizeAtto(src).find(t=>t.text===part)?.kind;
 test('formatter-derived keywords and compiler types are highlighted', () => {
   const source='pub fnc main(): int { return 42; }';
   assert.equal(find(source,'pub'),'keyword');
+  assert.equal(find('set n <- n + 1;', 'set'), 'keyword');
   assert.equal(find(source,'fnc'),'keyword');
   assert.equal(find(source,'main'),'function');
   assert.equal(find(source,'int'),'type');
@@ -384,8 +385,8 @@ test('playground shows exact return-first bullet and begin spelling without prom
   ]);
   assert.match(source, /fnc int • double_answer\(int value\) ::\s+return value \* 2;\s+end/);
   assert.match(source, /int <- answer\(\)\s+return double_answer\(21\);\s+end/);
-  assert.match(source, /fnc int <- checked_double_begin\(int value\)\s+raises Foo\s+begin\s+if value > 3 then\s+raise! new Foo\(\);/);
-  assert.match(source, /fnc int <- checked_double_colon\(int value\)\s+raises Foo ::\s+if value > 3 then\s+raise! new Foo\(\);/);
+  assert.match(source, /fnc int <- checked_double_begin\(int value\)\s+raises Foo\s+begin\s+if value > 3 do\s+raise! new Foo\(\);/);
+  assert.match(source, /fnc int <- checked_double_colon\(int value\)\s+raises Foo ::\s+if value > 3 do\s+raise! new Foo\(\);/);
   assert.match(source, /return bullet_answer\("42", true\) \+ arrow_answer\(true, false, true\) - 42;/);
   assert.match(arrowGuest, /fnc int <- double_answer\(int value\)/);
   assert.match(arrowGuest, /begin\s+return value \* 2;\s+end/);

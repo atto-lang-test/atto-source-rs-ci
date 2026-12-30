@@ -32,6 +32,27 @@ fn reserved_units_never_fall_back_to_files() {
         "import namespace byte_ops from std.byte_ops;",
     ] {
         let source = format!("{header} pub fnc main(): int {{ return 1; }}");
-        assert!(compile_with_imports(&source, Path::new("main.atto"), |_| panic!("unexpected file lookup")).is_err(), "{source}");
+        let err = compile_with_imports(&source, Path::new("main.atto"), |_| panic!("unexpected file lookup")).expect_err(header);
+        if header.starts_with("import namespace byte_") {
+            assert_eq!(err.code, "E_IMPORT", "{source}: {err}");
+        }
+    }
+}
+
+#[test]
+fn byte_runtime_required_before_guest_admission() {
+    // Unsupported profile checks only. These are NOT receipts for the
+    // expected runtime, permission, or effect outcomes of CAS-003..010.
+    for source in [
+        include_str!("fixtures/core-alloc-std-v2/03-alloc-zeroed-write.atto"),
+        include_str!("fixtures/core-alloc-std-v2/04-alloc-immutable-negative.atto"),
+        include_str!("fixtures/core-alloc-std-v2/05-alloc-bounds-negative.atto"),
+        include_str!("fixtures/core-alloc-std-v2/06-std-bytes-equal.atto"),
+        include_str!("fixtures/core-alloc-std-v2/07-std-bytes-not-equal.atto"),
+        include_str!("fixtures/core-alloc-std-v2/08-direct-ownedbytes-negative.atto"),
+        include_str!("fixtures/core-alloc-std-v2/09-alloc-hidden-effect.atto"),
+        include_str!("fixtures/core-alloc-std-v2/10-std-hidden-effect.atto"),
+    ] {
+        compile_with_imports(source, Path::new("main.atto"), |_| panic!("unexpected guest fallback")).expect_err(source);
     }
 }

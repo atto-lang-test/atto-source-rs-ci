@@ -1,6 +1,6 @@
-//! Link with a trusted oresc one-message application object. This runtime
+//! Link with a trusted oresc chain or serial counter application object. This runtime
 //! owns up to eight synchronous actors with one slot each.
-//! The caller consumes its only output before observing physical termination.
+//! The caller consumes each output before observing physical termination.
 #[allow(dead_code)]
 #[path = "../src/receive_admission_v1.rs"]
 mod admission;
@@ -140,4 +140,86 @@ pub extern "C" fn atto_workers_run_one_v1(serial: i64, input: i64, count: i64) -
     } else {
         1
     }
+}
+
+fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) -> Result<(), ()> {
+    if !(1..=64).contains(&count) || state < 0 {
+        return Err(());
+    }
+    let trace = std::env::var_os("ATTO_TRACE_ONE").is_some();
+    let mut gate = Gate::<8, 1>::new(budget(child_limit()?));
+    let p = gate.reserve(budget(1)).map_err(|_| ())?;
+    let init = gate.begin_init(&p).map_err(|_| ())?;
+    let actor = FrameDispatcher::<i64, 1>::new(1, 1, Mode::Serial, 1, 0);
+    if !gate.complete_init(&init, actor.is_ok()).map_err(|_| ())? {
+        return Err(());
+    }
+    let actor = actor.map_err(|_| ())?;
+    if trace {
+        let _ = writeln!(std::io::stderr(), "ready Serial");
+    }
+    let mut out = std::io::stdout().lock();
+    let mut result = Ok(());
+    for i in 0..count {
+        // SAFETY: the compiler supplies this trusted scalar turn input accessor.
+        let mail = unsafe { atto_receive_one_v1(i) };
+        let lease = gate
+            .try_enter_receive_checked(&p)
+            .map_err(|_| ())?
+            .ok_or(())?;
+        let access = admission::StateAccess::Groups {
+            reads: 1,
+            writes: 1,
+        };
+        let ticket = actor
+            .submit_with_access(Kind::Data, mail, access)
+            .map_err(|_| ())?;
+        if trace {
+            let _ = writeln!(std::io::stderr(), "sent");
+        }
+        let outcome = actor
+            .dispatch(ticket, |frame| {
+                state = receive(state, *frame);
+                false
+            })
+            .map_err(|_| ())?;
+        if outcome != Outcome::CleanupReady {
+            return Err(());
+        }
+        actor.retire(ticket).map_err(|_| ())?;
+        gate.finish_receive(&lease).map_err(|_| ())?;
+        result = write!(out, "{state}")
+            .and_then(|_| out.flush())
+            .map_err(|_| ());
+        if result.is_err() {
+            break;
+        }
+        if trace {
+            let _ = writeln!(std::io::stderr(), "output");
+        }
+    }
+    actor.fence();
+    gate.retire(&p).map_err(|_| ())?;
+    if !actor.checkpoint_ready() {
+        return Err(());
+    }
+    drop(actor);
+    gate.release_after_quiescence(&p).map_err(|_| ())?;
+    if gate.usage() != [0; 4] {
+        return Err(());
+    }
+    result?;
+    if trace {
+        let _ = writeln!(std::io::stderr(), "done");
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn atto_workers_counter_v1(
+    initial: i64,
+    count: i64,
+    receive: extern "C" fn(i64, i64) -> i64,
+) -> i32 {
+    i32::from(counter(initial, count, receive).is_err())
 }

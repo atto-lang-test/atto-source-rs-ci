@@ -7,6 +7,7 @@ stdlib/alloc/env.atto	alloc	-	general
 stdlib/alloc/perf_trace_buffer.atto	alloc	classes,mutable_receivers,collections_closures	general
 stdlib/alloc/policy/arena_lifecycle.atto	alloc	-	general
 stdlib/alloc/policy/vec.atto	alloc	classes,mutable_receivers,collections_closures	general
+stdlib/alloc/reactive.atto	alloc	module_imports	general
 stdlib/alloc/secure.atto	alloc	classes,mutable_receivers,collections_closures	general
 stdlib/alloc/stats.atto	alloc	classes,mutable_receivers	general
 stdlib/alloc/string.atto	alloc	classes,mutable_receivers,int64_exact,collections_closures	general
@@ -39,6 +40,7 @@ stdlib/core/process_policy.atto	core	-	general
 stdlib/core/ptr.atto	core	-	general
 stdlib/core/random_philox.atto	core	-	general
 stdlib/core/random_range.atto	core	-	general
+stdlib/core/reactive.atto	core	-	general
 stdlib/core/result.atto	core	-	general
 stdlib/core/shard_route.atto	core	int64_exact	actors,distributed
 stdlib/core/size_math.atto	core	-	general
@@ -88,6 +90,7 @@ stdlib/std/path_windows.atto	std	-	general
 stdlib/std/perf.atto	std	-	general
 stdlib/std/policy/io.atto	std	classes,mutable_receivers,collections_closures	general
 stdlib/std/quic.atto	std	int64_exact	general
+stdlib/std/reactive.atto	std	-	general
 stdlib/std/reflect.atto	std	classes,mutable_receivers,collections_closures	general
 stdlib/std/stream_watermarks.atto	std	-	general
 stdlib/std/test_assert.atto	std	classes	general

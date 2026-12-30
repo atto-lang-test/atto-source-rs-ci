@@ -2,6 +2,7 @@
 //! Owned record and shared-reference types retain their declaration identity.
 //! All guest expressions are lowered to a typed graph before native emission.
 use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ const MAX_SOURCE: usize = 64 * 1024;
 const MAX_TOKENS: usize = 32768;
 const MAX_DEPTH: usize = 48;
 const MAX_FIELDS: usize = 16;
+const MAX_ARGUMENTS: usize = 128;
 const MAX_FUNCTIONS: usize = 512;
 const MAX_CLASSES: usize = 512;
 const MAX_LOCALS: usize = 256;
@@ -109,6 +111,7 @@ struct RawField {
     ty: TypeSyntax,
     public: bool,
     mutable: bool,
+    writable_ref: bool,
     init: Option<Expr>,
 }
 #[derive(Clone)]
@@ -122,6 +125,8 @@ struct RawClass {
 struct RawFunction {
     name: String,
     public: bool,
+    receiver_mut: bool,
+    routine: bool,
     params: Vec<Parameter>,
     result: TypeSyntax,
     body: Vec<Stmt>,
@@ -134,15 +139,34 @@ enum Expr {
     Text(String),
     Name(String),
     Member(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
     New(TypeSyntax, Vec<Expr>),
     Prefix(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Choose(Box<Expr>, Box<Expr>, Box<Expr>),
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindingFlavor {
+    Read,
+    MutableValue,
+    Rebind,
+    RebindMut,
+}
+impl BindingFlavor {
+    fn rebinds(self) -> bool {
+        matches!(self, Self::Rebind | Self::RebindMut)
+    }
+    fn writable(self) -> bool {
+        matches!(self, Self::MutableValue | Self::RebindMut)
+    }
+}
 #[derive(Clone)]
 enum Stmt {
-    Let(String, Option<TypeSyntax>, Expr),
+    Let(String, Option<TypeSyntax>, Expr, BindingFlavor),
+    Set(Expr, Expr),
+    For(Box<Stmt>, Expr, Box<Stmt>, Vec<Stmt>),
+    ForEach(String, Expr, Vec<Stmt>),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     Eval(Expr),
@@ -263,8 +287,29 @@ impl Parser {
         }
         Ok(TypeSyntax { name, args })
     }
-    fn parameters(&mut self) -> Result<Vec<Parameter>, String> {
+    fn parameters(&mut self, method: bool) -> Result<(Vec<Parameter>, bool), String> {
         self.need("(")?;
+        let mut receiver_mut = false;
+        let explicit_self = method
+            && (self.peek() == "self"
+                || (self.peek() == "mut"
+                    && self
+                        .tokens
+                        .get(self.at + 1)
+                        .is_some_and(|token| token == "self")));
+        if explicit_self {
+            receiver_mut = self.eat("mut");
+            self.need("self")?;
+            if self.eat(")") {
+                let params = if self.peek() == "(" {
+                    self.parameters(false)?.0
+                } else {
+                    Vec::new()
+                };
+                return Ok((params, receiver_mut));
+            }
+            self.need(",")?;
+        }
         let mut params = Vec::new();
         if self.peek() != ")" {
             loop {
@@ -293,7 +338,7 @@ impl Parser {
             }
         }
         self.need(")")?;
-        Ok(params)
+        Ok((params, receiver_mut))
     }
     fn arguments(&mut self, depth: usize) -> Result<Vec<Expr>, String> {
         self.need("(")?;
@@ -301,7 +346,7 @@ impl Parser {
         if self.peek() != ")" {
             loop {
                 args.push(self.expr(0, depth + 1)?);
-                if args.len() > MAX_FIELDS {
+                if args.len() > MAX_ARGUMENTS {
                     return Err(error("argument limit"));
                 }
                 if !self.eat(",") {
@@ -364,6 +409,12 @@ impl Parser {
                 value = Expr::Member(Box::new(value), self.name()?);
                 continue;
             }
+            if self.eat("[") {
+                let index = self.expr(0, depth + 1)?;
+                self.need("]")?;
+                value = Expr::Index(Box::new(value), Box::new(index));
+                continue;
+            }
             if self.peek() == "(" {
                 value = Expr::Call(Box::new(value), self.arguments(depth + 1)?);
                 continue;
@@ -424,6 +475,73 @@ impl Parser {
             Ok(Stmt::If(condition, yes, no))
         }
     }
+    fn binding_decl(&mut self) -> Result<Stmt, String> {
+        let flavor = if self.eat("let") {
+            if self.eat("mut") {
+                BindingFlavor::RebindMut
+            } else {
+                BindingFlavor::Rebind
+            }
+        } else if self.eat("val") {
+            if self.eat("mut") {
+                eprintln!("warning[redundant_mut]: val mut has the same ownership policy as val");
+            }
+            BindingFlavor::MutableValue
+        } else {
+            self.need("const")?;
+            if self.eat("mut") {
+                BindingFlavor::MutableValue
+            } else {
+                BindingFlavor::Read
+            }
+        };
+        let inferred = self.tokens.get(self.at + 1).is_some_and(|next| next == "=");
+        let ty = if inferred { None } else { Some(self.ty(0)?) };
+        let name = self.name()?;
+        self.need("=")?;
+        let value = self.expr(0, 0)?;
+        Ok(Stmt::Let(name, ty, value, flavor))
+    }
+    fn set_statement(&mut self) -> Result<Stmt, String> {
+        self.need("set")?;
+        let target = self.expr(8, 0)?;
+        let value = if self.eat("++") {
+            Expr::Binary("+".into(), Box::new(target.clone()), Box::new(Expr::Int(1)))
+        } else {
+            self.need("<-")?;
+            self.expr(0, 0)?
+        };
+        Ok(Stmt::Set(target, value))
+    }
+    fn for_statement(&mut self, depth: usize) -> Result<Stmt, String> {
+        self.need("(")?;
+        if self.peek() == "const"
+            && self
+                .tokens
+                .get(self.at + 2)
+                .is_some_and(|token| token == "of")
+        {
+            self.need("const")?;
+            let name = self.name()?;
+            self.need("of")?;
+            let array = self.expr(0, 0)?;
+            self.need(")")?;
+            self.need("{")?;
+            let body = self.statements(&["}"], depth + 1)?;
+            self.need("}")?;
+            return Ok(Stmt::ForEach(name, array, body));
+        }
+        let init = self.binding_decl()?;
+        self.need(";")?;
+        let condition = self.expr(0, 0)?;
+        self.need(";")?;
+        let step = self.set_statement()?;
+        self.need(")")?;
+        self.need("{")?;
+        let body = self.statements(&["}"], depth + 1)?;
+        self.need("}")?;
+        Ok(Stmt::For(Box::new(init), condition, Box::new(step), body))
+    }
     fn statements(&mut self, terminators: &[&str], depth: usize) -> Result<Vec<Stmt>, String> {
         if depth > MAX_DEPTH {
             return Err(error("statement nesting limit"));
@@ -433,14 +551,16 @@ impl Parser {
             if body.len() == MAX_LOCALS {
                 return Err(error("statement limit"));
             }
-            let statement = if self.eat("val") || self.eat("const") {
-                let inferred = self.tokens.get(self.at + 1).is_some_and(|next| next == "=");
-                let ty = if inferred { None } else { Some(self.ty(0)?) };
-                let name = self.name()?;
-                self.need("=")?;
-                let value = self.expr(0, 0)?;
+            let statement = if matches!(self.peek(), "val" | "const" | "let") {
+                let stmt = self.binding_decl()?;
                 self.need(";")?;
-                Stmt::Let(name, ty, value)
+                stmt
+            } else if self.peek() == "set" {
+                let stmt = self.set_statement()?;
+                self.need(";")?;
+                stmt
+            } else if self.eat("for") {
+                self.for_statement(depth)?
             } else if self.eat("return") || self.eat("^") {
                 let value = if self.peek() == ";" {
                     None
@@ -460,8 +580,14 @@ impl Parser {
         }
         Ok(body)
     }
-    fn function(&mut self, name: String, public: bool) -> Result<RawFunction, String> {
-        let params = self.parameters()?;
+    fn function(
+        &mut self,
+        name: String,
+        public: bool,
+        method: bool,
+        routine: bool,
+    ) -> Result<RawFunction, String> {
+        let (params, receiver_mut) = self.parameters(method)?;
         if !self.eat(":") {
             self.need("->")?;
         }
@@ -479,6 +605,8 @@ impl Parser {
         Ok(RawFunction {
             name,
             public,
+            receiver_mut,
+            routine,
             params,
             result,
             body,
@@ -493,10 +621,18 @@ impl Parser {
             let member_public = self.eat("pub");
             if matches!(self.peek(), "val" | "final" | "let") {
                 let mutable = self.eat("let");
-                if !mutable {
-                    self.at += 1;
+                let writable_ref = mutable || self.eat("val");
+                if !writable_ref {
+                    self.need("final")?;
                 }
-                let mutable = self.eat("mut") || mutable;
+                if self.eat("mut") {
+                    if !writable_ref {
+                        return Err(error("final field cannot request mutable referent"));
+                    }
+                    eprintln!(
+                        "warning[redundant_mut]: fixed val field already admits ownership-checked referent mutation"
+                    );
+                }
                 let ty = self.ty(0)?;
                 let field = self.name()?;
                 let init = if self.eat("=") {
@@ -513,12 +649,13 @@ impl Parser {
                     ty,
                     public: member_public,
                     mutable,
+                    writable_ref,
                     init,
                 });
             } else {
                 self.eat("fnc");
                 let method = self.name()?;
-                methods.push(self.function(method, member_public)?);
+                methods.push(self.function(method, member_public, true, false)?);
                 if methods.len() >= MAX_FUNCTIONS {
                     return Err(error("method limit"));
                 }
@@ -561,11 +698,12 @@ impl Parser {
             } else if self.eat("class") {
                 classes.push(self.class(public)?);
             } else {
-                if !self.eat("fnc") {
+                let routine = !self.eat("fnc");
+                if routine {
                     self.need("routine")?;
                 }
                 let name = self.name()?;
-                functions.push(self.function(name, public)?);
+                functions.push(self.function(name, public, false, routine)?);
             }
             if functions.len() + classes.len() > MAX_FUNCTIONS {
                 return Err(error("declaration limit"));
@@ -648,10 +786,16 @@ pub(crate) enum Ty {
     Void,
     Class(usize),
     Shared(usize),
+    Array(usize),
+    Option(usize),
+    Result(usize),
 }
 impl Ty {
     fn owner(self) -> bool {
-        matches!(self, Self::Class(_) | Self::Shared(_))
+        matches!(
+            self,
+            Self::Class(_) | Self::Shared(_) | Self::Array(_) | Self::Option(_) | Self::Result(_)
+        )
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -659,6 +803,7 @@ enum Access {
     Copy,
     Own,
     Read,
+    Write,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Unary {
@@ -690,18 +835,33 @@ pub(crate) enum Value {
     Unary(Unary, Box<Value>),
     Binary(Binary, Box<Value>, Box<Value>),
     Choose(Box<Value>, Box<Value>, Box<Value>),
-    New(usize, Vec<Value>),
+    New(usize, u64, Vec<Value>),
     Field(usize, usize, Box<Value>),
     Call(usize, Vec<Value>),
     Replace(Box<Value>, Box<Value>, Box<Value>),
+    TextLength(Box<Value>),
+    StartsWith(Box<Value>, Box<Value>),
+    ArrayNew(Vec<Value>),
+    ArraySize(Box<Value>),
+    ArrayGet(Box<Value>, Box<Value>),
+    ArrayAdd(Box<Value>, Box<Value>),
+    Sum(i64, i64, Option<Box<Value>>),
+    SumTest(i64, i64, Box<Value>),
+    SumUnwrap(i64, i64, Box<Value>),
+    Print(Ty, Box<Value>),
 }
 pub(crate) enum Instruction {
     Let(usize, Value),
+    Set(usize, Value),
+    SetField(usize, usize, Value, Value),
+    For(Vec<Instruction>, Value, Vec<Instruction>, Vec<Instruction>),
+    ForEach(usize, usize, usize, Value, Vec<Instruction>),
     Return(Option<Value>),
     If(Value, Vec<Instruction>, Vec<Instruction>),
     Eval(Value),
 }
 pub(crate) struct Function {
+    pub(crate) routine: bool,
     pub(crate) parameters: usize,
     pub(crate) locals: usize,
     pub(crate) body: Vec<Instruction>,
@@ -710,11 +870,16 @@ pub(crate) struct Program {
     pub(crate) functions: Vec<Function>,
     pub(crate) entry: usize,
     pub(crate) uses_text: bool,
+    pub(crate) uses_arrays: bool,
+    pub(crate) uses_stdout: bool,
 }
 struct TypedValue {
     ty: Ty,
     access: Access,
     value: Value,
+    root: Option<usize>,
+    place: Option<usize>,
+    writable: bool,
 }
 impl TypedValue {
     fn plain(ty: Ty, value: Value) -> Self {
@@ -722,6 +887,9 @@ impl TypedValue {
             ty,
             access: Access::Copy,
             value,
+            root: None,
+            place: None,
+            writable: false,
         }
     }
     fn owned(ty: Ty, value: Value) -> Self {
@@ -729,6 +897,9 @@ impl TypedValue {
             ty,
             access: Access::Own,
             value,
+            root: None,
+            place: None,
+            writable: !matches!(ty, Ty::Shared(_)),
         }
     }
     fn borrowed(ty: Ty, value: Value) -> Self {
@@ -740,6 +911,9 @@ impl TypedValue {
                 Access::Copy
             },
             value,
+            root: None,
+            place: None,
+            writable: false,
         }
     }
     fn expect(self, expected: Ty, own: bool) -> Result<Value, String> {
@@ -758,9 +932,11 @@ struct Field {
     ty: Ty,
     public: bool,
     mutable: bool,
+    writable_ref: bool,
     init: Option<Expr>,
 }
 struct Class {
+    unit: usize,
     public: bool,
     fields: Vec<Field>,
 }
@@ -771,9 +947,11 @@ struct Formal {
     loan: Loan,
 }
 struct Signature {
+    name: String,
     unit: usize,
     owner: Option<usize>,
     public: bool,
+    routine: bool,
     params: Vec<Formal>,
     result: Ty,
     body: Vec<Stmt>,
@@ -783,12 +961,97 @@ struct Declarations {
     classes: Vec<Class>,
     class_names: HashMap<(usize, String), usize>,
     functions: Vec<Signature>,
-    function_names: HashMap<(usize, String), usize>,
-    method_names: HashMap<(usize, String), usize>,
+    function_names: HashMap<(usize, String, usize), usize>,
+    method_names: HashMap<(usize, String, usize), usize>,
+    array_types: RefCell<Vec<Ty>>,
+    option_types: RefCell<Vec<Ty>>,
+    result_types: RefCell<Vec<(Ty, Ty)>>,
 }
 impl Declarations {
+    fn array_type(&self, element: Ty) -> Ty {
+        let mut types = self.array_types.borrow_mut();
+        if let Some(index) = types.iter().position(|existing| *existing == element) {
+            return Ty::Array(index);
+        }
+        let index = types.len();
+        types.push(element);
+        Ty::Array(index)
+    }
+    fn array_element(&self, id: usize) -> Ty {
+        self.array_types.borrow()[id]
+    }
+    fn option_type(&self, element: Ty) -> Ty {
+        let mut types = self.option_types.borrow_mut();
+        if let Some(index) = types.iter().position(|existing| *existing == element) {
+            return Ty::Option(index);
+        }
+        let index = types.len();
+        types.push(element);
+        Ty::Option(index)
+    }
+    fn result_type(&self, success: Ty, failure: Ty) -> Ty {
+        let mut types = self.result_types.borrow_mut();
+        if let Some(index) = types
+            .iter()
+            .position(|existing| *existing == (success, failure))
+        {
+            return Ty::Result(index);
+        }
+        let index = types.len();
+        types.push((success, failure));
+        Ty::Result(index)
+    }
+    fn sum_schema(ty: Ty) -> Option<i64> {
+        // Distinct nominal record schema spaces, independent of class IDs.
+        match ty {
+            Ty::Option(index) => Some((1 << 20) + index as i64),
+            Ty::Result(index) => Some((1 << 21) + index as i64),
+            _ => None,
+        }
+    }
+    fn sum_payload(&self, ty: Ty, success: bool) -> Result<Ty, String> {
+        match ty {
+            Ty::Option(index) if success => Ok(self.option_types.borrow()[index]),
+            Ty::Result(index) => {
+                let (ok, err) = self.result_types.borrow()[index];
+                Ok(if success { ok } else { err })
+            }
+            _ => Err(error("sum payload type does not match variant")),
+        }
+    }
     fn resolve_type(&self, unit: usize, ty: &TypeSyntax) -> Result<Ty, String> {
         if let [name] = ty.name.as_slice() {
+            if name == "Option" {
+                let [element] = ty.args.as_slice() else {
+                    return Err(error("Option requires one payload type"));
+                };
+                let element = self.resolve_type(unit, element)?;
+                if element == Ty::Void {
+                    return Err(error("void Option payload"));
+                }
+                return Ok(self.option_type(element));
+            }
+            if name == "Result" {
+                let [success, failure] = ty.args.as_slice() else {
+                    return Err(error("Result requires success and failure payload types"));
+                };
+                let success = self.resolve_type(unit, success)?;
+                let failure = self.resolve_type(unit, failure)?;
+                if success == Ty::Void || failure == Ty::Void {
+                    return Err(error("void Result payload"));
+                }
+                return Ok(self.result_type(success, failure));
+            }
+            if name == "Array" {
+                let [element] = ty.args.as_slice() else {
+                    return Err(error("Array requires one element type"));
+                };
+                let element = self.resolve_type(unit, element)?;
+                if element == Ty::Void {
+                    return Err(error("Array cannot contain void"));
+                }
+                return Ok(self.array_type(element));
+            }
             if name == "Shared" {
                 let [payload] = ty.args.as_slice() else {
                     return Err(error("Shared requires one nominal payload"));
@@ -854,7 +1117,7 @@ impl Declarations {
                             visit(declarations, child, visiting, known)
                         }
                         Ty::Int | Ty::Bool | Ty::Text => true,
-                        Ty::Void => false,
+                        Ty::Void | Ty::Array(_) | Ty::Option(_) | Ty::Result(_) => false,
                     }
             });
             visiting.remove(&index);
@@ -885,7 +1148,11 @@ impl Declarations {
             params.push(Formal {
                 name: "self".into(),
                 ty: Ty::Class(class),
-                loan: Loan::Borrow,
+                loan: if function.receiver_mut {
+                    Loan::BorrowMut
+                } else {
+                    Loan::Borrow
+                },
             });
         }
         let mut names = params
@@ -895,7 +1162,7 @@ impl Declarations {
         for param in function.params {
             let ty = self.resolve_type(unit, &param.ty)?;
             if ty == Ty::Void
-                || param.loan == Loan::BorrowMut
+                || (param.loan == Loan::BorrowMut && !matches!(ty, Ty::Class(_) | Ty::Array(_)))
                 || (!ty.owner() && param.loan != Loan::Default)
             {
                 return Err(error("unsupported parameter ownership"));
@@ -918,18 +1185,23 @@ impl Declarations {
         let result = self.resolve_type(unit, &function.result)?;
         self.validate_frozen_type(result)?;
         let index = self.functions.len();
+        let callable_name = function.name.clone();
         let inserted = if let Some(class) = owner {
-            self.method_names.insert((class, function.name), index)
+            self.method_names
+                .insert((class, function.name, params.len() - 1), index)
         } else {
-            self.function_names.insert((unit, function.name), index)
+            self.function_names
+                .insert((unit, function.name, params.len()), index)
         };
         if inserted.is_some() {
             return Err(error("duplicate callable"));
         }
         self.functions.push(Signature {
+            name: callable_name,
             unit,
             owner,
             public: function.public,
+            routine: function.routine,
             params,
             result,
             body: function.body,
@@ -944,6 +1216,9 @@ impl Declarations {
             functions: Vec::new(),
             function_names: HashMap::new(),
             method_names: HashMap::new(),
+            array_types: RefCell::new(Vec::new()),
+            option_types: RefCell::new(Vec::new()),
+            result_types: RefCell::new(Vec::new()),
         };
         for (unit, module) in result.units.iter().enumerate() {
             for class in &module.classes {
@@ -959,6 +1234,7 @@ impl Declarations {
                     return Err(error("duplicate class"));
                 }
                 result.classes.push(Class {
+                    unit,
                     public: class.public,
                     fields: Vec::new(),
                 });
@@ -979,6 +1255,7 @@ impl Declarations {
                         ty,
                         public: field.public,
                         mutable: field.mutable,
+                        writable_ref: field.writable_ref,
                         init: field.init,
                     });
                 }
@@ -991,9 +1268,21 @@ impl Declarations {
                 if let Some(init) = &field.init {
                     let actual = match init {
                         Expr::Int(_) => Ty::Int,
+                        Expr::Prefix(op, operand)
+                            if op == "-" && matches!(operand.as_ref(), Expr::Int(_)) =>
+                        {
+                            Ty::Int
+                        }
                         Expr::Bool(_) => Ty::Bool,
                         Expr::Text(_) => Ty::Text,
-                        _ => return Err(error("nonconstant field initializer")),
+                        Expr::New(ty, args) if args.is_empty() => {
+                            let ty = result.resolve_type(class.unit, ty)?;
+                            if !matches!(ty, Ty::Array(_)) {
+                                return Err(error("unsupported default owner initializer"));
+                            }
+                            ty
+                        }
+                        _ => return Err(error("unsupported field initializer")),
                     };
                     if actual != field.ty {
                         return Err(error("field initializer type mismatch"));
@@ -1022,6 +1311,8 @@ struct Binding {
     access: Access,
     index: usize,
     moved: bool,
+    flavor: BindingFlavor,
+    loan_root: Option<usize>,
 }
 type Scope = HashMap<String, Binding>;
 struct Checker<'a> {
@@ -1029,7 +1320,10 @@ struct Checker<'a> {
     signature: &'a Signature,
     locals: usize,
     uses_text: bool,
+    uses_arrays: bool,
+    uses_stdout: bool,
     temporary_loans: HashSet<usize>,
+    temporary_exclusive: HashSet<usize>,
 }
 impl Checker<'_> {
     fn bind(
@@ -1038,9 +1332,20 @@ impl Checker<'_> {
         name: String,
         ty: Ty,
         access: Access,
+        flavor: BindingFlavor,
+        loan_root: Option<usize>,
     ) -> Result<usize, String> {
+        let scalar_shadow = scope.get(&name).is_some_and(|binding| {
+            binding.flavor.rebinds() && flavor.rebinds() && !binding.ty.owner() && !ty.owner()
+        });
+        if matches!(
+            name.as_str(),
+            "Option" | "Result" | "Some" | "None" | "Ok" | "Err" | "Array"
+        ) {
+            return Err(error("prelude name cannot be shadowed"));
+        }
         if self.locals >= MAX_LOCALS
-            || scope.contains_key(&name)
+            || (scope.contains_key(&name) && !scalar_shadow)
             || self.declarations.units[self.signature.unit]
                 .imports
                 .contains_key(&name)
@@ -1056,6 +1361,8 @@ impl Checker<'_> {
                 access,
                 index,
                 moved: false,
+                flavor,
+                loan_root,
             },
         );
         Ok(index)
@@ -1074,11 +1381,200 @@ impl Checker<'_> {
         if !binding.ty.owner()
             || binding.access != Access::Own
             || self.temporary_loans.contains(&binding.index)
+            || self.temporary_exclusive.contains(&binding.index)
+            || scope
+                .values()
+                .any(|other| other.loan_root == Some(binding.index))
         {
             return Err(error("take requires an owner"));
         }
         scope.get_mut(name).expect("checked binding").moved = true;
         Ok(TypedValue::owned(binding.ty, Value::Local(binding.index)))
+    }
+    fn acquire_write(
+        &mut self,
+        scope: &Scope,
+        mut value: TypedValue,
+        previous_reads: &HashSet<usize>,
+    ) -> Result<TypedValue, String> {
+        if !value.writable || !value.ty.owner() || matches!(value.ty, Ty::Shared(_)) {
+            return Err(error("exclusive loan requires writable object authority"));
+        }
+        if value.root.is_none() && value.access != Access::Own {
+            return Err(error("exclusive loan has unresolved origin"));
+        }
+        if let Some(root) = value.root {
+            if previous_reads.contains(&root)
+                || self.temporary_exclusive.contains(&root)
+                || scope
+                    .values()
+                    .any(|other| other.loan_root == Some(root) && Some(other.index) != value.place)
+            {
+                return Err(error("conflicting rooted mutable loan"));
+            }
+            self.temporary_loans.remove(&root);
+            self.temporary_exclusive.insert(root);
+        }
+        value.access = Access::Write;
+        Ok(value)
+    }
+    fn mutable_field(
+        &self,
+        receiver: &TypedValue,
+        name: &str,
+    ) -> Result<(usize, usize, Ty), String> {
+        let Ty::Class(class) = receiver.ty else {
+            return Err(error("field writer requires a nominal owner"));
+        };
+        let (index, field) = self.declarations.classes[class]
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.name == name)
+            .ok_or_else(|| error("unknown mutable field"))?;
+        if !field.mutable
+            || (!field.public && self.signature.owner != Some(class))
+            || field.ty.owner()
+        {
+            return Err(error(
+                "field is private, fixed, or requires owned replacement lowering",
+            ));
+        }
+        Ok((class, index, field.ty))
+    }
+    fn array_get(
+        &mut self,
+        scope: &mut Scope,
+        array: TypedValue,
+        index: &Expr,
+        projection: bool,
+    ) -> Result<TypedValue, String> {
+        let Ty::Array(kind) = array.ty else {
+            return Err(error("indexed receiver must be Array"));
+        };
+        let element = self.declarations.array_element(kind);
+        let index = self.expression(scope, index)?.expect(Ty::Int, false)?;
+        if array.access == Access::Own && element.owner() {
+            return Err(error("element loan from temporary Array"));
+        }
+        let mut value = TypedValue::borrowed(
+            element,
+            Value::ArrayGet(Box::new(array.value), Box::new(index)),
+        );
+        if element.owner() {
+            value.root = array.root;
+            value.place = array.place;
+            value.writable = projection && array.writable && !matches!(element, Ty::Shared(_));
+        }
+        self.uses_arrays = true;
+        Ok(value)
+    }
+    fn expression_expected(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        expected: Option<Ty>,
+    ) -> Result<TypedValue, String> {
+        if matches!(expr, Expr::Name(name) if name == "None") {
+            let Some(ty @ Ty::Option(_)) = expected else {
+                return Err(error("None requires contextual Option type"));
+            };
+            return Ok(TypedValue::owned(
+                ty,
+                Value::Sum(
+                    Declarations::sum_schema(ty).expect("Option schema"),
+                    0,
+                    None,
+                ),
+            ));
+        }
+        if let Expr::Call(callee, args) = expr
+            && let Expr::Name(variant) = callee.as_ref()
+            && matches!(variant.as_str(), "Some" | "Ok" | "Err")
+        {
+            let [payload] = args.as_slice() else {
+                return Err(error("sum constructor arity"));
+            };
+            let (ty, tag, payload) = if variant == "Some" {
+                let (ty, payload) = match expected {
+                    Some(ty @ Ty::Option(_)) => {
+                        let element = self.declarations.sum_payload(ty, true)?;
+                        (
+                            ty,
+                            self.expression_expected(scope, payload, Some(element))?
+                                .expect(element, element.owner())?,
+                        )
+                    }
+                    Some(_) => return Err(error("Some requires Option context")),
+                    None => {
+                        let value = self.expression_expected(scope, payload, None)?;
+                        if value.ty == Ty::Void {
+                            return Err(error("void Some payload"));
+                        }
+                        let element = value.ty;
+                        let ty = self.declarations.option_type(element);
+                        (ty, value.expect(element, element.owner())?)
+                    }
+                };
+                (ty, 1, payload)
+            } else {
+                let Some(ty @ Ty::Result(_)) = expected else {
+                    return Err(error("Ok/Err require contextual Result type"));
+                };
+                let success = variant == "Ok";
+                let element = self.declarations.sum_payload(ty, success)?;
+                let value = self
+                    .expression_expected(scope, payload, Some(element))?
+                    .expect(element, element.owner())?;
+                (ty, i64::from(success), value)
+            };
+            return Ok(TypedValue::owned(
+                ty,
+                Value::Sum(
+                    Declarations::sum_schema(ty).expect("sum schema"),
+                    tag,
+                    Some(Box::new(payload)),
+                ),
+            ));
+        }
+        if let Expr::Choose(condition, yes, no) = expr
+            && expected.is_some()
+        {
+            return self.choose_expected(scope, condition, yes, no, expected);
+        }
+        self.expression(scope, expr)
+    }
+    fn choose_expected(
+        &mut self,
+        scope: &mut Scope,
+        condition: &Expr,
+        yes: &Expr,
+        no: &Expr,
+        expected: Option<Ty>,
+    ) -> Result<TypedValue, String> {
+        let condition = self.expression(scope, condition)?.expect(Ty::Bool, false)?;
+        let mut alternate = scope.clone();
+        let yes = self.expression_expected(scope, yes, expected)?;
+        let no = self.expression_expected(&mut alternate, no, expected.or(Some(yes.ty)))?;
+        if yes.ty != no.ty
+            || yes.access != no.access
+            || (yes.ty.owner() && yes.access != Access::Own && yes.root != no.root)
+        {
+            return Err(error("conditional expression type/ownership mismatch"));
+        }
+        Self::merge_moves(scope, &alternate);
+        Ok(TypedValue {
+            ty: yes.ty,
+            access: yes.access,
+            root: if yes.root == no.root { yes.root } else { None },
+            place: if yes.place == no.place {
+                yes.place
+            } else {
+                None
+            },
+            writable: yes.writable && no.writable,
+            value: Value::Choose(Box::new(condition), Box::new(yes.value), Box::new(no.value)),
+        })
     }
     fn expression(&mut self, scope: &mut Scope, expr: &Expr) -> Result<TypedValue, String> {
         let result = match expr {
@@ -1086,14 +1582,46 @@ impl Checker<'_> {
             Expr::Bool(n) => TypedValue::plain(Ty::Bool, Value::Int(i64::from(*n))),
             Expr::Text(s) => TypedValue::plain(Ty::Text, Value::Text(s.clone())),
             Expr::Name(name) => {
-                let local = Self::local(scope, name)?;
-                if local.ty.owner() {
-                    self.temporary_loans.insert(local.index);
+                if name == "None" {
+                    return Err(error("None requires contextual Option type"));
                 }
-                TypedValue::borrowed(local.ty, Value::Local(local.index))
+                let local = Self::local(scope, name)?;
+                let mut value = TypedValue::borrowed(local.ty, Value::Local(local.index));
+                if local.ty.owner() {
+                    let root = local.loan_root.unwrap_or(local.index);
+                    if self.temporary_exclusive.contains(&root)
+                        || scope.values().any(|other| {
+                            other.loan_root == Some(root)
+                                && other.access == Access::Write
+                                && other.index != local.index
+                        })
+                    {
+                        return Err(error("read conflicts with exclusive object loan"));
+                    }
+                    self.temporary_loans.insert(root);
+                    value.root = Some(root);
+                    value.place = Some(local.index);
+                    value.writable = !matches!(local.ty, Ty::Shared(_))
+                        && (local.access == Access::Write
+                            || (local.access == Access::Own && local.flavor.writable()));
+                }
+                value
             }
             Expr::Member(receiver, name) => {
                 let receiver = self.expression(scope, receiver)?;
+                if receiver.ty == Ty::Text && name == "length" {
+                    return Ok(TypedValue::plain(
+                        Ty::Int,
+                        Value::TextLength(Box::new(receiver.value)),
+                    ));
+                }
+                if matches!(receiver.ty, Ty::Array(_)) && name == "size" {
+                    self.uses_arrays = true;
+                    return Ok(TypedValue::plain(
+                        Ty::Int,
+                        Value::ArraySize(Box::new(receiver.value)),
+                    ));
+                }
                 let class = match receiver.ty {
                     Ty::Class(id) | Ty::Shared(id) => id,
                     _ => return Err(error("field receiver must be nominal")),
@@ -1110,13 +1638,32 @@ impl Checker<'_> {
                 if receiver.access == Access::Own && field.ty.owner() {
                     return Err(error("loan from temporary record"));
                 }
-                TypedValue::borrowed(
+                let mut value = TypedValue::borrowed(
                     field.ty,
                     Value::Field(class, index, Box::new(receiver.value)),
-                )
+                );
+                if field.ty.owner() {
+                    value.root = receiver.root;
+                    value.place = receiver.place;
+                    value.writable = receiver.writable
+                        && field.writable_ref
+                        && !matches!(field.ty, Ty::Shared(_));
+                }
+                value
+            }
+            Expr::Index(array, index) => {
+                let array = self.expression(scope, array)?;
+                self.array_get(scope, array, index, true)?
             }
             Expr::New(ty, arguments) => {
                 let ty = self.declarations.resolve_type(self.signature.unit, ty)?;
+                if matches!(ty, Ty::Array(_)) {
+                    if !arguments.is_empty() {
+                        return Err(error("Array constructor requires no arguments"));
+                    }
+                    self.uses_arrays = true;
+                    return Ok(TypedValue::owned(ty, Value::ArrayNew(Vec::new())));
+                }
                 let Ty::Class(class) = ty else {
                     return Err(error("new requires nominal class"));
                 };
@@ -1127,19 +1674,43 @@ impl Checker<'_> {
                 }
                 let mut actuals = arguments.iter();
                 let mut values = Vec::new();
+                let mutable_mask = fields
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |mask, (index, field)| {
+                        if field.mutable {
+                            mask | (1 << index)
+                        } else {
+                            mask
+                        }
+                    });
                 for field in fields {
                     let value = if let Some(initial) = field.init {
-                        // Initialized fields are declaration-scoped constants in this profile.
-                        if !matches!(initial, Expr::Int(_) | Expr::Bool(_) | Expr::Text(_)) {
-                            return Err(error("nonconstant field initializer"));
+                        match initial {
+                            Expr::New(_, _) if matches!(field.ty, Ty::Array(_)) => {
+                                self.uses_arrays = true;
+                                TypedValue::owned(field.ty, Value::ArrayNew(Vec::new()))
+                            }
+                            Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) => {
+                                self.expression(scope, &initial)?
+                            }
+                            Expr::Prefix(ref op, ref operand)
+                                if op == "-" && matches!(operand.as_ref(), Expr::Int(_)) =>
+                            {
+                                self.expression(scope, &initial)?
+                            }
+                            _ => return Err(error("unsupported default field initializer")),
                         }
-                        self.expression(scope, &initial)?
                     } else {
-                        self.expression(scope, actuals.next().expect("checked arity"))?
+                        self.expression_expected(
+                            scope,
+                            actuals.next().expect("checked arity"),
+                            Some(field.ty),
+                        )?
                     };
                     values.push(value.expect(field.ty, true)?);
                 }
-                TypedValue::owned(ty, Value::New(class, values))
+                TypedValue::owned(ty, Value::New(class, mutable_mask, values))
             }
             Expr::Prefix(op, operand) => match op.as_str() {
                 "take!" => {
@@ -1176,11 +1747,18 @@ impl Checker<'_> {
                     TypedValue::owned(Ty::Shared(class), inner.value)
                 }
                 "borrow!" => {
-                    let inner = self.expression(scope, operand)?;
+                    let mut inner = self.expression(scope, operand)?;
                     if !inner.ty.owner() {
                         return Err(error("borrow requires an object"));
                     }
-                    TypedValue::borrowed(inner.ty, inner.value)
+                    inner.access = Access::Read;
+                    inner.writable = false;
+                    inner
+                }
+                "borrow! mut" | "mut" => {
+                    let before = self.temporary_loans.clone();
+                    let inner = self.expression(scope, operand)?;
+                    self.acquire_write(scope, inner, &before)?
                 }
                 "copy!" => {
                     let inner = self.expression(scope, operand)?;
@@ -1240,28 +1818,21 @@ impl Checker<'_> {
                 )
             }
             Expr::Choose(condition, yes, no) => {
-                let condition = self.expression(scope, condition)?.expect(Ty::Bool, false)?;
-                let mut alternate = scope.clone();
-                let yes = self.expression(scope, yes)?;
-                let no = self.expression(&mut alternate, no)?;
-                if yes.ty != no.ty || yes.access != no.access {
-                    return Err(error("conditional expression type/ownership mismatch"));
-                }
-                Self::merge_moves(scope, &alternate);
-                TypedValue {
-                    ty: yes.ty,
-                    access: yes.access,
-                    value: Value::Choose(
-                        Box::new(condition),
-                        Box::new(yes.value),
-                        Box::new(no.value),
-                    ),
-                }
+                self.choose_expected(scope, condition, yes, no, None)?
             }
-            Expr::Call(callee, args) => self.call(scope, callee, args)?,
+            Expr::Call(callee, args) => {
+                if matches!(callee.as_ref(), Expr::Name(name) if matches!(name.as_str(), "Some" | "Ok" | "Err"))
+                {
+                    return self.expression_expected(scope, expr, None);
+                }
+                self.call(scope, callee, args)?
+            }
         };
         if result.ty == Ty::Text {
             self.uses_text = true;
+        }
+        if matches!(result.ty, Ty::Array(_)) {
+            self.uses_arrays = true;
         }
         if let Ty::Shared(class) = result.ty
             && !self.declarations.frozen(class)
@@ -1282,23 +1853,144 @@ impl Checker<'_> {
             Expr::Name(name) => *self
                 .declarations
                 .function_names
-                .get(&(unit, name.clone()))
-                .ok_or_else(|| error(format!("unknown function {name}")))?,
+                .get(&(unit, name.clone(), args.len()))
+                .ok_or_else(|| error(format!("unknown function or arity {name}")))?,
             Expr::Member(receiver, name) => {
+                if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "stdio")
+                    && name == "println"
+                {
+                    if !self.signature.routine {
+                        return Err(error("blocking stdio.println requires a routine"));
+                    }
+                    let [arg] = args else {
+                        return Err(error("stdio.println arity"));
+                    };
+                    let value = self.expression(scope, arg)?;
+                    if !matches!(value.ty, Ty::Int | Ty::Bool | Ty::Text) {
+                        return Err(error("unsupported stdout value"));
+                    }
+                    self.uses_stdout = true;
+                    self.uses_text = true;
+                    return Ok(TypedValue::plain(
+                        Ty::Void,
+                        Value::Print(value.ty, Box::new(value.value)),
+                    ));
+                }
+                if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "Array")
+                    && name == "of"
+                {
+                    let mut values = Vec::new();
+                    let mut element = None;
+                    for arg in args {
+                        let value = self.expression(scope, arg)?;
+                        let ty = *element.get_or_insert(value.ty);
+                        if ty == Ty::Void {
+                            return Err(error("Array.of cannot contain void"));
+                        }
+                        values.push(value.expect(ty, ty.owner())?);
+                    }
+                    let element = element
+                        .ok_or_else(|| error("empty Array.of requires explicit Array type"))?;
+                    self.uses_arrays = true;
+                    return Ok(TypedValue::owned(
+                        self.declarations.array_type(element),
+                        Value::ArrayNew(values),
+                    ));
+                }
                 if let Expr::Name(alias) = receiver.as_ref()
                     && let Some(imported) = self.declarations.units[unit].imports.get(alias)
                 {
                     let index = *self
                         .declarations
                         .function_names
-                        .get(&(*imported, name.clone()))
-                        .ok_or_else(|| error("unknown imported member"))?;
+                        .get(&(*imported, name.clone(), args.len()))
+                        .ok_or_else(|| error("unknown imported member or arity"))?;
                     if !self.declarations.functions[index].public {
                         return Err(error("private imported function"));
                     }
                     index
                 } else {
-                    let receiver = self.expression(scope, receiver)?;
+                    let previous_reads = self.temporary_loans.clone();
+                    let mut receiver = self.expression(scope, receiver)?;
+                    if let Some(schema) = Declarations::sum_schema(receiver.ty) {
+                        if !args.is_empty() {
+                            return Err(error("sum inspection arity"));
+                        }
+                        let option = matches!(receiver.ty, Ty::Option(_));
+                        let success = match name.as_str() {
+                            "is_some" if option => Some(true),
+                            "is_none" if option => Some(false),
+                            "is_ok" if !option => Some(true),
+                            "is_err" if !option => Some(false),
+                            _ => None,
+                        };
+                        if let Some(success) = success {
+                            return Ok(TypedValue::plain(
+                                Ty::Bool,
+                                Value::SumTest(
+                                    schema,
+                                    i64::from(success),
+                                    Box::new(receiver.value),
+                                ),
+                            ));
+                        }
+                        if name == "unwrap" {
+                            let payload = self.declarations.sum_payload(receiver.ty, true)?;
+                            if payload == Ty::Text {
+                                self.uses_text = true;
+                            }
+                            let value = Value::SumUnwrap(schema, 1, Box::new(receiver.value));
+                            return Ok(if payload.owner() {
+                                if receiver.access == Access::Own {
+                                    TypedValue::owned(payload, value)
+                                } else {
+                                    let mut result = TypedValue::borrowed(payload, value);
+                                    result.root = receiver.root;
+                                    result.place = receiver.place;
+                                    result
+                                }
+                            } else {
+                                TypedValue::plain(payload, value)
+                            });
+                        }
+                        return Err(error("unsupported typed sum operation"));
+                    }
+                    if let Ty::Array(kind) = receiver.ty {
+                        return match name.as_str() {
+                            "get" => {
+                                let [index] = args else {
+                                    return Err(error("Array.get arity"));
+                                };
+                                self.array_get(scope, receiver, index, false)
+                            }
+                            "add" => {
+                                let [element] = args else {
+                                    return Err(error("Array.add arity"));
+                                };
+                                let element_type = self.declarations.array_element(kind);
+                                let element = self
+                                    .expression_expected(scope, element, Some(element_type))?
+                                    .expect(element_type, element_type.owner())?;
+                                receiver = self.acquire_write(scope, receiver, &previous_reads)?;
+                                self.uses_arrays = true;
+                                Ok(TypedValue::plain(
+                                    Ty::Void,
+                                    Value::ArrayAdd(Box::new(receiver.value), Box::new(element)),
+                                ))
+                            }
+                            _ => Err(error(format!("unsupported Array operation {name}"))),
+                        };
+                    }
+                    if receiver.ty == Ty::Text && name == "starts_with" {
+                        let [prefix] = args else {
+                            return Err(error("starts_with arity"));
+                        };
+                        let prefix = self.expression(scope, prefix)?.expect(Ty::Text, false)?;
+                        return Ok(TypedValue::plain(
+                            Ty::Bool,
+                            Value::StartsWith(Box::new(receiver.value), Box::new(prefix)),
+                        ));
+                    }
                     if receiver.ty == Ty::Text && name == "replace_literal" {
                         let [needle, replacement] = args else {
                             return Err(error("replace_literal arity"));
@@ -1323,12 +2015,15 @@ impl Checker<'_> {
                     let index = *self
                         .declarations
                         .method_names
-                        .get(&(class, name.clone()))
-                        .ok_or_else(|| error(format!("unknown method {name}")))?;
+                        .get(&(class, name.clone(), args.len()))
+                        .ok_or_else(|| error(format!("unknown method or arity {name}")))?;
                     if self.signature.owner != Some(class)
                         && !self.declarations.functions[index].public
                     {
                         return Err(error("private method"));
+                    }
+                    if self.declarations.functions[index].params[0].loan == Loan::BorrowMut {
+                        receiver = self.acquire_write(scope, receiver, &previous_reads)?;
                     }
                     actuals.push(receiver.value);
                     index
@@ -1337,11 +2032,35 @@ impl Checker<'_> {
             _ => return Err(error("unsupported callable expression")),
         };
         let signature = &self.declarations.functions[index];
+        if signature.routine && !self.signature.routine {
+            return Err(error("fnc cannot call blocking routine"));
+        }
         if actuals.len() + args.len() != signature.params.len() {
             return Err(error("call arity mismatch"));
         }
         for (arg, formal) in args.iter().zip(&signature.params[actuals.len()..]) {
-            let value = self.expression(scope, arg)?;
+            let previous_reads = self.temporary_loans.clone();
+            let mut value = self.expression_expected(scope, arg, Some(formal.ty))?;
+            if formal.loan == Loan::BorrowMut && value.access != Access::Write {
+                // A proven exclusive incoming loan can be forwarded to a
+                // compatible exclusive formal. A bare owning value cannot
+                // acquire a new mutable loan by this rule.
+                if matches!(arg, Expr::Name(name) if Self::local(scope, name)?.access == Access::Write)
+                {
+                    value = self.acquire_write(scope, value, &previous_reads)?;
+                } else {
+                    return Err(error(format!(
+                        "mutable formal {} requires explicit exclusive argument",
+                        formal.name
+                    )));
+                }
+            }
+            if formal.loan != Loan::BorrowMut
+                && value.access == Access::Write
+                && formal.loan == Loan::Take
+            {
+                return Err(error("cannot consume an exclusive loan"));
+            }
             actuals.push(value.expect(formal.ty, formal.loan == Loan::Take)?);
         }
         let ty = signature.result;
@@ -1368,37 +2087,152 @@ impl Checker<'_> {
         let mut returned = false;
         for statement in body {
             self.temporary_loans.clear();
+            self.temporary_exclusive.clear();
             if returned {
                 return Err(error("unreachable statement"));
             }
             match statement {
-                Stmt::Let(name, annotation, value) => {
-                    let value = self.expression(scope, value)?;
-                    let ty = annotation
+                Stmt::Let(name, annotation, expression, flavor) => {
+                    let projected = matches!(expression, Expr::Member(..) | Expr::Index(..))
+                        || matches!(expression, Expr::Call(callee, _) if matches!(callee.as_ref(), Expr::Member(_, method) if method == "get" || method == "unwrap"));
+                    let annotation = annotation
                         .as_ref()
                         .map(|ty| self.declarations.resolve_type(self.signature.unit, ty))
-                        .transpose()?
-                        .unwrap_or(value.ty);
+                        .transpose()?;
+                    let value = self.expression_expected(scope, expression, annotation)?;
+                    let ty = annotation.unwrap_or(value.ty);
                     if ty == Ty::Void {
                         return Err(error("void binding"));
                     }
-                    let expression = value.expect(ty, ty.owner())?;
-                    let index = self.bind(
-                        scope,
+                    if ty != value.ty {
+                        return Err(error("local annotation type mismatch"));
+                    }
+                    let (access, root) = if !ty.owner() {
+                        (Access::Copy, None)
+                    } else if value.access == Access::Own {
+                        (Access::Own, None)
+                    } else if value.access == Access::Write
+                        && flavor.writable()
+                        && value.root.is_some()
+                    {
+                        (Access::Write, value.root)
+                    } else if value.access == Access::Read
+                        && (*flavor == BindingFlavor::Read || projected)
+                        && value.root.is_some()
+                    {
+                        (Access::Read, value.root)
+                    } else {
+                        return Err(error(
+                            "local object binding requires an owner or an admitted scoped loan",
+                        ));
+                    };
+                    let expression = value.value;
+                    let index = self.bind(scope, name.clone(), ty, access, *flavor, root)?;
+                    result.push(Instruction::Let(index, expression));
+                }
+                Stmt::Set(target, value) => match target {
+                    Expr::Name(name) => {
+                        let binding = Self::local(scope, name)?.clone();
+                        if !binding.flavor.rebinds() || binding.ty.owner() {
+                            return Err(error("set requires a rebindable scalar"));
+                        }
+                        let value = self.expression(scope, value)?.expect(binding.ty, false)?;
+                        result.push(Instruction::Set(binding.index, value));
+                    }
+                    Expr::Member(receiver, name) => {
+                        let before = self.temporary_loans.clone();
+                        let receiver = self.expression(scope, receiver)?;
+                        let (class, index, ty) = self.mutable_field(&receiver, name)?;
+                        // Evaluate the target once. A RHS may read the same
+                        // receiver before the write, but cannot move it.
+                        let rhs = self.expression(scope, value)?.expect(ty, false)?;
+                        let receiver = self.acquire_write(scope, receiver, &before)?;
+                        result.push(Instruction::SetField(class, index, receiver.value, rhs));
+                    }
+                    _ => return Err(error("set requires a mutable local or field place")),
+                },
+                Stmt::For(init, condition, step, body) => {
+                    let mut loop_scope = scope.clone();
+                    let (init, _) =
+                        self.statements(&mut loop_scope, std::slice::from_ref(init.as_ref()))?;
+                    Self::merge_moves(scope, &loop_scope);
+                    self.temporary_loans.clear();
+                    self.temporary_exclusive.clear();
+                    let before = loop_scope.clone();
+                    let condition = self
+                        .expression(&mut loop_scope, condition)?
+                        .expect(Ty::Bool, false)?;
+                    let mut body_scope = loop_scope.clone();
+                    let (body, _) = self.statements(&mut body_scope, body)?;
+                    let (step, _) =
+                        self.statements(&mut loop_scope, std::slice::from_ref(step.as_ref()))?;
+                    // The loop can repeat. No loop condition/body/step may
+                    // consume an owner that survives from a previous iteration.
+                    for (name, original) in before {
+                        if original.ty.owner()
+                            && (loop_scope[&name].moved != original.moved
+                                || body_scope[&name].moved != original.moved)
+                        {
+                            return Err(error("loop-carried owner move has no ownership join"));
+                        }
+                    }
+                    result.push(Instruction::For(init, condition, step, body));
+                }
+                Stmt::ForEach(name, array, body) => {
+                    let array = self.expression(scope, array)?;
+                    let Ty::Array(kind) = array.ty else {
+                        return Err(error("for-of requires Array"));
+                    };
+                    let element = self.declarations.array_element(kind);
+                    let mut loop_scope = scope.clone();
+                    let array_index = self.bind(
+                        &mut loop_scope,
+                        format!("$array{}", self.locals),
+                        array.ty,
+                        Access::Read,
+                        BindingFlavor::Read,
+                        array.root,
+                    )?;
+                    let root = array.root.unwrap_or(array_index);
+                    let counter_index = self.bind(
+                        &mut loop_scope,
+                        format!("$index{}", self.locals),
+                        Ty::Int,
+                        Access::Copy,
+                        BindingFlavor::Rebind,
+                        None,
+                    )?;
+                    let element_index = self.bind(
+                        &mut loop_scope,
                         name.clone(),
-                        ty,
-                        if ty.owner() {
-                            Access::Own
+                        element,
+                        if element.owner() {
+                            Access::Read
                         } else {
                             Access::Copy
                         },
+                        BindingFlavor::Read,
+                        if element.owner() { Some(root) } else { None },
                     )?;
-                    result.push(Instruction::Let(index, expression));
+                    let (body, _) = self.statements(&mut loop_scope, body)?;
+                    for (name, original) in scope.iter() {
+                        if original.ty.owner() && loop_scope[name].moved != original.moved {
+                            return Err(error("for-of consumes a loop-carried owner"));
+                        }
+                    }
+                    self.uses_arrays = true;
+                    result.push(Instruction::ForEach(
+                        array_index,
+                        counter_index,
+                        element_index,
+                        array.value,
+                        body,
+                    ));
                 }
                 Stmt::Return(value) => {
                     let expression = match value {
                         Some(value) => Some(
-                            self.expression(scope, value)?
+                            self.expression_expected(scope, value, Some(self.signature.result))?
                                 .expect(self.signature.result, true)?,
                         ),
                         None if self.signature.result == Ty::Void => None,
@@ -1443,21 +2277,29 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
     let declarations = Declarations::build(graph.units)?;
     let entry = *declarations
         .function_names
-        .get(&(root_id, "main".into()))
+        .get(&(root_id, "main".into(), 0))
         .ok_or_else(|| error("main is missing"))?;
     let signature = &declarations.functions[entry];
-    if !signature.public || !signature.params.is_empty() || signature.result != Ty::Int {
-        return Err(error("expected public int main without parameters"));
+    if !signature.public
+        || !signature.params.is_empty()
+        || !matches!(signature.result, Ty::Int | Ty::Void)
+    {
+        return Err(error("expected public int or void main without parameters"));
     }
     let mut functions = Vec::new();
     let mut uses_text = false;
+    let mut uses_arrays = false;
+    let mut uses_stdout = false;
     for signature in &declarations.functions {
         let mut checker = Checker {
             declarations: &declarations,
             signature,
             locals: 0,
             uses_text: false,
+            uses_arrays: false,
+            uses_stdout: false,
             temporary_loans: HashSet::new(),
+            temporary_exclusive: HashSet::new(),
         };
         let mut scope = Scope::new();
         for param in &signature.params {
@@ -1468,15 +2310,25 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
                 if param.ty.owner() {
                     if param.loan == Loan::Take {
                         Access::Own
+                    } else if param.loan == Loan::BorrowMut {
+                        Access::Write
                     } else {
                         Access::Read
                     }
                 } else {
                     Access::Copy
                 },
+                if param.loan == Loan::BorrowMut || param.loan == Loan::Take {
+                    BindingFlavor::MutableValue
+                } else {
+                    BindingFlavor::Read
+                },
+                None,
             )?;
         }
-        let (mut body, returned) = checker.statements(&mut scope, &signature.body)?;
+        let (mut body, returned) = checker
+            .statements(&mut scope, &signature.body)
+            .map_err(|err| format!("{err} in callable {}", signature.name))?;
         if !returned {
             if signature.result != Ty::Void {
                 return Err(error("missing return on a control-flow path"));
@@ -1484,15 +2336,20 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
             body.push(Instruction::Return(None));
         }
         functions.push(Function {
+            routine: signature.routine,
             parameters: signature.params.len(),
             locals: checker.locals,
             body,
         });
         uses_text |= checker.uses_text;
+        uses_arrays |= checker.uses_arrays;
+        uses_stdout |= checker.uses_stdout;
     }
     Ok(Program {
         functions,
         entry,
         uses_text,
+        uses_arrays,
+        uses_stdout,
     })
 }

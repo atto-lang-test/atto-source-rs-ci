@@ -58,6 +58,89 @@ POSITIVES = {
         }
     """,
 }
+MUTABLE = """define class Counter as
+    pub let int count = 0;
+    pub add(mut self)(int n): void { set self.count <- self.count + n; return; }
+end
+"""
+POSITIVES["mutable-method-loop"] = MUTABLE + """
+    fnc bump(borrow! mut Counter c): void { c.add(3); return; }
+    pub fnc main(): int {
+        val c = new Counter();
+        let int total = 0;
+        for (let int i = 0; i < 7; set i++) {
+            c.add(i);
+            set total <- total + 2;
+        }
+        bump(mut c);
+        let int v = total;
+        let int v = v + 4;
+        const Counter read = c;
+        return v + read.count;
+    }
+"""
+POSITIVES["scoped-exclusive-loan"] = MUTABLE + """
+    pub fnc main(): int {
+        val c = new Counter();
+        if true do
+            val alias = borrow! mut c;
+            alias.add(42);
+        fi
+        return c.count;
+    }
+"""
+
+POSITIVES["checked-typed-arrays"] = MUTABLE + """
+    pub fnc main(): int {
+        val nums = Array.of(1, 2, 3);
+        let int sum = 0;
+        for (const n of nums) { set sum <- sum + n; }
+        val items = new Array<Counter>();
+        items.add(new Counter());
+        if true do
+            val item = borrow! mut items[0];
+            item.add(36);
+        fi
+        val read = items.get(0);
+        return sum + read.count;
+    }
+"""
+POSITIVES["multiple-array-regions"] = """
+    fnc make(int value): Array<int> { return Array.of(value); }
+    pub fnc main(): int {
+        val nested = new Array<Array<int>>();
+        for (let int i=0; i<130; set i++) { nested.add(make(i)); }
+        return nested.get(100).get(0) - nested.get(58).get(0);
+    }
+"""
+POSITIVES["unicode-scalar-length"] = r"""
+    pub fnc main(): int {
+        val String text = "Aé😀é\u0000\uFFFF";
+        if text.length == 7 && text.starts_with("Aé😀") && !text.starts_with("😀") do return 42; fi
+        return 0;
+    }
+"""
+
+POSITIVES["tagged-sum-context"] = """
+    fnc maybe(bool yes): Option<int> { if yes do return Some(42); fi return None; }
+    fnc checked(bool yes): Result<Option<int>,String> { return yes ? Ok(maybe(true)) : Err("denied"); }
+    pub fnc main(): int {
+        val accepted = checked(true);
+        val rejected = checked(false);
+        val missing = maybe(false);
+        if accepted.is_ok() && rejected.is_err() && missing.is_none() do
+            return checked(true).unwrap().unwrap();
+        fi
+        return 0;
+    }
+"""
+POSITIVES["bounded-recursive-method"] = """
+    define class Counter as
+        pub triangular(int n):int { if n == 0 do return 0; fi return n + self.triangular(n-1); }
+    end
+    pub fnc main():int { val counter = new Counter(); return counter.triangular(8) + 6; }
+"""
+
 NEGATIVES = {
     "scalar-identity": "pub fnc main(): int { if 1 is 1 do return 42; fi return 0; }",
     "value-equality": WITNESS + "pub fnc main(): int {" + TWO + "if a eq b do return 42; fi return 0;}",
@@ -71,6 +154,36 @@ NEGATIVES = {
     "moved-owner": WITNESS + "pub fnc main(): int {" + TWO + "val Shared<Witness> c = take! a; if c is a do return 42; fi return 0;}",
     "consumed-share-owner": WITNESS + "pub fnc main(): int {val Witness a = new Witness(); val Shared<Witness> shared = share! a; val Shared<Witness> other = share! a; return 42;}",
     "argument-loan-conflict": WITNESS + "fnc check(borrow! Shared<Witness> a, take! Shared<Witness> b):int{return 42;} pub fnc main():int{" + TWO + "return check(borrow! a, take! a);}",
+}
+
+NEGATIVES.update({
+    "read-formal-write": MUTABLE + "fnc bad(borrow! Counter c):void { c.add(1); return; } pub fnc main():int {return 42;}",
+    "exclusive-required": MUTABLE + "fnc bump(mut Counter c):void { c.add(1); return; } pub fnc main():int {val c = new Counter(); bump(c); return 42;}",
+    "read-alias-conflict": MUTABLE + "pub fnc main():int {val c=new Counter(); const Counter loan=c; c.add(1); return 42;}",
+    "write-alias-conflict": MUTABLE + "pub fnc main():int {val c=new Counter(); val writer=borrow! mut c; return c.count;}",
+    "readonly-owner-write": MUTABLE + "pub fnc main():int {const Counter c=new Counter(); c.add(1); return 42;}",
+    "fixed-rebind": "pub fnc main():int {val int n=1; set n <- 42; return n;}",
+})
+
+NEGATIVES.update({
+    "array-element-type": "pub fnc main():int {val a = new Array<int>(); a.add(true); return 42;}",
+    "array-heterogeneous": "pub fnc main():int {val a = Array.of(1, true); return 42;}",
+    "array-live-element-loan": MUTABLE + "pub fnc main():int {val a=new Array<Counter>(); a.add(new Counter()); val loan=a.get(0); a.add(new Counter()); return 42;}",
+    "array-iterator-mutation": "pub fnc main():int {val a=Array.of(1); for(const n of a){a.add(2);} return 42;}",
+    "array-borrowed-element-transfer": MUTABLE + "pub fnc main():int {val a=new Array<Counter>(); val c=new Counter(); a.add(c); return 42;}",
+})
+NEGATIVES.update({
+    "owner-let-readonly": "pub fnc main():int {let Array<int> a=new Array<int>(); a.add(1); return 42;}",
+    "unresolved-sum": "pub fnc main():int {val a=Ok(42); return 42;}",
+    "sum-wrong-type": "pub fnc main():int {val Option<int> a=Some(true); return 42;}",
+    "recursive-routine": "routine f(int n):int {return f(n-1);} pub fnc main():int{return 42;}",
+})
+
+FAILURES = {
+    "array-bounds": "pub fnc main():int {val a=Array.of(1); return a.get(-1);}",
+    "sum-unwrap-failure": "pub fnc main():int {val Option<int> a=None; return a.unwrap();}",
+    "recursive-depth": "fnc f(int n):int{return f(n+1);} pub fnc main():int{return f(0);}",
+    "array-budget": "pub fnc main():int {val outer=new Array<Array<int>>(); for(let int i=0;i<4097;set i++){outer.add(new Array<int>());} return 42;}",
 }
 
 HOST = """#include <stdint.h>
@@ -166,7 +279,7 @@ def main():
         host = work / "host.c"
         host.write_text(HOST)
         fixtures = []
-        for name, source in (POSITIVES | NEGATIVES).items():
+        for name, source in (POSITIVES | NEGATIVES | FAILURES).items():
             path = work / f"{name}.atto"
             path.write_text(source)
             fixtures.append((name, path))
@@ -181,10 +294,14 @@ def main():
             object_path.write_bytes(result.stdout)
             for opt in ("-O0", "-O2"):
                 binary = work / f"{name}{opt}"
-                subprocess.run([args.cc, opt, *flags, host, object_path, runtime / "NativeRecordRegion.c", "-o", binary], check=True, timeout=30)
+                active_host = host
+                if name in FAILURES:
+                    active_host = work / "failure.c"
+                    active_host.write_text(HOST.replace("== 0 && value == 42", "!= 0 && value == -1"))
+                subprocess.run([args.cc, opt, *flags, "-I", runtime.parent.parent, "-pthread", active_host, object_path, runtime / "NativeRecordRegion.c", runtime / "NativeIntArrayRegion.c", runtime / "NativeStringRegion.c", "-o", binary], check=True, timeout=30)
                 guest = subprocess.run([binary], capture_output=True, env=env, timeout=10)
                 assert guest.returncode == 0 and not guest.stdout and not guest.stderr, (name, guest)
-    print(f"Verified {len(POSITIVES) + 1} native identity guests at O0/O2 and {len(NEGATIVES)} rejected cases")
+    print(f"Verified {len(POSITIVES) + 1} native nominal guests at O0/O2 and {len(NEGATIVES)} rejected cases, {len(FAILURES)} checked runtime failures")
 
 
 if __name__ == "__main__":

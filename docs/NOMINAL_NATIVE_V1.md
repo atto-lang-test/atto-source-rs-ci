@@ -26,11 +26,31 @@ equality refuse references. `take!` consumes a local owner, and an explicit
 borrow cannot supply an owned field or return. Moving an owner while a
 prior argument in the same expression holds its loan fails before emission.
 
-This profile admits bounded synchronous read-only nominal classes, methods,
-immutable strings and scalar control flow, including separately imported
-public classes and functions. Mutable object methods, explicit constructors,
-collections, tagged sums, general suspension and actor transfer require
-additional lowering. The current invocation arena has no tracing collector.
+The profile also admits rebindable scalar locals, native checked loops,
+mutable nominal methods with exclusive receivers, explicit mutable call loans,
+scoped read loans, checked scalar field writes, typed Array construction,
+iteration, checked projections, and context-typed Option/Result constructors,
+variant tests and unwrap. Array elements retain their nominal payload type;
+array allocation and cleanup use the shared checked native array-region ABI.
+The invocation owns a bounded table of native array regions and authenticates
+logical array indices before dereferencing runtime handles. All allocated arrays
+and records retire at synchronous root exit, including failure paths. This is
+an invocation-lifetime arena without a tracing collector. Long-lived actor or
+server storage needs separate lifetime and ownership retirement lowering.
+Arity-distinct method overloads link independently. Ordinary function and method
+recursion has a checked native call-depth bound; routine recursion rejects.
+Synchronous routine stdout writes use checked String region views and direct OS
+writes on the current thread. The String region has console capability disabled,
+and no secondary output worker is started.
+Explicit constructors, interface dispatch, general suspension and actor transfer
+require additional lowering.
 
 Native execution verification uses the actual shared runtime source:
 `python3 tests/native_nominal_identity.py --compiler target/debug/orescranelift --runtime <pinned-native-runtime-path> --sanitize`.
+
+The complete external routing library and its actual source guests can be
+executed with `python3 tests/native_nominal_router.py --compiler
+target/debug/orescranelift --router <pinned-routing-package> --runtime
+<pinned-native-runtime-path> --output <receipt-directory> --sanitize`. Each
+fixture is compiled to an object and linked with only the shared runtime and
+the entry wrapper. Expected stdout is compared byte-for-byte.

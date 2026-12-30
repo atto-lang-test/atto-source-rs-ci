@@ -523,8 +523,10 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
     ['val List<int> original = [2,3]; val List<int> prefixed = original.prepended(1); val List<int> empty = []; return prefixed[0]+original[0];', 3n],
     ['let Vector<int> a = [4,8]; val Vector<int> old = a; set a <- a.updated(0,a[1]); return old[0]+a[0];', 12n],
+    ['val Vector<int> _items = [42]; return _items[0];', 42n],
   ];
   const rejected = [
+    'val Vector<int> _ = [42]; return _[0];',
     'val Map<string,int> m = {"x" => 1}; return m.get("absent").unwrap();',
     'val Map<string,int> m = {"x" => 1, "x" => 2}; return m.len();',
     'val Map<string,int> m = {"x" => true}; return m.len();',

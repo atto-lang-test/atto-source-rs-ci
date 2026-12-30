@@ -633,6 +633,11 @@ fn persistent_sequence_diagnostics_match_spec_in_both_compilers() {
         ("let Vector<int> data = [1,2,3]; data[0] = 42;", "E_IMMUTABLE"),
         ("val data = [];", "E_TYPE_INFERENCE"),
         ("val n = 42; const Vector<int> data = [n];", "E_NON_CONST_INITIALIZER"),
+        // Collection lowering must preserve the ordinary wildcard diagnostic.
+        ("val Vector<int> _ = [42];", "E_WILDCARD_BINDING"),
+        ("const _: List<int> = [];", "E_WILDCARD_BINDING"),
+        ("let _ as Set<int> = Set.of(1);", "E_WILDCARD_BINDING"),
+        ("val Vector<int> a = [1]; val Map<string,int> _ = {};", "E_WILDCARD_BINDING"),
     ] {
         let source = format!("pub fnc main(): int {{ {body} return 0; }}");
         let frame = pack(&[("main.atto", &source)], 0);

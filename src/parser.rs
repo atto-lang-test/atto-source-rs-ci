@@ -4876,6 +4876,11 @@ impl Parser {
                     Some(name) => name,
                     None => self.ident("a variable name")?.0,
                 };
+                // Scalar replacement can erase the binding before the ordinary checker sees it.
+                if name == "_" {
+                    return Err(Diagnostic::new(pos, "E_WILDCARD_BINDING",
+                        "'_' is a pattern wildcard, not a whole local binding"));
+                }
                 if self.state_method && name == "s" {
                     return Err(Diagnostic::new(pos, "E_STATE_BORROW", "cannot shadow the critical lease binder"));
                 }

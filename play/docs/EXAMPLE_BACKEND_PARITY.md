@@ -209,3 +209,8 @@ ATTO_EXPECT_GROUPED_IMPORTS=1 ATTO_EXPECT_ALL_IMPORT_KINDS=1 \
 The test checks the six collection files and the owned Dyn interface example
 in both editors. It serves the candidate only on loopback. Release files,
 digests, default test expectations and picker admission stay unchanged.
+
+The independent options `ATTO_EXPECT_NEGATED_CONDITIONALS=1` and
+`ATTO_EXPECT_GENERIC_DEFAULTS=1` add the negated conditional and generic
+default examples respectively. Each runs the same checked-in source in both
+editors and requires an empty stdout and a return value of 42.

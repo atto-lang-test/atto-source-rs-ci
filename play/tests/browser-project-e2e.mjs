@@ -30,9 +30,7 @@ const expectAllImportKinds = process.env.ATTO_EXPECT_ALL_IMPORT_KINDS === '1';
 if (expectAllImportKinds) assert.ok(candidate && expectPackage, 'all import kinds qualification requires the package candidate');
 if (expectBrowserConstructs) assert.ok(candidate && expectPackage, 'language construct qualification requires the package candidate');
 // Candidate-only qualification does not change admission on the public pin.
-const galleryCandidate = process.env.ATTO_EXPECT_COLLECTION_GALLERY === '1';
-if (galleryCandidate) assert.ok(candidate && expectProject, 'collection gallery requires a project candidate');
-const galleryCases = [
+const galleryCases = process.env.ATTO_EXPECT_COLLECTION_GALLERY === '1' ? [
   ['immutable-vector-const', 9],
   ['immutable-vector-updates', 139],
   ['immutable-vector-rebinding', 10],
@@ -40,7 +38,11 @@ const galleryCases = [
   ['immutable-map-set', 60],
   ['immutable-collection-pipelines', 14],
   ['dyn-interfaces', 0, 'hello\n']
-];
+] : [];
+if (process.env.ATTO_EXPECT_GENERIC_DEFAULTS === '1') galleryCases.push(['generic-defaults', 42]);
+if (process.env.ATTO_EXPECT_NEGATED_CONDITIONALS === '1') galleryCases.push(['ifnot-unless-guard', 42]);
+const galleryCandidate = galleryCases.length > 0;
+if (galleryCandidate) assert.ok(candidate && expectProject, 'gallery checks require a project candidate');
 const browserConstructs = [
   ['hex and defaulted generics', 'fnc answer<T=int>(T n): T { return n; } pub fnc main(): int { val n = 0x2a; return answer(n); }'],
   ['string-keyed maps', 'pub fnc main(): int { val map: Map<string,int> = {"answer" => 42}; return map.get("answer").expect("missing"); }'],
@@ -701,7 +703,7 @@ try {
         assert.match(output, footer, name);
         assert.equal(output.replace(footer, ''), stdout + 'main() → ' + value, name);
       }
-      console.log('PASS: six persistent collections and Dyn execute in both editors');
+      console.log('PASS: candidate examples executed in both editors: ' + galleryCases.map(([id]) => id).join(', '));
     }
     for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
       await editSource('source', source);

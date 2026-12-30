@@ -1754,7 +1754,9 @@ try {
   console.log('PASS: '+passed+' real-browser E2E scenarios');
 } finally {
   try {socket?.close();}catch{}
-  if(chrome&&chrome.exitCode===null){
+  // A Chrome helper can keep the inherited pipe open after the browser exits.
+  chrome?.stderr?.destroy();
+  if(chrome && chrome.exitCode === null && chrome.signalCode === null){
     const closed=new Promise(resolve=>chrome.once('close',resolve));
     chrome.kill('SIGKILL');
     await deadline(closed,3000).catch(()=>{});

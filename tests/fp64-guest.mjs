@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
-import {writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {appendFileSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
-assert.ok(!(process.env.ATTO_JS && process.env.ATTO_LLVM));
-export const backend=process.env.ATTO_JS?'JS':process.env.ATTO_LLVM?'LLVM':'WASM';
+const batch=process.env.ATTO_FP64_EXPORT;
+assert.ok([batch,process.env.ATTO_JS,process.env.ATTO_LLVM].filter(Boolean).length<=1);
+let seq=0;
+export const backend=batch?'EXPORT':process.env.ATTO_JS?'JS':process.env.ATTO_LLVM?'LLVM':'WASM';
 const js=backend==='JS'?await import(pathToFileURL(resolve(process.env.ATTO_JS)).href):null;
 const native=backend==='LLVM';
 const compiler=resolve(process.env.ATTO_LLVM||process.env.ATTOC||'target/debug/attoc');
 export function runGuest(dir,source,expected,diagnostic){
+ if(batch){
+   const file=process.pid+'-'+seq++ +'.atto';
+   writeFileSync(join(batch,file),source,{flag:'wx'});
+   appendFileSync(join(batch,'cases.tsv'),file+'\t'+(diagnostic??expected)+'\n');
+   return;
+ }
  if(js){
    if(diagnostic){
      assert.throws(()=>js.compileBoundedFP64(source),e=>e instanceof SyntaxError&&e.message.includes(diagnostic));

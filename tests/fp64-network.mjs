@@ -96,7 +96,7 @@ try{
  for(const seed of [3,31]){
    const {source,start,end}=train(seed);
    runGuest(dir,source,42);
-   console.log(backend+' seed='+seed+' start='+start+' mse='+end+' accuracy=4/4');
+   if(backend!=='EXPORT')console.log(backend+' seed='+seed+' start='+start+' mse='+end+' accuracy=4/4');
    if(seed===3)for(const [from,to] of [
      ['b[33]*b[33]','b[33]*b[34]'],
      ['b[65]*b[24]*b[33]','b[65]*b[25]*b[33]'],
@@ -107,5 +107,5 @@ try{
      runGuest(dir,bad,7);
    }
  }
- console.log('ATTO_MLP_'+backend+'_PASS weights=33 seeds=2 epochs=4 gradient_checks=264 mutants=4');
+ if(backend!=='EXPORT')console.log('ATTO_MLP_'+backend+'_PASS weights=33 seeds=2 epochs=4 gradient_checks=264 mutants=4');
 }finally{rmSync(dir,{recursive:true,force:true});}

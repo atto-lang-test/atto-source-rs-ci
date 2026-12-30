@@ -148,7 +148,7 @@ function xorTraining(initial,mutation=''){
  const source=fixture(cells,body);
  if(!mutation){
    run(source,42);
-   console.log('XOR initial='+initial+' epochs=7 accuracy=4/4 mse='+loss(w));
+   if(backend!=='EXPORT')console.log('XOR initial='+initial+' epochs=7 accuracy=4/4 mse='+loss(w));
    return;
  }
  const [before,after]=mutation;
@@ -169,7 +169,7 @@ try{
  run(fixture([1,2],['buf[4294967296] = 0.0;']),null,'E_LAYOUT_BOUNDS');
  run(fixture([1,2],['buf[-1] = 0.0;']),null,'E_LAYOUT_BOUNDS');
  assert.equal(executions,71);assert.equal(rejections,2);
- console.log('ATTO_FP64_TENSOR_'+backend+'_PASS executions='+executions+' rejections='+rejections+' authored_guards='+assertions+' matmul_shapes=64 training_epochs=3 weight_cells=4 mutants=6');
+ if(backend!=='EXPORT')console.log('ATTO_FP64_TENSOR_'+backend+'_PASS executions='+executions+' rejections='+rejections+' authored_guards='+assertions+' matmul_shapes=64 training_epochs=3 weight_cells=4 mutants=6');
  const asymmetric=[0.25,-0.125];
  xorTraining([0.25,-0.25]);
  xorTraining(asymmetric);
@@ -180,5 +180,5 @@ try{
    ['buf[1] - 0.125 * buf[11]','buf[1] - 0.125 * buf[10]']
  ])run(xorTraining(asymmetric,mutation),7);
  assert.equal(executions,77);
- console.log('ATTO_XOR_'+backend+'_PASS runs=2 gradient_checks=28 mutants=4');
+ if(backend!=='EXPORT')console.log('ATTO_XOR_'+backend+'_PASS runs=2 gradient_checks=28 mutants=4');
 }finally{rmSync(dir,{recursive:true,force:true});}

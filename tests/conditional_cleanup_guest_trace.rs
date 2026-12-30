@@ -150,3 +150,26 @@ fn pure_copy_preserves_owner_and_callable_cleanup() {
     execute("pub fnc main(): int { val int x = 21; defer { stdio.println(5); }; val int y = if false then 1 elif true then const int v = copy! x; v else 0 fi; return x + y; }", 42, &[5]);
     execute("pub fnc main(): int { val int x = 42; if true do return take! x; else do return 0; fi }", 42, &[]);
 }
+
+#[test]
+fn user_methods_cannot_inherit_generated_query_purity() {
+    let prefix = r#"
+define class Counter as
+    mut int n = 41;
+    fnc bump(): int { self.n = self.n + 1; return self.n; }
+    pub len(): int { return self.bump(); }
+end
+pub fnc main(): int { val c = new Counter();
+"#;
+    for expr in [
+        "if true then 42 else c.len() fi",
+        "if true then 42 elif c.len() eq 0 then 1 else 2 fi",
+        "if false then c.len(); 7 else 42 fi",
+        "true ? 42 : c.len()",
+        "if false then const other = c; 1 else 42 fi",
+    ] {
+        let src = format!("{prefix} return {expr}; }}");
+        assert_eq!(compile(&src).expect_err(expr).code, "E_IF_EFFECT", "{src}");
+    }
+    execute(&format!("{prefix} if true do return c.len(); else do return 0; fi }}"), 42, &[]);
+}

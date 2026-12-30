@@ -141,7 +141,7 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which loans can coexist for the same value during one interval?",
+    prompt: "A cart owns a mutable list. Which borrowing arrangements are valid during a single interval?",
     correct: ["Two read-only loans", "One exclusive mutable loan with no other access"],
     alternatives: ["A read loan alongside a writer", "Two mutable loans to the whole value"],
     hint: "Could one borrower change what another is reading?",
@@ -279,8 +279,8 @@ const questions = [
     alternatives: ["atto run", "atto-format"],
     hint: "Where should the workflow stop?",
     explanation: "The build step produces the artifact. The run workflow goes on to launch it.",
-    diagram: `- **Source** → _atto build_ → artifact
-- **Artifact** → _launch_ → running program`,
+    diagram: `- **Source** → _compile and stop_ → atto build
+- **Source** → _compile and launch_ → atto run`,
     example: `| Step | Tool | Job |
 | --- | --- | --- |
 | 1 | atto build | Coordinate build |
@@ -461,17 +461,17 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "When does keeping two projects in separate repositories help?",
+    prompt: "A compiler and its editor extension share a protocol. Which needs favor keeping them in separate repositories?",
     correct: ["They have different release schedules", "Their maintainers need different write permissions"],
     alternatives: ["All changes require one atomic commit spanning both projects"],
     hint: "Where would independent versioning save coordination?",
     explanation: "Separate repositories allow independent releases and access policies. Coupled edits then require coordination.",
     diagram: `- **Compiler** → _release cycle_ → compiler version
 - **Editor** → _release cycle_ → extension version`,
-    example: `| Shared test | Compiler | Check |
+    example: `| Project | Release schedule | Who can publish? |
 | --- | --- | --- |
-| Same input | JVM | Result |
-| Same input | .NET | Result |`
+| Compiler | Quarterly | Compiler team |
+| Editor extension | Weekly | Editor team |`
   },
   {
     level: "Intermediate",
@@ -810,8 +810,9 @@ const questions = [
     alternatives: ["raise", "panic"],
     hint: "Which route stays in checked error handling?",
     explanation: "A raise bypasses ordinary catch. A panic terminates the actor generation and routes failure to supervision.",
-    diagram: `- **throw** → _matching catch_ → handle locally
-- **raise** → _eligible recover_ → recover or escalate`
+    diagram: `- **Checked failure** → _matching catch_ → throw
+- **Escalated failure** → _eligible recover_ → raise
+- **Terminal failure** → _notify supervisor_ → panic`
   },
   {
     level: "Advanced",
@@ -830,8 +831,8 @@ const questions = [
     alternatives: ["Ensemble", "The mailbox admission policy"],
     hint: "Is the decision about lifecycle or group communication?",
     explanation: "Theater plays a role similar to OTP in organizing services. Director builds supervision policy on runtime primitives.",
-    diagram: `- **Director** → _child failure_ → lifecycle policy
-- **Ensemble** → _group membership_ → routing policy`
+    diagram: `- **Child fails** → _apply lifecycle policy_ → Director
+- **Member joins** → _update group routing_ → Ensemble`
   },
   {
     level: "Advanced",
@@ -880,16 +881,13 @@ const questions = [
     alternatives: ["A and B are both 5", "A is 4 and B is 10"],
     hint: "Which counter receives the message?",
     explanation: "The handler code is shared. The receiver determines which private count the increment changes.",
-    diagram: `- **Counter A** → _increment 4_ → 5
-- **Counter B** → _no message_ → 9`,
-    example: `| Add-item handler | Cart A | Cart B |
+    diagram: `- **A starts at 4** → _increment once_ → 5
+- **B starts at 9** → _no message_ → 9`,
+    example: `| Counter state | A | B |
 | --- | --- | --- |
-| Shared code | Same RX pages | Same RX pages |
-
-| Private heap | Cart A | Cart B |
-| --- | --- | --- |
-| Before | Empty | Empty |
-| After | Apples | Bread |`
+| Before | 4 | 9 |
+| Message | Increment | None |
+| After | 5 | 9 |`
   },
   {
     level: "Intermediate",
@@ -913,13 +911,13 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Actor A sends B the number 48, an offset into A’s private heap. What can B infer?",
-    correct: ["It received a number without authority to read A’s heap"],
-    alternatives: ["It can read A’s object at offset 48", "Its own offset 48 identifies the same object"],
+    prompt: "A cart actor sends checkout the number 48, an offset into the cart’s private heap. What does checkout receive?",
+    correct: ["A number that grants no access to the cart’s heap"],
+    alternatives: ["A read-only reference to the cart’s object", "An offset into checkout’s heap that identifies the same object"],
     hint: "What information gives an offset its meaning?",
-    explanation: "An offset relies on its original heap. Use an approved message or ownership transfer to convey data.",
-    diagram: `- **A’s offset** → _relative to A_ → local object
-- **B receives 48** → _no transfer_ → numeric value`,
+    explanation: "The cart alone can resolve that offset in its heap. To get the item count, checkout can send a request and let the cart read its own state.",
+    diagram: `- **Cart** → _look up offset 48_ → local object
+- **Checkout** → _receive number 48_ → no access grant`,
     example: `| Step | Checkout actor | Cart actor |
 | --- | --- | --- |
 | Request | Asks for count | Receives request |
@@ -1179,8 +1177,9 @@ const questions = [
     alternatives: ["checkpoint!", "migrate!"],
     hint: "How many independent instances should continue?",
     explanation: "Forking creates a branch. A checkpoint records a recovery point and migration relocates the same logical actor.",
-    diagram: `- **Current state** → _fork!_ → derived instance
-- **Original instance** → _continues_ → separate future`
+    diagram: `- **Save state** → _restore later_ → checkpoint!
+- **Branch state** → _continue both runs_ → fork!
+- **Move state** → _continue on a new host_ → migrate!`
   },
   {
     level: "Intermediate",
@@ -1406,8 +1405,8 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An actor needs permission to write a new storage bucket. Which event can authorize that access?",
-    correct: ["A valid delegation from an authority allowed to grant it"],
+    prompt: "A reporting actor needs to write to the reports bucket. Which event can authorize that operation?",
+    correct: ["A supervisor delegates its authorized write access for that bucket"],
     alternatives: ["Writing the bucket name into local configuration", "Joining a group that mentions the bucket"],
     hint: "Who already has the right to delegate the operation?",
     explanation: "Naming a resource identifies it. A validated capability establishes what the actor can do with it.",
@@ -1415,9 +1414,9 @@ const questions = [
 - **Authorized grant** → _specific bucket_ → write permitted`,
     example: `| Who | Role | Example |
 | --- | --- | --- |
-| Trusted host | Sets limits and grants | Reports folder |
-| Supervisor | Delegates within limits | One report |
-| Child actor | Uses the grant | Read only |`
+| Trusted host | Sets limits | May write reports |
+| Supervisor | Narrows scope | Only today’s report |
+| Child actor | Uses the grant | Writes today’s report |`
   },
   {
     level: "Advanced",
@@ -1503,11 +1502,11 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A handler must keep running on its worker without pausing or blocking. Which helper behaviors require review?",
+    prompt: "Handler A runs on the only guest worker and must finish without pausing or blocking. Which helper calls could violate that requirement?",
     correct: ["Waiting for a pending asynchronous read", "Making a blocking filesystem call"],
     alternatives: ["Returning an already available scalar", "Reading an immutable local constant"],
     hint: "Could the helper pause its caller or tie up its worker?",
-    explanation: "These effects have different scheduling consequences. A caller needs to distinguish them before selecting an execution path.",
+    explanation: "An asynchronous wait can pause A while the worker runs task B. A blocking call occupies the worker, so B must wait too.",
     diagram: `- **Suspension** → _park caller_ → worker may run others
 - **Blocking** → _occupy worker_ → other work waits`,
     example: `| A waits | Worker | Task B |
@@ -1607,22 +1606,17 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A four-element tensor must be split evenly across two devices without duplication. Which operation fits?",
+    prompt: "A tensor has four rows. Which operation places two rows on each of two GPUs without duplicating any row?",
     correct: ["shard!"],
     alternatives: ["replicate!", "copy!!"],
     hint: "How many elements should each device hold?",
     explanation: "Sharding places parts on different devices. Replication would put the whole tensor on each device.",
-    diagram: `- **Device A** → _assigned subset_ → elements 1 and 2
-- **Device B** → _assigned subset_ → elements 3 and 4`,
+    diagram: `- **GPU 1** → _first half_ → rows 1 and 2
+- **GPU 2** → _second half_ → rows 3 and 4`,
     example: `| Tensor | GPU 1 | GPU 2 |
 | --- | --- | --- |
 | Sharded | Rows 1–2 | Rows 3–4 |
-| Replicated | Rows 1–4 | Rows 1–4 |
-
-| Accounts | Host A | Host B |
-| --- | --- | --- |
-| 1–50 | Primary | Backup |
-| 51–100 | Backup | Primary |`
+| Replicated | Rows 1–4 | Rows 1–4 |`
   },
   {
     level: "Advanced",
@@ -1666,13 +1660,13 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A model fits in host RAM but exceeds GPU memory. Which budgets should the planner track independently?",
+    prompt: "A training job uses 12 GiB of weights, a GPU with 8 GiB free, and a disk cache. Which storage limits must the planner track separately?",
     correct: ["Device VRAM", "Host RAM", "SSD capacity for spill files"],
     alternatives: ["One combined byte limit as the sole constraint"],
     hint: "Can bytes on disk be used directly as resident GPU storage?",
-    explanation: "Storage tiers differ in capacity and transfer cost. Spare disk space cannot by itself make a tensor fit on a GPU.",
-    diagram: `- **SSD** → _load batch_ → host RAM
-- **Host RAM** → _device transfer_ → VRAM`
+    explanation: "The weights exceed free GPU memory by 4 GiB before accounting for temporary buffers. The planner must stage smaller batches or change placement. A disk cache still needs its own space.",
+    diagram: `- **Weights** → _12 GiB required_ → 4 GiB short on GPU
+- **Smaller batch** → _stage before transfer_ → check host and disk limits`
   },
   {
     level: "Advanced",
@@ -1777,9 +1771,9 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "Which outcomes could Oracle or Microsoft help with through developer relations and engineering collaboration?",
-    correct: ["Feedback on runtime integration", "Visibility in developer communities", "Potential sponsorship discussions"],
-    alternatives: ["Proving a compiler correct solely by joining a partner program"],
+    prompt: "An Atto team meets engineers from Oracle and Microsoft about managed runtimes. What could the team reasonably ask them for?",
+    correct: ["Feedback on runtime integration", "Introductions to developer communities", "A discussion about sponsorship options"],
+    alternatives: ["Certification of untested backends based on a JVM demo"],
     hint: "Separate possible collaboration from evidence already earned.",
     explanation: "These are potential goals. A partnership, funding commitment or compatibility claim would require independent evidence.",
     diagram: `- **Technical exchange** → _runtime feedback_ → integration ideas
@@ -1838,9 +1832,9 @@ const questions = [
 
   {
     level: "Intermediate",
-    prompt: "You port a JVM service to WebAssembly. What needs a fresh compatibility check?",
+    prompt: "You port a JVM service to a standalone WebAssembly host. Which checks establish whether the port can run?",
     correct: ["The target supports the language features in use", "The host supplies bindings for required libraries", "The module can run in the chosen host"],
-    alternatives: ["The JVM and WebAssembly emit identical instruction bytes"],
+    alternatives: ["The service still runs on the original JVM"],
     hint: "Which assumptions depend on the runtime that loads the program?",
     explanation: "Shared source can target different instruction formats. A Java library call can work on the JVM and still lack a binding in the WebAssembly host.",
     diagram: `- **JVM build** → _resolve Java library_ → JVM binding
@@ -1949,13 +1943,13 @@ const hintSamples=[
  [/^You call choose/, "fnc choose(rebind Person p, Person bob): int {\n    set p <- bob;\n    return p.value;\n}\n// choose(alice, bob)"],
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
  [/What does copy!(?!\!)/, "val source = new Point();\nval copied = copy! source;\n// How are the two values related?"],
- [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change { set p <- bob; }\n    return p.value;\n}"],
+ [/What does rebind/, "fnc choose(rebind Person p, Person bob, bool change): int {\n    if change do\n        set p <- bob;\n    fi\n    return p.value;\n}"],
  [/define serial actor/, "define serial actor Counter\n    // Message handlers go here.\nend"]
 ];
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|do|fi|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;
@@ -1974,6 +1968,7 @@ function renderDiagram(id, markdown, reveal) {
       if (row.childElementCount) row.append(" → ");
       const cell = document.createElement(tag);
       cell.textContent = value;
+      if (!reveal && tag === "span") cell.setAttribute("aria-label", "Predict the outcome");
       row.append(cell);
     }
     list.append(row);
@@ -2020,11 +2015,9 @@ function renderMarkdownDiagram(markdown){
     if(line===head)cell.scope="col";
     else if(index===0)cell.scope="row";
     cell.textContent=value.trim();
-    if(cell.tagName==="TD"){
-     const label=cell.textContent;
-     if(label==="Must wait"||label==="Conflict")cell.className="conflict";
-     else if(label==="Mailbox I/O"||label==="Bob"||label==="Construct"||label==="Can run"||label==="Allowed"||label==="Primary"||label==="Rows 1–4"||label==="7 → 8"||label==="Receives 3"||label==="Sends 3"||label==="Can start"||label==="Private"||label==="Use reply"||label==="Apples")cell.className="green";
-     else if(label==="Body starts"||label==="Alice"||label==="Socket I/O"||label==="Counts 3 items"||label==="Queued"||label==="Tenant pool"||label==="Bread"||label==="Save order ID and next step"||label==="Backup"||label==="Rows 3–4"||head.includes("Bob")&&index===2)cell.className="purple";
+    if (cell.tagName === "TD") {
+      cell.className = index === 1 ? "purple" : "green";
+      if (["Must wait", "Conflict"].includes(cell.textContent)) cell.className = "conflict";
     }
     row.append(cell);
    });

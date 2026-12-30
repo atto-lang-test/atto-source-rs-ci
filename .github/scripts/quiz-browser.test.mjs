@@ -52,11 +52,16 @@ try {
   const q=questions[n], choices=[...q.correct,...q.alternatives];
   check($('explanation-box').hidden&&!$('text-diagram').children.length,'solution hidden before grading');
   checkPaths('hint-diagram',q,false);
+  if(q.correct.length===1){
+   const answer=q.correct[0].toLowerCase();
+   const labels=[...$('hint-diagram').querySelectorAll('strong,em')];
+   check(labels.every(el=>el.textContent.trim().toLowerCase()!==answer),'hint reveals answer for '+q.prompt);
+  }
   const sample=hintSamples.find(([pattern])=>pattern.test(q.prompt))?.[1];
   check($('hint-code').hidden===!sample,'hint sample visibility');
   if(sample){check($('hint-code').textContent===sample,'hint sample content');check($('hint-code').querySelector('.syntax-keyword'),'hint syntax highlighting');}
   const inputs=[...$('options').querySelectorAll('input')];
-  if(q.prompt.includes('checkpoint!'))check([...$('question').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
+  if(choices.includes('checkpoint!'))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
   if(choices.some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
   if(choices.some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
   check(inputs.length===choices.length,'all options rendered');
@@ -75,6 +80,12 @@ try {
   check($('difficulty').querySelector('.level-'+q.level.toLowerCase()),'level styling');
   if(q.graphic)check(!$(q.graphic).hidden,'supplementary graphic');
   check(!!$('placement-tables')===!!q.example?.startsWith('| '),'table visibility');
+  if($('placement-tables')){
+    const actual=[...$('placement-tables').querySelectorAll('tr')].map(row=>[...row.cells].map(c=>c.textContent));
+    const expected=q.example.split('\\n').filter(line=>line && !line.startsWith('| ---'))
+      .map(line=>line.slice(1,-1).split('|').map(value=>value.trim()));
+    check(JSON.stringify(actual)===JSON.stringify(expected),'example table content for '+q.prompt);
+  }
   check(!!$('supervision-tree')===!!q.example?.startsWith('- '),'tree visibility');
   for(const name of ['actor','rebind'])check($(name+'-diagram').hidden===(q.figure!==name),'supplementary figure');
   if(n===0){check(!$('edit').hidden,'edit available');$('edit').click();check(!$('check').disabled&&$('edit').hidden&&$('next').hidden,'editing unlocks');check([...$('options').querySelectorAll('input:checked')].length===q.correct.length,'edit preserves selections');$('check').click();check($('feedback').textContent.startsWith('Correct!'),'recheck correct');}

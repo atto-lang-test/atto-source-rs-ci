@@ -102,7 +102,7 @@ impl RootLayout {
     }
 }
 
-fn begin_array_scratch(builder: &mut FunctionBuilder<'_>, context: Value, fail: Block) {
+pub(super) fn begin_array_scratch(builder: &mut FunctionBuilder<'_>, context: Value, fail: Block) {
     let active = builder
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_SCRATCH_ACTIVE);
@@ -136,7 +136,7 @@ fn begin_array_scratch(builder: &mut FunctionBuilder<'_>, context: Value, fail: 
         .ins()
         .store(MemFlagsData::new(), one, context, ARRAY_SCRATCH_ACTIVE);
 }
-fn end_array_scratch(
+pub(super) fn end_array_scratch(
     builder: &mut FunctionBuilder<'_>,
     arrays: &ArrayImports<FuncRef>,
     context: Value,
@@ -866,6 +866,15 @@ fn emit_root(
         .store(MemFlagsData::new(), one, storage, layout.initialized);
     if let Some(arrays) = array_context {
         init_array_context(&mut builder, arrays);
+        if program.uses_cli {
+            let scratch = builder.ins().iadd_imm_s(storage, i64::from(layout.scratch));
+            builder
+                .ins()
+                .store(MemFlagsData::new(), context, arrays, ARRAY_CLI_ROOT);
+            builder
+                .ins()
+                .store(MemFlagsData::new(), scratch, arrays, ARRAY_CLI_SCRATCH);
+        }
     }
     let lower = Lower {
         builder: &mut builder,
@@ -1348,7 +1357,7 @@ fn live_before(
             Instruction::Break => live = break_exit.clone(),
             // These general loop/catch forms are not yet suspendable actor
             // control regions. Keep their analysis conservative.
-            Instruction::For(init, condition, step, body) => {
+            Instruction::For(init, condition, step, body, _) => {
                 let header = for_live(condition, step, body, &live);
                 live = live_before(init, &header, break_exit);
             }
@@ -1827,7 +1836,7 @@ impl ActorLower<'_, '_, '_> {
                     self.lower.builder.ins().jump(exit, &[]);
                     return Ok(true);
                 }
-                Instruction::For(init, condition, step, body) => {
+                Instruction::For(init, condition, step, body, _) => {
                     let header_live = for_live(condition, step, body, &live);
                     if self.statements(init, &header_live)? {
                         return Ok(true);
@@ -2351,7 +2360,7 @@ fn http_statement_ops(code: &[Instruction], ops: &mut BTreeSet<HttpOp>) {
                 http_statement_ops(yes, ops);
                 http_statement_ops(no, ops);
             }
-            Instruction::For(init, condition, step, body) => {
+            Instruction::For(init, condition, step, body, _) => {
                 http_statement_ops(init, ops);
                 http_expression_ops(condition, ops);
                 http_statement_ops(step, ops);

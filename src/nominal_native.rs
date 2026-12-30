@@ -39,7 +39,9 @@ const ARRAY_SCRATCH_ACTIVE: i32 = 40;
 const ARRAY_REGIONS: i32 = 48;
 const ARRAY_TOKENS: i32 = ARRAY_REGIONS + ROOT_REGION_LIMIT as i32 * 8;
 const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ROOT_ARRAY_LIMIT as i32 * 8;
-const ARRAY_CONTEXT_BYTES: i32 = ARRAY_GENERATIONS + ROOT_ARRAY_LIMIT as i32 * 8;
+const ARRAY_CLI_ROOT: i32 = ARRAY_GENERATIONS + ROOT_ARRAY_LIMIT as i32 * 8;
+const ARRAY_CLI_SCRATCH: i32 = ARRAY_CLI_ROOT + 8;
+const ARRAY_CONTEXT_BYTES: i32 = ARRAY_CLI_SCRATCH + 8;
 fn declare(
     module: &mut ObjectModule,
     name: &str,
@@ -1332,7 +1334,7 @@ impl Lower<'_, '_> {
                     let value = self.expression(expr)?;
                     self.store_local(*index, value)?;
                 }
-                Instruction::For(init, condition, step, body) => {
+                Instruction::For(init, condition, step, body, scoped_ingress) => {
                     self.statements(init)?;
                     let header = self.builder.create_block();
                     let loop_body = self.builder.create_block();
@@ -1345,12 +1347,27 @@ impl Lower<'_, '_> {
                         .brif(condition, loop_body, &[], exit, &[]);
                     self.builder.switch_to_block(loop_body);
                     self.builder.seal_block(loop_body);
-                    self.breaks.push(exit);
+                    let scoped = if *scoped_ingress {
+                        Some(self.begin_cli_iteration()?)
+                    } else {
+                        None
+                    };
+                    let cleanup = scoped.map(|_| self.builder.create_block());
+                    self.breaks.push(cleanup.unwrap_or(exit));
                     let terminated = self.statements(body)?;
                     self.breaks.pop();
                     if !terminated {
                         self.statements(step)?;
+                        if let Some(owned) = scoped {
+                            self.end_cli_iteration(owned)?;
+                        }
                         self.builder.ins().jump(header, &[]);
+                    }
+                    if let Some(cleanup) = cleanup {
+                        self.builder.switch_to_block(cleanup);
+                        self.builder.seal_block(cleanup);
+                        self.end_cli_iteration(scoped.expect("scoped cleanup"))?;
+                        self.builder.ins().jump(exit, &[]);
                     }
                     self.builder.seal_block(header);
                     self.builder.switch_to_block(exit);
@@ -1653,7 +1670,7 @@ fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &
                 collect_expr(receiver, texts, calls);
                 collect_expr(value, texts, calls);
             }
-            Instruction::For(init, condition, step, body) => {
+            Instruction::For(init, condition, step, body, _) => {
                 collect_code(init, texts, calls);
                 collect_expr(condition, texts, calls);
                 collect_code(step, texts, calls);
@@ -1867,6 +1884,8 @@ fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
         ARRAY_MARK_COUNT,
         ARRAY_MARK_REGIONS,
         ARRAY_SCRATCH_ACTIVE,
+        ARRAY_CLI_ROOT,
+        ARRAY_CLI_SCRATCH,
     ] {
         builder
             .ins()
@@ -1967,7 +1986,7 @@ fn direct_output(code: &[Instruction]) -> bool {
         Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => {
             direct_output(yes) || direct_output(no)
         }
-        Instruction::For(init, _, step, body) => {
+        Instruction::For(init, _, step, body, _) => {
             direct_output(init) || direct_output(step) || direct_output(body)
         }
         Instruction::ForEach(_, _, _, _, body) | Instruction::Loop(body) => direct_output(body),

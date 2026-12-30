@@ -484,8 +484,11 @@ fn run() -> Result<(), String> {
         if !values.is_empty() || path.extension().and_then(|x| x.to_str()) != Some("atto") {
             return Err("E_SEQUENCE_PROFILE: expected .atto and no arguments".into());
         }
-        let object=sequence_native::emit_growing(source)?;
-        return std::io::stdout().lock().write_all(&object).map_err(|e|e.to_string());
+        let object = sequence_native::emit_growing(source)?;
+        return std::io::stdout()
+            .lock()
+            .write_all(&object)
+            .map_err(|e| e.to_string());
     }
     if mode == "emit-sequence-object" || mode == "emit-sequence-heap32-object-v1" {
         if !values.is_empty() || path.extension().and_then(|x| x.to_str()) != Some("atto") {
@@ -496,6 +499,15 @@ fn run() -> Result<(), String> {
             .lock()
             .write_all(&object)
             .map_err(|e| e.to_string());
+    }
+    if matches!(mode.as_str(), "run" | "check" | "ir" | "emit-object")
+        && source.contains("Regex")
+        && source.contains("regex!")
+    {
+        frontend::validate_source_envelope(source)?;
+        if let Some(plan) = backend::regex_guest::plan::try_plan(source)? {
+            return backend::regex_guest::command(&plan, &mode, &values);
+        }
     }
     if frontend::native_readonly::selected(source) {
         if !values.is_empty() || path.extension().and_then(|x| x.to_str()) != Some("atto") {
@@ -1038,8 +1050,19 @@ fn portable_jsonl(args: &[std::ffi::OsString]) -> i32 {
     }
 }
 
+#[cfg(feature = "native-session-v1")]
+mod native_session;
+
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(feature = "native-session-v1")]
+    if args.first().is_some_and(|a| a == "--native-session-v1") {
+        if let Err(error) = native_session::run(&args[1..]) {
+            eprintln!("orescranelift: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args
         .first()
         .is_some_and(|a| a == "--diagnostic-format=jsonl")

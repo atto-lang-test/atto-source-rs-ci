@@ -48,7 +48,13 @@ impl<'a> Tokens<'a> {
     }
     fn name(&mut self) -> Result<&'a str> {
         let s = self.next()?;
-        if !s.as_bytes()[0].is_ascii_alphabetic()||"define serial actor receive main end return spawn val with under self await pub async routine supervisor int void workers stdio".split_whitespace().any(|w|w==s){return Err("E_NAME")}
+        let reserved = "define serial actor receive main end return spawn val with under self \
+                        await pub async routine supervisor int void workers stdio cpu gpu quantum";
+        if !s.as_bytes()[0].is_ascii_alphabetic()
+            || reserved.split_ascii_whitespace().any(|w| w == s)
+        {
+            return Err("E_NAME");
+        }
         Ok(s)
     }
     fn number(&mut self) -> Result<i64> {
@@ -170,6 +176,30 @@ impl Plan {
         )
     }
 }
+#[test]
+fn reserved_device_names_cannot_bind() {
+    let src = include_str!("ordinary.atto");
+    for word in ["cpu", "gpu", "quantum"] {
+        for binding in ["A1", "mail", "worker", "reply"] {
+            // Keep the supervisor name "workers" unchanged.
+            let rename = |name: &str| {
+                let source = src.replace(binding, name);
+                if binding == "worker" {
+                    source.replace(&format!("{name}s;"), "workers;")
+                } else {
+                    source
+                }
+            };
+            assert_eq!(
+                parse(&rename(word)).unwrap_err(),
+                "E_NAME",
+                "{binding}={word}"
+            );
+            assert!(parse(&rename(&format!("{word}_value"))).is_ok());
+        }
+    }
+}
+
 #[test]
 fn strict() {
     let src = include_str!("ordinary.atto");

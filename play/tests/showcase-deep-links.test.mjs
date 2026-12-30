@@ -46,7 +46,7 @@ function shareImplementation() {
   const start = app.indexOf('// Share admission is byte-based');
   const end = app.indexOf('function download() {',start);
   assert.ok(start >= 0 && end > start,'share implementation anchors');
-  const location = {href:'https://atto-lang.github.io/play/?smoke=1',hash:''};
+  const location = {href:'https://atto-lang.org/play/?smoke=1',hash:''};
   const editor = {value:''}, status = {textContent:''};
   const messages = [], copied = [];
   const context = {location,editor,status,TextEncoder,TextDecoder,Uint8Array,URL,atob,btoa,

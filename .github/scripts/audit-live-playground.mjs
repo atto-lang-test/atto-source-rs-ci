@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { ASSETS, PUBLICATION_ASSETS, maxAssetBytes } from './package-playground.mjs';
 
-export const PUBLIC_ORIGIN = 'https://atto-lang.github.io';
+export const PUBLIC_ORIGIN = 'https://atto-lang.org';
 export const FORBIDDEN = Object.freeze([
   '/play/tests/actor-event-loop-progress.test.mjs',
   '/play/tests/dyn-owned-candidate.test.mjs',

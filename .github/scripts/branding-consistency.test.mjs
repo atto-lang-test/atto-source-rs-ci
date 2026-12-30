@@ -105,7 +105,7 @@ test('all seven layouts provide PNG fallbacks, touch icon and social preview met
     const html=get(page.path);
     assert.match(html,/<link rel="icon" type="image\/png" sizes="32x32"/);
     assert.match(html,/<link rel="apple-touch-icon" sizes="180x180"/);
-    assert.match(html,/<meta property="og:image" content="https:\/\/atto-lang.github.io\/assets\/atto-social-preview.png">/);
+    assert.match(html,/<meta property="og:image" content="https:\/\/atto-lang.org\/assets\/atto-social-preview.png">/);
     assert.match(html,/<meta name="twitter:card" content="summary_large_image">/);
     assert.match(html,/<meta property="og:image:width" content="1200">/);
     assert.match(html,/<meta property="og:image:height" content="630">/);

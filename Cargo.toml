@@ -56,3 +56,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))',
 
 [features]
 isolated-scalar-abi = []
+# Requires separately built canonical native provider; never enabled by browser defaults.
+sqlite-native-host-v1 = []

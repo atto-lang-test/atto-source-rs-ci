@@ -57,21 +57,23 @@ fn unsupported_host_remainder_operator_never_emits_a_guest() {
 }
 
 #[test]
-fn unqualified_internal_module_call_is_the_same_call_and_stays_module_local() {
+fn sibling_calls_are_lexical_and_do_not_grant_importers_ambient_authority() {
     const QUALIFIED: &str = "websocket.websocket_valid_opcode(";
     assert!(WS.contains(QUALIFIED), "expected explicit module-owned helper call");
     let unqualified = WS.replacen(QUALIFIED, "websocket_valid_opcode(", 1);
-    // A module may call its own function without the module name, as in the
-    // Java compiler. It is the same call, so the guest bytes cannot change.
-    assert_eq!(
-        link(GUEST, &unqualified, QUIC, COMPUTE).expect("same-module call"),
-        link(GUEST, WS, QUIC, COMPUTE).expect("qualified call"));
-    // The name is not ambient: another file still has to qualify it.
-    const FOREIGN: &str = "quic.quic_encoding_min_width(";
-    assert!(GUEST.contains(FOREIGN));
-    let ambient = GUEST.replacen(FOREIGN, "quic_encoding_min_width(", 1);
-    let err = link(&ambient, WS, QUIC, COMPUTE)
-        .expect_err("another module's function must not be ambient");
+    // module_lower resolves direct unshadowed sibling calls in the defining module.
+    let qualified = link(GUEST, WS, QUIC, COMPUTE).unwrap();
+    let local = link(GUEST, &unqualified, QUIC, COMPUTE).unwrap();
+    assert_eq!(local, qualified);
+
+    // The same member remains unavailable as a free function in the entry file.
+    let entry = GUEST.replacen("pub fnc main(): int {",
+        "pub fnc main(): int { if !websocket_valid_opcode(1) then return 99; fi", 1);
+    assert_ne!(entry, GUEST);
+    let control = entry.replacen("websocket_valid_opcode(", QUALIFIED, 1);
+    link(&control, WS, QUIC, COMPUTE).expect("explicitly qualified importer");
+    let err = link(&entry, WS, QUIC, COMPUTE)
+        .expect_err("importing a module must not inject its functions into the root scope");
     assert!(matches!(err.code, "E_UNBOUND" | "E_UNKNOWN_NAME" | "E_TYPE" | "E_CALL"),
         "unexpected unqualified call rejection: {err}");
 }

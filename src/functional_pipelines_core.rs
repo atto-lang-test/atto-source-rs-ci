@@ -75,10 +75,6 @@ pub(crate) struct Fn {
 pub(crate) fn reserved_sum_name(word: &str) -> bool {
     matches!(word, "Option" | "Result" | "Some" | "None" | "Ok" | "Err")
 }
-fn lex(text: &str) -> Result<Vec<String>, String> {
-    lex_scalar(text, false)
-}
-
 fn lex_scalar(text: &str, linked_text: bool) -> Result<Vec<String>, String> {
     if text.len() > MAX_SOURCE {
         return Err("E_PIPE_SOURCE_LIMIT".into());
@@ -1381,6 +1377,10 @@ pub(crate) fn requires_overflow_recovery(functions: &[Fn]) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkedImportKind {
+    // Shared by the CLI and Linux host object linker. The host session
+    // currently constructs only module imports; direct function imports
+    // remain part of the CLI's verified linked-source contract.
+    #[allow(dead_code)]
     Function,
     Module,
 }
@@ -1390,81 +1390,6 @@ pub(crate) struct LinkedUnit {
     pub(crate) exported_name: String,
     pub(crate) local_name: String,
     pub(crate) source: String,
-}
-
-/// Leading file-local module declarations reuse the linked scalar parser and
-/// native function graph. No source rewriting, file lookup or fallback.
-pub(crate) fn parse_cli_file_modules(source: &str) -> Result<Option<Vec<Fn>>, String> {
-    validate_source_envelope(source)?;
-    let tokens = match lex_scalar(source, true) {
-        Ok(tokens) => tokens,
-        Err(_) => return Ok(None),
-    };
-    let is_module = |at: usize| {
-        tokens.get(at).is_some_and(|t| t == "define")
-            && (tokens.get(at + 1).is_some_and(|t| t == "module")
-                || (tokens.get(at + 1).is_some_and(|t| t == "pub")
-                    && tokens.get(at + 2).is_some_and(|t| t == "module")))
-    };
-    if !is_module(0) {
-        return Ok(None);
-    }
-    let mut at = 0;
-    let mut aliases = HashSet::new();
-    let mut exports = HashMap::new();
-    let mut imported = Vec::new();
-    while is_module(at) {
-        let mut header = Parser::from_tokens(tokens[at..].to_vec(), LINKED_MAX_ARITY);
-        header.need("define")?;
-        header.eat("pub");
-        header.need("module")?;
-        let name = header.name()?;
-        if matches!(name.as_str(), "main" | "Integer" | "String" | "end" | "as")
-            || !aliases.insert(name.clone()) || aliases.len() > 8
-        {
-            return Err("E_LINK_MODULE_NAME_OR_LIMIT".into());
-        }
-        header.need("as")?;
-        at += header.at;
-        let end = tokens[at..].iter().position(|t| t == "end")
-            .map(|i| at + i).ok_or("E_LINK_MODULE_END")?;
-        let mut body = tokens[at..end].to_vec();
-        body.push("<eof>".into());
-        let prefix = format!("$file_module_{}", aliases.len() - 1);
-        let mut parser = Parser::from_tokens(body, LINKED_MAX_ARITY);
-        parser.link_scope = LinkScope::Module(&prefix);
-        let functions = parser.parse()?;
-        if functions.is_empty() || requires_overflow_recovery(&functions) {
-            return Err("E_LINK_FILE_MODULE_PROFILE".into());
-        }
-        let mut members = HashSet::new();
-        for mut function in functions {
-            if matches!(function.name.as_str(), "main" | "end" | "as")
-                || !members.insert(function.name.clone())
-            {
-                return Err("E_LINK_MODULE_DUP_OR_RESERVED_MEMBER".into());
-            }
-            let symbol = format!("{prefix}.{}", function.name);
-            if function.public {
-                exports.insert(format!("{name}.{}", function.name), symbol.clone());
-            }
-            function.name = symbol;
-            function.public = false;
-            imported.push(function);
-        }
-        at = end + 1;
-    }
-    let mut parser = Parser::from_tokens(tokens[at..].to_vec(), LINKED_MAX_ARITY);
-    parser.link_scope = LinkScope::Entry { aliases: &aliases, exports: &exports };
-    let mut root = parser.parse()?;
-    if root.iter().filter(|f| f.name == "main" && f.public).count() != 1
-        || requires_overflow_recovery(&root)
-        || root.len() + imported.len() > LINKED_MAX_FUNCTIONS
-    {
-        return Err("E_LINK_FILE_MODULE_PROFILE".into());
-    }
-    root.extend(imported);
-    Ok(Some(root))
 }
 
 /// Preserve the separately parsed function graph and symbolic calls for

@@ -132,6 +132,19 @@ impl Supervisor {
     }
 }
 fn main() {
+    // The host knows the entire chain before constructing the broker or any child.
+    let limit = match std::env::var("ATTO_WORKERS_MAX_CHILDREN") {
+        Err(std::env::VarError::NotPresent) => 8,
+        Ok(s) if matches!(s.as_bytes(), [b'1'..=b'8']) => usize::from(s.as_bytes()[0] - b'0'),
+        _ => {
+            eprintln!("E_SPAWN_POLICY");
+            std::process::exit(1);
+        }
+    };
+    if STAGES > limit {
+        eprintln!("E_SPAWN_QUOTA");
+        std::process::exit(1);
+    }
     let mut workers = Supervisor {
         broker: Broker::new(STAGES * CAP),
         children: Vec::new(),

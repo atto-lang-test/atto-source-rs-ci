@@ -37,7 +37,12 @@ fn emit_consumer_impl(source:&str,bindings:&[String],portable:bool)->Result<Vec<
         };
         if !identities.insert(symbol.clone())||exports.insert((*alias).to_owned(),symbol).is_some(){return Err(deny("duplicate binding"));}
     }
-    let units:Vec<_>=exports.keys().map(|a|(a.clone(),a.clone(),format!("pub fnc {a}(): int {{ return 0; }}"))).collect();
+    let units: Vec<_> = exports.keys().map(|alias| crate::functional_pipelines::LinkedUnit {
+        kind: crate::functional_pipelines::LinkedImportKind::Function,
+        exported_name: alias.clone(),
+        local_name: alias.clone(),
+        source: format!("pub fnc {alias}(): int {{ return 0; }}"),
+    }).collect();
     let program=crate::functional_pipelines::parse_linked_native(source,&units)?;
     let edges=validate_direct_calls(&program)?;
     let entry=program.first().ok_or_else(||deny("missing main"))?;
@@ -105,7 +110,7 @@ fn emit_consumer_impl(source:&str,bindings:&[String],portable:bool)->Result<Vec<
         cranelift_codegen::verify_function(&ctx.func,module.isa()).map_err(|e|e.to_string())?;
         module.define_function(helper,&mut ctx).map_err(|e|e.to_string())?;
     }
-    let mut ctx=prepare_function(&mut module,&program,entry,&ids,&signatures)?;
+    let mut ctx=prepare_function(&mut module,&program,entry,&ids,&signatures,None)?;
     module.define_function(entry_id,&mut ctx).map_err(|e|e.to_string())?;
     // Native process entry, not a C consumer. Exit status is only a fixture
     // observation; status failure maps to 125 (not a full error wire format).

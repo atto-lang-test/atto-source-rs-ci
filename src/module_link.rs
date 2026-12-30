@@ -1,9 +1,11 @@
 //! Bounded, explicitly-authorized source graph for the trusted scalar JIT.
 //! This is NOT a general Atto package resolver or a native tenant sandbox.
 //! No fallback to ambient ORES_PATHS, user directories, or arbitrary imports.
+use crate::frontend::{line_break_width, quoted_source::scan_quoted, skip_block_comment};
 use crate::functional_pipelines;
-use crate::functional_pipelines::Fn as ScalarFn;
+use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};
 use crate::open_source_file;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +16,7 @@ const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SPECIFIER_BYTES: usize = 256;
 
 struct NamedImport {
+    kind: LinkedImportKind,
     exported_name: String,
     local_name: String,
     specifier: String,
@@ -31,9 +34,10 @@ fn valid_identifier(text: &str) -> bool {
 fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     let line = line.trim();
     let remainder = line.strip_prefix("import ").ok_or("E_LINK_IMPORT_SYNTAX")?;
-    if remainder.starts_with("module ") {
-        return Err("E_LIBRARY_PROFILE_UNSUPPORTED: compiler-owned modules require verified profile lowering".into());
-    }
+    let (kind, remainder) = match remainder.strip_prefix("module ") {
+        Some(selector) => (LinkedImportKind::Module, selector),
+        None => (LinkedImportKind::Function, remainder),
+    };
     let (name, path) = remainder
         .split_once(" from ")
         .ok_or("E_LINK_IMPORT_SYNTAX")?;
@@ -53,72 +57,139 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     if raw.contains('"') || raw.len() > MAX_SPECIFIER_BYTES {
         return Err("E_LINK_PATH_SYNTAX".into());
     }
+    if kind == LinkedImportKind::Module {
+        let local = raw.trim_start_matches("./").trim_start_matches("../");
+        let local = local
+            .strip_prefix("+/")
+            .unwrap_or_else(|| local.trim_start_matches('+'));
+        if ["core", "alloc", "std", "atto", "ores"].iter().any(|root| {
+            local == *root
+                || local
+                    .strip_prefix(root)
+                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('/'))
+        }) {
+            return Err("E_LIBRARY_PROFILE_UNSUPPORTED: compiler-owned modules require verified profile lowering".into());
+        }
+    }
     Ok(NamedImport {
+        kind,
         exported_name: exported_name.to_owned(),
         local_name: local_name.to_owned(),
         specifier: raw.to_owned(),
     })
 }
 
-fn split_entry(source: &str) -> Result<(String, Vec<NamedImport>), String> {
-    // This narrow header scanner is line-based, not a general lexer. Do not
-    // let import-looking text in multiline comments become an actual import.
-    // A wildcard route such as "/files/*rest" is a string, not a comment.
-    // Scan individual lines so a multiline literal cannot hide a header.
-    for line in source.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
-        let bytes = line.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'/' if bytes.get(at + 1) == Some(&b'/') => break,
-                b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                    return Err("E_LINK_BLOCK_COMMENT_UNSUPPORTED".into());
-                }
-                b'*' if bytes.get(at + 1) == Some(&b'/') => {
-                    return Err("E_LINK_BLOCK_COMMENT_UNSUPPORTED".into());
-                }
-                b'"' | b'\'' | b'`' => at = crate::frontend::quoted_source::scan_quoted(line, at)?,
-                _ => at += 1,
+// Use the same bounded comment and quoted-literal cursors as the frontend.
+// Mask block comments before splitting directive lines, preserving offsets
+// and preventing import-looking text inside comments from reaching the linker.
+pub(crate) struct ImportHeader<'a> {
+    source: Cow<'a, str>,
+    offsets: Vec<usize>,
+}
+
+pub(crate) fn source_with_import_header(source: &str) -> Result<Option<ImportHeader<'_>>, String> {
+    if !source.contains("import ") {
+        return Ok(None);
+    }
+    let bytes = source.as_bytes();
+    let mut masked = None;
+    let mut offsets = Vec::new();
+    let mut at_line_start = true;
+    let mut at = 0;
+    while at < bytes.len() {
+        let newline = line_break_width(bytes, at);
+        if newline != 0 {
+            at_line_start = true;
+            at += newline;
+        } else if bytes[at..].starts_with(b"//") {
+            at += 2;
+            while at < bytes.len() && line_break_width(bytes, at) == 0 {
+                at += 1;
             }
+        } else if bytes[at..].starts_with(b"/*") {
+            let end = skip_block_comment(bytes, at)?;
+            let output = masked.get_or_insert_with(|| bytes.to_vec());
+            while at < end {
+                let newline = line_break_width(bytes, at);
+                if newline == 0 {
+                    output[at] = b' ';
+                    at += 1;
+                } else {
+                    at_line_start = true;
+                    at += newline;
+                }
+            }
+        } else if bytes[at..].starts_with(b"*/") {
+            return Err(format!("unexpected block comment terminator at byte {at}"));
+        } else if matches!(bytes[at], b' ' | b'\t') {
+            at += 1;
+        } else {
+            if at_line_start && bytes[at..].starts_with(b"import ") {
+                if offsets.len() == MAX_IMPORTS {
+                    return Err("E_LINK_IMPORT_LIMIT".into());
+                }
+                offsets.push(at);
+            }
+            at_line_start = false;
+            at = if matches!(bytes[at], b'\'' | b'"' | b'`') {
+                scan_quoted(source, at)?
+            } else {
+                at + 1
+            };
         }
     }
+    if offsets.is_empty() {
+        return Ok(None);
+    }
+    let source = match masked {
+        Some(output) => Cow::Owned(String::from_utf8(output).map_err(|_| "E_LINK_INVALID_UTF8")?),
+        None => Cow::Borrowed(source),
+    };
+    Ok(Some(ImportHeader { source, offsets }))
+}
+
+fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), String> {
+    let source = header.source.as_ref();
+    let bytes = source.as_bytes();
+    let mut offsets = header.offsets.into_iter().peekable();
     let mut stripped = String::with_capacity(source.len());
     let mut imports = Vec::new();
     let mut declarations_started = false;
     let mut unique = HashSet::new();
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with("import ") {
+    let mut start = 0;
+    while start < source.len() {
+        let mut end = start;
+        while end < source.len() && line_break_width(bytes, end) == 0 {
+            end += 1;
+        }
+        let next = end + line_break_width(bytes, end);
+        if let Some(offset) = offsets.next_if(|offset| *offset < end) {
             if declarations_started {
                 return Err("E_LINK_IMPORT_ORDER".into());
             }
-            if imports.len() >= MAX_IMPORTS {
-                return Err("E_LINK_IMPORT_LIMIT".into());
-            }
-            let item = parse_import_line(trimmed)?;
+            let item = parse_import_line(&source[offset..end])?;
             if !unique.insert(item.local_name.clone()) {
                 return Err("E_LINK_DUP_BINDING".into());
             }
             imports.push(item);
-            // A removed import must not merge two tokens across line boundaries.
-            stripped.push('\n');
+            // Preserve the line boundary so a removed import cannot merge tokens.
+            stripped.push_str(&source[end..next]);
         } else {
+            let line = &source[start..next];
+            let trimmed = line.trim();
             if !trimmed.is_empty() && !trimmed.starts_with("//") {
                 declarations_started = true;
             }
             stripped.push_str(line);
         }
-    }
-    if imports.is_empty() {
-        return Err("E_LINK_IMPORT_REQUIRED".into());
+        start = next;
     }
     Ok((stripped, imports))
 }
 
-fn checked_path_suffix(text: &str) -> Result<&str, String> {
+fn checked_relative_path(text: &str) -> Result<&str, String> {
     if text.len() > MAX_SPECIFIER_BYTES
         || text.is_empty()
-        || !text.ends_with(".atto")
         || text.contains('\\')
         || text.contains(':')
         || text.chars().any(char::is_control)
@@ -137,6 +208,13 @@ fn checked_path_suffix(text: &str) -> Result<&str, String> {
         }
     }
     Ok(text)
+}
+
+fn checked_path_suffix(text: &str) -> Result<&str, String> {
+    if !text.ends_with(".atto") {
+        return Err("E_LINK_PATH_SYNTAX".into());
+    }
+    checked_relative_path(text)
 }
 
 fn load_bounded(path: &Path, max: u64) -> Result<String, String> {
@@ -218,12 +296,137 @@ fn absolute_entry(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn package_root(entry: &Path) -> Result<PathBuf, String> {
+struct PackageRoot {
+    directory: PathBuf,
+    source_roots: Vec<PathBuf>,
+    canonical: bool,
+}
+
+impl PackageRoot {
+    fn admit_source(&self, path: &Path) -> Result<(), String> {
+        if !path.starts_with(&self.directory) {
+            return Err("E_LINK_OUTSIDE_PACKAGE".into());
+        }
+        if !self.source_roots.iter().any(|root| path.starts_with(root)) {
+            return Err("E_LINK_OUTSIDE_SOURCE_ROOTS".into());
+        }
+        Ok(())
+    }
+}
+
+fn parse_canonical_manifest(source: &str, directory: &Path) -> Result<PackageRoot, String> {
+    const INVALID: &str = "E_LINK_INVALID_MANIFEST";
+    let document = source.parse::<toml::Table>().map_err(|_| INVALID)?;
+    if document.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "schema_version" | "package" | "project" | "source" | "entrypoints"
+        )
+    }) {
+        return Err("E_LINK_MANIFEST_PROFILE_UNSUPPORTED".into());
+    }
+    let read_table = |name| {
+        document
+            .get(name)
+            .map(|value| value.as_table().ok_or(INVALID))
+            .transpose()
+    };
+    let package = read_table("package")?;
+    let project = read_table("project")?;
+    match document.get("schema_version") {
+        Some(version) if version.as_str() == Some("1") => {}
+        None if package.is_some() => {}
+        _ => return Err(INVALID.into()),
+    }
+    let identity = package.or(project).ok_or(INVALID)?;
+    let name = identity
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .ok_or(INVALID)?;
+    let valid_name_part = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    let valid_name = if let Some(scoped) = name.strip_prefix('@') {
+        let parts: Vec<_> = scoped.split('/').collect();
+        package.is_some() && parts.len() == 3 && parts.into_iter().all(valid_name_part)
+    } else {
+        valid_name_part(name)
+    };
+    if !valid_name {
+        return Err(INVALID.into());
+    }
+    if let Some(package) = package {
+        require_manifest_identity(package, false)?;
+    }
+    if let Some(project) = project {
+        require_manifest_identity(project, true)?;
+    }
+    if let Some(entrypoints) = read_table("entrypoints")? {
+        for value in entrypoints.values() {
+            checked_path_suffix(value.as_str().ok_or(INVALID)?)?;
+        }
+    }
+    let mut source_roots = Vec::new();
+    if let Some(source) = read_table("source")? {
+        if source
+            .keys()
+            .any(|key| !matches!(key.as_str(), "roots" | "import_paths"))
+            || source
+                .get("import_paths")
+                .is_some_and(|paths| !matches!(paths.as_array(), Some(paths) if paths.is_empty()))
+        {
+            return Err("E_LINK_MANIFEST_PROFILE_UNSUPPORTED".into());
+        }
+        if let Some(roots) = source.get("roots") {
+            for root in roots.as_array().ok_or(INVALID)? {
+                let root = root.as_str().ok_or(INVALID)?;
+                source_roots.push(if root == "." {
+                    directory.to_path_buf()
+                } else {
+                    directory.join(checked_relative_path(root)?)
+                });
+            }
+        }
+    }
+    if source_roots.is_empty() {
+        source_roots.push(directory.to_path_buf());
+    }
+    Ok(PackageRoot {
+        directory: directory.to_path_buf(),
+        source_roots,
+        canonical: true,
+    })
+}
+
+fn require_manifest_identity(table: &toml::Table, project: bool) -> Result<(), String> {
+    for (key, value) in table {
+        match key.as_str() {
+            "name" | "version" if value.as_str().is_some_and(|text| !text.is_empty()) => {}
+            "root" if project && value.as_str() == Some(".") => {}
+            _ => return Err("E_LINK_MANIFEST_PROFILE_UNSUPPORTED".into()),
+        }
+    }
+    Ok(())
+}
+
+fn package_root(entry: &Path) -> Result<PackageRoot, String> {
     let mut directory = entry
         .parent()
         .ok_or("E_LINK_ENTRY_DIRECTORY")?
         .to_path_buf();
     loop {
+        let canonical = directory.join(".atto.pkg.toml");
+        match std::fs::symlink_metadata(&canonical) {
+            Ok(_) => {
+                let contents = load_bounded(&canonical, MAX_MANIFEST_BYTES)?;
+                return parse_canonical_manifest(&contents, &directory);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("E_LINK_MANIFEST_LOOKUP {e}")),
+        }
         let marker = directory.join(".ores.pkg.toml");
         match std::fs::symlink_metadata(&marker) {
             Ok(_) => {
@@ -231,7 +434,11 @@ fn package_root(entry: &Path) -> Result<PathBuf, String> {
                 if !manifest_has_package_name(&contents) {
                     return Err("E_LINK_INVALID_MANIFEST".into());
                 }
-                return Ok(directory);
+                return Ok(PackageRoot {
+                    source_roots: vec![directory.clone()],
+                    directory,
+                    canonical: false,
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("E_LINK_MANIFEST_LOOKUP {e}")),
@@ -262,7 +469,7 @@ fn require_no_nested_manifest(root: &Path, target: &Path) -> Result<(), String> 
             break; // Last component is the imported source file itself.
         }
         cursor.push(segment);
-        for marker in [".ores.pkg.toml", ".oreslangc.cfg.toml"] {
+        for marker in [".atto.pkg.toml", ".ores.pkg.toml", ".oreslangc.cfg.toml"] {
             match std::fs::symlink_metadata(cursor.join(marker)) {
                 Ok(_) => return Err("E_LINK_NESTED_PACKAGE".into()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -273,32 +480,50 @@ fn require_no_nested_manifest(root: &Path, target: &Path) -> Result<(), String> 
     Ok(())
 }
 
-fn resolve_import(entry: &Path, root: &Path, spec: &str) -> Result<PathBuf, String> {
+fn resolve_import(entry: &Path, root: &PackageRoot, spec: &str) -> Result<PathBuf, String> {
     let (base, remainder) = if let Some(path) = spec.strip_prefix('+') {
-        // The modern spelling is +path. +/path belongs only to historical corpora.
-        if path.starts_with('/') {
+        if path.starts_with('/') && !root.canonical {
             return Err("E_LINK_RETIRED_ROOT_PREFIX".into());
         }
-        (root, path)
+        (
+            root.directory.as_path(),
+            path.strip_prefix('/').unwrap_or(path),
+        )
     } else if let Some(path) = spec.strip_prefix("./") {
         (entry.parent().ok_or("E_LINK_ENTRY_DIRECTORY")?, path)
+    } else if root.canonical && spec.starts_with("../") {
+        let mut base = entry.parent().ok_or("E_LINK_ENTRY_DIRECTORY")?;
+        let mut remainder = spec;
+        while let Some(path) = remainder.strip_prefix("../") {
+            if base == root.directory {
+                return Err("E_LINK_OUTSIDE_PACKAGE".into());
+            }
+            base = base.parent().ok_or("E_LINK_OUTSIDE_PACKAGE")?;
+            remainder = path;
+        }
+        (base, remainder)
     } else {
         return Err("E_LINK_UNSUPPORTED_IMPORT_KIND".into());
     };
-    let suffix = checked_path_suffix(remainder)?;
+    let unqualified = checked_relative_path(remainder)?;
+    let with_ext;
+    let suffix = if root.canonical && Path::new(unqualified).extension().is_none() {
+        with_ext = format!("{unqualified}.atto");
+        with_ext.as_str()
+    } else {
+        checked_path_suffix(unqualified)?
+    };
     let candidate = base.join(suffix);
-    if !candidate.starts_with(root) {
-        return Err("E_LINK_OUTSIDE_PACKAGE".into());
-    }
-    require_no_nested_manifest(root, &candidate)?;
+    root.admit_source(&candidate)?;
+    require_no_nested_manifest(&root.directory, &candidate)?;
     Ok(candidate)
 }
 
-/// Link only explicitly named, public scalar helpers in a manifest-backed
+/// Link explicitly named public scalar helpers and modules in a manifest-backed
 /// single-package source graph. The resulting validated graph is lowered
 /// to separate native Cranelift helper functions by the linked ABI builder.
 /// This is a trusted, restricted scalar subset, not a general module loader.
-pub fn parse(entry_path: &Path, source: &str) -> Result<Vec<ScalarFn>, String> {
+pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn>, String> {
     // Modern cross-file semantics must not be silently enabled for the
     // historical .ores compatibility profile.
     if entry_path.extension().and_then(|ext| ext.to_str()) != Some("atto") {
@@ -312,14 +537,17 @@ pub fn parse(entry_path: &Path, source: &str) -> Result<Vec<ScalarFn>, String> {
     let (body, imports) = split_entry(source)?;
     let entry = absolute_entry(entry_path)?;
     let root = package_root(&entry)?;
-    if !entry.starts_with(&root) {
-        return Err("E_LINK_ENTRY_OUTSIDE_PACKAGE".into());
-    }
+    root.admit_source(&entry)?;
     let mut units = Vec::with_capacity(imports.len());
     for import in imports {
         let path = resolve_import(&entry, &root, &import.specifier)?;
         let text = load_bounded(&path, MAX_MODULE_BYTES)?;
-        units.push((import.exported_name, import.local_name, text));
+        units.push(LinkedUnit {
+            kind: import.kind,
+            exported_name: import.exported_name,
+            local_name: import.local_name,
+            source: text,
+        });
     }
     functional_pipelines::parse_linked_native(&body, &units)
 }
@@ -331,27 +559,34 @@ mod tests {
     fn wildcard_routes_do_not_open_comments() {
         let header = "import a from \"./a.atto\";\n";
         let route = "val path = \"/files/*rest\"; // don't parse /* here\n";
-        let (body, imports) = split_entry(&format!("{header}{route}")).unwrap();
+        let input = format!("{header}{route}");
+        let scanned = source_with_import_header(&input).unwrap().unwrap();
+        let (body, imports) = split_entry(scanned).unwrap();
         assert_eq!(imports.len(), 1);
         assert_eq!(body, format!("\n{route}"));
         for newline in ["\r", "\u{85}", "\u{2028}", "\u{2029}"] {
             let hidden = format!("{header}// comment{newline}/*\nimport b from \"./b.atto\";\n*/");
-            assert_eq!(
-                split_entry(&hidden).err().as_deref(),
-                Some("E_LINK_BLOCK_COMMENT_UNSUPPORTED")
-            );
+            let scanned = source_with_import_header(&hidden).unwrap().unwrap();
+            let (_, imports) = split_entry(scanned).unwrap();
+            assert_eq!(imports.len(), 1, "hidden import admitted after {newline:?}");
         }
-        for suffix in [
-            "/*\nimport b from \"./b.atto\";\n*/",
-            "*/",
-            "\"x\\\"/*\" /*",
-        ] {
-            assert_eq!(
-                split_entry(&format!("{header}{suffix}")).err().as_deref(),
-                Some("E_LINK_BLOCK_COMMENT_UNSUPPORTED")
-            );
+        for suffix in ["*/", "\"x\\\"/*\" /*", "\"unterminated/*"] {
+            assert!(source_with_import_header(&format!("{header}{suffix}")).is_err());
         }
-        assert!(split_entry(&format!("{header}\"unterminated/*")).is_err());
+    }
+
+    #[test]
+    fn import_offsets_follow_lexical_line_boundaries() {
+        for newline in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let input = format!("import a from \"./a.atto\";{newline}import b from \"./b.atto\";{newline}val text = `hello{newline}import c from \"./c.atto\";{newline}world`;");
+            let scanned = source_with_import_header(&input).unwrap().unwrap();
+            let (body, imports) = split_entry(scanned).unwrap();
+            assert_eq!(imports.len(), 2);
+            assert!(body.contains("import c from"));
+            let late = format!("import a from \"./a.atto\";{newline}val x = 1;{newline}import b from \"./b.atto\";");
+            let scanned = source_with_import_header(&late).unwrap().unwrap();
+            assert_eq!(split_entry(scanned).err().as_deref(), Some("E_LINK_IMPORT_ORDER"));
+        }
     }
 
     #[test]
@@ -377,14 +612,9 @@ mod tests {
     }
     #[test]
     fn duplicate_import_names_and_missing_imports_are_rejected() {
-        assert!(split_entry("fnc main(): int { return 42; }").is_err());
-        assert!(
-            split_entry(
-                "import a from \"./lib/a.atto\";\n\
-            import a from \"./lib/b.atto\";\n\
-            fnc main(): int { return 42; }"
-            )
-            .is_err()
-        );
+        assert!(source_with_import_header("fnc main(): int { return 42; }").unwrap().is_none());
+        let duplicate = "import a from \"./lib/a.atto\";\n\nimport a from \"./lib/b.atto\";\n\nfnc main(): int { return 42; }";
+        let scanned = source_with_import_header(duplicate).unwrap().unwrap();
+        assert!(split_entry(scanned).is_err());
     }
 }

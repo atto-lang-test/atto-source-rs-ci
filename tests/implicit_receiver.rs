@@ -2,11 +2,11 @@ use atto_compiler::compile;
 
 fn program(methods: &str, call: &str) -> String {
     format!("fnc read(): int {{ return 99; }}
-        define class Box as
+        define class ValueCell as
             {methods}
             pub answer(): int {{ return {call}; }}
         end
-        pub fnc main(): int {{ let Box box = new Box(); return box.answer(); }}")
+        pub fnc main(): int {{ let ValueCell box = new ValueCell(); return box.answer(); }}")
 }
 
 #[test]

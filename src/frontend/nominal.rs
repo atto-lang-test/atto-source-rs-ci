@@ -7890,6 +7890,37 @@ mod library_checks {
     }
 
     #[test]
+    fn imported_default_array_element_type_is_resolved_in_the_declaration_module() {
+        let imported = |element: &str| LinkedUnit {
+            kind: LinkedImportKind::Module,
+            exported_name: "library".into(),
+            local_name: "library".into(),
+            expected_namespace: None,
+            compiler_owned: false,
+            source: format!(
+                r#"
+                define pub module library as
+                    define class Entry as pub val int value; end
+                    pub define class Box as
+                        val mut Array<Entry> rows = new Array<{element}>();
+                        pub answer(): int {{ return self.rows.size + 42; }}
+                    end
+                end
+            "#
+            ),
+            imports: vec![],
+            source_identity: Some(PathBuf::from("/library.atto")),
+        };
+        let source = "pub fnc main(): int { val b = new library.Box(); return b.answer(); }";
+        assert!(parse(source, &[imported("Entry")]).is_ok());
+        assert!(
+            check(source, &[imported("int")])
+                .unwrap_err()
+                .contains("initializer type mismatch")
+        );
+    }
+
+    #[test]
     fn fresh_temporary_call_loan_does_not_implicitly_consume_or_project_an_owner() {
         let declarations = r#"
           define class Item as pub let int value = 42; end

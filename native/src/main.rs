@@ -78,7 +78,24 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
+#[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+mod native_session;
+
 fn main() -> ExitCode {
+    #[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+    if env::args_os().nth(1).is_some_and(|s| s == "--native-session-v1") {
+        let args: Vec<_> = env::args_os().skip(1).collect();
+        return match native_session::emit(&args).and_then(|bytes| {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
         let mut profile = BuildProfile::Dev;
@@ -288,6 +305,18 @@ fn main() -> ExitCode {
                 _ => frontend::actor_receive::compile(&source)?,
             };
             return publish_artifact(output.ok_or("missing actor output")?, &object);
+        }
+        if matches!(mode, "object" | "--check") {
+            if let Some(app) = frontend::actor_application::parse(&source)? {
+                if profile_seen || freestanding || checked_i64 {
+                    return Err("E_ACTOR_APP unsupported profile".into());
+                }
+                if mode == "--check" {
+                    println!("OK: one-message actor application");
+                    return Ok(());
+                }
+                return publish_artifact(output.ok_or("missing actor output")?, &app.object()?);
+            }
         }
         let parsed = frontend::parse(&source).map_err(|e| e.to_string())?;
         let checked = mir::lower(parsed).map_err(|e| e.to_string())?;

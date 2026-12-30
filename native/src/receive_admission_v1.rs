@@ -353,8 +353,18 @@ struct FrameState<F, const N: usize> {
     drain: Option<Drain>,
     frames: [Option<F>; N],
     access: [StateAccess; N],
+    stateless_waits: [u8; N],
 }
 impl<F, const N: usize> FrameState<F, N> {
+    // Cleanup always uses the full summary, even for cancellation in the prefix.
+    fn effective_access(&self, slot: usize, phase: Phase) -> StateAccess {
+        if self.stateless_waits[slot] > 0
+            && matches!(phase, Phase::Ready | Phase::Running(_) | Phase::Parking(..)) {
+            StateAccess::Groups { reads: 0, writes: 0 }
+        } else {
+            self.access[slot]
+        }
+    }
     // Called under the same mutex as begin/begin_cleanup. A cancellation
     // request alone never changes ownership of a running turn.
     fn check_access(&self, t: Invocation, phase: Phase) -> Result<(), Error> {
@@ -363,7 +373,8 @@ impl<F, const N: usize> FrameState<F, N> {
         for e in self.gate.slots.iter().flatten() {
             if matches!(e.phase, Phase::Running(_) | Phase::Parking(..)
                     | Phase::Cleaning(_) | Phase::Quarantined)
-                && self.access[t.slot].conflicts(self.access[e.ticket.slot]) {
+                && self.effective_access(t.slot, phase)
+                    .conflicts(self.effective_access(e.ticket.slot, e.phase)) {
                 return Err(Error::Capacity);
             }
         }
@@ -388,6 +399,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
             gate: Admission::with_limits(actor, incarnation, mode, data, methods, tasks, carriers)?,
             frames: std::array::from_fn(|_| None),
             access: [StateAccess::Unknown; N],
+            stateless_waits: [0; N],
         }) })
     }
     /// On backpressure the caller retains ownership of the original frame.
@@ -399,6 +411,16 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
     /// the invocation. Retry after the competing carrier returns.
     pub fn submit_with_access(&self, kind: Kind, frame: F, access: StateAccess)
         -> Result<Invocation, (Error, F)> {
+        self.submit_after_stateless_waits(kind, frame, access, 0)
+    }
+    /// Trusted straight-line code only. The first count turns must touch no
+    /// actor state and each must park once. The full summary covers every
+    /// later turn and destruction. Never derive count from guest input.
+    pub fn submit_after_stateless_waits(&self, kind: Kind, frame: F, access: StateAccess, count: u8)
+        -> Result<Invocation, (Error, F)> {
+        if count > 32 || (count != 0 && access == StateAccess::Unknown) {
+            return Err((Error::InvalidConfig, frame));
+        }
         let mut s = self.state.lock().expect("frame ledger poisoned");
         if s.gate.fenced { return Err((Error::Fenced, frame)); }
         if s.drain.is_some() { return Err((Error::Capacity, frame)); }
@@ -406,6 +428,7 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
             Err(e) => Err((e, frame)),
             Ok(t) => {
                 s.access[t.slot] = access;
+                s.stateless_waits[t.slot] = count;
                 s.frames[t.slot] = Some(frame);
                 Ok(t)
             }
@@ -434,6 +457,8 @@ impl<F, const N: usize> FrameDispatcher<F, N> {
                 }
             };
             s.gate.confirm_park_returned(turn)?;
+            // Consume only a successful park, never a wake, retry or cancellation.
+            s.stateless_waits[t.slot] = s.stateless_waits[t.slot].saturating_sub(1);
             Ok(Outcome::Suspended(wait))
         } else {
             s.gate.finish_turn(turn)?;
@@ -817,6 +842,28 @@ mod lifecycle_tests {
     fn poll<T: Future + ?Sized>(future: &mut std::pin::Pin<Box<T>>, signal: &Arc<Signal>)
         -> Poll<T::Output> {
         future.as_mut().poll(&mut Context::from_waker(&signal.clone().into()))
+    }
+
+    #[test]
+    fn stateless_prefix_respects_capture_and_permanent_seal() {
+        let d = FrameDispatcher::<u8, 2>::new(1, 1, Mode::Concurrent, 2, 0).unwrap();
+        let write = StateAccess::Groups { reads: 0, writes: 1 };
+        let submit = |value| d.submit_after_stateless_waits(Kind::Data, value, write, 2);
+        let a = submit(1).unwrap();
+        let Outcome::Suspended(wait) = d.dispatch(a, |_| true).unwrap() else { panic!() };
+        let signal = Arc::<Signal>::default();
+        let Poll::Ready(Ok(window)) = poll(&mut Box::pin(d.snapshot_window(Some(wait))), &signal)
+            else { panic!() };
+        assert_eq!(submit(2), Err((Error::Capacity, 2)));
+        d.wake(wait).unwrap();
+        assert_eq!(d.dispatch(a, |_| panic!()), Err(Error::Capacity));
+        drop(window);
+        d.cancel(a).unwrap();
+        d.retire(a).unwrap();
+        let Poll::Ready(Ok(window)) = poll(&mut Box::pin(d.snapshot_window(None)), &signal)
+            else { panic!() };
+        window.seal_source().unwrap();
+        assert_eq!(submit(3), Err((Error::Fenced, 3)));
     }
 
     #[test]
@@ -1305,5 +1352,40 @@ mod storage_tests {
         assert_eq!(fs::read(dir.join("7-2-9.snapshot")).unwrap(), b"next");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_prefix_cleanup_keeps_write_access_and_resets_on_reuse() {
+        let d = FrameDispatcher::<u8, 3>::new(1, 1, Mode::Concurrent, 3, 0).unwrap();
+        let write = StateAccess::Groups { reads: 0, writes: 1 };
+        let data = Kind::Data;
+        assert_eq!(d.submit_after_stateless_waits(data, 7, write, 33), Err((Error::InvalidConfig, 7)));
+        assert_eq!(d.submit_after_stateless_waits(data, 8, StateAccess::Unknown, 1),
+                   Err((Error::InvalidConfig, 8)));
+        let a = d.submit_with_access(data, 1, write).unwrap();
+        let b = d.submit_after_stateless_waits(data, 2, write, 2).unwrap();
+        d.dispatch(a, |_| {
+            let Outcome::Suspended(w) = d.dispatch(b, |_| true).unwrap() else { panic!() };
+            d.cancel(b).unwrap();
+            assert_eq!(d.wake(w), Err(Error::WrongPhase));
+            assert_eq!(d.retire(b), Err(Error::Capacity));
+            false
+        }).unwrap();
+        d.retire(b).unwrap();
+        let c = d.submit_with_access(data, 3, write).unwrap();
+        assert_eq!(b.slot, c.slot);
+        let e = d.submit_with_access(data, 4, write).unwrap();
+        d.dispatch(e, |_| {
+            assert_eq!(d.dispatch(c, |_| panic!()), Err(Error::Capacity));
+            false
+        }).unwrap();
+        d.stop();
+        for t in [a, c, e] { d.retire(t).unwrap(); }
+        assert!(d.checkpoint_ready());
     }
 }

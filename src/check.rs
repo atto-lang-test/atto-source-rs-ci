@@ -6873,7 +6873,7 @@ impl<'a> FnCx<'a> {
                 let value = self.consume(inner)?;
                 let success_tag = match value.ty {
                     Type::ResultIntStr | Type::ResultIntInt => 0,
-                    Type::OptionInt => 1,
+                    Type::OptionInt | Type::OptionStr => 1,
                     _ => return Err(type_err(e.pos,
                         format!("postfix '?' requires Option<int> or Result<int,string>, found {}", self.tn(value.ty)))),
                 };
@@ -6881,10 +6881,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(e.pos,
                         format!("postfix '?' can propagate {} only from a function returning the same type; found {}", self.tn(value.ty), self.tn(self.ret))));
                 }
+                let payload_ty = if value.ty == Type::OptionStr { Type::Str } else { Type::Int };
                 let tmp = self.temp(value.ty, e.pos)?;
                 Ok(TE { e: TExpr::AdtPropagate {
                     source: Box::new(value), tmp, success_tag
-                }, ty: Type::Int })
+                }, ty: payload_ty })
             }
             // A named root's nested field is a projection, not an owned
             // intermediate value. Reuse member's checked projection path.

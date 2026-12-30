@@ -512,6 +512,9 @@ test('editable manifest links and executes every local import kind together',asy
 
 test('persistent integer sequences keep prior snapshots and distinguish List from Vector', async () => {
   const guests = [
+    ['val Map<string,int> original = {"a" => 1}; val Map<string,int> next = original.updated("b",42); val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(3); return next.get("b").unwrap();', 42n],
+    ['val Map<string,int> m = {"x" => 6}; val Map<string,int> n = m.updated("x",7); return m.get("x").unwrap() * n.get("x").unwrap();', 42n],
+    ['val Set<int> s = Set.of(1,1,2); val Set<int> t = s.inserted(3); val Set<int> u = t.inserted(3); return s.len()*100 + t.len()*10 + u.len();', 233n],
     ['const Vector<int> empty = []; val Vector<int> next = empty.appended(42); return next[0];', 42n],
     ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; current = current.updated(0,9); return seed[0]+current[0];', 10n],
     ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
@@ -519,6 +522,11 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     ['let Vector<int> a = [4,8]; val Vector<int> old = a; a = a.updated(0,a[1]); return old[0]+a[0];', 12n],
   ];
   const rejected = [
+    'val Map<string,int> m = {"x" => 1}; return m.get("absent").unwrap();',
+    'val Map<string,int> m = {"x" => 1, "x" => 2}; return m.len();',
+    'val Map<string,int> m = {"x" => true}; return m.len();',
+    'val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(false); return t.len();',
+    'val Set<int> s = Set.of(1,2); val Vector<int> t = s; return t[0];',
     'val Vector<int> a = []; return a[0];',
     'val Vector<int> a = [1]; return a[1];',
     'val Vector<int> a = [1]; val i = 0; return a[i];',

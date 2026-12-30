@@ -1,4 +1,5 @@
-//! Scalar replacement for closed, immutable local Vector<int> and List<int> values.
+//! Scalar replacement for closed, immutable integer sequences, string-keyed
+//! integer maps and literal integer sets. Only known-present lookups may unwrap.
 //! Elements are ordinary checked scalar bindings. A persistent update
 //! creates a fresh binding for the changed element and keeps the other
 //! immutable bindings, so earlier sequence values remain available.
@@ -7,7 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const VECTOR: &str = "$atto_local_vector_binding";
 pub(crate) const LIST: &str = "$atto_local_list_binding";
-const MAX_ELEMENTS: usize = 16;
+pub(crate) const MAP: &str = "$atto_local_string_int_map";
+pub(crate) const ENTRIES: &str = "$atto_local_string_int_entries";
+pub(crate) const SET: &str = "$atto_local_int_set";
+pub(crate) const MAX_ELEMENTS: usize = 16;
+
+pub(crate) fn is_marker(name: &str) -> bool {
+    matches!(name, VECTOR | LIST | MAP | SET | ENTRIES)
+}
+
 const MAX_BINDINGS: usize = 16;
 
 fn static_index(expr: &Expr) -> Option<usize> {
@@ -24,7 +33,7 @@ pub(crate) fn is_local(previous: &[Stmt], base: &Expr) -> bool {
         .rev()
         .find_map(|stmt| match stmt {
             Stmt::Bind { name, init, .. } if name == owner => Some(matches!(
-                &init.kind, ExprKind::Call(marker, _) if matches!(marker.as_str(), VECTOR | LIST)
+                &init.kind, ExprKind::Call(marker, _) if is_marker(marker)
             )),
             _ => None,
         })
@@ -52,11 +61,64 @@ struct Sequence {
 #[derive(Default)]
 struct Scope {
     scalars: BTreeSet<String>,
+    maps: BTreeMap<String, BTreeMap<String, String>>,
+    sets: BTreeMap<String, BTreeSet<u64>>,
     sequences: BTreeMap<String, Sequence>,
     body: Vec<Stmt>,
 }
 
+fn set_item(expr: &Expr) -> Option<u64> {
+    match expr.kind {
+        ExprKind::Int(Some(n)) if n <= i64::MAX as u64 => Some(n),
+        _ => None,
+    }
+}
+
 impl Scope {
+    fn map_value(&mut self, value: &Expr) -> Option<BTreeMap<String, String>> {
+        match &value.kind {
+            ExprKind::Call(marker, items) if marker == ENTRIES => {
+                let mut result = BTreeMap::new();
+                for pair in items.chunks_exact(2) {
+                    let ExprKind::Str(key) = &pair[0].kind else { return None };
+                    if result.insert(key.clone(), self.new_element(&pair[1], false)?).is_some() {
+                        return None;
+                    }
+                }
+                Some(result)
+            }
+            ExprKind::MethodCall(owner, method, args) if method == "updated" => {
+                let ExprKind::Var(name) = &owner.kind else { return None };
+                let [Expr {
+                    kind: ExprKind::Str(key), ..
+                }, item] = args.as_slice()
+                else {
+                    return None;
+                };
+                let mut updated = self.maps.get(name)?.clone();
+                updated.insert(key.clone(), self.new_element(item, false)?);
+                (updated.len() <= MAX_ELEMENTS).then_some(updated)
+            }
+            _ => None,
+        }
+    }
+
+    fn set_value(&self, value: &Expr) -> Option<BTreeSet<u64>> {
+        let ExprKind::MethodCall(owner, method, args) = &value.kind else {
+            return None;
+        };
+        let ExprKind::Var(name) = &owner.kind else { return None };
+        match (method.as_str(), args.as_slice()) {
+            ("of", items) if name == "Set" && items.len() <= MAX_ELEMENTS => items.iter().map(set_item).collect(),
+            ("inserted", [item]) => {
+                let mut updated = self.sets.get(name)?.clone();
+                updated.insert(set_item(item)?);
+                (updated.len() <= MAX_ELEMENTS).then_some(updated)
+            }
+            _ => None,
+        }
+    }
+
     fn scalar(&self, source: &Expr) -> Option<Expr> {
         let rewrite = |expr| self.scalar(expr).map(Box::new);
         let kind = match &source.kind {
@@ -65,6 +127,38 @@ impl Scope {
             ExprKind::Unary(op, value) => ExprKind::Unary(*op, rewrite(value)?),
             ExprKind::Binary(op, left, right) => ExprKind::Binary(*op, rewrite(left)?, rewrite(right)?),
             ExprKind::Ternary(condition, yes, no) => ExprKind::Ternary(rewrite(condition)?, rewrite(yes)?, rewrite(no)?),
+            ExprKind::MethodCall(base, method, args) if method == "unwrap" && args.is_empty() => {
+                let ExprKind::MethodCall(owner, lookup, keys) = &base.kind else {
+                    return None;
+                };
+                let ExprKind::Var(name) = &owner.kind else { return None };
+                let [Expr {
+                    kind: ExprKind::Str(key), ..
+                }] = keys.as_slice()
+                else {
+                    return None;
+                };
+                if lookup != "get" {
+                    return None;
+                }
+                ExprKind::Var(self.maps.get(name)?.get(key)?.clone())
+            }
+            ExprKind::MethodCall(base, method, args) => {
+                let ExprKind::Var(name) = &base.kind else { return None };
+                match (method.as_str(), args.as_slice()) {
+                    ("len", []) => {
+                        let n = self
+                            .sets
+                            .get(name)
+                            .map(BTreeSet::len)
+                            .or_else(|| self.maps.get(name).map(BTreeMap::len))
+                            .or_else(|| self.sequences.get(name).map(|s| s.elements.len()))?;
+                        ExprKind::Int(Some(n as u64))
+                    }
+                    ("contains", [item]) => ExprKind::Bool(self.sets.get(name)?.contains(&set_item(item)?)),
+                    _ => return None,
+                }
+            }
             ExprKind::Index(base, index) => {
                 let ExprKind::Var(owner) = &base.kind else { return None };
                 ExprKind::Var(self.sequences.get(owner)?.elements.get(static_index(index)?)?.clone())
@@ -137,15 +231,30 @@ impl Scope {
         let Stmt::Bind { kind, name, ty, init, pos } = stmt else {
             return None;
         };
-        if self.scalars.contains(name) || self.sequences.contains_key(name) || matches!(name.as_str(), "Vector" | "List") {
+        if self.scalars.contains(name)
+            || self.sequences.contains_key(name)
+            || self.sets.contains_key(name)
+            || self.maps.contains_key(name)
+            || matches!(name.as_str(), "Vector" | "List" | "Map" | "Set")
+        {
             return None;
         }
         if let ExprKind::Call(marker, args) = &init.kind {
-            if matches!(marker.as_str(), VECTOR | LIST) {
-                if self.sequences.len() >= MAX_BINDINGS {
+            if is_marker(marker) {
+                if self.sequences.len() + self.maps.len() + self.sets.len() >= MAX_BINDINGS {
                     return None;
                 }
                 let [value] = args.as_slice() else { return None };
+                if marker == MAP {
+                    let map = self.map_value(value)?;
+                    self.maps.insert(name.clone(), map);
+                    return Some(());
+                }
+                if marker == SET {
+                    let set = self.set_value(value)?;
+                    self.sets.insert(name.clone(), set);
+                    return Some(());
+                }
                 let family = if marker == VECTOR { VECTOR } else { LIST };
                 let elements = self.sequence(value, family, *kind == BindKind::Const)?;
                 self.sequences.insert(
@@ -190,7 +299,7 @@ pub(crate) fn lower(program: &mut Program) {
     };
     if !bindings.iter().any(|stmt| {
         matches!(stmt, Stmt::Bind { init, .. }
-        if matches!(&init.kind, ExprKind::Call(marker, _) if matches!(marker.as_str(), VECTOR | LIST)))
+        if matches!(&init.kind, ExprKind::Call(marker, _) if is_marker(marker)))
     }) {
         return;
     }

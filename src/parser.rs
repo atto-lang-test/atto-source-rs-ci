@@ -4852,33 +4852,52 @@ impl Parser {
             let annotated = matches!(self.peek_at(1), Tok::Ident(_))
                 && (*self.peek_at(2) == Tok::Colon || self.word_at(2) == Some("as"));
             let at = if annotated { 3 } else { 1 };
-            if matches!(self.word_at(at), Some("Vector" | "List"))
-                && *self.peek_at(at + 1) == Tok::Lt && self.word_at(at + 2) == Some("int")
-                && *self.peek_at(at + 3) == Tok::Gt
-            {
+            use crate::bounded_sequence_guest::{VECTOR, LIST, MAP, SET};
+            let shape = match (self.word_at(at), self.peek_at(at + 1), self.word_at(at + 2), self.peek_at(at + 3)) {
+                (Some("Vector"), Tok::Lt, Some("int"), Tok::Gt) => Some((VECTOR, 4)),
+                (Some("List"), Tok::Lt, Some("int"), Tok::Gt) => Some((LIST, 4)),
+                (Some("Set"), Tok::Lt, Some("int"), Tok::Gt) => Some((SET, 4)),
+                (Some("Map"), Tok::Lt, Some("string"), Tok::Comma)
+                    if self.word_at(at + 4) == Some("int") && *self.peek_at(at + 5) == Tok::Gt => Some((MAP, 6)),
+                _ => None,
+            };
+            if let Some((marker, width)) = shape {
                 let pos = self.pos();
-                let marker = if self.word_at(at) == Some("Vector") {
-                    crate::bounded_sequence_guest::VECTOR
-                } else {
-                    crate::bounded_sequence_guest::LIST
-                };
                 let kind = if self.eat_word("const") { BindKind::Const }
                     else if self.eat_word("val") { BindKind::Val }
                     else { self.advance(); BindKind::Let };
-                let name = if annotated {
+                let before_type = if annotated {
                     let name = self.ident("a variable name")?.0;
                     self.advance();
-                    for _ in 0..4 { self.advance(); }
-                    name
-                } else {
-                    for _ in 0..4 { self.advance(); }
-                    self.ident("a variable name")?.0
+                    Some(name)
+                } else { None };
+                for _ in 0..width { self.advance(); }
+                let name = match before_type {
+                    Some(name) => name,
+                    None => self.ident("a variable name")?.0,
                 };
                 if self.state_method && name == "s" {
                     return Err(Diagnostic::new(pos, "E_STATE_BORROW", "cannot shadow the critical lease binder"));
                 }
                 self.expect(Tok::Assign, "'=' before a sequence initializer")?;
-                let value = self.parse_bare_root(false)?;
+                let value = if marker == MAP && self.eat(&Tok::LBrace) {
+                    let mut entries = Vec::new();
+                    while !self.eat(&Tok::RBrace) {
+                        if entries.len() >= 2 * crate::bounded_sequence_guest::MAX_ELEMENTS {
+                            return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many local map entries"));
+                        }
+                        entries.push(self.parse_expr()?);
+                        self.expect(Tok::FatArrow, "'=>' after a map key")?;
+                        entries.push(self.parse_expr()?);
+                        if !self.eat(&Tok::Comma) {
+                            self.expect(Tok::RBrace, "'}' after a map entry")?;
+                            break;
+                        }
+                    }
+                    Expr { kind: ExprKind::Call(crate::bounded_sequence_guest::ENTRIES.into(), entries), pos }
+                } else {
+                    self.parse_bare_root(false)?
+                };
                 if kind == BindKind::Const && !crate::bounded_sequence_guest::constant_literal(&value) {
                     return Err(Diagnostic::new(value.pos, "E_NON_CONST_INITIALIZER",
                         "constant integer sequences require a literal with constant elements"));

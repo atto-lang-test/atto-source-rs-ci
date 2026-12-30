@@ -74,8 +74,16 @@ fn selected_nested_callable_cleanup_across_six_forms() {
     let mut cases = 0;
     for p in [true, false] {
         let selected = if p { 7 } else { 9 };
-        for (body, expression) in forms(&format!("predicate({p})"), "selected(7)", "selected(9)") {
+        for ((body, expression), choice) in forms(&format!("predicate({p})"), "selected(7)", "selected(9)").into_iter().zip([
+            "if gate then 7 else 9 fi", "gate ? 7 : 9", "gate ? { return 7; } : { return 9; }", "", "", ""
+        ]) {
             let source = format!("{HELPERS}pub fnc main(): int {{ defer {{ stdio.println(5); }}; {body} }}");
+            let source = if expression {
+                // Keep the exact trace by evaluating the effectful predicate once
+                // before the pure selection and calling selected once afterwards.
+                assert_eq!(compile(&source).expect_err("impure value chain").code, "E_IF_EFFECT");
+                format!("{HELPERS}pub fnc main(): int {{ defer {{ stdio.println(5); }}; val bool gate = predicate({p}); val int choice = {choice}; val int v = selected(choice); stdio.println(4); return v + 100; }}")
+            } else { source };
             let mut trace = vec![1, selected, 22, 21, 32, 31];
             if expression { trace.push(4); }
             trace.push(5);
@@ -105,9 +113,9 @@ fn repeated_selected_calls_retire_each_activation_before_the_next() {
         let second = if p { 9 } else { 7 };
         let source = format!(
             "{HELPERS}pub fnc main(): int {{ defer {{ stdio.println(5); }}; \
-             val int a = if predicate({p}) then selected(7) else selected(9) fi; \
+             val bool first_gate = predicate({p}); val int a = selected(if first_gate then 7 else 9 fi); \
              stdio.println(4); \
-             val int b = if predicate({p}) then selected(9) else selected(7) fi; \
+             val bool last_gate = predicate({p}); val int b = selected(if last_gate then 9 else 7 fi); \
              stdio.println(6); return a * 10 + b; }}"
         );
         execute(

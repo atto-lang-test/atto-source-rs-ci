@@ -271,7 +271,7 @@ impl Lower<'_, '_> {
         one_guard(self.builder, msg, self.fail);
         self.allocate_record(schema, 0, &[code, msg])
     }
-    fn cli_checked(
+    pub(super) fn cli_checked(
         &mut self,
         function: FuncRef,
         mut args: Vec<Value>,
@@ -372,6 +372,15 @@ impl Lower<'_, '_> {
         for operand in operands {
             args.push(self.expression(operand)?);
         }
+        if matches!(
+            op,
+            CliOp::ActorSpawn(_)
+                | CliOp::ActorRequest
+                | CliOp::ActorStageReply(_)
+                | CliOp::ActorStop
+        ) {
+            return self.generic_actor_operation(op, args);
+        }
         let runtime = self.imports.cli.as_ref().ok_or("E_CLI_RUNTIME")?;
         let (function, schema, error_schema, has_out) = match op {
             CliOp::TailOpen(s) => (runtime.tail_open, s, IO_ERROR_SCHEMA, true),
@@ -404,9 +413,17 @@ impl Lower<'_, '_> {
                 self.cli_success(status);
                 return Ok(constant(self.builder, 0));
             }
-            CliOp::Read(..) | CliOp::Select(..) | CliOp::Write(..) => {
+            CliOp::Read(..)
+            | CliOp::Select(..)
+            | CliOp::Write(..)
+            | CliOp::ActorAwaitRequest(_)
+            | CliOp::ActorAwaitDone => {
                 return Err("E_CLI_OPERATION_REQUIRES_CONTINUATION".into());
             }
+            CliOp::ActorSpawn(_)
+            | CliOp::ActorRequest
+            | CliOp::ActorStageReply(_)
+            | CliOp::ActorStop => unreachable!(),
         };
         self.cli_checked(function, args, schema, error_schema, has_out)
     }

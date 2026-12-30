@@ -343,6 +343,41 @@ impl RootLower<'_, '_, '_> {
     }
     fn await_value(&mut self, ty: Ty, expression: &Guest) -> Result<Value, String> {
         let (pc, resume) = self.resumes.add(self.lower.builder)?;
+        if let Guest::Cli(op @ (CliOp::ActorAwaitRequest(_) | CliOp::ActorAwaitDone), args) =
+            expression
+        {
+            let [value] = args.as_slice() else {
+                return Err("E_GENERIC_ACTOR_AWAIT_ARITY".into());
+            };
+            let value = self.lower.expression(value)?;
+            let runtime = self
+                .lower
+                .imports
+                .generic_actor
+                .as_ref()
+                .ok_or("E_GENERIC_ACTOR_RUNTIME")?;
+            let function = if matches!(op, CliOp::ActorAwaitDone) {
+                runtime.await_done
+            } else {
+                runtime.await_request
+            };
+            let pc = constant(self.lower.builder, pc);
+            let status = call(self.lower.builder, function, &[value, pc]);
+            self.await_stage(status, resume);
+            if let CliOp::ActorAwaitRequest(schema) = op {
+                return self.lower.generic_request_result(*schema);
+            }
+            let function = self
+                .lower
+                .imports
+                .generic_actor
+                .as_ref()
+                .ok_or("E_GENERIC_ACTOR_RUNTIME")?
+                .done_result;
+            let status = call(self.lower.builder, function, &[]);
+            self.lower.cli_success(status);
+            return Ok(constant(self.lower.builder, 0));
+        }
         if let Guest::Cli(op @ (CliOp::Read(..) | CliOp::Select(..)), args) = expression {
             let (result_schema, option_schema, select) = match op {
                 CliOp::Read(r, o) => (*r, *o, false),
@@ -2397,6 +2432,9 @@ pub(super) fn emit_entries(
 ) -> Result<(), String> {
     emit_root(module, imports, graph, program, texts)?;
     if program.uses_cli {
+        if !program.actors.is_empty() {
+            generic_actor::emit_descriptors(module, imports, graph, program)?;
+        }
         return Ok(());
     }
     let mut descriptors = Vec::new();

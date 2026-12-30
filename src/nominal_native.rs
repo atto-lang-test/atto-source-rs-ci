@@ -21,6 +21,9 @@ use http::HttpImports;
 #[path = "nominal_cli_native.rs"]
 mod cli;
 use cli::CliImports;
+#[path = "nominal_actor_native.rs"]
+mod generic_actor;
+use generic_actor::GenericActorImports;
 
 const I64: cranelift_codegen::ir::Type = types::I64;
 const I32: cranelift_codegen::ir::Type = types::I32;
@@ -149,6 +152,7 @@ struct Imports<T> {
     process: Option<ProcessImports<T>>,
     http: Option<HttpImports<T>>,
     cli: Option<CliImports<T>>,
+    generic_actor: Option<GenericActorImports<T>>,
 }
 impl Imports<FuncId> {
     fn declare(
@@ -210,6 +214,12 @@ impl Imports<FuncId> {
             None
         };
         let cli = uses_cli.then(|| CliImports::declare(module)).transpose()?;
+        let generic_actor = program
+            .actors
+            .iter()
+            .any(|actor| actor.generic.is_some())
+            .then(|| GenericActorImports::declare(module))
+            .transpose()?;
         let mut import = |name, count, ty| declare(module, name, Linkage::Import, count, &[ty]);
         let text = if uses_text {
             Some(TextImports {
@@ -299,6 +309,7 @@ impl Imports<FuncId> {
             process,
             http,
             cli,
+            generic_actor,
         })
     }
     fn references(
@@ -308,10 +319,15 @@ impl Imports<FuncId> {
     ) -> Imports<FuncRef> {
         let http = self.http.as_ref().map(|http| http.references(module, ctx));
         let cli = self.cli.as_ref().map(|cli| cli.references(module, ctx));
+        let generic_actor = self
+            .generic_actor
+            .as_ref()
+            .map(|actor| actor.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
             http,
             cli,
+            generic_actor,
             begin: reference(self.begin),
             end: reference(self.end),
             new: reference(self.new),
@@ -2142,7 +2158,9 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
             || inline_outputs.contains(&index)
             || (hosted
                 && (index == program.entry
-                    || function.actor.is_some()
+                    || function
+                        .actor
+                        .is_some_and(|id| program.actors[id].generic.is_none())
                     || program.serve_callbacks.contains(&index)))
         {
             ids.push(None);

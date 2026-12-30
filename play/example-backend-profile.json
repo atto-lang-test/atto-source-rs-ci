@@ -506,7 +506,9 @@
     },
     {
       "name": "typed-actor-messaging",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "-40\n32\n212\n"
     },
     {
       "name": "unary-actor-replies",
@@ -616,7 +618,9 @@
     },
     {
       "name": "checked-arithmetic-division",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "actor-pipeline-bang-aliases",

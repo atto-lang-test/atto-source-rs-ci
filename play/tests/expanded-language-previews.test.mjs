@@ -8,7 +8,7 @@ const read = name => readFile(new URL('../examples/preview/' + name + '.atto', i
 const required = {
   'annotations-override': ['@Override', 'pub describe()', 'INVALID:'],
   'result-patterns-typed': ['match<int>', 'Err(error) when', 'on Err()', 'on Ok(value) when', 'on Ok(_)', 'exhaustiveness'],
-  'typed-actor-messaging': ['receives int', 'sends string', 'ActorMail<int>', 'CONTROL', 'INVALID:'],
+  'typed-actor-messaging': ['receives int', 'sends never', 'thermometer.send(-40)', 'ActorMail<int>', 'CONTROL', 'INVALID:'],
   'unary-actor-replies': ['unary http actor', 'respond_with(response)', 'send_back(response)', 'INVALID:'],
   'channel-operators': ['<< writes', '>> reads', 'c << 42', '(c >>)'],
   'caret-return': ['guard x > 0', '^ Err(', '^ Ok(', 'INVALID:'],
@@ -27,7 +27,7 @@ const required = {
 };
 
 // Each executable example has an exact guest oracle in the browser profile.
-const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return', 'typeof-operator']);
+const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return', 'typeof-operator', 'typed-actor-messaging']);
 
 test('expanded language previews are explicitly unverified and contain documented negative cases', async () => {
   for (const [name, tokens] of Object.entries(required)) {

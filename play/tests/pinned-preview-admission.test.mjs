@@ -75,7 +75,7 @@ test('every published language preview reaches the pinned compiler and never fab
   // print the exact stdout and return the exact value. Every other preview
   // must still be rejected with a positioned diagnostic and no artifact.
   const oracle = new Map(profile.preview.filter(x => x.expect === 'exec').map(x => [x.name, x]));
-  assert.equal(oracle.size, 60, 'executable preview count changed: update the oracle deliberately');
+  assert.equal(oracle.size, 62, 'executable preview count changed: update the oracle deliberately');
   for (const name of previewNames) {
     await t.test(name, async () => {
       const path = 'examples/preview/' + name + '.atto';
@@ -280,6 +280,10 @@ test('four added guest previews reject invalid counterpart programs', async () =
 test('ownership, return query and upload examples reject invalid edits in both editors', async () => {
   const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
   for (const [name, before, after, code] of [
+    ['typed-actor-messaging', 'thermometer.send(0)', 'thermometer.send(true)', 'E_TYPE'],
+    ['typed-actor-messaging', 'Thermometer receives int', 'Thermometer receives bool', 'E_ACTOR_RECEIVES'],
+    ['typed-actor-messaging', 'sends never as', 'sends void as', 'E_ACTOR_SEND_CONTRACT'],
+    ['typed-actor-messaging', 'sends never as', 'sends never sends int as', 'E_ACTOR_CONTRACT'],
     ['typed-messages', 'light.send(true)', 'light.send(1)', 'E_TYPE'],
     ['actor-isolation', 'left.send(1)', 'left.send(false)', 'E_TYPE'],
     ['ownership', 'return dispatched.items', 'return parcel.items', 'E_MOVED'],

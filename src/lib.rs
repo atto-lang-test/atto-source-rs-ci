@@ -1633,12 +1633,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.
     visibility_lower::resolve_exports_with_modules(&mut visibility.exports, &program, &lowered_modules.modules)?;
-    if visibility.exports.is_empty() {
-        bounded_set_guest::lower(&mut program);
-        bounded_set_guest::lower_map(&mut program);
-    }
+    let queries = if visibility.exports.is_empty() {
+        bounded_set_guest::lower_queries(&mut program)
+    } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
-    let typed = if let Some(expected)=&direct_expected {
+    let typed = if queries.is_some() {
+        let empty = crate::project_body_origin::Bodies::default();
+        let mut no_origin = None;
+        let (bodies, origin) = return_origin.unwrap_or((&empty, &mut no_origin));
+        check::check_with_return_origin_impl(&program, bodies, origin, direct_expected.as_deref(), queries)?
+    } else if let Some(expected)=&direct_expected {
         check::check_with_direct_declarations(&program,expected)?
     } else if let Some((bodies, origin)) = return_origin {
         check::check_with_return_origin(&program, bodies, origin)?

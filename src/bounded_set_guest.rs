@@ -462,3 +462,26 @@ mod map_copy_guest_tests {
         }
     }
 }
+
+// Only the closed single-main lowering can mint this witness. A source
+// class with the same name never grants access to the query whitelist.
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratedQueries(&'static str);
+
+impl GeneratedQueries {
+    pub(crate) fn admits(self, class: &str, method: &str) -> bool {
+        class == self.0 && match self.0 {
+            CLASS => matches!(method, "contains" | "len"),
+            MAP_CLASS => matches!(method, "contains_key" | "len" | "get_or"),
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn lower_queries(p: &mut Program) -> Option<GeneratedQueries> {
+    if !p.classes.is_empty() { return None; }
+    lower(p);
+    if !p.classes.is_empty() { return Some(GeneratedQueries(CLASS)); }
+    lower_map(p);
+    (!p.classes.is_empty()).then_some(GeneratedQueries(MAP_CLASS))
+}

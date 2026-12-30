@@ -1250,13 +1250,14 @@ pub fn check(p: &Program) -> R<TProgram> {
 /// may carry original project provenance.
 pub(crate) fn check_with_return_origin(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
-    check_with_return_origin_impl(p,bodies,origin,None)
+    check_with_return_origin_impl(p,bodies,origin,None,None)
 }
 pub(crate) fn check_with_direct_declarations(p:&Program,expected:&[crate::direct_census_identity::DirectDecl])->R<TProgram>{
-    check_with_return_origin_impl(p,&BTreeMap::new(),&mut None,Some(expected))
+    check_with_return_origin_impl(p,&BTreeMap::new(),&mut None,Some(expected),None)
 }
-fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
-    origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>)->R<TProgram>{
+pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::Bodies,
+    origin:&mut Option<(String,Pos,bool)>,expected:Option<&[crate::direct_census_identity::DirectDecl]>,
+    queries: Option<crate::bounded_set_guest::GeneratedQueries>)->R<TProgram>{
     *origin = None;
     validate_unlowered_nominal_types(p)?;
     let flattened;
@@ -1267,7 +1268,7 @@ fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::
     // Strict complete source-shape admission, then production typed checking.
     // Unsupported forms follow the unchanged checker path.
     if let Some(inline) = inline_factory::inline_scalar_returns(p) {
-        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None) {
+        if let Ok(candidate) = check_lowered(&inline, &BTreeMap::new(), &mut None, None) {
             if inline_factory_certificate::derive(&candidate).is_some() {
                 if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&inline,&candidate)?;}
                 return Ok(candidate);
@@ -1276,13 +1277,14 @@ fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_body_origin::
     }
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
-    let checked=check_lowered(&lowered,bodies,origin)?;
+    let checked=check_lowered(&lowered,bodies,origin,queries)?;
     if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
     Ok(checked)
 }
 
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
-    origin: &mut Option<(String, Pos, bool)>) -> R<TProgram> {
+    origin: &mut Option<(String, Pos, bool)>,
+    queries: Option<crate::bounded_set_guest::GeneratedQueries>) -> R<TProgram> {
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1738,9 +1740,17 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let total = next as usize;
 
+    let mut pure_indices: BTreeSet<_> = p.funcs.iter().enumerate()
+        .filter_map(|(i, f)| f.is_pure.then_some(i as u32)).collect();
+    if let (Some(proof), [class]) = (queries, classes.as_slice()) {
+        for method in &class.methods {
+            if proof.admits(&class.name, &method.name) {
+                pure_indices.insert(method.idx);
+            }
+        }
+    }
     let g = Globals {
-        pure_indices: p.funcs.iter().enumerate()
-            .filter_map(|(i, f)| f.is_pure.then_some(i as u32)).collect(),
+        pure_indices,
         sigs,
         overloads,
         presence_families,

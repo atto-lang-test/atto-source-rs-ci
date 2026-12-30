@@ -1631,7 +1631,9 @@ impl<'a> Quantities<'a> {
             (&right.expr, left.range, [0, 1, 4, 5, 2, 3][op as usize]),
         ] {
             let Expr::Local(slot) = expr else { continue };
-            let Some(i) = incoming.iter().position(|(_, b)| b.slot == *slot) else { continue };
+            let Some(i) = incoming.iter().position(|(_, b)| b.slot == *slot) else {
+                continue;
+            };
             let r = incoming[i].1.range;
             let edge = |cmp| {
                 if cmp == 0 {
@@ -1640,7 +1642,11 @@ impl<'a> Quantities<'a> {
                 if cmp == 1 && peer.lo != peer.hi {
                     return r;
                 }
-                let n = if matches!(cmp, 2 | 3) { peer.hi } else { peer.lo };
+                let n = if matches!(cmp, 2 | 3) {
+                    peer.hi
+                } else {
+                    peer.lo
+                };
                 if cmp == 1 && Range::bit(n) != 0 && r.lo == n && r.hi == n {
                     let (lo, hi) = if incoming[i].1.width == Width::I32 {
                         (I32_LO, I32_HI)

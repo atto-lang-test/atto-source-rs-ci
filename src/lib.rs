@@ -109,6 +109,7 @@ pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
 mod raw_pointer_slot;
+mod constructor_delegation_rank;
 mod struct_value_guest;
 mod bounded_set_guest;
 mod bounded_sequence_guest;
@@ -1279,7 +1280,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         _ => None,
     };
     let member = if word(1) == Some("pub") { 2 } else { 1 };
-    if word(0) == Some("define") && ((word(1) == Some("struct") && word(3) == Some("as"))
+    if word(0) == Some("define") && ((word(1) == Some("struct") && (word(3) == Some("as") || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
         return emit_struct();
     }

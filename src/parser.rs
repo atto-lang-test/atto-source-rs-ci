@@ -8633,7 +8633,7 @@ impl Parser {
                 // Static ascription is not a conversion. The ordinary checker
                 // enforces the arm result even when the caller discards it.
                 if matches!((&value.kind, ty), (ExprKind::Int(Some(_)), Type::Int) | (ExprKind::Bool(_), Type::Bool)) {
-                    return Ok(Expr { kind: value.kind, pos });
+                    return Ok(value.at(pos));
                 }
                 return Ok(Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos });
             }
@@ -9701,7 +9701,7 @@ impl Parser {
                     return Err(unsupported(self.pos(), "tuples"));
                 }
                 self.expect(Tok::RParen, "')'")?;
-                return Ok(Expr { kind: inner.kind, pos });
+                return Ok(inner.at(pos));
             }
             Tok::Lt => {
                 self.advance();
@@ -9749,7 +9749,7 @@ impl Parser {
                     if *self.peek() == Tok::LParen {
                         return Err(unsupported(self.pos(), "calling a computed value loop"));
                     }
-                    return Ok(Expr { kind: operand.kind, pos });
+                    return Ok(operand.at(pos));
                 }
                 "fnc" if *self.peek_at(1) == Tok::LParen => {
                     self.advance();

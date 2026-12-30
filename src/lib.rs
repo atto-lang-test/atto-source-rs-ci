@@ -117,6 +117,8 @@ pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
+/// Typed AI contract descriptors; host-only.
+pub mod typed_ai;
 mod raw_pointer_slot;
 mod constructor_delegation_rank;
 mod struct_value_guest;
@@ -228,6 +230,10 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+/// Bounded host-locality selection and diagnostic counters.
+pub mod locality_budget;
+/// Fixed-capacity ready-slot list for serialized owner-lane dispatch.
+pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
@@ -266,6 +272,7 @@ pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
 pub mod mobile_step_v1;
+mod bend_checked_sum;
 
 pub use diag::{Diagnostic, Pos};
 
@@ -1268,6 +1275,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
     }
+    if let Some(program) = bend_checked_sum::try_lower(&tokens)? {
+        if javascript { return Err(js_scalar::unsupported()); }
+        let typed = check::check(&program)?;
+        actor_stack_bound::verify(&typed)?;
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
     std_buffer_gate::preflight(&original_tokens)?;
@@ -1331,7 +1348,17 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         _ => None,
     };
     let member = if word(1) == Some("pub") { 2 } else { 1 };
-    if word(0) == Some("define") && ((word(1) == Some("struct") && (word(3) == Some("as") || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
+    // `define struct X as ... end` alone is an ordinary product declaration.
+    // It is attached syntax only when the file attaches members to a struct or
+    // names one through `X::`. JavaScript output has no other struct lowering.
+    let attached = || javascript || original_tokens.windows(2).any(|w| match (&w[0].tok, &w[1].tok) {
+        (lexer::Tok::Ident(a), lexer::Tok::Ident(b)) => (a == "end" && b == "with")
+            || (matches!(a.as_str(), "constructor" | "mtd") && b == "on"),
+        _ => false,
+    }) || word(2).is_some_and(|name| original_tokens.windows(2).any(|w|
+        matches!((&w[0].tok, &w[1].tok),
+            (lexer::Tok::Ident(owner), lexer::Tok::ColonColon) if owner == name)));
+    if word(0) == Some("define") && ((word(1) == Some("struct") && ((word(3) == Some("as") && attached()) || matches!(original_tokens.get(3).map(|t| &t.tok), Some(lexer::Tok::Lt))))
         || (matches!(word(member), Some("constructor" | "mtd")) && word(member + 1) == Some("on"))) {
         return emit_struct();
     }

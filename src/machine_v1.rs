@@ -107,10 +107,10 @@ pub fn run<S: AsRef<OsStr>>(args: &[S]) -> ExitCode {
 }
 
 fn emit(plan: Plan) -> Result<Vec<u8>, String> {
-    use cranelift_codegen::ir::{condcodes::IntCC, types, AbiParam, InstBuilder};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, condcodes::IntCC, types};
     use cranelift_codegen::settings::{self, Configurable};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-    use cranelift_module::{default_libcall_names, Linkage, Module};
+    use cranelift_module::{Linkage, Module, default_libcall_names};
     use cranelift_object::{ObjectBuilder, ObjectModule};
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;

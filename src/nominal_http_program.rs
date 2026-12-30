@@ -1033,6 +1033,8 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         | Guest::Field(_, _, value)
         | Guest::ArraySize(value)
         | Guest::TextLength(value)
+        | Guest::TextCodepoints(value)
+        | Guest::TextFromCodepoints(_, value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
         | Guest::Print(_, _, value)
@@ -1050,7 +1052,9 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
             local_reads(lhs, reads);
             local_reads(rhs, reads);
         }
-        Guest::Choose(condition, yes, no) | Guest::Replace(condition, yes, no) => {
+        Guest::Choose(condition, yes, no)
+        | Guest::Replace(condition, yes, no)
+        | Guest::ArraySet(condition, yes, no) => {
             local_reads(condition, reads);
             local_reads(yes, reads);
             local_reads(no, reads);
@@ -2079,6 +2083,8 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
         | Guest::Field(_, _, value)
         | Guest::ArraySize(value)
         | Guest::TextLength(value)
+        | Guest::TextCodepoints(value)
+        | Guest::TextFromCodepoints(_, value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
         | Guest::Print(_, _, value)
@@ -2096,7 +2102,7 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
             http_expression_ops(a, ops);
             http_expression_ops(b, ops);
         }
-        Guest::Choose(a, b, c) | Guest::Replace(a, b, c) => {
+        Guest::Choose(a, b, c) | Guest::Replace(a, b, c) | Guest::ArraySet(a, b, c) => {
             http_expression_ops(a, ops);
             http_expression_ops(b, ops);
             http_expression_ops(c, ops);

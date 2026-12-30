@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,45 @@ fn collect(mut stream: UnixStream, padding: usize) -> io::Result<Vec<u8>> {
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let guest = args.next().expect("compiled application");
-    let mode = args.next().unwrap_or_default();
+    let guest = Path::new(&guest);
+    let mode = args.next().unwrap_or_default().into_string().expect("mode");
+    if mode == "--bench" {
+        return benchmark(guest);
+    }
+    observe(guest, &mode, false).map(|_| ())
+}
+
+// Rotate the starting condition so that drift in launch costs affects
+// all three series. Only time spawn through observed exit, never setup
+// or transcript collection. Every launch still has to pass its oracle.
+fn benchmark(guest: &Path) -> io::Result<()> {
+    const MODES: [&str; 3] = ["writable", "full-output", "full-trace"];
+    const WARMUP: usize = 10;
+    const SAMPLES: usize = 200;
+    let mut times = MODES.map(|_| Vec::with_capacity(SAMPLES));
+    for round in 0..WARMUP + SAMPLES {
+        for offset in 0..MODES.len() {
+            let i = (round + offset) % MODES.len();
+            let elapsed = observe(guest, MODES[i], true)?;
+            if round >= WARMUP {
+                times[i].push(elapsed.as_micros());
+            }
+        }
+    }
+    for (mode, mut series) in MODES.into_iter().zip(times) {
+        series.sort_unstable();
+        let percentile = |p: usize| series[(SAMPLES * p).div_ceil(100) - 1];
+        println!(
+            "spawn-exit {mode} n={SAMPLES} p50_us={} p95_us={} max_us={}",
+            percentile(50),
+            percentile(95),
+            percentile(100)
+        );
+    }
+    Ok(())
+}
+
+fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
     let (out, sender) = UnixStream::pair()?;
     let (events, trace) = UnixStream::pair()?;
     let out = (mode != "closed-output").then_some(out);
@@ -57,12 +96,13 @@ fn main() -> io::Result<()> {
     } else {
         Stdio::from(OwnedFd::from(sender))
     };
-    let start = Instant::now();
-    let mut child = Command::new(guest)
+    let mut command = Command::new(guest);
+    command
         .env("ATTO_TRACE_ONE", "1")
         .stdout(sink)
-        .stderr(OwnedFd::from(trace))
-        .spawn()?;
+        .stderr(OwnedFd::from(trace));
+    let start = Instant::now();
+    let mut child = command.spawn()?;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -72,8 +112,14 @@ fn main() -> io::Result<()> {
             child.wait()?;
             panic!("guest waited for a consumer in mode {mode:?}");
         }
-        std::thread::sleep(Duration::from_millis(1));
+        if timing {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     };
+    let elapsed = start.elapsed();
+    drop(command); // Release the parent's copies of the child endpoints before reading.
     let output = out
         .map(|s| collect(s, out_padding))
         .transpose()?
@@ -100,11 +146,18 @@ fn main() -> io::Result<()> {
         assert!(status.success());
         assert_eq!(output, b"42");
         assert!(events.is_empty());
+    } else if mode == "writable" {
+        assert!(status.success());
+        assert_eq!(output, b"42");
+        assert_eq!(
+            events,
+            b"ready Concurrent\nready Concurrent\nsent\nsent\noutput\ndone\ndone\n"
+        );
     } else {
         assert!(mode.is_empty() && status.success());
         // Emit the completed transcript for the shell conformance oracle.
         io::stdout().write_all(&output)?;
         io::stderr().write_all(&events)?;
     }
-    Ok(())
+    Ok(elapsed)
 }

@@ -57,7 +57,27 @@ transcript for the existing shell assertions. The conformance adapter
 fill each socket, restore blocking flags on deliberately invalid inputs
 and close each peer. They check the guest status and both siblings'
 terminal records when output fails. The observer's three-second watchdog
-is a hang detector, not a throughput target.
+detects hangs.
+
+## Repeating the launch measurement
+
+Use the two-sibling fixture and the library built above.
+
+```sh
+target/debug/oresc tests/fixtures/siblings-lifecycle.atto siblings.o
+cc siblings.o libone.a -ldl -lpthread -lm -o siblings
+rustc --edition 2021 -O -D warnings tests/actor_receive/observe.rs -o observe
+./observe ./siblings --bench
+```
+
+The observer rotates through writable sockets, saturated output and
+saturated tracing. Each case gets ten warmups and 200 measured launches.
+Every trial checks the result, status and available lifecycle events.
+The median, p95 and maximum cover process spawn through observed exit in
+microseconds, including process startup and observer polling. Socket
+setup and transcript collection are excluded. Compare conditions within
+one run. These timings cannot establish actor throughput or scheduler
+latency.
 
 This profile tests synchronous completion with one message per actor. It
 cannot establish concurrent scheduling, general async lowering, tenant

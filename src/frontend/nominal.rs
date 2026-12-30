@@ -1355,17 +1355,13 @@ impl Parser {
             let member_public = self.eat("pub");
             if matches!(self.peek(), "val" | "final" | "let") {
                 let mutable = self.eat("let");
-                let writable_ref = mutable || self.eat("val");
-                if !writable_ref {
+                let permits_mut = mutable || self.eat("val");
+                if !permits_mut {
                     self.need("final")?;
                 }
-                if self.eat("mut") {
-                    if !writable_ref {
-                        return Err(error("final field cannot request mutable referent"));
-                    }
-                    eprintln!(
-                        "warning[redundant_mut]: fixed val field already admits ownership-checked referent mutation"
-                    );
+                let writable_ref = self.eat("mut");
+                if writable_ref && !permits_mut {
+                    return Err(error("final field cannot request mutable referent"));
                 }
                 let ty = self.ty(0)?;
                 let field = self.name()?;
@@ -3961,7 +3957,9 @@ impl Checker<'_> {
         previous_reads: &HashSet<usize>,
     ) -> Result<TypedValue, String> {
         if !value.writable || !value.ty.owner() || matches!(value.ty, Ty::Shared(_)) {
-            return Err(error("exclusive loan requires writable object authority"));
+            return Err(error(
+                "E_MUTABILITY: exclusive loan requires writable object authority",
+            ));
         }
         if value.root.is_none() && value.access != Access::Own {
             return Err(error("exclusive loan has unresolved origin"));
@@ -7302,6 +7300,27 @@ mod library_checks {
                 < rejected.find(r#""op":"ReadThrough""#).unwrap()
         );
         assert!(!rejected.contains(r#""op":"EndBorrow""#));
+    }
+
+    #[test]
+    fn class_field_rebinding_does_not_grant_referent_mutation() {
+        let source = |modifier: &str| {
+            format!(
+                r#"
+            define class Child as pub let int value = 21; end
+            define class Parent as pub {modifier} Child child; end
+            fnc update(mut Parent p): void {{ set p.child.value <- p.child.value + 1; return; }}
+            pub fnc main(): int {{ val p = new Parent(new Child()); update(borrow! p); return p.child.value; }}
+        "#
+            )
+        };
+        for readonly in ["let", "val"] {
+            let failure = check(&source(readonly), &[]).unwrap_err();
+            assert!(failure.contains("E_MUTABILITY"), "{failure}");
+        }
+        for writable in ["let mut", "val mut"] {
+            assert!(parse(&source(writable), &[]).is_ok(), "{writable}");
+        }
     }
 
     #[test]

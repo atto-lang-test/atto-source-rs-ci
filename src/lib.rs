@@ -747,11 +747,21 @@ pub fn format_source_with_mtd(source: &str) -> Result<String, FormatError> {
 fn reject_compact_bang_keywords(source: &str) -> Result<(), FormatError> {
     let mut lex = LexState::default();
     let mut lines = source.split('\n').peekable();
+    let mut offset = 0;
     let mut number = 0;
     while let Some(line) = lines.next() {
         number += 1;
         for span in visible_word_spans(line, lex) {
             let word = &line[span.start..span.end];
+            if matches!(word, "lt" | "lifetime")
+                && !line[..span.start].ends_with('#')
+                && source[offset + span.end..]
+                    .strip_prefix('!')
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            {
+                return Err(FormatError::new(number,
+                    "E_LIFETIME_CONTEXT: bind a lifetime with `lt! a` in the signature and use `lt=a` on borrowed types"));
+            }
             if !matches!(word, "trap" | "throw" | "raise" | "panic" | "copy" | "take" | "move"
                 | "borrow" | "share" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand" | "regex")
                 || line[..span.start].ends_with('#') {
@@ -771,6 +781,7 @@ fn reject_compact_bang_keywords(source: &str) -> Result<(), FormatError> {
                     "E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword"));
             }
         }
+        offset += line.len() + 1;
         let _ = scan_visible(line, &mut lex);
     }
     Ok(())

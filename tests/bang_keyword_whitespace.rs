@@ -47,3 +47,22 @@ fn regex_bang_is_contextual_and_opaque_in_comments_and_literals() {
         format_source(&source).unwrap();
     }
 }
+
+#[test]
+fn lifetime_binders_are_never_calls() {
+    for keyword in ["lt!", "lifetime!"] {
+        for gap in ["", " ", "\t", "\n  "] {
+            let src = format!("fnc f(): int {{\n  {keyword}{gap}(line, result);\n  return 42;\n}}");
+            let err = format_source(&src).expect_err(&src);
+            assert!(err.message().contains("E_LIFETIME_CONTEXT"), "{err}");
+        }
+        let src = format!(
+            "fnc get<T, {keyword} a>(Borrow<T, lt=a> x) -> Borrow<T, lt=a> {{\n  // lt!(x, result)\n  val s = \"lifetime! (x, result)\";\n  return x;\n}}"
+        );
+        let out = format_source(&src).unwrap();
+        assert!(out.contains("lt=a"));
+        assert!(out.contains("// lt!(x, result)"));
+        assert!(out.contains("\"lifetime! (x, result)\""));
+        assert_eq!(format_source(&out).unwrap(), out);
+    }
+}

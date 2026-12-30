@@ -124,3 +124,19 @@ submit_after_stateless_waits. Only successful parks consume that count.
 The prefix cannot access actor state. Cleanup always uses the full access
 summary, including when cancelled before the first wake. Existing callers
 default to zero and retain their original conservative access checks.
+
+### Drained counter handoff
+
+On Linux, counter.sh also runs each emitter as producer and the other as
+consumer in separate processes. The fixture fences admission and checks
+that suspended frames and outstanding cleanup prevent checkpoint readiness.
+After retirement it publishes a versioned scalar record using file sync,
+rename and directory sync. A process exiting after file sync but before
+rename must leave the committed total of 17 intact. The consumer ignores
+pending data, adds 25, and the original emitter checks epoch 2 and total 42.
+Tests reject a truncated record, the opposite actor mode and an unexpected
+epoch. Both directions must produce identical bytes.
+
+This fixture assumes private local storage and an externally authorized
+single writer. It does not authenticate records, elect an owner, simulate
+power loss, or migrate live continuations.

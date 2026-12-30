@@ -18,4 +18,27 @@ for mode in 0 1; do
         timeout 60 "$work/$backend" "$mode" | tee "$work/$backend.log"
     done
     cmp "$work/cranelift.log" "$work/llvm.log"
+    for producer in cranelift llvm; do
+        consumer=llvm
+        if [[ "$producer" == llvm ]]; then consumer=cranelift; fi
+        dir="$work/$mode-$producer"
+        mkdir "$dir"
+        timeout 10 "$work/$producer" "$mode" seed "$dir"
+        cp "$dir/live" "$dir/original"
+        rc=0
+        timeout 10 "$work/$producer" "$mode" interrupt "$dir" || rc=$?
+        test "$rc" = 86
+        cmp "$dir/live" "$dir/original"
+        printf '%b' "\\x0$((1-mode))" | dd of="$dir/live" bs=1 seek=8 conv=notrunc status=none
+        timeout 10 "$work/$consumer" "$mode" reject "$dir"
+        cp "$dir/original" "$dir/live"
+        test -s "$dir/pending"
+        truncate -s 16 "$dir/live"
+        timeout 10 "$work/$consumer" "$mode" reject "$dir"
+        cp "$dir/original" "$dir/live"
+        timeout 10 "$work/$consumer" "$mode" restore "$dir"
+        timeout 10 "$work/$producer" "$mode" verify "$dir"
+        timeout 10 "$work/$consumer" "$mode" reject "$dir"
+    done
+    cmp "$work/$mode-cranelift/live" "$work/$mode-llvm/live"
 done

@@ -3020,6 +3020,48 @@ impl Declarations {
         });
         Ok(())
     }
+    // A default nominal initializer must construct a fresh owner each
+    // time. The bounded single-file profile admits only a zero-argument
+    // implicit constructor and a finite acyclic default-initializer graph.
+    fn validate_default_nominal(
+        &self,
+        class_id: usize,
+        visiting: &mut HashSet<usize>,
+        verified: &mut HashSet<usize>,
+    ) -> Result<(), String> {
+        if verified.contains(&class_id) {
+            return Ok(());
+        }
+        if self.units.len() != 1 || visiting.len() >= MAX_DEPTH || !visiting.insert(class_id) {
+            return Err(error(
+                "E_DEFAULT_INITIALIZER: nominal default requires a finite single-file construction graph",
+            ));
+        }
+        let class = &self.classes[class_id];
+        let raw = self.units[class.unit]
+            .classes
+            .iter()
+            .find(|candidate| {
+                self.class_names.get(&(class.unit, candidate.name.clone())) == Some(&class_id)
+            })
+            .ok_or_else(|| error("E_DEFAULT_INITIALIZER: missing nominal declaration"))?;
+        if raw.constructor.is_some() || class.fields.iter().any(|field| field.init.is_none()) {
+            return Err(error(
+                "E_DEFAULT_INITIALIZER: nested default needs a zero-argument implicit constructor",
+            ));
+        }
+        for field in &class.fields {
+            if let Some(Expr::New(target, _)) = &field.init
+                && let Ty::Class(child) = self.resolve_type(class.unit, target)?
+            {
+                self.validate_default_nominal(child, visiting, verified)?;
+            }
+        }
+        visiting.remove(&class_id);
+        verified.insert(class_id);
+        Ok(())
+    }
+
     fn build(units: Vec<RawUnit>) -> Result<Self, String> {
         let mut result = Self {
             units,
@@ -3161,6 +3203,7 @@ impl Declarations {
                 result.classes[id].fields = fields;
             }
         }
+        let mut verified_defaults = HashSet::new();
         for class in &result.classes {
             for field in &class.fields {
                 result.validate_frozen_type(field.ty)?;
@@ -3179,8 +3222,14 @@ impl Declarations {
                         }
                         Expr::New(ty, args) if args.is_empty() => {
                             let ty = result.resolve_type(class.unit, ty)?;
-                            if !matches!(ty, Ty::Array(_)) {
-                                return Err(error("unsupported default owner initializer"));
+                            match ty {
+                                Ty::Array(_) => {}
+                                Ty::Class(id) => result.validate_default_nominal(
+                                    id,
+                                    &mut HashSet::new(),
+                                    &mut verified_defaults,
+                                )?,
+                                _ => return Err(error("unsupported default owner initializer")),
                             }
                             ty
                         }
@@ -4834,9 +4883,8 @@ impl Checker<'_> {
                 for field in fields {
                     let value = if let Some(initial) = field.init {
                         match initial {
-                            Expr::New(_, _) if matches!(field.ty, Ty::Array(_)) => {
-                                self.uses_arrays = true;
-                                TypedValue::owned(field.ty, Value::ArrayNew(Vec::new()))
+                            Expr::New(..) if matches!(field.ty, Ty::Array(_) | Ty::Class(_)) => {
+                                self.expression(scope, &initial)?
                             }
                             Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) | Expr::ChannelNew(..) => {
                                 self.expression(scope, &initial)?
@@ -7349,6 +7397,35 @@ mod library_checks {
                 < rejected.find(r#""op":"ReadThrough""#).unwrap()
         );
         assert!(!rejected.contains(r#""op":"EndBorrow""#));
+    }
+
+    #[test]
+    fn nominal_default_initializers_construct_fresh_acyclic_owners() {
+        let positive = r#"
+          define class Child as pub let int value = 21; end
+          define class Parent as pub val mut Child child = new Child(); end
+          define class Grandparent as pub val mut Parent parent = new Parent(); end
+          pub fnc main(): int {
+            val first = new Grandparent();
+            val second = new Grandparent();
+            set first.parent.child.value <- 22;
+            return first.parent.child.value + second.parent.child.value - 1;
+          }
+        "#;
+        assert!(
+            parse(positive, &[]).is_ok(),
+            "{:?}",
+            parse(positive, &[]).err()
+        );
+        for negative in [
+            "define class A as pub val A other = new A(); end",
+            "define class A as pub val B other = new B(); end define class B as pub val A other = new A(); end",
+            "define class A as pub val int required; end define class B as pub val A a = new A(); end",
+        ] {
+            let source = format!("{negative} pub fnc main(): int {{ return 0; }}");
+            let failure = check(&source, &[]).unwrap_err();
+            assert!(failure.contains("E_DEFAULT_INITIALIZER"), "{failure}");
+        }
     }
 
     #[test]

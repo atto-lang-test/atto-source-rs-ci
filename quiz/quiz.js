@@ -1062,13 +1062,21 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A private edit leaves public contracts stable. Which units can serve as tracked incremental compilation boundaries?",
-    correct: ["A package", "A namespace", "An actor with a declared protocol"],
-    alternatives: ["The set of tasks currently waiting on one worker"],
-    hint: "Match each unit to information available before launch.",
-    explanation: "These units can bound incremental work because each exposes facts a compiler can track. Runtime pool selection comes later.",
-    diagram: `- **Namespace** → _lookup dependencies_ → recheck affected names
-- **Actor** → _message contract_ → validate callers`
+    prompt: "You edit a private helper function that only the Cart actor can call. It now adds up prices in one pass instead of two. Checkout still sends GetTotal and receives the same total as an integer in cents. During an incremental build, what can the Atto compiler check to decide which code needs rebuilding?",
+    correct: [
+      "The package’s public interface, including the functions and types it exports",
+      "The namespace containing Cart, to see whether the names other code uses still refer to the same definitions",
+      "Cart’s message protocol, including the GetTotal request and the type of its reply"
+    ],
+    alternatives: [
+      "Which worker thread ran Cart during the last checkout",
+      "How many GetTotal messages are waiting in Cart’s mailbox"
+    ],
+    hint: "Checkout knows how to ask for a total and what the reply means. Does it also need to know how many times Cart loops over the prices?",
+    explanation: "Checkout cannot call Cart’s private helper. It relies on Cart’s public message contract instead. Checkout sends GetTotal and expects an integer in cents. An incremental build recompiles the changed code and can reuse Checkout’s compiled code if all its dependencies still match. Changing the reply to a string would force the compiler to recheck Checkout.",
+    diagram: `- **Cart** → _change the loop inside the helper_ → rebuild the changed code
+- **Checkout** → _verify all dependencies still match_ → reuse compiled code
+- **Different reply type** → _integer becomes a string_ → recheck Checkout`
   },
   {
     level: "Intermediate",

@@ -1812,7 +1812,7 @@ fn end_delimited_dispatch_kind(line: &str) -> Option<DefineKind> {
     let mut index = 0usize;
     match lexed.first()?.text {
         "return" | "^" | "do" => index = 1,
-        "nb" | "try" | "match" | "switch" | "select" => {}
+        "await" | "nb" | "try" | "match" | "switch" | "select" => {}
         _ => {
             // Source declaration or assignment: only a direct RHS dispatch
             // expression may own the next end. Do not mistake '==' for '='.
@@ -1826,15 +1826,14 @@ fn end_delimited_dispatch_kind(line: &str) -> Option<DefineKind> {
         }
     }
 
-    // Static select's wait-mode prefix belongs to the dispatch header. This
-    // must work both at statement start (`nb select over`) and after the
-    // procedural marker (`do nb select over`). Without this, the formatter
-    // leaves the corresponding `end` orphaned and rejects otherwise valid
-    // compiler syntax.
-    if lexed
-        .get(index)
-        .is_some_and(|token| matches!(token.text, "nb" | "try"))
-    {
+    // Static select's wait-mode prefix belongs to the dispatch header,
+    // including the normative directly awaited expression in a declaration
+    // initializer. Only a prefix directly followed by select owns an end.
+    if lexed.get(index).is_some_and(|token| {
+        matches!(token.text, "nb" | "try")
+            || (token.text == "await"
+                && lexed.get(index + 1).is_some_and(|next| next.text == "select"))
+    }) {
         index += 1;
     }
 

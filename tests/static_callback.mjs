@@ -13,6 +13,12 @@ const twice = 'fnc twice(int n): int { return n * 2; }';
 const apply = 'fnc apply(fnc(int)->int transform, int n): int { return transform(n); }';
 const main = expr => 'pub fnc main(): int { return ' + expr + '; }';
 const program = (expr, consumer = apply, target = twice) => [target, consumer, main(expr)].join('\n');
+function fanout(count) {
+  const ids = Array.from({length:count}, (_, i) => 'target' + i);
+  return program(ids.map(id => 'apply(' + id + ', 2)').join(' + '), apply,
+    ids.map((id, i) => 'fnc ' + id + '(int x): int { return x + ' + i + '; }').join('\n'));
+}
+const plus = 'fnc plus(int x): int { return x + 3; }';
 const cases = [
   [program('apply(twice, 21)'), 42],
   [program('apply(twice, 7) + apply(twice, 10)'), 34],
@@ -33,7 +39,14 @@ const cases = [
   [program('apply(twice, 4)', apply.replaceAll('transform', 'n'))],
   [program('apply(twice, 4)', apply.replaceAll('transform', 'twice'))],
   [program('apply(twice, 4)', apply, 'suspends ' + twice)],
-  [program('apply(twice, 4) + apply(other, 1)', apply, twice + '\nfnc other(int x): int { return x; }')],
+  [program('apply(twice, 4) + apply(other, 1)', apply, twice + '\nfnc other(int x): int { return x; }'), 9],
+  [program('apply(twice, apply(plus, 5))', apply, twice + '\n' + plus), 16],
+  [program('apply(plus, apply(twice, 5))', apply, plus + '\n' + twice), 13],
+  [program('apply(twice, 5) - apply(plus, 5)', apply.replace('transform(n)', 'transform(transform(n))'), twice + '\n' + plus), 9],
+  [program('apply(twice, 4) + apply(wrong, 1)', apply, twice + '\nfnc wrong(int a, int b): int { return a+b; }')],
+  [program('apply(twice, 4) + apply(missing, 1)')],
+  [fanout(8), 44],
+  [fanout(9)],
   [program('apply(twice, 21)'), 42], // same compiler instance recovers
 ];
 const dir = mkdtempSync(join(tmpdir(), 'static-callback-'));

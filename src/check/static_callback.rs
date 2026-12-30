@@ -1,9 +1,12 @@
 //! Erase one immutable callback parameter only when every call site supplies
-//! the same named scalar function. No callable crosses the guest ABI.
+//! a statically known scalar function. No callable crosses the guest ABI.
 //! Unknown forms fall back to ordinary checking (unsupported callable type).
 use super::callable_ir::CallableSignature;
 use crate::ast::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+// Bound code growth independently of the source declaration limit.
+const MAX_TARGETS: usize = 8;
 
 fn plain(name: &str) -> bool {
     name != "_" && !super::reserved_top_level_function_name(name) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -40,7 +43,7 @@ pub(super) fn specialize(p: &Program) -> Option<Program> {
             return None;
         }
     }
-    let mut target = None;
+    let mut targets = BTreeSet::new();
     let mut invoked = false;
     for (i, f) in p.funcs.iter().enumerate() {
         let mut params = BTreeSet::new();
@@ -66,10 +69,10 @@ pub(super) fn specialize(p: &Program) -> Option<Program> {
                     return None;
                 }
                 let ExprKind::Var(n) = &args[slot].kind else { return None };
-                if target.is_some_and(|old| old != n) {
+                targets.insert(n.as_str());
+                if targets.len() > MAX_TARGETS {
                     return None;
                 }
-                target = Some(n);
             } else if i == index && name == cb.name {
                 invoked = true;
             } else if !names.contains(name) {
@@ -78,23 +81,66 @@ pub(super) fn specialize(p: &Program) -> Option<Program> {
             Some(())
         })?;
     }
-    let name = target?;
-    let callee = p.funcs.iter().find(|f| &f.name == name)?;
-    if !invoked
-        || name == "main"
-        || name == &consumer.name
-        || callee.ret != signature.result
-        || !callee.params.iter().map(|a| a.ty).eq(signature.params)
-    {
+    if !invoked || targets.is_empty() || p.funcs.len() + targets.len() - 1 > crate::parser::MAX_FUNCS {
         return None;
     }
+    let mut bindings = BTreeMap::new();
+    for (ordinal, name) in targets.into_iter().enumerate() {
+        let callee = p.funcs.iter().find(|f| f.name == name)?;
+        if name == "main"
+            || name == consumer.name
+            || callee.ret != signature.result
+            || !callee.params.iter().map(|a| a.ty).eq(signature.params.iter().copied())
+        {
+            return None;
+        }
+        // Source identifiers cannot contain '$'. Keep the original name for
+        // the first binding and generate private names only for extra targets.
+        let label = if ordinal == 0 {
+            consumer.name.clone()
+        } else {
+            format!("$atto_callback_{ordinal}")
+        };
+        bindings.insert(name, label);
+    }
+
     let mut result = p.clone();
-    result.funcs[index].params.remove(slot);
     for (i, f) in result.funcs.iter_mut().enumerate() {
+        if i == index {
+            continue;
+        }
         let [Stmt::Return(Some(expr), _)] = f.body.as_mut_slice() else {
             return None;
         };
-        rewrite(expr, &consumer.name, slot, (i == index).then_some((&cb.name, name)));
+        visit_calls(expr, &mut |name, args| {
+            if name == &consumer.name {
+                let ExprKind::Var(target) = &args.get(slot)?.kind else {
+                    return None;
+                };
+                *name = bindings.get(target.as_str())?.clone();
+                args.remove(slot);
+            }
+            Some(())
+        })?;
+    }
+    for (ordinal, (target, label)) in bindings.into_iter().enumerate() {
+        let mut specialized = consumer.clone();
+        specialized.name = label;
+        specialized.params.remove(slot);
+        let [Stmt::Return(Some(expr), _)] = specialized.body.as_mut_slice() else {
+            return None;
+        };
+        visit_calls(expr, &mut |name, _| {
+            if name == &cb.name {
+                *name = target.to_owned();
+            }
+            Some(())
+        })?;
+        if ordinal == 0 {
+            result.funcs[index] = specialized;
+        } else {
+            result.funcs.push(specialized);
+        }
     }
     Some(result)
 }
@@ -123,27 +169,22 @@ fn inspect<'a>(e: &'a Expr, depth: usize, visit: &mut impl FnMut(&'a str, &'a [E
     Some(())
 }
 
-fn rewrite(e: &mut Expr, consumer: &str, slot: usize, substitution: Option<(&String, &String)>) {
-    let child = |x: &mut Expr| rewrite(x, consumer, slot, substitution);
+// Only walk expressions already admitted by inspect.
+fn visit_calls(e: &mut Expr, visit: &mut impl FnMut(&mut String, &mut Vec<Expr>) -> Option<()>) -> Option<()> {
     match &mut e.kind {
-        ExprKind::Unary(_, x) => child(x),
+        ExprKind::Unary(_, x) => visit_calls(x, visit)?,
         ExprKind::Binary(_, x, y) => {
-            child(x);
-            child(y);
+            visit_calls(x, visit)?;
+            visit_calls(y, visit)?;
         }
         ExprKind::Call(n, args) => {
-            if n == consumer {
-                args.remove(slot);
-            }
-            if let Some((from, to)) = substitution {
-                if n == from {
-                    *n = to.clone();
-                }
-            }
+            visit(n, args)?;
             for arg in args {
-                child(arg);
+                visit_calls(arg, visit)?;
             }
         }
-        _ => (),
+        ExprKind::Int(_) | ExprKind::Var(_) => (),
+        _ => return None,
     }
+    Some(())
 }

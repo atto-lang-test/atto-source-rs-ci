@@ -32,7 +32,7 @@ test('reviewed public HTML local script, stylesheet and image dependencies are a
    if(/^<link/i.test(tag)&&! /rel=["']stylesheet["']/i.test(tag))continue;
    const ref=tag.match(/\b(?:src|href)=["']([^"']+)["']/i)?.[1];
    if(!ref||/^(?:https?:|data:|\/\/|#)/i.test(ref))continue;
-   const url=new URL(ref,'https://atto-lang.github.io/'+path);
+   const url=new URL(ref,'https://atto-lang.org/'+path);
    assert.ok(allowed.has(decodeURIComponent(url.pathname.slice(1))),path+' missing dependency '+ref);
   }
  }

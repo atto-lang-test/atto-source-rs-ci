@@ -8,7 +8,7 @@ permalink: /whitepapers/README.html
 
 This directory contains the published AttoLang white-paper series.
 
-- Public landing page: https://atto-lang.github.io/whitepapers/
+- Public landing page: https://atto-lang.org/whitepapers/
 - Publication version: 0.7
 - Initial publication date: 2026-11-08
 - Candidate collection revision: 0.7 · 71 papers (deployment unverified)

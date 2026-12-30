@@ -568,10 +568,12 @@ impl Parser {
                 if self
                     .tokens
                     .get(self.at + 1)
-                    .is_some_and(|token| token == ":")
+                    .is_some_and(|token| token == ":" || token == "=")
                 {
                     let name = self.name()?;
-                    self.need(":")?;
+                    if !self.eat(":") {
+                        self.need("=")?;
+                    }
                     args.push(Expr::NamedArg(name, Box::new(self.expr(0, depth + 1)?)));
                 } else {
                     args.push(self.expr(0, depth + 1)?);
@@ -5635,6 +5637,12 @@ impl Checker<'_> {
         immediately_awaited: bool,
     ) -> Result<TypedValue, String> {
         let unit = self.signature.unit;
+        // A completed ordinary call cannot retain a caller-side argument loan.
+        // Preserve any earlier enclosing-expression loans and only release
+        // the new receiver/argument loans after a non-borrowed result.
+        let enclosing_reads = self.temporary_loans.clone();
+        let enclosing_fields = self.temporary_field_loans.clone();
+        let enclosing_writes = self.temporary_exclusive.clone();
         if matches!(callee,Expr::Name(name) if name=="emit") {
             return self.pipe_emit(scope, args);
         }
@@ -6237,6 +6245,9 @@ impl Checker<'_> {
                 .chain(plan.iter().map(|(slot, _)| slot + offset))
                 .collect::<Vec<_>>();
             actuals.extend(self.call_argument_plan(scope, &plan, formals, prior_loan, None, true)?);
+            self.temporary_loans = enclosing_reads;
+            self.temporary_field_loans = enclosing_fields;
+            self.temporary_exclusive = enclosing_writes;
             let ty = signature.result;
             let value = Value::CallOrdered(index, actuals, slots);
             return Ok(if ty.owner() {
@@ -6266,6 +6277,11 @@ impl Checker<'_> {
                 Ty::CallFuture(id),
                 Value::SuspCall(index, actuals),
             ));
+        }
+        if !signature.routine {
+            self.temporary_loans = enclosing_reads;
+            self.temporary_field_loans = enclosing_fields;
+            self.temporary_exclusive = enclosing_writes;
         }
         let value = Value::Call(index, actuals);
         Ok(if ty.owner() {
@@ -7906,11 +7922,24 @@ mod library_checks {
         let source = |body: &str| format!("{declarations} pub fnc main(): int {{ {body} }}");
         for body in [
             "return combine(second:2,first:4);",
-            "return combine(4,second:2);",
+            "return combine(4,second=2);",
             "val a=new Item(20); val b=new Item(22); return consume(second:b,first:take! a);",
         ] {
             assert!(parse(&source(body), &[]).is_ok(), "{body}");
         }
+        let ordered_effects = r#"
+            define class Counter as pub let int value=0; end
+            fnc step(mut Counter c, int digit): int {
+                set c.value <- c.value*10+digit;
+                return c.value;
+            }
+            fnc combine(int first,int second):int { return first*2+second; }
+            pub fnc main():int {
+                val c=new Counter();
+                return combine(second:step(borrow! c,2),first=step(borrow! c,0));
+            }
+        "#;
+        assert!(parse(ordered_effects, &[]).is_ok());
         for (body, diagnostic) in [
             (
                 "val a=new Item(21); return read(second:take! a,first:a);",

@@ -12,4 +12,4 @@ pub fnc main(): int {
 // INVALID: seed = [4]; // cannot rebind const.
 // INVALID: next = [5]; // cannot rebind val.
 // INVALID: current[0] = 5; // let does not confer element-write authority.
-// INVALID: val mut Vector<int> scratch = [1]; // duplicate qualifier; not a writer.
+// INVALID: val mut Vector<int> scratch = [1]; // use let to replace a binding.

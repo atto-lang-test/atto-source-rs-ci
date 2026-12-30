@@ -13,7 +13,13 @@ function run(source,expected,diagnostic){
  runGuest(dir,source,expected,diagnostic);
  if(diagnostic)rejections++;else executions++;
 }
-function literal(x){assert.ok(Number.isFinite(x));return Number.isInteger(x)?x+'.0':String(x);}
+// Keep literals decimal even on frontends without exponent syntax.
+function literal(x){
+ assert.ok(Number.isFinite(x));
+ if(Number.isInteger(x))return x+'.0';
+ const [m,e]=String(Math.abs(x)).split('e-');
+ return e===undefined?String(x):(x<0?'-':'')+'0.'+'0'.repeat(Number(e)-1)+m.replace('.','');
+}
 function slot(i){return 'buf['+i+']';}
 function guard(i,value,code=7){assertions++;return 'if '+slot(i)+' neq '+literal(value)+' then return '+code+'; fi';}
 function fixture(cells,body){

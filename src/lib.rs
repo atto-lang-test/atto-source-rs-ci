@@ -226,6 +226,9 @@ mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
+pub mod mutex_fast_guest;
+pub mod mutex_using_preview_gate;
+pub(crate) mod mutex_lease_hir_v1;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.
@@ -717,6 +720,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // Do not restore the retired closed-expression evaluator.
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical)
         || measure_prelude::requested(source, &lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
+    // A proven complete single-file ready-mutex program cannot load another
+    // file. Retain the ordinary checked single-file entry, as above; never
+    // waive project provenance for an imported or partially matched program.
+    if !lexical.iter().any(|t| matches!(&t.tok, lexer::Tok::Ident(n) if n == "import" || n == "use"))
+        && matches!(mutex_fast_guest::try_lower(&lexical), Ok(Some(_))) {
         return compile_inner(source, Some(logical_path));
     }
     let capture_borrow = borrow_export::enabled();
@@ -1354,6 +1364,21 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             _ => {}
         }
     }
+    // Whole-source, ready-only mutex grammar and affine lease HIR. No
+    // scheduler, external alias, or general lock lowering is implied.
+    if let Some(program) = mutex_fast_guest::try_lower(&original_tokens)? {
+        if javascript || output != WasmOutput::Plain || capture.is_some() || return_origin.is_some() {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_UNSUPPORTED",
+                "the ready mutex profile supports ordinary Wasm output only"));
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
+    mutex_using_preview_gate::reject_unimplemented(&original_tokens)?;
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;

@@ -21,7 +21,19 @@ fn choose(c: Expr, a: Expr, b: Expr, pos: Pos) -> Expr {
     expr(ExprKind::Ternary(Box::new(c), Box::new(a), Box::new(b)), pos)
 }
 fn slot(i: usize, pos: Pos) -> Expr {
-    expr(ExprKind::Member(Box::new(expr(ExprKind::SelfRef, pos)), format!("v{i}")), pos)
+    var(&format!("snapshot{i}"), pos)
+}
+
+// Read bounded, initialized scalar fields once at query entry. Generated
+// ternaries then inspect only locals, using the ordinary source purity rules.
+fn query_body(indices: impl Iterator<Item = usize>, value: Expr, pos: Pos) -> Vec<Stmt> {
+    let mut body: Vec<_> = indices.map(|i| Stmt::Bind {
+        kind: BindKind::Val, name: format!("snapshot{i}"), ty: Some(Type::Int),
+        init: expr(ExprKind::Member(Box::new(expr(ExprKind::SelfRef, pos)), format!("v{i}")), pos),
+        pos,
+    }).collect();
+    body.push(Stmt::Return(Some(value), pos));
+    body
 }
 fn param(n: String, pos: Pos) -> Param {
     Param { name: n, pos, ty: Type::Int, mutable: false, omittable: false,
@@ -84,10 +96,10 @@ fn storage(n: usize, pos: Pos) -> ClassDecl {
         fields, ctor: Some(Constructor { pos, params, body }),
         methods: vec![
             Method { override_member: false, name: "len".into(), pos, public: true, is_static: false,
-                params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(count), pos)] },
+                params: vec![], ret: Type::Int, body: query_body(0..n, count, pos) },
             Method { override_member: false, name: "contains".into(), pos, public: true, is_static: false,
                 params: vec![param("needle".into(), pos)], ret: Type::Bool,
-                body: vec![Stmt::Return(Some(contains), pos)] },
+                body: query_body(0..n, contains, pos) },
         ] }
 }
 
@@ -203,10 +215,10 @@ fn map_storage(n: usize, pos: Pos) -> ClassDecl {
             params: vec![], ret: Type::Int, body: vec![Stmt::Return(Some(int(n as u64, pos)), pos)] },
         Method { override_member: false, name: "contains_key".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos)], ret: Type::Bool,
-            body: vec![Stmt::Return(Some(contains), pos)] },
+            body: query_body((0..2*n).step_by(2), contains, pos) },
         Method { override_member: false, name: "get_or".into(), pos, public: true, is_static: false,
             params: vec![param("needle".into(), pos), param("fallback".into(), pos)], ret: Type::Int,
-            body: vec![Stmt::Return(Some(lookup), pos)] },
+            body: query_body(0..2*n, lookup, pos) },
     ];
     c
 }

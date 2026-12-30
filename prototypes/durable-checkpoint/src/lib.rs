@@ -47,6 +47,7 @@ pub mod manifest;
 pub mod ledger;
 
 pub mod chunks;
+pub mod cow;
 
 pub mod remote;
 

@@ -47,3 +47,9 @@ A trusted host authorization callback must establish that the exact source state
 `Ledger::live_checkpoint_chunks` inventories committed roots, including inactive forks, in one database read snapshot. It is intentionally advisory. It cannot authorize deletion: in-flight uploads, readers/restores, historical snapshots, remote replicas and retention policy are not yet tracked. Physical deletion must remain disabled until those roots and a race-free reclamation protocol exist.
 
 The initial SDK-enabled CI compiled and passed 28 ordinary tests at `2e182feafb44d0adf0a546ecc6037bcc28d30c64` ([run 52198466954](https://github.com/atto-lang/atto-common-source/actions/runs/52198466954)); the signed MinIO test was not executed because the Quay image pull returned 401. The workflow now attempts the upstream Docker Hub release first and falls back to Quay, failing if both fail. Exact-head qualification of both the registry change and fork/root inventory remains pending.
+
+## Copy-on-write staging
+
+The host-only cow::Image holds a bounded, fixed-length encoded state image. Forking clones the page table. A write validates the entire range, then copies only shared pages whose bytes change. Stage a frozen fork on a storage worker while the owner continues writing. The storage borrow ties cached IDs to one immutable ChunkStore. Keep all referenced chunks pinned and available through manifest publication and recovery. There is no garbage collector or automatic retention protocol in this prototype.
+
+Successful page puts survive a partial staging failure. Only a successful stage returns the complete ordered ID list. Publishing a manifest, fencing the writer and assigning an independent child identity and inbox remain separate operations. Concurrent staging of a shared uncached page may issue identical idempotent puts. Fork and stage both walk the page table. This is a Rust host prototype and does not add a guest allocator or a tracing collector.

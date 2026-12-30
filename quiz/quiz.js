@@ -96,13 +96,19 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Two shared actors run in one pool. What stays private to each incarnation?",
-    correct: ["Its actor heap", "The meaning of offsets into that heap"],
-    alternatives: ["The pool’s worker list", "The common executable image"],
-    hint: "What base address gives an offset meaning?",
-    explanation: "Each incarnation has one heap. An unsigned 32-bit offset is relative to that heap even on a 64-bit host.",
-    diagram: `- **Actor A** → _offset 32_ → A’s heap
-- **Actor B** → _offset 32_ → B’s heap`
+    prompt: "All shared actors in the same Atto VM use the same worker thread pool. Cart and Checkout are two such actors. If a worker thread runs Cart and then Checkout, what stays private to each actor?",
+    correct: [
+      "Each actor’s heap and the mutable data stored in it",
+      "Each actor’s logical call stack, including local variables for a paused handler"
+    ],
+    alternatives: [
+      "A dedicated worker thread that only that actor can use",
+      "A separate worker thread pool for each actor"
+    ],
+    hint: "When a worker thread switches from Cart to Checkout, should Checkout be able to read Cart’s shopping list or the local variables of Cart’s paused handler?",
+    explanation: "All shared actors in one Atto VM share its worker thread pool, whether or not they belong to the same ActorGroup. The pool supplies threads to run actor code. Each actor keeps its own heap and logical call stack. Running on a thread that previously ran Cart gives Checkout no access to Cart’s private data.",
+    diagram: `- **Cart** → _runs on worker thread 1_ → uses Cart’s heap and stack
+- **Checkout** → _runs next on worker thread 1_ → uses Checkout’s heap and stack`
   },
   {
     level: "Intermediate",

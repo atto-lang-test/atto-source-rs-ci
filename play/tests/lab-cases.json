@@ -29,5 +29,13 @@
   "labs/borrow-ranges": 8,
   "labs/fragmentation": 24,
   "labs/partial-write": 11,
-  "labs/http-body": 206
+  "labs/http-body": 206,
+  "labs/dispatch-window": 15,
+  "labs/billable-blocks": 3,
+  "labs/meter-readers": 8,
+  "labs/freight-volume": 6,
+  "labs/earliest-train": 7,
+  "labs/sensor-offset": 3,
+  "labs/seat-allocation": 12,
+  "labs/quote-sandbox": 120
 }

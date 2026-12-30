@@ -105,3 +105,13 @@ All 68 patterns run with the pinned browser compiler. Select one manually and ch
 ## Qualification
 
 Run `npm --prefix play test` and real Chromium E2E (`npm --prefix play run test:e2e`). Record exact source and compiler digests, guest return/stdout, negative tests, and independent backend evidence before any promotion. Keep these teaching examples out of the executable showcase and autorun allowlist. Deployment requires the repository's reviewed Pages release process.
+
+## Result payloads in the two compiler versions
+
+The [runnable guard](../examples/preview/result-guard-guest.atto) follows the published compiler and the [conformance fixture](https://github.com/atto-lang/atto-platform-conformance/blob/e7e54c22e4e5a7bf34206443f20f1619b47a085d/fixtures/adt-guard-v1/pass/adt-result-err-guard.atto). It uses `on Err(message)` to introduce a name.
+
+The [explicit capture preview](../examples/preview/result-explicit-capture.atto) uses the [proposed explicit binding grammar](https://github.com/atto-lang/atto-spec/pull/767). Use `on Err.(-> message)` to introduce a name and `on Ok.(-> n)` to bind the success value. A bare identifier inside the dotted form compares with an existing value in that proposal. Construct values with `Err("bad")` or `Ok(17)`.
+
+Run `node --test tests/browser-labs.test.mjs` from the play directory. Set `ATTO_EXPLICIT_CAPTURE_WASM` to a candidate compiler supporting explicit bindings to exercise all three match paths in file and project mode. Set `ATTO_LAB_ATTOC` to the native compiler built at the published receipt's source commit to compare guest bytes for every lab and pattern, including each suggested edit.
+
+The eight additional labs reference their source fixtures in comments. They were checked against [atto-spec](https://github.com/atto-lang/atto-spec/tree/6c0d0d0c635c2bd10efd3206b806289c95d13928) and [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance/tree/e7e54c22e4e5a7bf34206443f20f1619b47a085d). Each demonstrates the bounded syntax available to the published compiler.

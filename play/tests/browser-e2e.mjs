@@ -1137,6 +1137,9 @@ try {
     }, name + ': Execute success');
     assert.ok(executed.output.startsWith(expected.stdout + 'main() → ' + expected.return + '\n'),
       name + ': exact stdout and return in the tenant Worker; got ' + JSON.stringify(executed.output));
+    if (name === 'preview/result-guard-guest') {
+      assert.match(await js("document.querySelector('#example-support').textContent"), /Err\.\(-> message\)/);
+    }
     if (name === 'preview/result-option-end') {
       assert.match(current.source, /^fnc validate_port\(int port\) -> Result<int, string>\n/m);
       assert.match(current.source, /^fnc optional_port\(bool present\) -> Option<int> ::\n/m);

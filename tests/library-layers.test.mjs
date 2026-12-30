@@ -329,3 +329,10 @@ test('legacy path exceptions do not classify unknown directories or filenames',(
     denied('E_LIBRARY_INVENTORY',()=>check(m,s));
   }
 });
+
+test('hosted scheduler support cannot admit actor operations into std',()=>{
+  for (const source of ['spawn Worker()', 'mailbox.next()']) {
+    denied('E_LIBRARY_RUNTIME',()=>inspectAtto(source,'std'));
+    assert.deepEqual(inspectAtto(source,'actor'),[]);
+  }
+});

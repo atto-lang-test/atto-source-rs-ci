@@ -13,6 +13,12 @@ const PROFILES = Object.freeze({
   actor: Object.freeze(['core','alloc','actor'])
 });
 const SCHEDULER=Object.freeze(['spawn','await','select','suspend','actor','supervisor','mailbox','Channel','ActorGroup']);
+const caps={
+  core:['pure','target.atomic','target.mmio'],
+  alloc:['pure','allocator','target.atomic','target.mmio'],
+  std:['pure','allocator','os.fs','os.net','os.process','os.clock','os.stdio','host.scheduler','host.ffi'],
+  actor:['pure','allocator','actor.runtime']
+};
 const SCHEMA='atto.library.layers.v1';
 const FAIL = (code, detail) => { throw new TypeError(code + ': ' + detail); };
 const exact=(o,keys,where)=>{
@@ -134,7 +140,7 @@ export function inspectAtto(source,layer){
     // only stdlib/actor may name it.
     if(isWord &&
        ((['core','alloc'].includes(layer) && SCHEDULER.includes(w)) ||
-        (layer==='std' && ['actor','supervisor','ActorGroup'].includes(w))))
+        (layer==='std' && ['spawn','actor','supervisor','mailbox','ActorGroup'].includes(w))))
       FAIL('E_LIBRARY_RUNTIME','actor/scheduler construct in '+layer+': '+w);
     if(layer==='core' && isWord){
       if(w==='new')FAIL('E_LIBRARY_ALLOCATION','new in core');
@@ -171,9 +177,6 @@ export function validateLibraryLayers(manifest,sources){
     uniqueArray(e.capabilities,e.path+' capabilities');
     if(e.imports.some(p=>!canonical(p)))
       FAIL('E_LIBRARY_MANIFEST','noncanonical imports');
-    const caps={core:['pure','target.atomic','target.mmio'],alloc:['pure','allocator','target.atomic','target.mmio'],
-      std:['pure','allocator','os.fs','os.net','os.process','os.clock','os.stdio','host.scheduler','host.ffi'],
-      actor:['pure','allocator','actor.runtime']};
     if(e.capabilities.some(c=>!caps[e.layer].includes(c)))
       FAIL('E_LIBRARY_CAPABILITY','forbidden capability for '+e.path);
     byPath.set(e.path,e);
@@ -258,4 +261,65 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     const result=validateLibraryLayers(manifest,readLibraryTree(root));
     console.log(JSON.stringify(result,null,2));
   }catch(e){console.error(String(e));process.exitCode=1;}
+}
+
+// Compiler-side planning only. The compiler supplies the trusted target
+// profile and grants, never an import request from guest source. Resolve
+// the complete graph before pruning, regardless of reachability at runtime.
+export function planLibraryImports(manifest,sources,profile,roots,grants=[]) {
+  if(typeof profile!=='string'||!Object.hasOwn(PROFILES,profile))
+    FAIL('E_LIBRARY_LAYER','unknown profile');
+  uniqueArray(roots,'roots');
+  uniqueArray(grants,'target grants');
+  const permitted=new Set(PROFILES[profile].flatMap(layer=>caps[layer]));
+  const available=new Set(grants);
+  for(const grant of available) {
+    if(grant==='pure'||!permitted.has(grant))
+      FAIL('E_LIBRARY_CAPABILITY','invalid target grant for '+profile);
+  }
+  validateLibraryLayers(manifest,sources);
+  const index=new Map(manifest.sources.map(unit=>[unit.path,unit]));
+  const ordered=[],seen=new Set(),required=new Set();
+  function visit(path) {
+    if(seen.has(path))return;
+    const unit=index.get(path);
+    if(!unit)FAIL('E_LIBRARY_IMPORT','unknown library unit');
+    if(!PROFILES[profile].includes(unit.layer))
+      FAIL('E_LIBRARY_LAYER',profile+' cannot import '+path);
+    seen.add(path);
+    for(const dep of unit.imports)visit(dep);
+    if(unit.layer==='alloc')required.add('allocator');
+    for(const cap of unit.capabilities)if(cap!=='pure')required.add(cap);
+    ordered.push(path);
+  }
+  for(const root of roots)visit(root);
+  for(const cap of required)if(!available.has(cap))
+    FAIL('E_LIBRARY_CAPABILITY','missing '+cap+' for '+profile);
+  return {profile,ordered,required:[...required].sort(),execution:'NOT_EXECUTED'};
+}
+
+// Call after atto-stdlib check-profile. The build owns both JSON inputs
+// and the target grants. Never take a selection or lock from a guest.
+export function planCompilerImports(manifest,sources,profile,roots,grants,backend,selection,lock) {
+  if(typeof backend!=='string'||!backend||selection?.backend!==backend||
+     selection.schema!=='atto.stdlib.profile-selection.v1'||selection.execution!=='NOT_EXECUTED'||
+     lock?.version!==1||!Array.isArray(lock.units)||!lock.units.length)
+    FAIL('E_LIBRARY_PROFILE','unknown profile or missing adoption lock');
+  for(const key of ['commit','tree']){
+    const pin=lock.upstream?.[key];
+    if(typeof pin!=='string'||!/^[0-9a-f]{40}$/.test(pin)||selection.upstream?.[key]!==pin)
+      FAIL('E_LIBRARY_PROFILE','selection and lock revisions differ');
+  }
+  uniqueArray(selection.sources,'eligible units');
+  const eligible=new Set(selection.sources);
+  const adopted=new Set();
+  for(const unit of lock.units){
+    if(!canonical(unit?.source)||!eligible.has(unit.source)||adopted.has(unit.source))
+      FAIL('E_LIBRARY_PROFILE','ineligible or duplicate adoption');
+    adopted.add(unit.source);
+  }
+  const plan=planLibraryImports(manifest,sources,profile,roots,grants);
+  for(const path of plan.ordered)if(!adopted.has(path))
+    FAIL('E_LIBRARY_PROFILE','unadopted dependency '+path);
+  return {...plan,backend};
 }

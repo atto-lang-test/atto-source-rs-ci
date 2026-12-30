@@ -1417,6 +1417,9 @@ pub(crate) struct LinkedUnit {
     pub(crate) compiler_owned: bool,
     pub(crate) source: String,
     pub(crate) imports: Vec<LinkedUnit>,
+    // Absolute no-follow-admitted path; host-created synthetic units have no source identity.
+    #[allow(dead_code)] // Used by the CLI nominal graph; synthetic host units have no identity.
+    pub(crate) source_identity: Option<std::path::PathBuf>,
 }
 
 /// Preserve the separately parsed function graph and symbolic calls for
@@ -1502,6 +1505,7 @@ impl ScalarGraph {
                 compiler_owned,
                 source: text,
                 imports,
+                source_identity: _,
             } = unit;
             if reserved_sum_name(requested) || reserved_sum_name(local) {
                 return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());

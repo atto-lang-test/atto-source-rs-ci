@@ -23,6 +23,9 @@ pub mod layout;
 mod http_actor_native;
 mod linked_native;
 mod module_link;
+#[path = "frontend/nominal.rs"]
+mod nominal_frontend;
+mod nominal_native;
 mod namespace_provider;
 #[allow(dead_code)]
 mod owned_region;
@@ -152,7 +155,7 @@ fn run() -> Result<(), String> {
     let mut argv = std::env::args_os();
     let _ = argv.next();
     let mode = argv.next().ok_or(
-        "usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities",
+        "usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-hosted-nominal-object-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities",
     )?.into_string().map_err(|_| "invalid command mode encoding")?;
     if mode == "emit-actor-bundle-v1" {
         let usage = "emit-actor-bundle-v1 <source.atto> <fresh-directory>";
@@ -390,6 +393,7 @@ fn run() -> Result<(), String> {
             | "emit-object"
             | "emit-hosted-text-object-v1"
             | "emit-hosted-http-actor-object-v1"
+            | "emit-hosted-nominal-object-v1"
             | "emit-object-u64"
             | "emit-object-i32"
             | "emit-object-static-i32"
@@ -405,7 +409,7 @@ fn run() -> Result<(), String> {
             | "emit-growing-array-host-backed-v1"
             | "emit-growing-array-object-v1"
     ) {
-        return Err("usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-host-backed-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities".into());
+        return Err("usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-hosted-nominal-object-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-host-backed-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities".into());
     }
     let path = std::path::PathBuf::from(argv.next().ok_or("missing source file")?);
     // The stage-0 JIT ABI takes at most four i64 arguments. Reject surplus
@@ -419,6 +423,7 @@ fn run() -> Result<(), String> {
             | "emit-object"
             | "emit-hosted-text-object-v1"
             | "emit-hosted-http-actor-object-v1"
+            | "emit-hosted-nominal-object-v1"
             | "emit-object-u64"
             | "emit-object-i32"
             | "emit-object-static-i32"
@@ -459,6 +464,19 @@ fn run() -> Result<(), String> {
         return Err("source exceeds 1 MiB limit".into());
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| "source is not valid UTF-8")?;
+    if mode == "emit-hosted-nominal-object-v1" {
+        if path.extension().and_then(|extension| extension.to_str()) != Some("atto") {
+            return Err("E_NOMINAL_SOURCE: canonical .atto source required".into());
+        }
+        let (body, imports) = if let Some(header) = module_link::source_with_import_header(source)? {
+            module_link::load_nominal_linked_units(&path, header)?
+        } else {
+            (source.to_owned(), Vec::new())
+        };
+        let program = nominal_frontend::parse(&body, &imports)?;
+        let object = nominal_native::emit(&program)?;
+        return std::io::stdout().lock().write_all(&object).map_err(|e| e.to_string());
+    }
     if mode == "emit-hosted-http-actor-object-v1" {
         if path.extension().and_then(|extension| extension.to_str()) != Some("atto") {
             return Err("E_HTTP_ACTOR_PROFILE: canonical .atto source required".into());

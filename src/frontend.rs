@@ -153,7 +153,7 @@ fn is_java_v1_reserved_parameter_name(name: &str) -> bool {
         .is_ok()
 }
 
-fn integer_digits(token: &str) -> Result<String, String> {
+pub(crate) fn integer_digits(token: &str) -> Result<String, String> {
     let bytes = token.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         if *byte == b'_'
@@ -4505,7 +4505,7 @@ fn eval_const_i64(expr: &Expr) -> Result<i64, String> {
 
 /// Admit source bytes only when visual order and line breaks cannot disagree
 /// between editor display and the actual lexer. Check ignored comments too.
-fn reject_source_unicode_controls(text: &str) -> Result<(), String> {
+pub(crate) fn reject_source_unicode_controls(text: &str) -> Result<(), String> {
     for (offset, ch) in text.char_indices() {
         let cp = ch as u32;
         // Check the original UTF-8 source in byte order. Neither quotes nor

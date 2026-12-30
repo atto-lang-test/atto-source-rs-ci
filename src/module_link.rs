@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_IMPORTS: usize = 8;
 const MAX_MODULE_BYTES: u64 = 16 * 1024;
+const MAX_NOMINAL_MODULE_BYTES: u64 = 64 * 1024;
 const MAX_SOURCE_GRAPH_EDGES: usize = 32;
 const MAX_SOURCE_GRAPH_DEPTH: usize = 16;
 const MAX_MANIFEST_BYTES: u64 = 4096;
@@ -799,6 +800,21 @@ pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn
 
 /// Resolve and read declared imports before selecting a typed lowering profile.
 pub(crate) fn load_linked_units(entry_path: &Path, source: ImportHeader<'_>) -> Result<(String, Vec<LinkedUnit>), String> {
+    load_source_graph(entry_path, source, MAX_MODULE_BYTES)
+}
+
+pub(crate) fn load_nominal_linked_units(
+    entry_path: &Path,
+    source: ImportHeader<'_>,
+) -> Result<(String, Vec<LinkedUnit>), String> {
+    load_source_graph(entry_path, source, MAX_NOMINAL_MODULE_BYTES)
+}
+
+fn load_source_graph(
+    entry_path: &Path,
+    source: ImportHeader<'_>,
+    module_bytes: u64,
+) -> Result<(String, Vec<LinkedUnit>), String> {
     // Modern cross-file semantics must not be silently enabled for the
     // historical .ores compatibility profile.
     if entry_path.extension().and_then(|ext| ext.to_str()) != Some("atto") {
@@ -825,6 +841,7 @@ pub(crate) fn load_linked_units(entry_path: &Path, source: ImportHeader<'_>) -> 
         packages: &packages,
         visiting: HashSet::from([entry.clone()]),
         edges: 0,
+        module_bytes,
     };
     let units = graph.resolve(&entry, root.as_ref(), imports, 0)?;
     Ok((body, units))
@@ -834,6 +851,7 @@ struct SourceGraph<'a> {
     packages: &'a HashMap<String, PackageRoot>,
     visiting: HashSet<PathBuf>,
     edges: usize,
+    module_bytes: u64,
 }
 
 impl SourceGraph<'_> {
@@ -862,6 +880,7 @@ impl SourceGraph<'_> {
                     compiler_owned: true,
                     source: text.to_owned(),
                     imports: Vec::new(),
+                    source_identity: None,
                 });
                 continue;
             }
@@ -883,7 +902,7 @@ impl SourceGraph<'_> {
             if !self.visiting.insert(path.clone()) {
                 return Err("E_LINK_CYCLIC_IMPORT_UNSUPPORTED".into());
             }
-            let source = load_bounded(&path, MAX_MODULE_BYTES)?;
+            let source = load_bounded(&path, self.module_bytes)?;
             let (source, imports) = match source_with_import_header(&source)? {
                 Some(header) => split_entry(header)?,
                 None => (source, Vec::new()),
@@ -898,6 +917,7 @@ impl SourceGraph<'_> {
                 compiler_owned: false,
                 source,
                 imports,
+                source_identity: Some(path),
             });
         }
         Ok(units)

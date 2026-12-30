@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Execute independently Cranelift-emitted objects against a pinned native record ABI."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+WITNESS = "define class Witness as final int marker = 0; end\n"
+TWO = """
+    val Shared<Witness> a = share! new Witness();
+    val Shared<Witness> b = share! new Witness();
+"""
+POSITIVES = {
+    "identity": WITNESS + """
+        fnc same(borrow! Shared<Witness> a, borrow! Shared<Witness> b): bool {
+            return a is b;
+        }
+        pub fnc main(): int {
+            val Shared<Witness> a = share! new Witness();
+            val Shared<Witness> b = share! a;
+            val Shared<Witness> c = share! new Witness();
+            if same(borrow! a, borrow! b) && !same(borrow! a, borrow! c) do return 42; fi
+            return 1;
+        }
+    """,
+    "field-identity": WITNESS + """
+        define class Decision as
+            val Shared<Witness> witness;
+            pub same(borrow! Shared<Witness> expected): bool {
+                return self.witness is expected;
+            }
+        end
+        pub fnc main(): int {
+            """ + TWO + """
+            val Decision decision = new Decision(share! a);
+            if decision.same(borrow! a) && !decision.same(borrow! b) do return 42; fi
+            return 1;
+        }
+    """,
+    "move-owner": WITNESS + """
+        pub fnc main(): int {
+            val Shared<Witness> a = share! new Witness();
+            val Shared<Witness> alias = share! a;
+            val Shared<Witness> moved = take! a;
+            if moved is alias do return 42; fi
+            return 1;
+        }
+    """,
+    "share-owner": WITNESS + """
+        pub fnc main(): int {
+            val Witness a = new Witness();
+            val Shared<Witness> shared = share! a;
+            val Shared<Witness> alias = share! shared;
+            if shared is alias do return 42; fi
+            return 1;
+        }
+    """,
+}
+NEGATIVES = {
+    "scalar-identity": "pub fnc main(): int { if 1 is 1 do return 42; fi return 0; }",
+    "value-equality": WITNESS + "pub fnc main(): int {" + TWO + "if a eq b do return 42; fi return 0;}",
+    "raw-handle": WITNESS + "pub fnc main(): int {" + TWO + "return a + 1;}",
+    "implicit-owner": WITNESS + "pub fnc main(): int {" + TWO + "val Shared<Witness> c = a; return 42;}",
+    "duplicate-copy": WITNESS + "pub fnc main(): int {" + TWO + "val Shared<Witness> c = copy! a; return 42;}",
+    "mutable-payload": "define class Witness as let int marker=0; end\npub fnc main(): int {" + TWO + "return 42;}",
+    "mutable-loan": WITNESS + "fnc bad(borrow! mut Shared<Witness> a): int {return 42;} pub fnc main(): int {return 0;}",
+    "dormant-mutable-payload": "define class Witness as let int marker=0; end\nfnc bad(borrow! Shared<Witness> a): int {return 42;} pub fnc main(): int {return 0;}",
+    "nominal-mismatch": WITNESS + "define class Other as final int marker=0; end\npub fnc main(): int {" + TWO + "val Shared<Other> c = share! new Other(); if a is c do return 42; fi return 0;}",
+    "moved-owner": WITNESS + "pub fnc main(): int {" + TWO + "val Shared<Witness> c = take! a; if c is a do return 42; fi return 0;}",
+    "consumed-share-owner": WITNESS + "pub fnc main(): int {val Witness a = new Witness(); val Shared<Witness> shared = share! a; val Shared<Witness> other = share! a; return 42;}",
+    "argument-loan-conflict": WITNESS + "fnc check(borrow! Shared<Witness> a, take! Shared<Witness> b):int{return 42;} pub fnc main():int{" + TWO + "return check(borrow! a, take! a);}",
+}
+
+HOST = """#include <stdint.h>
+extern int32_t oreslang_nominal_entry_v1(int64_t*);
+int main(void) {
+    int64_t value = -1;
+    return oreslang_nominal_entry_v1(&value) == 0 && value == 42 ? 0 : 1;
+}
+"""
+
+
+
+def write_package_fixture(work):
+    """Two import paths to the same resolved class preserve one nominal schema."""
+    app, router, wrapper = (work / name for name in ("app", "router", "wrapper"))
+    for package in (app, router, wrapper):
+        package.mkdir()
+    (app / ".atto.pkg.toml").write_text("""
+[package]
+name = "@acme.demo.app"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.router" = { path = "../router" }
+"@acme.demo.wrapper" = { path = "../wrapper" }
+""")
+    (router / ".atto.pkg.toml").write_text("""
+[package]
+name = "@acme.demo.router"
+version = "1.0.0"
+[namespaces]
+routing = "routing.atto"
+[exports]
+routing = "routing"
+""")
+    (wrapper / ".atto.pkg.toml").write_text("""
+[package]
+name = "@acme.demo.wrapper"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.router" = { path = "../router" }
+[namespaces]
+wrapper = "wrapper.atto"
+[exports]
+wrapper = "wrapper"
+""")
+    (router / "routing.atto").write_text("""
+namespace routing;
+define pub module routing as
+  pub define class Witness as final int marker=0; end
+  pub fnc generation(): Shared<Witness> { return share! new Witness(); }
+end
+""")
+    (wrapper / "wrapper.atto").write_text("""
+namespace wrapper;
+import module routing from pkg "@acme.demo.router/routing";
+define pub module wrapper as
+  pub fnc same(borrow! Shared<routing.Witness> a, borrow! Shared<routing.Witness> b): bool {
+    return a is b;
+  }
+end
+""")
+    entry = app / "main.atto"
+    entry.write_text("""
+import module routing from pkg "@acme.demo.router/routing";
+import module wrapper from pkg "@acme.demo.wrapper/wrapper";
+pub fnc main(): int {
+  val Shared<routing.Witness> a = routing.generation();
+  val Shared<routing.Witness> b = share! a;
+  val Shared<routing.Witness> c = routing.generation();
+  if wrapper.same(borrow! a, borrow! b) && !wrapper.same(borrow! a, borrow! c) do return 42; fi
+  return 0;
+}
+""")
+    return entry
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compiler", required=True, type=Path)
+    parser.add_argument("--runtime", required=True, type=Path)
+    parser.add_argument("--cc", default="cc")
+    parser.add_argument("--sanitize", action="store_true")
+    args = parser.parse_args()
+    compiler = args.compiler.resolve()
+    runtime = args.runtime.resolve()
+    flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if args.sanitize else []
+    env = dict(os.environ)
+    if args.sanitize:
+        leaks = "0" if sys.platform == "darwin" else "1"
+        env["ASAN_OPTIONS"] = f"detect_leaks={leaks}:halt_on_error=1:abort_on_error=1"
+        env["UBSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1"
+    with tempfile.TemporaryDirectory(prefix="atto-cranelift-nominal-") as temporary:
+        work = Path(temporary).resolve()
+        host = work / "host.c"
+        host.write_text(HOST)
+        fixtures = []
+        for name, source in (POSITIVES | NEGATIVES).items():
+            path = work / f"{name}.atto"
+            path.write_text(source)
+            fixtures.append((name, path))
+        fixtures.append(("package-identity", write_package_fixture(work)))
+        for name, path in fixtures:
+            result = subprocess.run([compiler, "emit-hosted-nominal-object-v1", path], capture_output=True, timeout=30)
+            if name in NEGATIVES:
+                assert result.returncode != 0 and not result.stdout, (name, result)
+                continue
+            assert result.returncode == 0 and result.stdout, (name, result.stderr)
+            object_path = path.with_suffix(".o")
+            object_path.write_bytes(result.stdout)
+            for opt in ("-O0", "-O2"):
+                binary = work / f"{name}{opt}"
+                subprocess.run([args.cc, opt, *flags, host, object_path, runtime / "NativeRecordRegion.c", "-o", binary], check=True, timeout=30)
+                guest = subprocess.run([binary], capture_output=True, env=env, timeout=10)
+                assert guest.returncode == 0 and not guest.stdout and not guest.stderr, (name, guest)
+    print(f"Verified {len(POSITIVES) + 1} native identity guests at O0/O2 and {len(NEGATIVES)} rejected cases")
+
+
+if __name__ == "__main__":
+    main()

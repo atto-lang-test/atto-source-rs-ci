@@ -1,0 +1,20 @@
+{
+  "labs/packed-color": 102,
+  "labs/permission-mask": 5,
+  "labs/ring-buffer": 2,
+  "labs/signed-division": -3,
+  "labs/short-circuit": 1,
+  "labs/saturating-credit": 100,
+  "labs/port-result": 8080,
+  "labs/optional-index": 0,
+  "labs/retry-delay": 125,
+  "labs/early-exit": 35,
+  "labs/capture": 32,
+  "labs/discard": 14,
+  "labs/loan-scope": 9,
+  "labs/snapshot": 7,
+  "labs/handoff": 16,
+  "labs/constructor": 54,
+  "labs/partition": 5,
+  "labs/watermark": 15
+}

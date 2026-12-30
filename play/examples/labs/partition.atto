@@ -1,0 +1,10 @@
+// Recursion • split a workload into batches
+fnc batches(int remaining, int size): int {
+  if size <= 0 then return -1; fi
+  if remaining <= 0 then return 0; fi
+  return 1 + batches(remaining - size, size);
+}
+
+pub fnc main(): int {
+  return batches(33, 8);
+}

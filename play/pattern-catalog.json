@@ -158,7 +158,7 @@
         {
           "id": "strategy",
           "title": "Strategy",
-          "description": "Select an interchangeable algorithm through a strategy interface.",
+          "description": "Choose between two concrete implementations of the same strategy contract.",
           "expected": 42,
           "stdout": ""
         },
@@ -172,28 +172,28 @@
         {
           "id": "visitor",
           "title": "Visitor",
-          "description": "Double dispatch: an element accepts a visitor which performs the operation.",
+          "description": "A number node delegates evaluation to a concrete visitor.",
           "expected": 42,
           "stdout": ""
         },
         {
           "id": "command-interface",
-          "title": "Command — interface dispatch",
+          "title": "Command — concrete receiver",
           "description": "A request is a first-class object; execute and undo are inverse operations over a receiver value.",
           "expected": 42,
           "stdout": ""
         },
         {
           "id": "observer-subject",
-          "title": "Observer — subject with registered observers",
-          "description": "A publisher notifies two independently supplied observers through a shared contract; this bounded example uses constructor registration.",
+          "title": "Observer — per-call subscribers",
+          "description": "The publisher receives both concrete subscribers on each call. Both implement Observer.",
           "expected": 42,
           "stdout": ""
         },
         {
           "id": "visitor-multi-element",
           "title": "Visitor — multiple element types",
-          "description": "Elements accept a visitor and dispatch to their own visitor method; a second operation can be added without changing elements.",
+          "description": "Two element types call different methods on a concrete score visitor.",
           "expected": 42,
           "stdout": ""
         }
@@ -572,8 +572,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "be2ea56c0f2673894c4d48c56935318dc554aed5",
-    "source_tree": "4c4f6e6a35fe93e11cc068400382f3a6cd2ada86",
+    "source_head": "d1e1b6ba83f9bbdf37c09bc33c765bcb7709dbc3",
+    "source_tree": "da5cf38ba5b587d80560dfe4994d1f9b5204c131",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {
@@ -663,17 +663,17 @@
       {
         "id": "factory-method",
         "path": "play/examples/patterns/factory-method.atto",
-        "blob": "0ca0b0d7ed28cc859a0cec2b9d487e677d9d6e7e"
+        "blob": "e020147089e18f1ccb05db8737e30329ecb3a8b1"
       },
       {
         "id": "abstract-factory",
         "path": "play/examples/patterns/abstract-factory.atto",
-        "blob": "230acf7bad35ce7cf21eff7f7b822d737b04f8f5"
+        "blob": "45a482b4b50ef240c87aa0d2e54c29c3f5c230ce"
       },
       {
         "id": "builder",
         "path": "play/examples/patterns/builder.atto",
-        "blob": "698c9b55b4c36de8a1ff027836134c2ddc4dec29"
+        "blob": "078f46cb6c0ce95d7b534eaea6f44df21476311d"
       },
       {
         "id": "prototype",
@@ -688,12 +688,12 @@
       {
         "id": "bridge",
         "path": "play/examples/patterns/bridge.atto",
-        "blob": "b423119b08a598125745a287a461dab0b53e4136"
+        "blob": "bba084394e7bddc28c843d4db317aea23a8122d2"
       },
       {
         "id": "composite",
         "path": "play/examples/patterns/composite.atto",
-        "blob": "8095fcc5c7b7fbe4c20a06d38478ba84331c93bb"
+        "blob": "780b719387d90827c371e913cac4498af907ede1"
       },
       {
         "id": "decorator",
@@ -743,12 +743,12 @@
       {
         "id": "memento",
         "path": "play/examples/patterns/memento.atto",
-        "blob": "b36106f4f90dafaaae5fd57373c367022725841f"
+        "blob": "e705f1b7c0b0680edb195ca109e7146edef596ee"
       },
       {
         "id": "observer",
         "path": "play/examples/patterns/observer.atto",
-        "blob": "1650610b6f9968587e96859bc82fe42799071f36"
+        "blob": "273d96bfd09ab72399ceacb6f8dc4dae4df92980"
       },
       {
         "id": "state",
@@ -758,7 +758,7 @@
       {
         "id": "strategy",
         "path": "play/examples/patterns/strategy.atto",
-        "blob": "151faf98c49a9693d78342a5fb9817b268062ef8"
+        "blob": "23240f9e24b619d82484d1446b0bf76168709b74"
       },
       {
         "id": "template-method",
@@ -768,22 +768,22 @@
       {
         "id": "visitor",
         "path": "play/examples/patterns/visitor.atto",
-        "blob": "d5bdafc613486b8f405af5086569429797d9cbb1"
+        "blob": "efbf36055016b39aea880c6ef58d124a3a20a517"
       },
       {
         "id": "command-interface",
         "path": "play/examples/patterns/command-interface.atto",
-        "blob": "073bf773855b08810b91cf5955422ffdb5bb5878"
+        "blob": "895a57155477d080be3405be37830be955e050ce"
       },
       {
         "id": "observer-subject",
         "path": "play/examples/patterns/observer-subject.atto",
-        "blob": "c5608f3fec6a7b9a2ae6b8e046abe8eab1ba7097"
+        "blob": "17db71f166ffeb34e436440aded39668e1a9e560"
       },
       {
         "id": "visitor-multi-element",
         "path": "play/examples/patterns/visitor-multi-element.atto",
-        "blob": "f3cce49c5cd4b3b8c5134d86d5e899d2a6c40073"
+        "blob": "0d53f21a29f36f0f2cf0afbcabbc810fd9a63100"
       },
       {
         "id": "function-composition",
@@ -793,7 +793,7 @@
       {
         "id": "higher-order-function",
         "path": "play/examples/patterns/higher-order-function.atto",
-        "blob": "a8bcb6eb4f20d98c6e2c710bb8c5b44bc52c3f31"
+        "blob": "0726207456b69dcaa8a5578a0c3669d5356564e2"
       },
       {
         "id": "closure",
@@ -803,7 +803,7 @@
       {
         "id": "currying",
         "path": "play/examples/patterns/currying.atto",
-        "blob": "af55278ebc404147b4aa5c3d943c1f32124279a3"
+        "blob": "d0acabb295d429b41baa816b91418ef88625c24c"
       },
       {
         "id": "functor",
@@ -823,12 +823,12 @@
       {
         "id": "lens",
         "path": "play/examples/patterns/lens.atto",
-        "blob": "447d4632745c4995407d07e529629361b9272695"
+        "blob": "265ddafac952b28ec1bce5317deb7deab1f43fef"
       },
       {
         "id": "continuation",
         "path": "play/examples/patterns/continuation.atto",
-        "blob": "52f74fdc5010dcdbc138a582f70ff9514a060b73"
+        "blob": "753eb94958bc72b727ed0b80ed7ecb7283796a2e"
       },
       {
         "id": "fold",
@@ -853,7 +853,7 @@
       {
         "id": "immutable-transform",
         "path": "play/examples/patterns/immutable-transform.atto",
-        "blob": "04935acad906dcf93afe0381352abb3bc2aa57c1"
+        "blob": "990c811b74ae3106cd08884ca8c86fe3fef0e971"
       },
       {
         "id": "schema-as-data",
@@ -958,12 +958,12 @@
       {
         "id": "dependency-injection",
         "path": "play/examples/patterns/dependency-injection.atto",
-        "blob": "a4c5cb65fb981b80566bf6b792d84a877b698d62"
+        "blob": "297c1fa184818d79943661154ea0fa46a0e42896"
       },
       {
         "id": "ports-adapters",
         "path": "play/examples/patterns/ports-adapters.atto",
-        "blob": "8d1aecc401869fba2e9b535192845a110c220a25"
+        "blob": "e12a969d346bb6fff39aaa730e7e9c1b8abce518"
       },
       {
         "id": "publish-subscribe",
@@ -1075,5 +1075,24 @@
       "ports-adapters"
     ],
     "scope": "Node actual pinned compiler and emitted Wasm guests only; not browser, release, or other-backend certification"
-  }
+  },
+  "browser_repairs": [
+    "factory-method",
+    "abstract-factory",
+    "builder",
+    "bridge",
+    "composite",
+    "memento",
+    "observer",
+    "strategy",
+    "visitor",
+    "command-interface",
+    "observer-subject",
+    "visitor-multi-element",
+    "currying",
+    "lens",
+    "immutable-transform",
+    "dependency-injection",
+    "ports-adapters"
+  ]
 }

@@ -26,7 +26,17 @@ function verify(x){
   for(const b of x.backends){assert.equal(b.repository,b.id==='wasm'?'atto-lang/atto-runtime.wasm':'atto-lang/atto-source.'+b.id);assert.match(b.commit,sha);assert.match(b.tree,sha);assert.equal(b.observation,'NOT_VERIFIED_FOR_CORPUS');assert.ok(b.profile&&b.requirement);}
   const expected=profile.preview.filter(p=>p.expect==='exec');
   assert.deepEqual(x.cases.map(c=>c.name),expected.map(p=>p.name));
-  for(const [i,c] of x.cases.entries()){assert.equal(c.path,'play/examples/preview/'+c.name+'.atto');assert.equal(c.blob,blob(read(c.path)));assert.equal(c.return,expected[i].return);assert.equal(c.stdout,expected[i].stdout);}
+  for(const [i,c] of x.cases.entries()){assert.equal(c.path,'play/examples/preview/'+c.name+'.atto');
+    const live=read(c.path);
+    if(c.name==='boolean-operators'){
+      // Preserve the historical source pin and allow only the reviewed comment correction.
+      const original=read('.github/fixtures/comparator-boolean-d22099e2868c.atto');
+      assert.equal(c.blob,blob(original));
+      assert.equal(live.toString(),original.toString().replace(
+        '// The ^^ token remains reserved by Atto; use Xor(a,b) for executable XOR.',
+        '// Integer ^^ is bitwise XOR in the target contract. Use Xor(a,b) for bool.'));
+    }else assert.equal(c.blob,blob(live));
+    assert.equal(c.return,expected[i].return);assert.equal(c.stdout,expected[i].stdout);}
 }
 test('parity corpus pins exact positive source blobs and all eleven backend identities without certifying execution',()=>verify(m));
 test('reject missing/duplicate backends, changed source, wrong stdout and fabricated parity',()=>{

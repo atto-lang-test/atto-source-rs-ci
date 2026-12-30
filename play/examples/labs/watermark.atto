@@ -1,0 +1,14 @@
+// Mutable locals • track a high-water mark
+pub fnc main(): int {
+  let peak = 0;
+  let pending = 0;
+  for (let tick = 1; tick <= 8; tick++) do
+    if tick <= 5 then
+      pending = pending + tick;
+    else
+      pending = pending - 2;
+    fi
+    if pending > peak then peak = pending; fi
+  done
+  return peak;
+}

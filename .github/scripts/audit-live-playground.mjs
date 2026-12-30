@@ -50,6 +50,8 @@ export const FORBIDDEN = Object.freeze([
   '/play/tests/canonical-arithmetic-parity-preview.test.mjs',
   '/play/tests/standalone-function-calls-guest.test.mjs',
   '/play/tests/pointer-showcase-regression.test.mjs',
+  '/play/tests/browser-labs.test.mjs',
+  '/play/tests/lab-cases.json',
   '/play/tests/design-patterns.test.mjs',
   '/play/tests/editor-themes.test.mjs',
   '/play/tests/design-pattern-catalog.test.mjs',

@@ -1,0 +1,5 @@
+// Division • truncate toward zero
+pub fnc main(): int {
+  val delta = -17;
+  return delta / 5;
+}

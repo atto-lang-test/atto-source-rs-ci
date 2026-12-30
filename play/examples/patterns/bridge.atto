@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Bridge: Separate abstraction from implementation behind a contract.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define interface Renderer as
   mtd draw(int size): int;
@@ -8,5 +8,6 @@ end
 define class TextRenderer implements Renderer as
   pub draw(int size): int { return size * 2; }
 end
-fnc shape(Renderer renderer, int size): int { return renderer.draw(size); }
+// Use a concrete parameter here. The pinned compiler rejects interface-typed parameters.
+fnc shape(TextRenderer renderer, int size): int { return renderer.draw(size); }
 pub fnc main(): int { return shape(new TextRenderer(), 21); }

@@ -1,0 +1,15 @@
+// Ownership • move after the last write
+define class Stock as
+  pub let int units = 12;
+  pub count(): int { return self.units; }
+end
+
+pub fnc main(): int {
+  let stock = new Stock();
+  block {
+    val writer = borrow! mut stock;
+    writer.units = 16;
+  }
+  val delivered = take! stock;
+  return delivered.count();
+}

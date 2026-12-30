@@ -32,7 +32,8 @@ test('all 23 GoF and extended teaching examples are selectable and explicitly pa
     const path = 'examples/patterns/'+entry.id+'.atto';
     assert.equal(release.split("'"+path+"'").length-1,1);
     const source = await read(path);
-    assert.match(source, /^\/\/ DESIGN PATTERN — unverified teaching example/);
+    assert.ok(source.startsWith('// DESIGN PATTERN — ' + (catalog.browser_repairs.includes(entry.id)
+      ? 'pinned browser guest' : 'unverified teaching example')));
     assert.match(source, /(?:pub )?fnc main\(\)\s*(?::|->)\s*int/);
     assert.ok(source.includes(entry.description));
   }
@@ -63,7 +64,7 @@ test('try every pattern with the real pinned compiler; check accepted guests and
       const source = await read('examples/patterns/'+entry.id+'.atto');
       const result = compiler.compile(source);
       if (!result.ok) {
-        assert.ok(!catalog.baseline.must_execute.includes(entry.id) && !catalog.requalification.must_execute.includes(entry.id), 'previously executed guest regressed: '+entry.id);
+        assert.ok(!catalog.browser_repairs.includes(entry.id) && !catalog.baseline.must_execute.includes(entry.id) && !catalog.requalification.must_execute.includes(entry.id), 'previously executed guest regressed: '+entry.id);
         assert.equal(Object.hasOwn(result,'wasm'),false);
         assert.match(result.diagnostics?.[0]?.message ?? '', /^E_[A-Z0-9_]+:/);
         assert.ok(result.diagnostics[0].line >= 1 && result.diagnostics[0].column >= 1);

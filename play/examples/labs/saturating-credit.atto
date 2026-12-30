@@ -1,0 +1,10 @@
+// Checked arithmetic • cap before adding
+fnc credit(int balance, int amount, int limit): int {
+  // Inputs satisfy 0 <= balance <= limit and amount >= 0.
+  if amount > limit - balance then return limit; fi
+  return balance + amount;
+}
+
+pub fnc main(): int {
+  return credit(92, 15, 100);
+}

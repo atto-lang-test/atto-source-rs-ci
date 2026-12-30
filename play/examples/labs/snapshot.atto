@@ -1,0 +1,13 @@
+// Deep copy • isolate an inventory change
+define class Stock as
+  pub let int units = 12;
+  pub count(): int { return self.units; }
+end
+
+pub fnc main(): int {
+  let live = new Stock();
+  let snapshot = copy!! live;
+  val writer = borrow! mut live;
+  writer.units = 5;
+  return snapshot.count() - live.count();
+}

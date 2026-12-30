@@ -4,6 +4,8 @@
 
 **Unverified** means no blanket browser or cross-backend qualification is claimed. The intended return/stdout are learning oracles, not execution receipts. The canonical [pattern catalog](../pattern-catalog.json) records the expected results, pinned compiler baseline and exact native/backend candidate source blobs. Its tests probe every source and require previously executed guests to keep executing; structured rejections remain NOT_QUALIFIED. Successful Node guests do not alone qualify programs for the executable showcase. AOP examples use explicit wrappers and composition, not native aspect weaving. Architecture and concurrency examples are bounded teaching models, not production infrastructure.
 
+The picker marks individually tested repairs with “(browser)”. These examples use concrete receiver types where the pinned compiler rejects interface-typed arguments. They demonstrate static calls and make no dynamic dispatch claim.
+
 ## OOP — creational
 
 - [Singleton](../examples/patterns/singleton.atto) — One explicitly scoped configuration instance, passed to clients; no unsafe process-global state. Intended return: `42`; stdout: `""`.
@@ -32,12 +34,12 @@
 - [Memento](../examples/patterns/memento.atto) — Capture state in a snapshot and restore it after an edit. Intended return: `42`; stdout: `""`.
 - [Observer](../examples/patterns/observer.atto) — Subject publishes the same change to two explicitly registered observer roles. Intended return: `42`; stdout: `""`.
 - [State](../examples/patterns/state.atto) — Dispatch behavior according to the current explicit state. Intended return: `42`; stdout: `""`.
-- [Strategy](../examples/patterns/strategy.atto) — Select an interchangeable algorithm through a strategy interface. Intended return: `42`; stdout: `""`.
+- [Strategy](../examples/patterns/strategy.atto) — Choose between two concrete implementations of the same strategy contract. Intended return: `42`; stdout: `""`.
 - [Template Method](../examples/patterns/template-method.atto) — Keep algorithm ordering fixed while a hook supplies a variable step. Intended return: `42`; stdout: `""`.
-- [Visitor](../examples/patterns/visitor.atto) — Double dispatch: an element accepts a visitor which performs the operation. Intended return: `42`; stdout: `""`.
-- [Command — interface dispatch](../examples/patterns/command-interface.atto) — A request is a first-class object; execute and undo are inverse operations over a receiver value. Intended return: `42`; stdout: `""`.
-- [Observer — subject with registered observers](../examples/patterns/observer-subject.atto) — A publisher notifies two independently supplied observers through a shared contract; this bounded example uses constructor registration. Intended return: `42`; stdout: `""`.
-- [Visitor — multiple element types](../examples/patterns/visitor-multi-element.atto) — Elements accept a visitor and dispatch to their own visitor method; a second operation can be added without changing elements. Intended return: `42`; stdout: `""`.
+- [Visitor](../examples/patterns/visitor.atto) — A number node delegates evaluation to a concrete visitor. Intended return: `42`; stdout: `""`.
+- [Command — concrete receiver](../examples/patterns/command-interface.atto) — A request is a first-class object; execute and undo are inverse operations over a receiver value. Intended return: `42`; stdout: `""`.
+- [Observer — per-call subscribers](../examples/patterns/observer-subject.atto) — The publisher receives both concrete subscribers on each call. Both implement Observer. Intended return: `42`; stdout: `""`.
+- [Visitor — multiple element types](../examples/patterns/visitor-multi-element.atto) — Two element types call different methods on a concrete score visitor. Intended return: `42`; stdout: `""`.
 
 ## Functional programming
 

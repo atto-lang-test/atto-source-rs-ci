@@ -1,0 +1,8 @@
+// Flags • revoke write access
+pub fnc main(): int {
+  val read = 1;
+  val write = 2;
+  val execute = 4;
+  val granted = read | write | execute;
+  return granted & (read | execute);
+}

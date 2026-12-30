@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Abstract Factory: Create a coherent family of related components.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define interface WidgetFactory as
   mtd button(): int;
@@ -10,5 +10,6 @@ define class CompactFactory implements WidgetFactory as
   pub button(): int { return 20; }
   pub menu(): int { return 22; }
 end
-fnc assemble(WidgetFactory factory): int { return factory.button() + factory.menu(); }
+// Use a concrete parameter here. The pinned compiler rejects interface-typed parameters.
+fnc assemble(CompactFactory factory): int { return factory.button() + factory.menu(); }
 pub fnc main(): int { return assemble(new CompactFactory()); }

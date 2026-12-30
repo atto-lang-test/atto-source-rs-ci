@@ -1,0 +1,10 @@
+// Short circuit • skip overflowing arithmetic
+fnc admits(int size): bool {
+  return size > 0 && (size - 1) * 2 >= 4;
+}
+
+pub fnc main(): int {
+  if admits(-9223372036854775807) then return -1; fi
+  if admits(4) then return 1; fi
+  return 0;
+}

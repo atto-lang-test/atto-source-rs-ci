@@ -1,0 +1,5 @@
+// Lambda • ignore a callback argument
+pub fnc main(): int {
+  val fixed_fee = |_| : int -> 7;
+  return fixed_fee(100) + fixed_fee(200);
+}

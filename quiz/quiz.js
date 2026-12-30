@@ -61,6 +61,41 @@ const questions = [
   },
   {
     level: "Easy",
+    prompt: "How does an Atto actor differ from an ordinary instance of a class?",
+    correct: [
+      "It has its own private heap",
+      "It has its own logical call stack",
+      "It communicates with other actors by passing messages instead of sharing mutable memory",
+      "It is a unit of concurrency that an M:N scheduler can run on a pool of worker threads"
+    ],
+    alternatives: ["It needs a dedicated OS thread", "Other actors can directly modify its fields"],
+    hint: "When a worker switches from one actor to another, what stays with the first actor?",
+    explanation: "An ordinary method runs on the caller’s stack. An Atto actor has its own logical stack and private heap. Other actors send it messages to request changes. M:N means the runtime can schedule many actors across a smaller pool of worker threads.",
+    diagram: `- **Actor** → _stores state in_ → private heap
+- **Paused actor** → _keeps its place on_ → logical stack
+- **Sender** → _delivers a message to_ → actor mailbox
+- **Scheduler** → _assigns ready actors to_ → available workers`
+  },
+  {
+    level: "Easy",
+    prompt: "Go advises, “Don’t communicate by sharing memory. Share memory by communicating.” A counter actor owns a count. Which actions follow this advice in Atto?",
+    correct: [
+      "A client sends an increment message to the counter’s mailbox",
+      "The counter updates its private count when it handles the message",
+      "The counter replies with the new count as a value"
+    ],
+    alternatives: [
+      "The counter sends clients a mutable pointer to its count",
+      "Clients take turns locking and updating a shared counter variable"
+    ],
+    hint: "Who needs permission to change the count, and who only needs to know the result?",
+    explanation: "If the count starts at 4, a client can ask for an increment and receive 5. Only the counter actor writes its state. The client gets the result without gaining access to the actor’s memory.",
+    diagram: `- **Client** → _sends increment_ → counter mailbox
+- **Counter** → _adds one to 4_ → private count of 5
+- **Counter** → _replies with 5_ → client receives a value`
+  },
+  {
+    level: "Easy",
     prompt: "Two shared actors run in one pool. What stays private to each incarnation?",
     correct: ["Its actor heap", "The meaning of offsets into that heap"],
     alternatives: ["The pool’s worker list", "The common executable image"],
@@ -83,7 +118,7 @@ const questions = [
     level: "Easy",
     prompt: "An actor also supervises children. Which state belongs in its actor heap?",
     correct: ["Its own application state"],
-    alternatives: ["Every child’s mutable state", "The runtime’s authoritative child registry"],
+    alternatives: ["Every child’s mutable state", "The runtime’s registry of this supervisor’s children"],
     hint: "Separate the actor’s two roles.",
     explanation: "An actor can supervise other actors. Its heap follows from its actor role, while the runtime maintains supervision records.",
     diagram: `- **Actor** → _handles mail_ → own heap
@@ -132,12 +167,19 @@ const questions = [
   {
     level: "Easy",
     prompt: "What does copy!! do when two fields point to the same owned mutable child and graph copying is supported?",
-    correct: ["Duplicate the child once", "Point both new fields at that duplicate"],
-    alternatives: ["Make two unrelated child copies", "Keep one field pointing at the original child"],
-    hint: "Sketch the two paths to the child before copying.",
-    explanation: "The copy context remembers each visited object. It preserves internal sharing while detaching mutable data from the original.",
-    diagram: `- **Fields A and B** → _original paths_ → child X
-- **Copies A′ and B′** → _memoized paths_ → new child X′`
+    correct: [
+      "It makes a complete deep copy of the root object and every mutable object it owns, including nested objects at every depth",
+      "It copies the shared child once and points both fields in the new object to that same new child",
+      "Changing the copied child through either field leaves the original child unchanged"
+    ],
+    alternatives: [
+      "It creates a separate child for each field in the copy",
+      "It copies the child but keeps references to the child’s original mutable descendants"
+    ],
+    hint: "Follow both fields to the child, then follow the child to a mutable list it owns. Which objects should a change to the copied list affect?",
+    explanation: "Suppose fields A and B point to one child that owns a list. The deep copy gets one new child with its own new list. Adding an item through the copy’s A field also makes it visible through the copy’s B field. The original list stays unchanged.",
+    diagram: `- **Original fields A and B** → _both point to child X_ → original list
+- **Copied fields A and B** → _both point to new child X′_ → new list with the same contents`
   },
   {
     level: "Easy",
@@ -169,26 +211,39 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "What limits parallel work in an ordinary actor under the proposed PoolSize policy?",
-    correct: ["Healthy eligible carriers in its domain", "Actor and tenant budgets", "Global scheduler limits"],
-    alternatives: ["The pool size recorded once at spawn"],
-    hint: "What changes when a worker goes offline?",
-    explanation: "The scheduler recalculates capacity at admission. Permission to overlap does not guarantee simultaneous execution.",
-    diagram: `- **Pool** → _filter by health_ → eligible workers
-- **Eligible workers** → _apply budgets_ → parallelism ceiling`,
-    example: `| Actor class | Worker pool | Who uses it? |
+    prompt: "An isolated actor has five independent tasks ready to run. Its private thread pool has two workers. Other pools have idle threads. Under Atto’s proposed PoolSize policy, which statements are true?",
+    correct: [
+      "At most two of the actor’s tasks can run at the same time with its current pool",
+      "A tighter actor budget or a global worker limit can reduce parallelism further",
+      "If the private pool grows to three eligible workers, the actor may run three tasks at once"
+    ],
+    alternatives: [
+      "The main scheduler can lend idle control loop threads to run the remaining tasks",
+      "The actor can borrow idle threads from the shared pool because isolated and shared actors are both trusted",
+      "The actor can use an untrusted tenant’s threads while that tenant is idle"
+    ],
+    hint: "Which threads are allowed to run this actor’s code? Count those threads before considering any other limits.",
+    explanation: "PoolSize uses the current size of the pool assigned to the actor. With two eligible workers, two tasks can run while three wait. The main control loop can coordinate work, but its threads cannot run those waiting tasks. Idle threads in other pools stay in their own pools. Actor and global limits can lower the number of tasks that run together.",
+    diagram: `- **Five ready tasks** → _two private workers_ → at most two running
+- **Other pools** → _idle threads_ → no extra workers for this actor
+- **Private pool grows** → _three eligible workers_ → up to three running`,
+    example: `| Work | Thread pool | What runs there? |
 | --- | --- | --- |
-| Shared | VM-wide | Trusted shared actors |
-| Isolated | Private | One isolated actor |
-| Untrusted | Tenant pool | Actors in that TenantVM |`
+| Main scheduler | Control pool | Runtime coordination and supervision |
+| Shared actors | VM-wide shared pool | Work from trusted shared actors |
+| Isolated actor | Private pool per actor | Only that actor’s work |
+| Untrusted actors | Separate pool per tenant | Work from that tenant’s actors |`
   },
   {
     level: "Easy",
-    prompt: "A suspends fnc returns a cached value immediately. How does that fit its declaration?",
-    correct: ["It may complete without suspending"],
+    prompt: "A function declared with suspends fnc checks a cache before fetching data over the network. Which behaviors does this declaration allow?",
+    correct: [
+      "On a cache hit, it may return the value immediately without suspending",
+      "On a cache miss, it may suspend while waiting for a network reply"
+    ],
     alternatives: ["It must yield at least once", "It must return a pending task even on a cache hit"],
-    hint: "Does the effect describe a possibility or a count?",
-    explanation: "The declaration warns callers about paths that can pause. A ready result needs no pause.",
+    hint: "When is the value already available, and when might the function have to wait?",
+    explanation: "The suspends fnc declaration tells callers that a call may pause. The same function can return immediately for a cached item and pause on the next call while it fetches a different item.",
     diagram: `- **Cache hit** → _value ready_ → return now
 - **Cache miss** → _pending I/O_ → may suspend`
   },
@@ -214,13 +269,18 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An actor must leave a host scheduled for maintenance. What does migrate! need to accomplish?",
-    correct: ["Transfer recoverable state", "Move authority to the destination", "Fence the previous owner"],
-    alternatives: ["Give the destination a new independent logical identity"],
-    hint: "Should callers still address the same service?",
-    explanation: "Migration preserves logical identity while changing where the actor runs. Two independent writers would let the state diverge.",
-    diagram: `- **Host A** → _handoff_ → host B
-- **Old authority** → _fence_ → stale writes rejected`
+    prompt: "A shopping cart actor runs on Host A under the actor ID Cart-42. Host A needs maintenance. What must migrate! do to move the cart to Host B?",
+    correct: [
+      "Transfer the cart’s state so Host B can recover the items and quantities",
+      "Give Host B authority to process updates for Cart-42",
+      "Reject attempts by Host A to change the cart after the handoff"
+    ],
+    alternatives: ["Assign the cart a new actor ID on Host B, such as Cart-99, so callers must switch to that ID to update the cart"],
+    hint: "The checkout actor knows the cart as Cart-42. What should it need to know about the move?",
+    explanation: "Cart-42 identifies the actor. Host A and Host B are places it can run. After migration, checkout still addresses Cart-42, and only Host B can update it. Cart-99 would identify a different actor, even if it started with exactly the same items.",
+    diagram: `- **Before the move** → _update Cart-42_ → Host A handles it
+- **After the move** → _update Cart-42_ → Host B handles it
+- **Old host** → _tries to write after handoff_ → update rejected`
   },
   {
     level: "Intermediate",
@@ -244,13 +304,21 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which steps fit Atto’s ahead-of-time guest execution target?",
-    correct: ["Compile guest instructions before launch", "Dispatch a message to compiled code at runtime"],
-    alternatives: ["Compile each handler from source on first use", "Interpret an unsupported handler as a fallback"],
-    hint: "When are instructions produced, and when are they selected?",
-    explanation: "The runtime can choose a handler dynamically because its instructions already exist.",
-    diagram: `- **Build** → _compile_ → executable image
-- **Runtime** → _dispatch_ → compiled handler`
+    prompt: "A cart actor can handle AddItem and RemoveItem messages. The shopper decides what to do after the app starts. How can Atto compile the app ahead of time (full AOT) without knowing which message will arrive first?",
+    correct: [
+      "The compiler builds both handlers before the app starts",
+      "When a message arrives, the runtime uses its type to choose which compiled handler to run"
+    ],
+    alternatives: [
+      "The compiler predicts which message will arrive first and builds only that handler",
+      "The runtime compiles each handler the first time a shopper needs it",
+      "The runtime interprets the source code for any handler the compiler skipped"
+    ],
+    hint: "What does the compiler know about the cart before the first shopper opens the app?",
+    explanation: "Ahead of time describes when code is compiled. The order of messages can still vary. Even if a thousand shoppers only add items, the first shopper to remove one runs the already compiled RemoveItem handler. If Atto cannot compile a reachable handler in full AOT mode, the build must fail.",
+    diagram: `- **Build** → _compile both handlers_ → AddItem and RemoveItem ready
+- **Shopper adds an item** → _deliver AddItem_ → run compiled AddItem handler
+- **First removal** → _deliver RemoveItem_ → run compiled RemoveItem handler`
   },
   {
     level: "Intermediate",
@@ -309,13 +377,13 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which steps belong to the documented atto run launcher workflow?",
-    correct: ["Use the toolchain to build the program", "Launch the target program"],
+    prompt: "On a backend that uses attoc, what does atto run do when you run a program from source?",
+    correct: ["Use the attoc compiler to build the program from source", "Launch the compiled program after the build succeeds"],
     alternatives: ["Start an interactive source interpreter", "Attach the proposed debugger by default"],
     hint: "What happens after the build succeeds?",
-    explanation: "The driver coordinates build and execution. Debugger integration is a separate proposal.",
-    diagram: `- **atto run** → _toolchain_ → built target
-- **Built target** → _launcher_ → running program`
+    explanation: "The atto driver coordinates both steps. The attoc compiler turns the source into a runnable program. If compilation succeeds, atto run launches that program.",
+    diagram: `- **Source code** → _compile with attoc_ → compiled program
+- **Successful build** → _launch the program_ → running program`
   },
   {
     level: "Intermediate",
@@ -402,11 +470,19 @@ const questions = [
   {
     level: "Easy",
     prompt: "Which cleanup mechanisms fit the zero-GC goal for guest objects?",
-    correct: ["Compiler-inserted cleanup at ownership boundaries", "Bulk release of a retired actor heap"],
-    alternatives: ["Periodic tracing of all reachable guest objects"],
-    hint: "Who can tell when the last permitted use ends?",
-    explanation: "Zero-GC describes how guest memory is reclaimed. It still allows allocation and requires cleanup.",
-    diagram: `- **Local owner** → _end of lifetime_ → cleanup
+    correct: [
+      "Compiler-inserted cleanup at ownership boundaries",
+      "Bulk release of a retired actor heap",
+      "Reusing a message’s scratch space after all its temporary values are safely cleaned up"
+    ],
+    alternatives: [
+      "Periodic tracing of all reachable guest objects",
+      "Scanning an actor’s heap for unreachable objects only when its mailbox is empty"
+    ],
+    hint: "How could an actor process thousands of messages without keeping every temporary buffer until it stops?",
+    explanation: "An actor can reuse the same scratch space for each message once cleanup is complete and no references to the temporary values remain. The actor can keep running. Scanning for unreachable objects still counts as garbage collection, even if the scan runs only while the actor is idle.",
+    diagram: `- **Local owner** → _end of lifetime_ → compiler-inserted cleanup
+- **Message handler** → _finish with temporary values_ → reuse scratch space
 - **Actor heap** → _safe retirement_ → bulk release`
   },
   {
@@ -856,12 +932,12 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Thousands of actors run the same approved build. Where should their common instructions reside?",
+    prompt: "Thousands of actors run the same program. Where should the instructions they all use be stored?",
     correct: ["In a protected shareable executable image"],
     alternatives: ["In a private writable copy in each actor’s heap", "In a single writable code buffer shared across tenants"],
-    hint: "Which bytes should remain identical for every invocation?",
-    explanation: "Executable pages can serve many actors. Per-actor data changes independently.",
-    diagram: `- **Build** → _protected image_ → shared instructions
+    hint: "If one actor increments its counter, what changes for that actor and what stays the same for everyone?",
+    explanation: "All the actors can share one protected copy of the code that increments a counter. Each actor keeps its own count in its private heap, so incrementing one counter leaves the others unchanged.",
+    diagram: `- **Program** → _protected image_ → shared instructions
 - **Actor** → _private heap_ → mutable values`,
     example: `| One process | Used by | Shared image |
 | --- | --- | --- |
@@ -911,13 +987,13 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A cart actor sends checkout the number 48, an offset into the cart’s private heap. What does checkout receive?",
+    prompt: "A cart actor sends the number 48 to a checkout actor. The cart actor uses 48 as an offset into its private heap. What does the checkout actor receive?",
     correct: ["A number that grants no access to the cart’s heap"],
-    alternatives: ["A read-only reference to the cart’s object", "An offset into checkout’s heap that identifies the same object"],
+    alternatives: ["A read-only reference to the cart’s object", "An offset into the checkout actor’s heap that identifies the same object"],
     hint: "What information gives an offset its meaning?",
-    explanation: "The cart alone can resolve that offset in its heap. To get the item count, checkout can send a request and let the cart read its own state.",
-    diagram: `- **Cart** → _look up offset 48_ → local object
-- **Checkout** → _receive number 48_ → no access grant`,
+    explanation: "Only the cart actor can use offset 48 to find the object in its heap. If the checkout actor needs the item count, it can ask the cart actor to count the items and send back the result.",
+    diagram: `- **Cart actor** → _look up offset 48_ → local object
+- **Checkout actor** → _receive number 48_ → no access to the cart’s heap`,
     example: `| Step | Checkout actor | Cart actor |
 | --- | --- | --- |
 | Request | Asks for count | Receives request |
@@ -1066,13 +1142,20 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A compiled handler receives mail. Which work belongs to OresVM in the target design?",
-    correct: ["Schedule the handler", "Enforce runtime resource limits"],
-    alternatives: ["Resolve source-level types for each message", "Compile the handler body on its first call"],
-    hint: "Which work remains after the compiler emits code?",
-    explanation: "Compiled programs still need scheduling, supervision and resource enforcement. Those services can operate on prebuilt code.",
-    diagram: `- **Compiler** → _translate handler_ → instructions
-- **OresVM** → _schedule work_ → execute handler`
+    prompt: "An AddItem message is waiting in the Cart actor’s mailbox. Cart’s receive handler was compiled ahead of time and hasn’t started processing this message yet. What does OresVM, the Atto runtime, do next?",
+    correct: [
+      "Check whether Cart can start another handler under its concurrency and resource limits",
+      "When those limits allow, schedule the compiled receive handler on an eligible worker thread"
+    ],
+    alternatives: [
+      "Resolve the handler’s source-level types again for each AddItem message",
+      "Compile the receive handler the first time an AddItem message arrives"
+    ],
+    hint: "If Cart is already handling as many messages as it’s allowed to, where does the next message wait?",
+    explanation: "Delivery puts AddItem in Cart’s mailbox. The message can wait there while Cart is busy. Once Cart can handle another message and a worker thread is available, OresVM schedules the existing code to process AddItem. The compiler already checked the source types and built the handler before the program started.",
+    diagram: `- **Delivery** → _queue AddItem_ → message waits in Cart’s mailbox
+- **OresVM** → _check Cart’s limits_ → keep waiting or schedule work
+- **Worker thread** → _run Cart’s receive handler_ → process AddItem`
   },
   {
     level: "Easy",
@@ -1106,13 +1189,18 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A serial actor runs one receive on worker 1 and its next receive on worker 2. Which condition makes that valid without affinity?",
-    correct: ["The first receive completed before the second began"],
-    alternatives: ["The first receive was suspended when the second began", "Both receives ran on different workers at the same time"],
-    hint: "Count live receives across the handoff.",
-    explanation: "Serialization limits concurrent admission. Consecutive receives may use different workers.",
-    diagram: `- **Worker 1** → _finish receive A_ → slot opens
-- **Worker 2** → _start receive B_ → one live receive`,
+    prompt: "Cart is one serial actor with two messages in its mailbox. Cart starts handling AddItem on worker thread 1. Cart isn’t pinned to a particular thread. When can the Atto runtime start Cart’s RemoveItem handler on worker thread 2?",
+    correct: ["After Cart finishes handling AddItem, even though RemoveItem will run on a different thread"],
+    alternatives: [
+      "As soon as AddItem pauses to wait for a database reply",
+      "Immediately, because the two worker threads can run both handlers at once",
+      "Never, because a serial actor must handle every message on the same thread"
+    ],
+    hint: "If AddItem pauses for a database reply, has Cart finished handling that message?",
+    explanation: "Cart is the same actor throughout. The two worker threads belong to the runtime’s thread pool. No child actors are created. A serial actor handles one message at a time, so RemoveItem waits even while AddItem is paused. Once AddItem finishes, either eligible thread can run the next handler. Requiring the same thread every time is a separate rule called thread pinning.",
+    diagram: `- **Cart on thread 1** → _starts AddItem_ → RemoveItem stays queued
+- **Cart waits for a reply** → _AddItem is unfinished_ → RemoveItem still waits
+- **Cart finishes AddItem** → _runtime selects thread 2_ → same Cart starts RemoveItem`,
     figure: "actor"
   },
   {
@@ -1127,18 +1215,22 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A handler awaits a socket read with no bytes ready. Which actions let other work proceed?",
-    correct: ["Save the handler’s continuation", "Release the carrier while waiting", "Resume on a validated readiness event"],
-    alternatives: ["Spin on the socket on the same carrier"],
-    hint: "Which part needs to wait for the network?",
-    explanation: "The invocation can pause while the worker serves other tasks. A valid completion identifies which invocation to resume.",
-    diagram: `- **Pending read** → _park invocation_ → free carrier
-- **Readiness** → _validate wake_ → resume invocation`,
-    example: `| Pending reply | Invocation | Worker |
+    prompt: "An actor’s message handler tries to read from a socket, but no data has arrived yet. How can the runtime let the carrier thread run other work and still finish the read?",
+    correct: [
+      "Save where the handler paused and the local values it will need when it resumes",
+      "Let the carrier thread run another task while the handler waits",
+      "Resume the handler when the runtime confirms the socket is ready for this read"
+    ],
+    alternatives: ["Keep the carrier thread in a loop checking the socket until data arrives"],
+    hint: "The handler needs the data. Does the thread running it have to wait too?",
+    explanation: "Suppose the handler is waiting for a reply about order 42. The runtime saves the order ID and where to continue in the code. That saved state is called a continuation. The carrier thread can run another task in the meantime. When the socket is ready, the handler can pick up where it left off.",
+    diagram: `- **No data yet** → _pause the handler_ → carrier thread available
+- **Socket ready** → _confirm the pending read_ → resume the handler`,
+    example: `| Socket read | Handler | Carrier thread |
 | --- | --- | --- |
-| Send | Await reply | Runs handler |
-| Suspend | Save order ID and next step | Runs other work |
-| Resume | Use reply | Runs next step |`
+| Start | Requests data for order 42 | Runs the handler |
+| No data yet | Pauses with order ID 42 saved | Runs another task |
+| Data arrives | Resumes with order ID 42 | Runs the next step |`
   },
   {
     level: "Intermediate",
@@ -1172,11 +1264,11 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A simulation should branch into two independent futures from its current state. Which operation expresses that intent?",
+    prompt: "An Atto actor tracks a chess game. You want to try two different moves from the same board position and play out both games independently. Which operation lets you do that?",
     correct: ["fork!"],
     alternatives: ["checkpoint!", "migrate!"],
-    hint: "How many independent instances should continue?",
-    explanation: "Forking creates a branch. A checkpoint records a recovery point and migration relocates the same logical actor.",
+    hint: "After you make a move in one game, what should happen to the board in the other game?",
+    explanation: "With fork!, both actors start from the same board position. Moving a knight in one game leaves it in place in the other. A checkpoint saves a position for later, while migration moves the same actor to another host.",
     diagram: `- **Save state** → _restore later_ → checkpoint!
 - **Branch state** → _continue both runs_ → fork!
 - **Move state** → _continue on a new host_ → migrate!`
@@ -1295,22 +1387,30 @@ const questions = [
   {
     level: "Intermediate",
     prompt: "Why might 1,000 co-hosted TenantVMs use less memory than 1,000 processes?",
-    correct: ["They may reuse runtime bookkeeping", "They may share bounded worker pools"],
+    correct: ["They can avoid starting a separate OS process for each tenant", "They can share one copy of process-wide runtime data"],
     alternatives: ["They must combine tenant-private heaps", "Each process necessarily stores a private copy of every instruction"],
     hint: "Which per-process costs could be paid once?",
-    explanation: "Pooling can reduce repeated fixed costs. The actual saving depends on workload and on what the operating system already shares.",
+    explanation: "One process can maintain common runtime data once. Each untrusted tenant still has its own worker pool and private actor heaps. The actual savings depend on the workload.",
     diagram: `- **Many tenants** → _common runtime_ → shared overhead
 - **Each tenant** → _private state_ → remaining cost`
   },
   {
     level: "Easy",
-    prompt: "Two processes run the same binary. Which pages are natural candidates for physical sharing by the OS?",
-    correct: ["Unmodified file-backed executable pages"],
-    alternatives: ["Independently modified private heap pages", "Live stack frames containing different local values"],
-    hint: "Which bytes can both processes read unchanged?",
-    explanation: "Separate virtual address spaces can map the same immutable physical page. Private writes need independent storage.",
-    diagram: `- **Process A** → _map executable_ → code page X
-- **Process B** → _map same file_ → code page X`
+    prompt: "Two stores run the same Atto checkout program in separate processes on one server. Only Store A has permission to write to Store A’s orders file. What can the two stores safely share, and what stays private?",
+    correct: [
+      "The operating system can keep one copy of the program’s read-only instructions in memory for both stores",
+      "Each checkout actor keeps its own customers’ order data in its private heap",
+      "Store B still needs its own permission to write to Store A’s orders file"
+    ],
+    alternatives: [
+      "Running the same checkout code lets Store B read Store A’s orders directly from its actor’s heap",
+      "Store B inherits Store A’s file permissions when both run the same program"
+    ],
+    hint: "Both stores run the same code to save an order. Where does the order come from, and who checks whether the actor can write the file?",
+    explanation: "The server can store the instructions for saving an order once. Each checkout actor supplies its own order data, and the host checks the caller’s permissions. If Store B tries to save an order to Store A’s file, the host denies the write even though both actors run identical code.",
+    diagram: `- **Both stores** → _run the same program_ → read-only instructions can be shared
+- **Store A** → _write to A’s orders file_ → allowed by A’s permission
+- **Store B** → _write to A’s orders file_ → denied without permission`
   },
   {
     level: "Intermediate",
@@ -1405,19 +1505,26 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A reporting actor can read files in the reports bucket, but it can’t upload sales.csv. Which change lets it save the file there?",
-    correct: ["The host gives the actor permission to write to reports/sales.csv."],
-    alternatives: ["The host lets the actor list every file in reports.", "The host lets the actor write to archive/sales.csv.", "The actor sets its upload path to reports/sales.csv."],
-    hint: "Compare the action and the bucket in each choice. Do both match the upload?",
-    explanation: "The actor needs write permission for reports/sales.csv. Listing files only shows their names, and a grant for archive covers a different bucket. The actor can choose an upload path, but it can’t give itself permission to use it.",
-    diagram: `- **Read only** → _upload to reports_ → denied
-- **Write in archive** → _upload to reports_ → denied
-- **Write in reports** → _upload to reports_ → allowed`,
-    example: `| Permission | File covered | Can upload to reports? |
+    prompt: "An Atto reporting actor reads orders and produces a daily sales report. It has no write access. Which designs let it save reports/sales.csv while protecting every other file in the reports bucket, even if the reporting actor sends the wrong filename?",
+    correct: [
+      "The host grants the reporting actor write access only to reports/sales.csv",
+      "The reporting actor sends the CSV data to a writer actor that can write only to reports/sales.csv and uses that fixed path"
+    ],
+    alternatives: [
+      "The host grants write access to the whole bucket and the reporting actor defaults to sales.csv",
+      "A writer actor with access to the whole bucket checks that the sender is the reporting actor, then writes to any filename it requests",
+      "The supervisor sends the reporting actor the filename reports/sales.csv and leaves its permissions unchanged"
+    ],
+    hint: "Imagine the reporting actor accidentally requests payroll.csv. Who performs the write, and what would stop that file from being overwritten?",
+    explanation: "A capability is permission to perform an action on a resource. Here, the only write needed is to reports/sales.csv. The host can give that permission to the reporting actor or to a separate writer actor that receives the CSV data in a message. This is least privilege. A filename alone grants no permission, and checking who sent a message still leaves the question of which file they can change.",
+    diagram: `- **Direct write** → _host limits write access_ → only sales.csv can change
+- **Writer actor** → _receives CSV data_ → writes to its fixed path
+- **Unrestricted writer** → _trusts requested filename_ → payroll.csv could be overwritten`,
+    example: `| Design | If the requested file is payroll.csv | Result |
 | --- | --- | --- |
-| Read | reports/sales.csv | No |
-| Write | archive/sales.csv | No |
-| Write | reports/sales.csv | Yes |`
+| File-specific permission | Host denies the write | Payroll is safe |
+| Fixed-path writer | Writer uses only the CSV data | Sales report is saved |
+| Bucket-wide permission | Host allows the write | Payroll can be overwritten |`
   },
   {
     level: "Advanced",
@@ -1691,13 +1798,14 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An application actor is ready to start but lacks an owning supervisor. What should admission do under explicit assignment?",
-    correct: ["Reject the request until an authorized owner is assigned"],
-    alternatives: ["Admit it temporarily and assign ownership on first failure", "Use the first available monitor as the owner"],
-    hint: "Who would receive a failure immediately after startup?",
-    explanation: "Every admitted application incarnation needs one accountable owner from the beginning of its lifetime.",
-    diagram: `- **Missing owner** → _admission check_ → cannot start
-- **Authorized owner** → _record relationship_ → eligible to start`
+    prompt: "The Checkout actor asks the Atto runtime to start a new Payment actor. The application requires an explicitly assigned supervisor, but no supervisor has been assigned to Payment. How should the runtime respond?",
+    correct: ["Reject the request before Payment starts because it has no authorized supervisor"],
+    alternatives: ["Automatically make Checkout the supervisor because it requested Payment", "Start Payment and wait until its first failure to assign a supervisor"],
+    hint: "If Payment fails on its very first instruction, who would be responsible for deciding whether to restart it?",
+    explanation: "Checkout requests the new actor. The Atto runtime checks that Payment has exactly one authorized supervisor before it can start. Asking to start Payment does not automatically make Checkout its supervisor. Once a supervisor is assigned, Checkout can try again.",
+    diagram: `- **Checkout** → _asks the runtime to start Payment_ → runtime checks supervision
+- **No supervisor** → _runtime rejects the request_ → Payment never starts
+- **Authorized supervisor** → _runtime records the assignment_ → supervision check passes`
   },
   {
     level: "Easy",
@@ -1711,9 +1819,9 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Checkout asks Orders to start Payment with Orders as its supervisor. Who decides whether Payment restarts?",
+    prompt: "Checkout, Orders, and Payment are three separate actors. Checkout asks Orders to start Payment. Orders is Payment’s supervisor. If Payment fails, who decides whether to restart it?",
     correct: ["Orders, the assigned supervisor"],
-    alternatives: ["Checkout, the actor requesting the spawn", "The first monitor to register for B"],
+    alternatives: ["Checkout, the actor requesting the spawn", "The first monitor to register for Payment"],
     hint: "Separate the caller of spawn from the declared owner.",
     explanation: "Starting an actor and accepting responsibility for its failures are separate operations. The authorized assignment names Orders.",
     diagram: `- **Checkout** → _requests spawn_ → Payment

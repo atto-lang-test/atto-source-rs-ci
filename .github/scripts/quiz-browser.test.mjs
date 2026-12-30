@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count>=178&&count===questions.length,'question count');
+ check(count>=180&&count===questions.length,'question count');
  check(document.querySelector('#welcome > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
  check(new Set(questions.map(q=>q.prompt)).size===count,'unique questions');
  check(!$('welcome').hidden && $('game').hidden,'welcome before play');
@@ -27,6 +27,10 @@ try {
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  check(questions.filter(q=>q.correct.length>1).length>=100,'multiple-answer coverage');
  check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
+ for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3]]){
+  const q=questions.find(q=>q.prompt.startsWith(prefix));
+  check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
+ }
  for(const q of questions){
   const choices=[...q.correct,...q.alternatives];
   check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);

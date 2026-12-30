@@ -1473,10 +1473,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         next += 1;
         next - 1
     };
-    let methods_of = |owner: &str, ms: &[Method], fields: &[Field]| -> R<Vec<MethodInfo>> {
+    let methods_of = |owner: &str, ms: &[Method], fields: &[Field], instance_overloads: bool| -> R<Vec<MethodInfo>> {
         let mut out: Vec<MethodInfo> = Vec::new();
         for m in ms {
-            if out.iter().any(|o| o.name == m.name) || fields.iter().any(|f| f.name == m.name) {
+            // Only ordinary instance slots may overload by explicit arity.
+            // Keep actor, protected state and static namespaces unchanged.
+            if out.iter().any(|o| o.name == m.name && (!instance_overloads
+                || o.is_static || m.is_static || o.params.len() == m.params.len()))
+                || fields.iter().any(|f| f.name == m.name)
+            {
                 return Err(Diagnostic::new(
                     m.pos,
                     "E_DUPLICATE",
@@ -1619,7 +1624,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             return Err(Diagnostic::new(c.pos, "E_COPY_UNPROVEN",
                 "nested immutable copy layout requires a constructor-free ordinary root without methods"));
         }
-        let mut methods = methods_of(&c.name, &c.methods, &c.fields)?;
+        let mut methods = methods_of(&c.name, &c.methods, &c.fields, !c.state_container)?;
         let new_idx = take();
         let ctor_idx = c.ctor.as_ref().map(|_| take());
         for m in &mut methods {
@@ -1670,7 +1675,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
         globals.extend(fields.iter().map(|f| f.ty));
-        let mut methods = methods_of(&a.name, &a.methods, &a.fields)?;
+        let mut methods = methods_of(&a.name, &a.methods, &a.fields, false)?;
         if let Some(m) = a.methods.iter().find(|m| m.name == "receive") {
             return Err(Diagnostic::new(
                 m.pos,
@@ -7642,7 +7647,7 @@ impl<'a> FnCx<'a> {
                 // Calls on a loan may only return copyable, lifetime-independent
                 // values. Owned object returns need result-lifetime provenance.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
-                    if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name) {
+                    if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
                         if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt) {
                             return Err(Diagnostic::new(pos, "E_BORROW",
                                 "borrowed receiver cannot return an owned handle without result provenance"));
@@ -7700,8 +7705,12 @@ impl<'a> FnCx<'a> {
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
-        let m = match class.methods.iter().find(|m| m.name == name) {
+        let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
             Some(m) => m.clone(),
+            None if class.methods.iter().any(|m| m.name == name) => {
+                return Err(Diagnostic::new(pos, "E_ARITY",
+                    format!("no matching arity for '{}.{name}' with {} argument(s)", class.name, args.len())));
+            }
             None => {
                 return Err(Diagnostic::new(
                     pos,
@@ -7797,6 +7806,35 @@ impl<'a> FnCx<'a> {
         }
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+        }
+        // Resolve a direct lexical instance call before considering *any*
+        // file callable, including a same-name suspending function. Select
+        // the family first so a bad argument list cannot escape to a global.
+        if let Owner::Class { c, ctor: false, is_static: false } = self.owner {
+            let class = &self.g.classes[c as usize];
+            if !class.state_container
+                && !matches!(name, "init" | "receive" | "And" | "Or" | "Xor" | "print"
+                    | "task_context" | "task_cancel_requested" | "sleeper")
+                && class.methods.iter().any(|m| !m.is_static && m.name == name)
+            {
+                if self.lookup(name).is_some()
+                    || self.catch_views.iter().any(|(binder, _)| binder == name)
+                    || self.recover_cursor.as_deref() == Some(name)
+                    || self.recover_error.as_deref() == Some(name)
+                {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        format!("'{name}' is a local value, not a function")));
+                }
+                if self.cleanup_depth != 0 {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "implicit receiver capture in cleanup is not supported"));
+                }
+                if let Some(tr) = self.trace.as_mut() {
+                    tr.unavailable("method call (receiver effect summary not exported)");
+                }
+                let receiver = Expr { kind: ExprKind::SelfRef, pos };
+                return self.method_call(&receiver, name, args, pos);
+            }
         }
         if self.g.suspending.contains(&(name.to_string(), args.len())) {
             return Err(Diagnostic::new(pos, "E_SUSPEND", format!(

@@ -2767,10 +2767,10 @@ impl Declarations {
         if self.classes[class]
             .fields
             .iter()
-            .any(|field| field.mutable || !matches!(field.ty, Ty::Int | Ty::Bool | Ty::Text))
+            .any(|field| !matches!(field.ty, Ty::Int | Ty::Bool | Ty::Text))
         {
             return Err(error(
-                "E_LIFETIME: named lifetime profile requires fixed scalar class fields",
+                "E_LIFETIME: named lifetime profile requires scalar class fields",
             ));
         }
         Ok(NamedBorrow { ty, lifetime })
@@ -2781,8 +2781,26 @@ impl Declarations {
         owner: Option<usize>,
         function: &RawFunction,
     ) -> Result<Option<NamedLifetimeContract>, String> {
-        if function.lifetimes.is_empty() && function.result.name.as_slice() != ["Borrow"] {
-            return Ok(None);
+        if function.lifetimes.is_empty() {
+            if function.result.name.as_slice() != ["Borrow"] {
+                return Ok(None);
+            }
+            if function.routine
+                || function.suspends
+                || function.static_method
+                || function.name == "main"
+                || self.units.len() != 1
+                || self.units[unit].module.is_some()
+                || function.name.starts_with('$')
+                || (owner.is_none() && function.public)
+            {
+                return Err(error(
+                    "E_LIFETIME: elided field result requires a synchronous single-file checked callable",
+                ));
+            }
+            return self
+                .inferred_field_contract(unit, owner, function)
+                .map(Some);
         }
         if owner.is_some()
             || function.public
@@ -2797,9 +2815,6 @@ impl Declarations {
             return Err(error(
                 "E_LIFETIME: only a private synchronous single-file top-level function is admitted",
             ));
-        }
-        if function.lifetimes.is_empty() {
-            return self.inferred_field_contract(unit, function).map(Some);
         }
         let result = self.named_borrow(unit, &function.result, &function.lifetimes)?;
         let mut parameters = Vec::with_capacity(function.params.len());
@@ -2858,12 +2873,28 @@ impl Declarations {
     fn inferred_field_contract(
         &self,
         unit: usize,
+        owner: Option<usize>,
         function: &RawFunction,
     ) -> Result<NamedLifetimeContract, String> {
-        let [formal] = function.params.as_slice() else {
-            return Err(error(
-                "E_LIFETIME: elided field result requires exactly one input formal",
-            ));
+        let (parent, origin) = if let Some(class) = owner {
+            if function.receiver_mut || !function.params.is_empty() {
+                return Err(error(
+                    "E_LIFETIME: elided method result requires self as sole read origin",
+                ));
+            }
+            (Ty::Class(class), "self")
+        } else {
+            let [formal] = function.params.as_slice() else {
+                return Err(error(
+                    "E_LIFETIME: elided field result requires exactly one input formal",
+                ));
+            };
+            if !matches!(formal.loan, Loan::Default | Loan::Borrow) {
+                return Err(error(
+                    "E_LIFETIME: elided result requires one ordinary nominal read loan",
+                ));
+            }
+            (self.resolve_type(unit, &formal.ty)?, formal.name.as_str())
         };
         let [target] = function.result.args.as_slice() else {
             return Err(error("E_LIFETIME: expected Borrow<PlainClass>"));
@@ -2872,13 +2903,11 @@ impl Declarations {
             || target.name.len() != 1
             || !target.args.is_empty()
             || target.lifetime.is_some()
-            || !matches!(formal.loan, Loan::Default | Loan::Borrow)
         {
             return Err(error(
                 "E_LIFETIME: elided result requires one ordinary nominal read loan",
             ));
         }
-        let parent = self.resolve_type(unit, &formal.ty)?;
         let result = self.resolve_type(unit, target)?;
         let (Ty::Class(parent_class), Ty::Class(_)) = (parent, result) else {
             return Err(error(
@@ -2890,9 +2919,11 @@ impl Declarations {
                 "E_LIFETIME: returned view requires a direct input field projection",
             ));
         };
-        if !matches!(receiver.as_ref(), Expr::Name(name) if *name == formal.name)
+        if !matches!(receiver.as_ref(), Expr::Name(name) if name == origin)
             || !self.classes[parent_class].fields.iter().any(|candidate| {
-                candidate.name == *field && candidate.public && candidate.ty == result
+                candidate.name == *field
+                    && (candidate.public || owner == Some(parent_class))
+                    && candidate.ty == result
             })
         {
             return Err(error("E_LIFETIME: result field has no exact input origin"));
@@ -3675,7 +3706,7 @@ struct Binding {
     flavor: BindingFlavor,
     loan_root: Option<usize>,
     loan_expired: bool,
-    inferred_field_loan: bool,
+    returned_read_loan: bool,
 }
 type Scope = HashMap<String, Binding>;
 
@@ -3934,7 +3965,7 @@ impl Checker<'_> {
                 flavor,
                 loan_root,
                 loan_expired: false,
-                inferred_field_loan: false,
+                returned_read_loan: false,
             },
         );
         if let Some(audit) = &mut self.audit {
@@ -4490,9 +4521,9 @@ impl Checker<'_> {
             .enumerate()
             .find(|(_, candidate)| candidate.name == field)
             .ok_or_else(|| error("E_LIFETIME: unknown immediate result field"))?;
-        if !selected.public || selected.mutable || selected.ty != Ty::Int {
+        if !selected.public || selected.ty != Ty::Int {
             return Err(error(
-                "E_LIFETIME: result permits only an immediate public immutable int field read",
+                "E_LIFETIME: result permits only an immediate public int field read",
             ));
         }
         // Every borrowed argument is checked, including all possible origins
@@ -5867,7 +5898,38 @@ impl Checker<'_> {
                     {
                         return Err(error("private method"));
                     }
-                    if self.declarations.functions[index].params[0].loan == Loan::BorrowMut {
+                    let signature = &self.declarations.functions[index];
+                    if signature
+                        .named_lifetime
+                        .as_ref()
+                        .is_some_and(|contract| contract.inferred_field.is_some())
+                    {
+                        let Expr::Member(source_receiver, _) = callee else {
+                            unreachable!()
+                        };
+                        self.check_returned_loan_caller()?;
+                        let root = self.stable_returned_loan_owner(
+                            scope,
+                            source_receiver,
+                            signature.params[0].ty,
+                        )?;
+                        if !args.is_empty()
+                            || receiver.root != Some(root)
+                            || receiver.place != Some(root)
+                            || receiver.access != Access::Read
+                        {
+                            return Err(error(
+                                "E_LIFETIME: method result requires the exact checked self owner",
+                            ));
+                        }
+                        return Ok(Self::borrowed_call_result(
+                            signature,
+                            index,
+                            vec![receiver.value],
+                            root,
+                        ));
+                    }
+                    if signature.params[0].loan == Loan::BorrowMut {
                         receiver = self.acquire_write(scope, receiver, &previous_reads)?;
                     }
                     actuals.push(receiver.value);
@@ -5878,12 +5940,7 @@ impl Checker<'_> {
         };
         let signature = &self.declarations.functions[index];
         if let Some(contract) = &signature.named_lifetime {
-            if contract.inferred_field.is_some() {
-                return self.inferred_field_call(scope, index, args, signature);
-            }
-            return Err(error(
-                "E_LIFETIME: borrowed result must be used by an immediate immutable int field projection",
-            ));
+            return self.returned_loan_call(scope, index, args, signature, contract);
         }
         if signature.suspends && self.state_guard.is_some() {
             return Err(error("suspending helper in state guard"));
@@ -6111,15 +6168,10 @@ impl Checker<'_> {
             Box::new(Value::Local(rhs)),
         ))
     }
-    fn inferred_field_call(
-        &mut self,
-        scope: &mut Scope,
-        index: usize,
-        args: &[Expr],
-        signature: &Signature,
-    ) -> Result<TypedValue, String> {
-        // This first elision profile admits straight-line synchronous callers.
-        // Do not erase a returned region at a control-flow merge or park.
+    fn check_returned_loan_caller(&self) -> Result<(), String> {
+        // Until the checker can carry returned roots across arbitrary CFG
+        // joins and parks, stored aliases are bounded to a straight-line
+        // synchronous top-level caller.
         if self.signature.owner.is_some()
             || self.signature.actor.is_some()
             || self.signature.routine
@@ -6133,30 +6185,92 @@ impl Checker<'_> {
             })
         {
             return Err(error(
-                "E_LIFETIME: inferred field loan requires a synchronous straight-line caller",
+                "E_LIFETIME: stored returned loan requires a synchronous straight-line caller",
             ));
         }
-        let [Expr::Name(local)] = args else {
+        Ok(())
+    }
+    fn stable_returned_loan_owner(
+        &mut self,
+        scope: &Scope,
+        expression: &Expr,
+        expected: Ty,
+    ) -> Result<usize, String> {
+        let Expr::Name(local) = expression else {
             return Err(error(
-                "E_LIFETIME: inferred field loan requires a bare stable owner",
+                "E_LIFETIME: returned loan requires a bare stable owner",
             ));
         };
+        if let (Some(audit), Some(binding)) = (&mut self.audit, scope.get(local))
+            && (binding.moved || binding.loan_expired)
+        {
+            audit.read(binding);
+        }
         let binding = Self::local(scope, local)?;
-        if binding.ty != signature.params[0].ty
+        if binding.ty != expected
             || binding.access != Access::Own
             || binding.loan_root.is_some()
             || !binding.moved_fields.is_empty()
         {
             return Err(error(
-                "E_LIFETIME: inferred field loan requires the exact live input owner",
+                "E_LIFETIME: returned loan requires the exact live input owner",
             ));
         }
-        let root = binding.index;
-        let actuals = self.call_arguments(scope, args, &signature.params, false, None, true)?;
+        Ok(binding.index)
+    }
+    fn borrowed_call_result(
+        signature: &Signature,
+        index: usize,
+        actuals: Vec<Value>,
+        root: usize,
+    ) -> TypedValue {
         let mut value = TypedValue::borrowed(signature.result, Value::Call(index, actuals));
         value.root = Some(root);
         value.place = Some(root);
-        Ok(value)
+        value
+    }
+    fn returned_loan_call(
+        &mut self,
+        scope: &mut Scope,
+        index: usize,
+        args: &[Expr],
+        signature: &Signature,
+        contract: &NamedLifetimeContract,
+    ) -> Result<TypedValue, String> {
+        self.check_returned_loan_caller()?;
+        let mut result_root = None;
+        let mut projection = Vec::new();
+        for (arg, formal) in args.iter().zip(&contract.parameters) {
+            if let Some(borrow) = formal {
+                let root = self.stable_returned_loan_owner(scope, arg, borrow.ty)?;
+                let selected = contract.inferred_field.is_some()
+                    || (borrow.lifetime == contract.result.lifetime
+                        && borrow.ty == contract.result.ty);
+                projection.push(selected);
+                if selected {
+                    if result_root.is_some_and(|previous| previous != root) {
+                        return Err(error(
+                            "E_LIFETIME: stored returned loan requires one exact owner root",
+                        ));
+                    }
+                    result_root = Some(root);
+                }
+            } else if !matches!(arg, Expr::Name(_) | Expr::Bool(_)) {
+                return Err(error(
+                    "E_LIFETIME: bool selectors must be literals or locals",
+                ));
+            }
+        }
+        let root = result_root.ok_or_else(|| error("E_LIFETIME: missing returned loan owner"))?;
+        let actuals = self.call_arguments(
+            scope,
+            args,
+            &signature.params,
+            false,
+            Some(&projection),
+            true,
+        )?;
+        Ok(Self::borrowed_call_result(signature, index, actuals, root))
     }
 
     // Exact name use for the bounded straight-line callee profile. Any
@@ -6198,9 +6312,9 @@ impl Checker<'_> {
             _ => true,
         }
     }
-    fn end_unused_inferred_field_loans(scope: &mut Scope, remaining: &[Stmt]) {
+    fn end_unused_returned_read_loans(scope: &mut Scope, remaining: &[Stmt]) {
         for (name, binding) in scope.iter_mut() {
-            if binding.inferred_field_loan
+            if binding.returned_read_loan
                 && binding.loan_root.is_some()
                 && !remaining
                     .iter()
@@ -6223,7 +6337,7 @@ impl Checker<'_> {
         let mut returned = false;
         let statement_count = body.len();
         for (statement_index, statement) in body.iter().enumerate() {
-            Self::end_unused_inferred_field_loans(scope, &body[statement_index..]);
+            Self::end_unused_returned_read_loans(scope, &body[statement_index..]);
             self.temporary_loans.clear();
             self.temporary_field_loans.clear();
             self.temporary_exclusive.clear();
@@ -6276,10 +6390,9 @@ impl Checker<'_> {
                         ));
                     }
                     let value = self.coerce(value, ty)?;
-                    let inferred_field_loan = matches!(&value.value, Value::Call(index, _)
-                        if self.declarations.functions[*index].named_lifetime.as_ref()
-                            .is_some_and(|contract| contract.inferred_field.is_some()));
-                    if inferred_field_loan && flavor.rebinds() {
+                    let returned_read_loan = matches!(&value.value, Value::Call(index, _)
+                        if self.declarations.functions[*index].named_lifetime.is_some());
+                    if returned_read_loan && flavor.rebinds() {
                         return Err(error(
                             "E_LIFETIME: returned field loan requires a fixed local binding",
                         ));
@@ -6300,7 +6413,7 @@ impl Checker<'_> {
                         && (*flavor == BindingFlavor::Read
                             || projected
                             || explicit_shared_loan
-                            || inferred_field_loan)
+                            || returned_read_loan)
                         && value.root.is_some()
                     {
                         (Access::Read, value.root)
@@ -6326,11 +6439,11 @@ impl Checker<'_> {
                         expression = Value::Cli(CliOp::ByteOptionNew(schema), vec![expression]);
                     }
                     let index = self.bind(scope, name.clone(), ty, access, *flavor, root)?;
-                    if inferred_field_loan {
+                    if returned_read_loan {
                         scope
                             .get_mut(name)
                             .expect("checked binding")
-                            .inferred_field_loan = true;
+                            .returned_read_loan = true;
                     }
                     result.push(Instruction::Let(index, expression));
                 }

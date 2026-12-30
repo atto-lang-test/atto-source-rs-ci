@@ -2090,6 +2090,7 @@ pub(crate) enum Value {
     Field(usize, usize, Box<Value>),
     TextField(usize, usize, Box<Value>),
     Call(usize, Vec<Value>),
+    CallOrdered(usize, Vec<Value>, Vec<usize>),
     Replace(Box<Value>, Box<Value>, Box<Value>),
     TextLength(Box<Value>),
     TextCodepoints(Box<Value>),
@@ -4031,7 +4032,7 @@ impl Checker<'_> {
             && matches!(value.ty, Ty::Class(_))
             && match &value.value {
                 Value::New(..) => true,
-                Value::Call(index, _) => {
+                Value::Call(index, _) | Value::CallOrdered(index, _, _) => {
                     let called = &self.declarations.functions[*index];
                     called.result == value.ty
                         && called.named_lifetime.is_none()
@@ -4059,13 +4060,64 @@ impl Checker<'_> {
         scope: &mut Scope,
         args: &[Expr],
         formals: &[Formal],
+        prior_loan: bool,
+        projection: Option<&[bool]>,
+        synchronous: bool,
+    ) -> Result<Vec<Value>, String> {
+        if args.iter().any(|arg| matches!(arg, Expr::NamedArg(..))) {
+            return Err(error(
+                "named arguments require a resolved ordinary synchronous call",
+            ));
+        }
+        if args.len() != formals.len() {
+            return Err(error("call arity mismatch"));
+        }
+        let plan = args.iter().enumerate().collect::<Vec<_>>();
+        self.call_argument_plan(scope, &plan, formals, prior_loan, projection, synchronous)
+    }
+    fn named_argument_plan<'b>(
+        args: &'b [Expr],
+        formals: &[Formal],
+    ) -> Result<Vec<(usize, &'b Expr)>, String> {
+        let mut named = false;
+        let mut seen = HashSet::new();
+        let mut plan = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate() {
+            let (slot, value) = match arg {
+                Expr::NamedArg(label, value) => {
+                    named = true;
+                    let slot = formals
+                        .iter()
+                        .position(|formal| formal.name == *label)
+                        .ok_or_else(|| error(format!("unknown named argument {label}")))?;
+                    (slot, value.as_ref())
+                }
+                _ if named => return Err(error("positional argument follows named argument")),
+                _ => (position, arg),
+            };
+            if slot >= formals.len() || !seen.insert(slot) {
+                return Err(error("duplicate or excessive call argument"));
+            }
+            plan.push((slot, value));
+        }
+        if seen.len() != formals.len() {
+            return Err(error("missing call argument"));
+        }
+        Ok(plan)
+    }
+    fn call_argument_plan(
+        &mut self,
+        scope: &mut Scope,
+        plan: &[(usize, &Expr)],
+        formals: &[Formal],
         mut prior_loan: bool,
         projection: Option<&[bool]>,
         synchronous: bool,
     ) -> Result<Vec<Value>, String> {
         let mark = self.audit.as_ref().map(Audit::call_begin);
-        let mut values = Vec::with_capacity(args.len());
-        for (arg, formal) in args.iter().zip(formals) {
+        let mut values = Vec::with_capacity(plan.len());
+        for &(slot, arg) in plan {
+            let formal = &formals[slot];
             let before = self.suspension_count;
             let value = self.call_argument(scope, arg, formal, synchronous)?;
             if prior_loan && before != self.suspension_count {
@@ -6172,6 +6224,27 @@ impl Checker<'_> {
             return Err(error("call arity mismatch"));
         }
         let prior_loan = !actuals.is_empty();
+        if args.iter().any(|arg| matches!(arg, Expr::NamedArg(..))) {
+            if signature.suspends || signature.routine {
+                return Err(error(
+                    "named arguments require an ordinary synchronous call",
+                ));
+            }
+            let offset = actuals.len();
+            let formals = &signature.params[offset..];
+            let plan = Self::named_argument_plan(args, formals)?;
+            let slots = (0..offset)
+                .chain(plan.iter().map(|(slot, _)| slot + offset))
+                .collect::<Vec<_>>();
+            actuals.extend(self.call_argument_plan(scope, &plan, formals, prior_loan, None, true)?);
+            let ty = signature.result;
+            let value = Value::CallOrdered(index, actuals, slots);
+            return Ok(if ty.owner() {
+                TypedValue::owned(ty, value)
+            } else {
+                TypedValue::plain(ty, value)
+            });
+        }
         actuals.extend(self.call_arguments(
             scope,
             args,
@@ -6468,7 +6541,7 @@ impl Checker<'_> {
         match expression {
             Expr::Name(local) => local == name,
             Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) => false,
-            Expr::Member(receiver, _) | Expr::Prefix(_, receiver) => {
+            Expr::Member(receiver, _) | Expr::Prefix(_, receiver) | Expr::NamedArg(_, receiver) => {
                 Self::expression_may_use(receiver, name)
             }
             Expr::Index(left, right) | Expr::Binary(_, left, right) => {
@@ -7819,6 +7892,47 @@ mod library_checks {
                 check(&source(body), &[]).unwrap_err().contains("E_BORROW"),
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn named_arguments_bind_resolved_formals_in_source_order() {
+        let declarations = r#"
+            define class Item as pub val int value; end
+            fnc combine(int first, int second): int { return first*10+second; }
+            fnc read(Item first, Item second): int { return first.value+second.value; }
+            fnc consume(take! Item first, Item second): int { return first.value+second.value; }
+        "#;
+        let source = |body: &str| format!("{declarations} pub fnc main(): int {{ {body} }}");
+        for body in [
+            "return combine(second:2,first:4);",
+            "return combine(4,second:2);",
+            "val a=new Item(20); val b=new Item(22); return consume(second:b,first:take! a);",
+        ] {
+            assert!(parse(&source(body), &[]).is_ok(), "{body}");
+        }
+        for (body, diagnostic) in [
+            (
+                "val a=new Item(21); return read(second:take! a,first:a);",
+                "E_BORROW",
+            ),
+            (
+                "val a=new Item(21); return consume(second:a,first:take! a);",
+                "take requires an owner",
+            ),
+            (
+                "val a=new Item(21); return consume(first:take! a,second:a);",
+                "use after move",
+            ),
+            ("return combine(first:4,first:2);", "duplicate"),
+            ("return combine(second:2,4);", "positional argument"),
+            (
+                "return combine(unknown:4,second:2);",
+                "unknown named argument",
+            ),
+        ] {
+            let failure = check(&source(body), &[]).unwrap_err();
+            assert!(failure.contains(diagnostic), "{body}: {failure}");
         }
     }
 

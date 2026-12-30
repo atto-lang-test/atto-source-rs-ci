@@ -26,6 +26,8 @@ pub mod perf_probe_registry;
 pub mod index_facts;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
+// Internal runtime foundation only; no Atto source/guest ByteBuffer lowering yet.
+mod owned_bytes_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
 pub mod durable_counter_actor;
@@ -180,6 +182,8 @@ pub mod sha256;
 /// Canonical cache-key envelope only; no artifact reuse authority.
 pub mod compiler_cache_key;
 pub mod incremental;
+/// Version-pinned std.buffer candidate sources and fail-closed package admission.
+pub mod std_buffer_gate;
 /// Fail-closed monomorphic scalar Any specialization; no dynamic Any ABI.
 pub mod any_type_lower;
 /// Source-local scalar products use the checked class/constructor guest ABI.
@@ -345,6 +349,11 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    // Library expansion reports any unknown package generically. Give the
+    // pinned std.buffer candidate its own precise diagnostic first.
+    if source.len() <= SOURCE_CAP && source.contains("std.buffer") {
+        std_buffer_gate::preflight(&lexer::lex(source)?)?;
+    }
     let source = library::expand(source)?;
     compile_inner(&source, None)
 }
@@ -670,6 +679,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    // Reject unlinked std.buffer before the relative-file loader can reject
+    // its package syntax ambiguously; this must never ask for a host fallback.
+    std_buffer_gate::preflight(&lexical)?;
     reject_unlowered_ensemble_publication(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
@@ -1232,6 +1244,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    std_buffer_gate::preflight(&original_tokens)?;
     // Typeclass source witnesses are resolved before nominal declarations,
     // generic rewriting, and Wasm emission; they never become guest values.
     let original_tokens = typeclass_witness::lower(original_tokens)?;

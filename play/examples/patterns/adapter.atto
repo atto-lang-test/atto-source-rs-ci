@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Adapter: Translate an existing service into a client's expected interface.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define class Legacy as
   pub cents(): int { return 4200; }

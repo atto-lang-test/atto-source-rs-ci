@@ -74,7 +74,7 @@ test('every published language preview reaches the pinned compiler and never fab
   // print the exact stdout and return the exact value. Every other preview
   // must still be rejected with a positioned diagnostic and no artifact.
   const oracle = new Map(profile.preview.filter(x => x.expect === 'exec').map(x => [x.name, x]));
-  assert.equal(oracle.size, 50, 'executable preview count changed: update the oracle deliberately');
+  assert.equal(oracle.size, 55, 'executable preview count changed: update the oracle deliberately');
   for (const name of previewNames) {
     await t.test(name, async () => {
       const path = 'examples/preview/' + name + '.atto';
@@ -263,5 +263,27 @@ test('four added guest previews reject invalid counterpart programs', async () =
     const valid = compiler.compile(await read('examples/preview/' + name + '.atto'));
     assert.equal(valid.ok, true, name + ': recovery');
     assert.ok(WebAssembly.validate(valid.wasm), name);
+  }
+});
+
+test('ownership, return query and upload examples reject invalid edits in both editors', async () => {
+  const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
+  for (const [name, before, after, code] of [
+    ['typeof-operator', 'typeof value', 'typeof missing', 'E_TYPE_QUERY_UNBOUND'],
+    ['ownership-bang-operators', 'moved.name', 'profile.name', 'E_MOVED'],
+    ['freeze-share', 'freeze! take! port', 'freeze! config', 'E_FREEZE_PROOF'],
+    ['copy-deep-copy', 'copy!! original', 'borrow! original', 'E_BORROW'],
+    ['core-alloc-stdlib', 'can_fit_bytes(48, size', 'can_fit_bytes(true, size', 'E_TYPE']
+  ]) {
+    const source = await read('examples/preview/' + name + '.atto');
+    const invalid = source.replace(before, after);
+    assert.notEqual(invalid, source, name);
+    for (const compile of [s => compiler.compile(s), s => compiler.compileProject([['main.atto', s]])]) {
+      const rejected = compile(invalid);
+      assert.equal(rejected.ok, false, name);
+      assert.equal(Object.hasOwn(rejected, 'wasm'), false, name);
+      assert.ok(rejected.diagnostics[0].message.startsWith(code + ':'), name);
+      assert.ok(WebAssembly.validate(compile(source).wasm), name);
+    }
   }
 });

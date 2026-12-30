@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Applicative (Option lift2): Combine independent optional inputs; absence prevents the combination.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc lift_add(Option<int> left, Option<int> right): Option<int> {
   val a: int = left?;

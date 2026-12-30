@@ -20,14 +20,14 @@ const required = {
   'collection-factories': ['List.of(', 'Tuple.of(', 'Map.of(', 'Pair.of(', 'Entry.of(', 'Array.of('],
   'local-mutability': ['val mut Cell', 'let mut Cell', 'final int fixed', 'INVALID:'],
   'sealed-classes': ['sealed class', 'non-sealed class', 'INVALID:'],
-  'typeof-operator': ['typeof value', 'typeof! value', 'under review'],
+  'typeof-operator': ['typeof value', 'typeof! value', 'typeof flag'],
   'ffi-aot': ['external fnc', 'ABI', 'AOT', 'INVALID:'],
   'error-traits': ['Throwable', 'Raisable', 'Panicable', 'extends Error', 'INHERIT', 'throws(', 'raises(', 'panics(', 'Fake implements Throwable'],
   'enum-methods': ['define enum', 'is_terminal()', 'INVALID:'],
 };
 
 // Each executable example has an exact guest oracle in the browser profile.
-const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return']);
+const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return', 'typeof-operator']);
 
 test('expanded language previews are explicitly unverified and contain documented negative cases', async () => {
   for (const [name, tokens] of Object.entries(required)) {

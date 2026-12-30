@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Facade: Expose a single operation over multiple subsystem steps.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc subtotal(): int { return 40; }
 fnc shipping(): int { return 2; }

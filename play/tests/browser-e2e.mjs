@@ -1075,12 +1075,14 @@ try {
   assert.ok(!(await view()).output.includes('main() →'));
   for (const [id,marker] of [['observer','define interface Observer'],['command','define class AddCommand'],['visitor','define interface Visitor']]) {
     await example('patterns/'+id);
-    assert.equal(await js("document.querySelector('#example-support').dataset.support"), id === 'command' ? 'preview' : 'runnable');
+    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
     assert.ok((await view()).source.includes(marker), id);
   }
   const cases = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url)));
   const patterns = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url)));
-  for (const id of patterns.browser_repairs) cases['patterns/' + id] = 42;
+  for (const entry of patterns.groups.flatMap(group => group.patterns)) {
+    cases['patterns/' + entry.id] = entry.expected;
+  }
   for (const [name, expected] of Object.entries(cases)) {
     await example(name);
     assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');

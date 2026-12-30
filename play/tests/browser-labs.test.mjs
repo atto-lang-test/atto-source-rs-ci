@@ -25,7 +25,7 @@ test('picker, deployment and browser cases agree', async () => {
   assert.equal(Object.keys(labs).length, 23);
   for (const key of catalog.browser_repairs) assert.ok(catalog.requalification.structured_rejections.includes(key));
   assert.deepEqual(JSON.parse(app.match(/const LABS = new Set\((.*)\);/)[1]), Object.keys(labs));
-  assert.deepEqual(JSON.parse(app.match(/const REPAIRED_PATTERNS = new Set\((.*)\);/)[1]), repairs);
+  assert.ok(app.includes('LABS.has(selector.value) || PATTERN_EXAMPLES.has(selector.value)'));
   for (const key of [...Object.keys(labs), ...repairs]) {
     assert.equal(html.split('value="' + key + '"').length, 2, key);
     assert.ok(ASSETS.includes('examples/' + key + '.atto'), key);

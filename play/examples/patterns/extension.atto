@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Extension: Add a secondary operation around an unchanged core result.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc core(int n): int { return n * 2; }
 fnc extended(int n): int { const result = core(n); return result + 2; }

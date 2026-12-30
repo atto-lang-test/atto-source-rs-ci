@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Transaction aspect: Model commit/rollback with a pure snapshot; no actual database transaction.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc transactional(int old, int proposed, bool commit): int {
   if commit { return proposed; } fi

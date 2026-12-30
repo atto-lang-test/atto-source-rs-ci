@@ -73,10 +73,9 @@ const required = {
   ]
 };
 
-// borrow-suspension compiles and runs since the atto.task.v1 compiler pin.
-const graduated = new Set(['borrow-suspension']);
+const graduated = new Set(['borrow-suspension', 'freeze-share', 'copy-deep-copy']);
 
-test('all eight ownership tutorials are catalogued as diagnostic-only', async () => {
+test('ownership tutorial support levels match the executed guests', async () => {
   const [html, app, profileFile, catalog, packager, audit] = await Promise.all([
     read('index.html'), read('src/app.js'), read('example-backend-profile.json'),
     read('tests/example-catalog.test.mjs'), read('../.github/scripts/package-playground.mjs'),

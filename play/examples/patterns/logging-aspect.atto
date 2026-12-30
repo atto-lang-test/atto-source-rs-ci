@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Logging aspect: Explicit before/after wrapper illustrates logging advice; no native aspect weaving claimed.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc core(): int { return 42; }
 fnc logged(): int {

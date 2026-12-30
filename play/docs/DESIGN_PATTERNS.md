@@ -4,7 +4,7 @@
 
 **Unverified** means no blanket browser or cross-backend qualification is claimed. The intended return/stdout are learning oracles, not execution receipts. The canonical [pattern catalog](../pattern-catalog.json) records the expected results, pinned compiler baseline and exact native/backend candidate source blobs. Its tests probe every source and require previously executed guests to keep executing; structured rejections remain NOT_QUALIFIED. Successful Node guests do not alone qualify programs for the executable showcase. AOP examples use explicit wrappers and composition, not native aspect weaving. Architecture and concurrency examples are bounded teaching models, not production infrastructure.
 
-The picker marks individually tested repairs with “(browser)”. These examples use concrete receiver types where the pinned compiler rejects interface-typed arguments. They demonstrate static calls and make no dynamic dispatch claim.
+All 68 patterns run with the pinned browser compiler. Select one manually and choose Execute. Some examples use concrete receiver types where the compiler rejects interface-typed arguments. These calls use static dispatch.
 
 ## OOP — creational
 

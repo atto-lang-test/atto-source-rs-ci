@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Array of structures of arrays (AoSoA): Explicit fixed-size AoSoA(4) layout with a logical tail in a second block; no performance claim.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 define struct Particle {
   x: int;
   y: int;

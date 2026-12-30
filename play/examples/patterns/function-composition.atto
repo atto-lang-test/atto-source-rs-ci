@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Function composition: Combine independent transformations in a fixed pipeline.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc add_one(int n): int { return n + 1; }
 fnc double(int n): int { return n * 2; }

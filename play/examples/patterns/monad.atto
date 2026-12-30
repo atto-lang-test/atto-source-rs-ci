@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Monad (Option bind): Sequence dependent computations with short-circuiting absence.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc positive(int n): Option<int> {
   if n > 0 { return Some(n); } fi

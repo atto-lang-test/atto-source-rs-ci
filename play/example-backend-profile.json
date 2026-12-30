@@ -366,11 +366,15 @@
     },
     {
       "name": "freeze-share",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "8080",
+      "stdout": "9000\n"
     },
     {
       "name": "copy-deep-copy",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": "original\ndifferent\n"
     },
     {
       "name": "shared-rwlock",
@@ -548,7 +552,9 @@
     },
     {
       "name": "typeof-operator",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "ffi-aot",
@@ -624,7 +630,9 @@
     },
     {
       "name": "core-alloc-stdlib",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "9",
+      "stdout": ""
     },
     {
       "name": "collections-inline-literals",
@@ -688,7 +696,9 @@
     },
     {
       "name": "ownership-bang-operators",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "19",
+      "stdout": "AdaAda\nLin\nGrace\n"
     },
     {
       "name": "tenantvm-capability-boundaries",

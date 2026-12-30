@@ -233,16 +233,37 @@ try {
     const starter = await js("document.querySelector('#file-0').value");
     const labs = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url), 'utf8'));
     const patterns = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url), 'utf8'));
-    for (const id of patterns.browser_repairs) labs['patterns/' + id] = 42;
+    const expectedOutput = {};
+    for (const entry of patterns.groups.flatMap(group => group.patterns)) {
+      labs['patterns/' + entry.id] = entry.expected;
+      expectedOutput['patterns/' + entry.id] = entry.stdout;
+    }
+    const profile = JSON.parse(await readFile(new URL('../example-backend-profile.json', import.meta.url)));
+    for (const entry of profile.preview.filter(e => e.expect === 'exec')) {
+      labs['preview/' + entry.name] = entry.return;
+      expectedOutput['preview/' + entry.name] = entry.stdout;
+    }
+    // Only the deployed digest has the old package-selector limitation.
+    const digest = candidate ? createHash('sha256').update(candidate).digest('hex') : receipt.compiler_sha256;
+    const denied = new Set(digest === 'eefe7eb262cce5cbc855651e30ff475d84036dbee23b2afe11b104c62019940c'
+      ? ['preview/use-using-with', 'preview/with-scoped-deadlines'] : []);
+    let executions = 0;
     for (const [name, expected] of Object.entries(labs)) {
       await editSource('file-0', await readFile(resolve(root, 'examples', name + '.atto'), 'utf8'));
       assert.equal(await js("document.querySelector('#project-output').textContent"), '', name);
       await js("document.querySelector('#run-project').click()");
       await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", name);
-      assert.equal(await js("document.querySelector('#project-output').textContent"), 'main() → ' + expected, name);
+      if (denied.has(name)) {
+        assert.equal(await js("document.querySelector('#project-status').dataset.state"), 'error', name);
+        assert.match(await js("document.querySelector('#project-output').textContent"), /^E_UNSUPPORTED: explicit package selector/, name);
+        continue;
+      }
+      executions++;
+      assert.equal(await js("document.querySelector('#project-output').textContent"), (expectedOutput[name] ?? '') + 'main() → ' + expected, name);
     }
     await editSource('file-0', starter);
-    console.log('PASS: Create executed ' + Object.keys(labs).length + ' Play examples');
+    assert.equal(executions, Object.keys(labs).length - denied.size);
+    console.log('PASS: Create executed ' + executions + ' Play examples and checked ' + denied.size + ' expected diagnostics');
     assert.equal(await js(`(() => {
       const files = [...document.querySelectorAll('[data-project-file]')];
       for (const file of files) {

@@ -96,7 +96,9 @@
     },
     {
       "name": "actor-isolation",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "1\n10\n3\n30\n"
     },
     {
       "name": "annotations",
@@ -110,7 +112,9 @@
     },
     {
       "name": "typed-messages",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "on\noff\n"
     },
     {
       "name": "error-propagation",

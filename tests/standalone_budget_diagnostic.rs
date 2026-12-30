@@ -1,5 +1,11 @@
 //! Diagnostic regression: preserve bounded parser budget failures without
 //! weakening the current function budget or blocking valid legacy fallbacks.
+const NATIVE_OBJECT_MAGIC: &[u8] = if cfg!(target_os = "macos") {
+    b"\xcf\xfa\xed\xfe" // 64-bit Mach-O
+} else {
+    b"\x7fELF"
+};
+
 #[test]
 fn standalone_budget_rejection_retains_reason_and_no_object() {
     use std::{fs, process::Command};
@@ -26,7 +32,7 @@ fn standalone_budget_rejection_retains_reason_and_no_object() {
             assert!(error.contains("E_PIPE_FUNCTION_LIMIT"), "{error}");
         } else {
             assert!(out.status.success(), "{error}");
-            assert!(out.stdout.starts_with(b"\x7fELF"));
+            assert!(out.stdout.starts_with(NATIVE_OBJECT_MAGIC));
         }
     }
     fs::write(&path, "pub fnc main() -> int { return 42; }").unwrap();
@@ -40,6 +46,6 @@ fn standalone_budget_rejection_retains_reason_and_no_object() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.stdout.starts_with(b"\x7fELF"));
+    assert!(out.stdout.starts_with(NATIVE_OBJECT_MAGIC));
     fs::remove_dir_all(dir).unwrap();
 }

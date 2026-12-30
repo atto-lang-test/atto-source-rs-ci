@@ -3467,7 +3467,7 @@ impl<'a> Parser<'a> {
             // Preserve the generic declaration-denial category for existing
             // clients, but make the unsupported protocol runtime explicit.
             if kind == "protocol" {
-                return Err(unary_session::denial(self));
+                return Err(unary_session::denial(&mut self));
             }
             if kind == "singleton" {
                 return Err("DECL_KIND_UNSUPPORTED: ORES-SINGLETON-UNSUPPORTED: singleton requires compiler-resolved application-domain identity, once-only immutable publication and guarded unique-owner RW lowering; scalar Cranelift cannot provide it".into());

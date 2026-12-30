@@ -46,10 +46,169 @@ positive.extend([(named,1),(named.replace("):ReceiptId","):TrackingId")
                          .replace("shipped.receipt","shipped.tracking"),2)])
 branch = Path(__file__).with_name("branch.atto").read_text(encoding="utf-8")
 positive.append((branch,lambda row: row[0] if row[1]==0 else row[2]))
+value_branch = Path(__file__).with_name("value_branch.atto").read_text(encoding="utf-8")
+bound = value_branch.replace("return if", "const outcome = if").replace("    fi\n","    fi;\n    return outcome;\n")
+for source in [
+    value_branch, bound, value_branch.replace("return if","if"),
+    value_branch.replace("return if","^ if").replace("done.receipt;", "done.receipt"),
+    value_branch.replace("done.", "return done."),
+    value_branch.replace("done.", "^ done."),
+    bound.replace("done.receipt;", "^ done.receipt;"),
+    branch.replace("return done.", "^ done."),
+    branch.replace("eq 0 do","eq 0 then"),
+]:
+    positive.append((source,lambda row: row[0] if row[1]==0 else row[2]))
+
+continued = bound.replace("return outcome;", "return decision;")
+positive.extend([
+    (continued,1),
+    (continued.replace("done.receipt;", "return done.receipt;"),lambda row: row[0] if row[1]==0 else row[1]),
+    (continued.replace("done.reason;", "^ done.reason;"),lambda row: row[1] if row[1]==0 else row[2]),
+])
 def expected(row,slot):
     return slot(row) if callable(slot) else row[slot]
 
+recover = Path(__file__).with_name("recover.atto").read_text(encoding="utf-8")
+positive.extend([
+    (recover,lambda row: row[1] if row[1] else row[0]),
+    (recover.replace("cancelled.cart","cancelled.reason"),lambda row: row[1] if row[1] else row[2]),
+])
+typed_failure = Path(__file__).with_name("typed_failure.atto").read_text(encoding="utf-8")
+positive.append((typed_failure,1))
+result = Path(__file__).with_name("result.atto").read_text(encoding="utf-8")
+for source in (result, result.replace("return match","match"), result.replace("return match","^ match")):
+    positive.append((source,lambda row: row[0] if row[1] else row[1]))
+custom = Path(__file__).with_name("error.atto").read_text(encoding="utf-8")
+direct = custom.replace("const attempt = Order.pay(take! pending, cart, receipt);\n    return match take! attempt", "return match Order.pay(take! pending, cart, receipt)")
+second = custom.replace("ReasonCode", "int").split("\n",1)[1].replace("Declined(reason)", "InvalidReceipt(reason)").replace("failure.code","failure.value")
+discard = custom.replace("original, failure)", "original, _)").replace("failure.code","reason")
+for source in (custom, direct, second, discard):
+    positive.append((source,lambda row: row[0] if row[1] else row[2]))
+
+multi = Path(__file__).with_name("multi_error.atto").read_text(encoding="utf-8")
+code_result = multi.replace("):int {", "):ReasonCode {").replace("paid.receipt","paid.reason").replace("cancelled.denied","cancelled.cause")
+swapped = multi.replace("ReasonCode code, int requested","int requested, ReasonCode code").replace("Declined(reason, amount)", "Declined(amount, reason)")
+same = multi.replace("ReasonCode", "int").split("\n",1)[1]
+for sample in (multi,swapped,same):
+    positive.append((sample,lambda row: row[1] if row[1] else row[0]))
+positive.append((code_result,2))
+positive.append((same.replace("Declined(reason, amount)", "Declined(amount, reason)"),lambda row: row[1] if row[1] else row[2]))
 def invalid_sources():
+    for old,new,code in [
+        ("Declined(reason, amount)", "Declined(amount, reason)", "ERROR_PAYLOAD_TYPE"),
+        ("Declined(reason, amount)", "Declined(reason, reason)", "ERROR_PAYLOAD_TYPE"),
+        ("Declined(reason, amount)", "Declined(reason)", "ERROR_ARITY"),
+        ("Declined(reason, amount)", "Declined(reason, amount, reason)", "ERROR_ARITY"),
+        ("Declined(reason, amount)", "Declined(reason, receipt)", "ERROR_SOURCE"),
+        ("int requested", "int code", "DUPLICATE_FIELD"),
+        ("int requested", "Money requested", "ERROR_FIELD_TYPE"),
+        ("failure.requested", "failure.amount", "ERROR_FIELD"),
+        ("failure.code", "failure.requested", "PAYLOAD_TYPE"),
+        ("failure.requested", "failure.code", "PAYLOAD_TYPE"),
+        ("failure.code", "original.reason", "PAYLOAD_TYPE"),
+        ("failure.code", "paid.reason", "PAYLOAD_TYPE"),
+    ]:
+        require(old in multi,old)
+        yield multi.replace(old,new,1),code
+    yield multi.replace("transition pay:", "terminal state Retry { int count; } transition retry: Pending -> Retry where count neq 0 fails PaymentError.Declined(reason); transition pay:"), "ERROR_ARITY"
+
+    for old,new,code in [
+        ("where receipt neq 0 ", "", "ERROR_WITHOUT_GUARD"),
+        ("fails PaymentError.", "fails Other.", "ERROR_TYPE"),
+        ("fails PaymentError.", "fails ReasonCode.", "ERROR_TYPE"),
+        (".Declined(reason)", ".Unknown(reason)", "ERROR_VARIANT"),
+        (".Declined(reason)", ".InvalidReceipt(reason)", "ERROR_PAYLOAD_TYPE"),
+        (".Declined(reason)", ".Declined(confirmation)", "ERROR_SOURCE"),
+        (".Declined(reason)", ".Declined(receipt)", "ERROR_SOURCE"),
+        ("ReasonCode code", "Missing code", "ERROR_FIELD_TYPE"),
+        ("InvalidReceipt(int value)", "Declined(int value)", "DUPLICATE_VARIANT"),
+        ("enum PaymentError", "enum ReasonCode", "DUPLICATE_TYPE"),
+        ("enum PaymentError", "enum NonZeroGuardError", "DUPLICATE_TYPE"),
+        ("enum PaymentError", "enum Order", "DUPLICATE_TYPE"),
+        ("ReasonCode cause", "int cause", "PAYLOAD_TYPE"),
+        ("failure.code","failure.rejected_value","ERROR_FIELD"),
+        ("failure.code","failure.value","ERROR_FIELD"),
+        ("failure.code","failure","ERROR_FIELD"),
+        ("failure.code","failure.reason","ERROR_FIELD"),
+        ("original, failure)", "original, _)", "PAYLOAD_TYPE"),
+        ("paid.confirmation", "failure.code", "UNKNOWN_OWNER"),
+        ("take! original", "take! failure", "UNKNOWN_OWNER"),
+    ]:
+        require(old in custom,old)
+        yield custom.replace(old,new,1),code
+    unused = custom.replace("transition pay:", "terminal state Retry { int count; } transition retry: Pending -> Retry where count neq 0 fails PaymentError.InvalidReceipt(reason); transition pay:")
+    yield unused,"ERROR_PAYLOAD_TYPE"
+
+    for old,new,code in [
+        ("take! attempt", "attempt", "MISSING_TAKE"),
+        ("take! attempt", "rt take attempt", "USE_TAKE_BANG"),
+        ("take! attempt", "take! pending", "RESULT_BINDING"),
+        ("take! attempt", "take! other", "RESULT_BINDING"),
+        ("const attempt", "const pending", "DUPLICATE_BINDING"),
+        ("const attempt", "const receipt", "DUPLICATE_BINDING"),
+        ("return match", "const copy = attempt; return match", "UNHANDLED_FAILURE"),
+        ("paid.cart", "attempt.cart", "MOVED"),
+        ("paid.cart", "pending.cart", "MOVED"),
+        ("take! original", "take! attempt", "MOVED"),
+        ("take! original", "take! pending", "MOVED"),
+        ("original, failure", "original, attempt", "DUPLICATE_BINDING"),
+        ("Success(paid)", "Success(attempt)", "DUPLICATE_BINDING"),
+        ("Failure(original", "Failure(attempt", "DUPLICATE_BINDING"),
+    ]:
+        require(old in result,old)
+        yield result.replace(old,new,1),code
+
+    yield named.replace("transition pay:", "terminal state Bad { ReceiptId cart; } transition reject: Pending -> Bad; transition pay:"), "RETAIN_TYPE"
+    for old,new,code in [
+        ("failure.rejected_value","failure","ERROR_FIELD"),
+        ("failure.rejected_value","failure.unknown","ERROR_FIELD"),
+        ("original, failure)", "original, pending)", "DUPLICATE_BINDING"),
+        ("original, failure)", "original, original)", "DUPLICATE_BINDING"),
+        ("original, failure)", "original, reason)", "DUPLICATE_BINDING"),
+        ("const cancelled", "const failure", "DUPLICATE_BINDING"),
+        ("take! original", "take! failure", "UNKNOWN_OWNER"),
+        ("return paid.receipt", "return failure.rejected_value", "UNKNOWN_OWNER"),
+        ("original, failure)", "original, _)", "PAYLOAD_TYPE"),
+    ]:
+        require(old in typed_failure,old)
+        yield typed_failure.replace(old,new,1),code
+
+    for old,new,code in [
+        ("take! original", "take! pending", "MOVED"),
+        ("paid.receipt", "pending.cart", "MOVED"),
+        ("take! original", "take! paid", "UNKNOWN_OWNER"),
+        ("paid.receipt", "original.cart", "UNKNOWN_OWNER"),
+        ("Failure(original, _)", "Failure(pending, _)", "DUPLICATE_BINDING"),
+        ("Success(paid)", "Success(pending)", "DUPLICATE_BINDING"),
+        ("where receipt", "where missing", "GUARD_FIELD"),
+        ("where receipt neq 0", "", "INFALLIBLE"),
+        ("on Failure", "on Success", "OUTCOME_ARM"),
+        ("take! pending", "rt take pending", "USE_TAKE_BANG"),
+        ("take! pending", "pending", "MISSING_TAKE"),
+        ("take! original", "original", "MISSING_TAKE"),
+        ("const cancelled = Order.cancel(take! original, reason);", "","UNRESOLVED_OWNER"),
+    ]:
+        require(old in recover,old)
+        bad=recover.replace(old,new,1)
+        if code=="UNRESOLVED_OWNER":
+            bad=bad.replace("cancelled.cart","original.cart")
+        yield bad,code
+    yield recover.split("return match")[0]+"const paid = Order.pay(take! pending, receipt); return paid.receipt; }", "UNHANDLED_FAILURE"
+
+    for invalid,code in [
+        (branch.replace("return done.reason", "done.reason"), "RETURN_REQUIRED"),
+        (branch.replace("return done.receipt", "done.receipt"), "RETURN_REQUIRED"),
+        (value_branch.replace("eq 0 then", "eq 0 do"), "STATEMENT_VALUE"),
+        (value_branch.replace("done.reason;", ""), "MISSING_RESULT"),
+        (value_branch.replace("done.receipt;", "pending.cart;"), "MOVED"),
+        (value_branch.replace("done.reason;", "^ pending.cart;"), "MOVED"),
+        (value_branch.replace("done.reason;", "return done.receipt;"), "FIELD_ACCESS"),
+        (value_branch.replace("done.reason;", "done.reason; done.reason;"), "SYNTAX"),
+        (value_branch.replace("else", "fi"), "SYNTAX"),
+        (bound.replace("return outcome;", "return pending;"), "RESULT_BINDING"),
+        (bound.replace("const outcome", "const pending"), "DUPLICATE_BINDING"),
+    ]:
+        yield invalid,code
     for old,new,code in [
         ("return done.reason", "return pending.cart", "MOVED"),
         ("return done.receipt", "return pending.cart", "MOVED"),

@@ -1,6 +1,7 @@
 #pragma once
 #include "analyze.hpp"
 #include <algorithm>
+#include <optional>
 
 namespace atto::state_machine_v1 {
 // A slot is a checked int parameter index. No guest identifier is emitted as code.
@@ -12,6 +13,19 @@ struct Owner {
   std::size_t predecessor; // index of previous owner, or no_owner for construction
 };
 inline constexpr std::size_t no_owner = static_cast<std::size_t>(-1);
+struct ErrorSlot { Field field; std::size_t parameter; };
+struct ErrorPayload {
+  Name type, variant;
+  std::vector<ErrorSlot> slots;
+};
+// A checked result owns one of the two mutually exclusive paths.
+// Indices refer to the last original owner and staged successor respectively.
+struct TransitionResult {
+  std::optional<Name> binding;
+  std::size_t original, successor;
+  Name operation;
+  ErrorPayload error;
+};
 struct TypedProgram {
   Machine graph;
   std::vector<Name> parameters, parameter_types;
@@ -21,16 +35,59 @@ struct TypedProgram {
   std::size_t result_parameter;
   std::size_t condition = no_owner, else_result = no_owner;
   std::vector<Owner> else_owners;
+  std::optional<Name> failure;
+  std::optional<TransitionResult> transition;
 };
 
 class ProgramParser {
   Parser p;
   TypedProgram ir{};
+  enum class Mode { Tail, Value, Statement };
+  bool exits_callable = false;
+  bool return_marker() { return p.take("return") || p.take("^"); }
+  bool conditional_binding() const {
+    Parser look=p;
+    if (!look.take("const")) return false;
+    look.identifier();
+    return look.take("=") && look.token=="if";
+  }
   std::map<std::string,std::size_t> states, arguments, bindings;
   std::map<std::pair<std::size_t,std::size_t>,std::string> edges;
   std::map<std::string,std::size_t> operations;
+  std::map<std::string,std::string> guards;
+  std::map<std::string,std::map<std::string,std::vector<Field>>> errors;
+  std::map<std::string,Edge> failures;
+  void error_enum() {
+    const auto type=p.identifier();
+    if (type.text=="NonZeroGuardError" || ir.types.contains(type.text) ||
+        !errors.try_emplace(type.text).second) reject("DUPLICATE_TYPE",type.offset);
+    auto& variants=errors.at(type.text);
+    p.expect("as");
+    do {
+      auto tag=p.identifier();
+      p.expect("(");
+      if (!variants.try_emplace(tag.text).second) reject("DUPLICATE_VARIANT",tag.offset);
+      auto& fields=variants.at(tag.text);
+      std::set<std::string> names;
+      do {
+        if (fields.size()>=64) reject("LIMIT",p.start);
+        Field field{p.identifier(),p.identifier()};
+        if (!ir.types.contains(field.type.text)) reject("ERROR_FIELD_TYPE",field.type.offset);
+        if (!names.insert(field.name.text).second) reject("DUPLICATE_FIELD",field.name.offset);
+        fields.push_back(field);
+      } while (p.take(","));
+      p.expect(")"); p.expect(";");
+    } while (!p.take("end"));
+  }
   std::size_t live = no_owner;
 
+  bool guarded_binding() const {
+    Parser look=p;
+    if (!look.take("const")) return false;
+    look.identifier();
+    return look.take("=") && look.take(ir.graph.name.text) &&
+           look.take(".") && guards.contains(std::string(look.token));
+  }
   void transfer_prefix() {
     if (p.token == "rt") reject("USE_TAKE_BANG",p.start);
     if (p.token != "take") reject("MISSING_TAKE",p.start);
@@ -49,17 +106,21 @@ class ProgramParser {
     if (it->second != live) reject("MOVED",owner.offset);
     return live;
   }
-  void bind() {
-    const auto dest = p.identifier();
-    if (arguments.contains(dest.text) || bindings.contains(dest.text))
+  void bind(bool checked=false) {
+    if (ir.owners.size()>=256) reject("LIMIT",p.start);
+    const auto dest = checked ? Name{"",p.start} : p.identifier();
+    if (arguments.contains(dest.text) || bindings.contains(dest.text) ||
+        (ir.failure && ir.failure->text==dest.text))
       reject("DUPLICATE_BINDING",dest.offset);
-    p.expect("=");
+    if (!checked) p.expect("=");
     const auto machine = p.identifier();
     if (machine.text != ir.graph.name.text) reject("MACHINE",machine.offset);
     p.expect(".");
     const auto target = p.identifier();
     const bool named = operations.contains(target.text);
     if (!named && !states.contains(target.text)) reject("UNKNOWN_STATE",target.offset);
+    if (checked != guards.contains(target.text))
+      reject(checked ? "INFALLIBLE" : "UNHANDLED_FAILURE",target.offset);
     const auto id = named ? operations.at(target.text) : states.at(target.text);
     const auto& state = ir.graph.states[id];
     p.expect("(");
@@ -89,16 +150,33 @@ class ProgramParser {
       if (comma && !p.take(",")) reject("PAYLOAD_ARITY",p.start);
       if (p.token == ")") reject("PAYLOAD_ARITY",p.start);
       const auto arg = p.identifier();
+      if (ir.failure && arg.text==ir.failure->text) {
+        if (!p.take(".")) reject("ERROR_FIELD",arg.offset);
+        const auto& slots=ir.transition->error.slots;
+        const auto it=std::find_if(slots.begin(),slots.end(),[&](const ErrorSlot& slot) {
+          return slot.field.name.text==p.token;
+        });
+        if (it==slots.end()) reject("ERROR_FIELD",p.start);
+        p.next();
+        if (field.type.text!=it->field.type.text) reject("PAYLOAD_TYPE",arg.offset);
+        next.payload.push_back({field.name,it->parameter,false});
+        comma=true;
+        continue;
+      }
       if (!arguments.contains(arg.text) ||
           ir.parameter_types.at(arguments.at(arg.text)).text != field.type.text) reject("PAYLOAD_TYPE",arg.offset);
       next.payload.push_back({field.name,arguments.at(arg.text),false});
       comma = true;
     }
     if (!p.take(")")) reject("PAYLOAD_ARITY",p.start);
-    p.expect(";");
+    if (checked) {
+      for (const auto& slot : next.payload)
+        if (slot.field.text==guards.at(target.text)) ir.condition=slot.parameter;
+      if (ir.condition==no_owner) reject("GUARD_FIELD",target.offset);
+    } else p.expect(";");
     // Only publish a successor after all checks. Old bindings stay as tombstones.
     live = ir.owners.size();
-    bindings.emplace(dest.text,live);
+    if (!checked) bindings.emplace(dest.text,live);
     ir.owners.push_back(std::move(next));
   }
 public:
@@ -107,13 +185,14 @@ public:
     while (p.token == "define") {
       const Parser saved = p;
       p.next();
+      if (p.take("enum")) { error_enum(); continue; }
       if (!p.take("distinct")) { p = saved; break; }
       const auto type = p.identifier();
-      if (!ir.types.insert(type.text).second) reject("DUPLICATE_TYPE",type.offset);
+      if (type.text=="NonZeroGuardError" || errors.contains(type.text) || !ir.types.insert(type.text).second) reject("DUPLICATE_TYPE",type.offset);
       p.expect("="); p.expect("int"); p.expect(";");
     }
     ir.graph = p.declaration();
-    if (ir.types.contains(ir.graph.name.text)) reject("DUPLICATE_TYPE",ir.graph.name.offset);
+    if (ir.graph.name.text=="NonZeroGuardError" || errors.contains(ir.graph.name.text) || ir.types.contains(ir.graph.name.text)) reject("DUPLICATE_TYPE",ir.graph.name.offset);
     validate(ir.graph);
     for (const auto& state : ir.graph.states) {
       states.emplace(state.name.text,states.size());
@@ -121,6 +200,26 @@ public:
         if (!ir.types.contains(f.type.text)) reject("FIELD_TYPE",f.type.offset);
     }
     for (const auto& e : ir.graph.edges) {
+      // Retention is implicit by field name, even on edges unused by main.
+      const auto& src=ir.graph.states.at(states.at(e.from.text));
+      const auto& dst=ir.graph.states.at(states.at(e.to.text));
+      for (const auto& a : src.fields)
+        for (const auto& b : dst.fields)
+          if (a.name.text==b.name.text && a.type.text!=b.type.text)
+            reject("RETAIN_TYPE",b.name.offset);
+      if (!e.error_type.text.empty()) {
+        if (!errors.contains(e.error_type.text)) reject("ERROR_TYPE",e.error_type.offset);
+        const auto& variants=errors.at(e.error_type.text);
+        if (!variants.contains(e.variant.text)) reject("ERROR_VARIANT",e.variant.offset);
+        const auto& fields=variants.at(e.variant.text);
+        if (fields.size()!=e.sources.size()) reject("ERROR_ARITY",e.variant.offset);
+        for (std::size_t i=0;i<fields.size();++i)
+          for (const auto& f : src.fields)
+            if (f.name.text==e.sources[i].text && f.type.text!=fields[i].type.text)
+              reject("ERROR_PAYLOAD_TYPE",e.sources[i].offset);
+        failures.emplace(e.operation.text,e);
+      }
+      if (!e.nonzero.text.empty()) guards.emplace(e.operation.text,e.nonzero.text);
       const auto to = states.at(e.to.text);
       edges.emplace(std::make_pair(states.at(e.from.text),to),e.operation.text);
       if (!e.operation.text.empty()) operations.emplace(e.operation.text,to);
@@ -141,40 +240,161 @@ public:
     ir.result_type = p.identifier();
     if (!ir.types.contains(ir.result_type.text)) reject("RESULT_TYPE",ir.result_type.offset);
     p.expect("{");
-    bindings_until_exit();
-    if (p.take("if")) {
+    bindings_until_exit(true);
+    if (guarded_binding()) {
+      p.expect("const");
+      const auto result=p.identifier();
+      if (arguments.contains(result.text) || bindings.contains(result.text))
+        reject("DUPLICATE_BINDING",result.offset);
+      p.expect("=");
+      transition_match(result);
+      p.expect("}");
+      if (!p.token.empty()) reject("TRAILING",p.start);
+      return std::move(ir);
+    }
+    const bool binding = conditional_binding();
+    Name result{"",0};
+    if (binding) {
+      p.expect("const");
+      result=p.identifier();
+      if (bindings.contains(result.text) || arguments.contains(result.text))
+        reject("DUPLICATE_BINDING",result.offset);
+      p.expect("=");
+    }
+    const bool outer = !binding && return_marker();
+    if (!binding && p.take("match")) {
+      transition_match();
+    } else if (p.take("if")) {
       const auto guard = p.identifier();
       if (!arguments.contains(guard.text) ||
           ir.parameter_types.at(arguments.at(guard.text)).text != "int")
         reject("GUARD_TYPE",guard.offset);
       ir.condition = arguments.at(guard.text);
-      p.expect("eq"); p.expect("0"); p.expect("then");
+      p.expect("eq"); p.expect("0");
+      const bool statement=p.take("do");
+      if (statement && (binding || outer)) reject("STATEMENT_VALUE",p.start);
+      if (!statement) p.expect("then");
+      const auto mode=statement ? Mode::Statement : Mode::Value;
       // Fork the live owner and tombstones. Both arms must return a terminal field.
       auto alternate = *this;
       bindings_until_exit();
-      finish_path();
+      finish_path(mode);
       p.expect("else");
       alternate.p = p;
       alternate.bindings_until_exit();
-      alternate.finish_path();
+      alternate.finish_path(mode);
       p = alternate.p;
       p.expect("fi");
       ir.else_result = alternate.ir.result_parameter;
       ir.else_owners = std::move(alternate.ir.owners);
-    } else finish_path();
+      if (binding) {
+        p.expect(";");
+        return_marker();
+        const auto returned=p.identifier();
+        if (returned.text!=result.text) {
+          // An explicit arm return bypasses this continuation.
+          if (!arguments.contains(returned.text)) reject("RESULT_BINDING",returned.offset);
+          const auto slot=arguments.at(returned.text);
+          if (ir.parameter_types.at(slot).text!=ir.result_type.text)
+            reject("RESULT_TYPE",returned.offset);
+          if (!exits_callable) ir.result_parameter=slot;
+          if (!alternate.exits_callable) ir.else_result=slot;
+        }
+        p.expect(";");
+      } else if (!statement) p.take(";");
+    } else finish_path(Mode::Tail);
     p.expect("}");
     if (!p.token.empty()) reject("TRAILING",p.start);
     return std::move(ir);
   }
 private:
-  void bindings_until_exit() {
-    while (p.take("const")) {
-      if (ir.owners.size() >= 256) reject("LIMIT",p.start);
+  void arm_binding(bool recovery) {
+    p.expect("on");
+    if (!p.take(recovery ? "Failure" : "Success")) reject("OUTCOME_ARM",p.start);
+    p.expect("(");
+    auto name=p.identifier();
+    if (bindings.contains(name.text) || arguments.contains(name.text))
+      reject("DUPLICATE_BINDING",name.offset);
+    if (recovery) {
+      p.expect(",");
+      if (!p.take("_")) {
+        auto error=p.identifier();
+        if (error.text==name.text || arguments.contains(error.text) || bindings.contains(error.text))
+          reject("DUPLICATE_BINDING",error.offset);
+        ir.failure=error;
+      }
+    }
+    p.expect(")"); p.expect("->"); p.expect("{");
+    ir.owners.at(live).binding=name;
+    bindings.emplace(name.text,live);
+    bindings_until_exit();
+    finish_path(Mode::Value);
+    p.expect("}");
+  }
+  void transition_match(std::optional<Name> result=std::nullopt) {
+    if (live==no_owner) reject("UNKNOWN_OWNER",p.start);
+    // Stage a successor on a separate path. Never publish it to the failure arm.
+    auto success=*this;
+    success.bind(true);
+    const auto& op=success.ir.owners.back().operation;
+    ErrorPayload error{{"NonZeroGuardError",op.offset},{"",op.offset},{}};
+    if (failures.contains(op.text)) {
+      const auto& edge=failures.at(op.text);
+      const auto& slots=ir.owners.at(live).payload;
+      const auto& fields=errors.at(edge.error_type.text).at(edge.variant.text);
+      error.type=edge.error_type;
+      error.variant=edge.variant;
+      for (std::size_t i=0;i<fields.size();++i) {
+        const auto& name=edge.sources.at(i);
+        const auto source=std::find_if(slots.begin(),slots.end(),[&](const auto& slot) {
+          return slot.field.text==name.text;
+        });
+        if (source==slots.end()) reject("ERROR_SOURCE",name.offset);
+        error.slots.push_back({fields[i],source->parameter});
+      }
+    } else {
+      error.slots.push_back({{{"int",op.offset},{"rejected_value",op.offset}},success.ir.condition});
+    }
+    ir.transition=TransitionResult{result,live,success.live,op,error};
+    if (result) {
+      // No intervening statement may drop, copy or otherwise observe the result.
+      success.p.expect(";");
+      success.return_marker();
+      if (!success.p.take("match")) reject("UNHANDLED_FAILURE",success.p.start);
+      success.transfer_prefix();
+      const auto used=success.p.identifier();
+      if (used.text!=result->text) reject("RESULT_BINDING",used.offset);
+      // Reserve the consumed name in both arms, without minting another owner.
+      success.bindings.emplace(result->text,no_owner);
+      bindings.emplace(result->text,no_owner);
+    }
+    success.p.expect("over");
+    success.arm_binding(false);
+    p=success.p;
+    // Transfer the original payload under a fresh name. Keep the source
+    // binding as a tombstone even though the state and revision are unchanged.
+    bindings.at(ir.owners.at(live).binding.text)=no_owner;
+    ir.condition=success.ir.condition;
+    arm_binding(true);
+    p.expect("end"); p.expect(";");
+    // All scalar emitters select owners on zero and else_owners on nonzero.
+    ir.else_result=success.ir.result_parameter;
+    ir.else_owners=std::move(success.ir.owners);
+  }
+  void bindings_until_exit(bool allow_result=false) {
+    while (!(allow_result && (conditional_binding() || guarded_binding())) && p.take("const")) {
       bind();
     }
   }
-  void finish_path() {
-    p.expect("return");
+  void finish_path(Mode mode) {
+    // Only terminal projections occur here. An explicit arm return
+    // exits the callable. Imperative exits must explicitly leave main.
+    if (mode != Mode::Tail) {
+      const bool marker=return_marker();
+      exits_callable=marker;
+      if (mode==Mode::Statement && !marker) reject("RETURN_REQUIRED",p.start);
+    }
+    if (p.token=="else" || p.token=="fi") reject("MISSING_RESULT",p.start);
     const auto& owner = ir.owners.at(current(p.identifier()));
     p.expect(".");
     const auto field = p.identifier();
@@ -185,7 +405,8 @@ private:
     if (ir.parameter_types.at(it->parameter).text != ir.result_type.text)
       reject("RESULT_TYPE",field.offset);
     ir.result_parameter = it->parameter;
-    p.expect(";");
+    if (mode==Mode::Value) p.take(";");
+    else p.expect(";");
   }
 };
 } // namespace atto::state_machine_v1

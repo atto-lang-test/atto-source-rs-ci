@@ -3,7 +3,7 @@
   "backend": "atto-source.rs",
   "compiler_version": "0.2.0",
   "contract": "atto.tool-hooks.v1",
-  "scope": "wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; programs with actors, generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED",
+  "scope": "wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; actor programs have one counter set per actor instance, which the host adds up; programs with generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED",
   "flags": {"index": "--index OUT.jsonl", "coverage": "--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]"},
   "tools": {
     "index": {"modes": ["aot"], "level": "L2"},

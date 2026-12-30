@@ -73,3 +73,33 @@
             (and (>= state 2) successor)))
 (check-sat)
 (pop)
+; Scoped result.atto pilot. Stage a pure guard before issuing any authority.
+; The trusted issuer requests pay (1) or cancel (3). The caller chooses action.
+(declare-const receipt Int)
+(define-fun selected () Int (ite (= receipt 0) 3 1))
+(define-fun scoped () Bool (and (= state 0) (= grant_action selected) allowed))
+(define-fun recovered () Bool (= receipt 0))
+(define-fun paid_owner () Bool (distinct receipt 0))
+; Both outcomes can commit. A failed payment request for pay is feasible too.
+(push)
+(assert (and scoped recovered (= action 3)))
+(check-sat)
+(pop)
+(push)
+(assert (and scoped paid_owner (= action 1)))
+(check-sat)
+(pop)
+(push)
+(assert (and (= state 0) recovered (= action 1) (= grant_action 1) allowed (not scoped)))
+(check-sat)
+(pop)
+; A rejected payment must not be published or converted into a cancellation
+; under the original pay authority, even if the caller changes the action.
+(push)
+(assert (and scoped recovered (or (= grant_action 1) (distinct action 3))))
+(check-sat)
+(pop)
+(push)
+(assert (and scoped paid_owner (or (= grant_action 3) (distinct action 1))))
+(check-sat)
+(pop)

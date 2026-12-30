@@ -177,7 +177,7 @@ Levels come from each backend's real `--instrument-capabilities` output, checked
 
 | backend | index | coverage | profiler | debugger | tracer | notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| atto-source.rs | aot L2 | aot L2 | L0 | L0 | L0 | Manifest on #897 (open draft, based on the main repair #2295). Coverage instruments synchronous programs, including throw/raise/trap/catch/defer/recover/finally. Programs with actors, generators or tasks are refused with E_COVERAGE_UNSUPPORTED. |
+| atto-source.rs | aot L2 | aot L2 | L0 | L0 | L0 | Manifest on #897 (open draft, based on the main repair #2295). Coverage instruments synchronous and actor programs, including throw/raise/trap/catch/defer/recover/finally. Each actor instance has its own counters, which the host adds up. Programs with generators or tasks are refused with E_COVERAGE_UNSUPPORTED. |
 | atto-source.java | aot L1 | L0 | L0 | L0 | L0 | Merged #3937. Exact keys but position-free facts (`precision: none`); top-level non-actor `fnc` only. |
 | atto-source.llvm | aot L1 | L0 | L0 | L0 | L0 | Merged #2507. Closed root scalar callables only. Position-free function and call keys; no statement sites or guards. |
 | atto-source.net | aot L1 | L0 | L0 | L0 | L0 | Merged #1272. Closed scalar profile only. Position-free function and call keys; no statement sites or guards. |

@@ -35,6 +35,22 @@ def check(binary, path):
     operations = run(binary, path, declaration)["edges"]
     require([(edge["operation"],edge["from"],edge["to"]) for edge in operations] ==
             [("pay","Pending","Paid"),("cancel","Pending","Cancelled")], operations)
+    guarded = Path(__file__).with_name("recover.atto").read_text().split("fnc main",1)[0]
+    guarded_edges = run(binary, path, guarded)["edges"]
+    require(guarded_edges[0]["nonzero"]=="receipt" and "nonzero" not in guarded_edges[1], guarded_edges)
+    run(binary,path,guarded.replace("where receipt","where cart"),"GUARD_FIELD")
+    typed = Path(__file__).with_name("error.atto").read_text().split("fnc main",1)[0]
+    typed = typed[typed.index("define state_machine"):]
+    edges = run(binary,path,typed)["edges"]
+    require(edges[0]["failure"]=={"type":"PaymentError","variant":"Declined","source":"reason"}
+            and "failure" not in edges[1],edges)
+    run(binary,path,typed.replace("Declined(reason)","Declined(receipt)"),"ERROR_SOURCE")
+    run(binary,path,typed.replace("where receipt neq 0 ",""),"ERROR_WITHOUT_GUARD")
+    multi=Path(__file__).with_name("multi_error.atto").read_text().split("fnc main",1)[0]
+    multi=multi[multi.index("define state_machine"):]
+    edges=run(binary,path,multi)["edges"]
+    require(edges[0]["failure"]=={"type":"PaymentError","variant":"Declined","sources":["reason","amount"]},edges)
+    run(binary,path,multi.replace("Declined(reason, amount)", "Declined(reason, receipt)"),"ERROR_SOURCE")
     graph = run(binary, path, order)
     require(graph["machine"] == "Order", graph)
     require([(s["name"], s["kind"], [(f["type"], f["name"]) for f in s["fields"]])
@@ -92,7 +108,7 @@ def check(binary, path):
         if not reason:
             require([(e["from"],e["to"]) for e in data["edges"]] == edges, data)
             accepted += 1
-    print(f"4 positive fixtures, 16 diagnostic cases, 512 graphs ({accepted} accepted)")
+    print(f"7 positive fixtures, 20 diagnostic cases, 512 graphs ({accepted} accepted)")
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

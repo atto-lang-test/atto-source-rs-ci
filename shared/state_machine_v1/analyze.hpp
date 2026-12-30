@@ -19,7 +19,7 @@ struct State {
   bool initial, terminal;
   std::vector<Field> fields;
 };
-struct Edge { Name from, to, operation; };
+struct Edge { Name from, to, operation, nonzero, error_type, variant; std::vector<Name> sources; };
 struct Machine {
   Name name;
   std::vector<State> states;
@@ -93,7 +93,26 @@ public:
           from = identifier();
         }
         expect("->");
-        m.edges.push_back({from,identifier(),operation});
+        auto to = identifier();
+        Name nonzero{"",0};
+        if (take("where")) {
+          if (operation.text.empty()) reject("GUARD_NAME",start);
+          nonzero = identifier();
+          expect("neq"); expect("0");
+        }
+        Name error{"",0}, variant{"",0};
+        std::vector<Name> sources;
+        if (take("fails")) {
+          if (nonzero.text.empty()) reject("ERROR_WITHOUT_GUARD",start);
+          error=identifier(); expect("."); variant=identifier();
+          expect("(");
+          do {
+            if (sources.size()>=64) reject("LIMIT",start);
+            sources.push_back(identifier());
+          } while (take(","));
+          expect(")");
+        }
+        m.edges.push_back({from,to,operation,nonzero,error,variant,std::move(sources)});
         expect(";");
         continue;
       }
@@ -143,7 +162,19 @@ inline void validate(const Machine& m) {
       reject("OPERATION_COLLISION",e.operation.offset);
     for (const Name* n : {&e.from,&e.to})
       if (!ids.contains(n->text)) reject("UNKNOWN_STATE",n->offset);
+    if (!e.nonzero.text.empty()) {
+      bool found = false;
+      for (const auto& field : m.states.at(ids.at(e.to.text)).fields)
+        if (field.name.text == e.nonzero.text && field.type.text == "int") found = true;
+      if (!found) reject("GUARD_FIELD",e.nonzero.offset);
+    }
     const auto from = ids.at(e.from.text);
+    for (const auto& source : e.sources) {
+      bool found=false;
+      for (const auto& f : m.states[from].fields)
+        if (f.name.text==source.text) found=true;
+      if (!found) reject("ERROR_SOURCE",source.offset);
+    }
     if (m.states[from].terminal) reject("TERMINAL_EDGE",e.from.offset);
     if (!successors[from].insert(ids.at(e.to.text)).second)
       reject("DUPLICATE_EDGE",e.from.offset);
@@ -196,6 +227,17 @@ inline std::string analyze(std::string_view input) {
     comma = true;
     out << '{';
     if (!e.operation.text.empty()) out << R"("operation":")" << e.operation.text << R"(",)";
+    if (!e.nonzero.text.empty()) out << R"("nonzero":")" << e.nonzero.text << R"(",)";
+    if (!e.error_type.text.empty()) {
+      out << R"("failure":{"type":")" << e.error_type.text << R"(","variant":")" << e.variant.text;
+      if (e.sources.size()==1) out << R"(","source":")" << e.sources.front().text << R"("},)";
+      else {
+        out << R"(","sources":[)";
+        for (std::size_t i=0;i<e.sources.size();++i)
+          out << (i ? "," : "") << '"' << e.sources[i].text << '"';
+        out << "]},";
+      }
+    }
     out << R"("from":")" << e.from.text << R"(","to":")" << e.to.text
         << R"(","offset":)" << e.from.offset << '}';
   }

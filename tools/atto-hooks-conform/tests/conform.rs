@@ -140,9 +140,10 @@ fn per_tool_hook_status() {
 }
 
 #[test]
-fn rs_manifest_covers_error_hooks_but_not_actors() {
+fn rs_manifest_covers_error_hooks_but_has_no_actor_event_probe() {
     // Real `attoc --instrument-capabilities` output: coverage counts every
-    // required hook, and says per tool that it does not probe actor programs.
+    // required hook. Receive bodies count as functions and statements, but there
+    // is no probe specific to spawn, send or receive.
     let (r, ok) = check_capabilities(&json("rs-capabilities-honest.json"));
     assert!(ok, "{r:#}");
     assert_eq!(r["tools"]["index"]["manifest_supports"], "L2");

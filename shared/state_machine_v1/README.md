@@ -10,13 +10,13 @@ The input is one declaration. The subset accepts ASCII identifiers, simple unres
 
 The JSON schema discriminator is atto.machine.graph.v1. It carries the machine name, ordered states (name, offset, kind and fields), and ordered edges (from, to, offset of the source name). Fields record name, offset of the field name and unresolved type spelling. The result establishes graph well-formedness only. Never use it to mint a live owner, authorize a transition, assume a field type exists, or mark an ownership, effect, payload, capability or liveness obligation as proven.
 
-The checker exercises the proposed Order example, UTF-8 comment offsets, a forward self-loop, 16 diagnostic cases and all 512 directed graphs on a fixed three-state set. It uses transitive closure independently of the reference worklist. A pass qualifies only this analysis interface on the tested compiler revision.
+The checker exercises the proposed Order example, UTF-8 comment offsets, a forward self-loop, 20 diagnostic cases and all 512 directed graphs on a fixed three-state set. It uses transitive closure independently of the reference worklist. A pass qualifies only this analysis interface on the tested compiler revision.
 
 ## Executable scalar profile
 
 The optional typed.hpp pass accepts one declaration followed by one main with one to four int or distinct int parameters. See consume.atto. Each const binding is a new owner. Only the initial constructor starts a chain. Subsequent state constructors require an adjacent take! prefix followed by whitespace and the current owner. Old bindings are inaccessible. Matching int fields transfer by name. Other destination fields require int arguments in declaration order. Unretained scalar fields need no destructor. A terminal owner must supply the returned field. The compiler rejects unresolved field types, a live nonterminal at exit, a second owner chain, and reuse after transfer.
 
-This profile has no effects, general control flow, external identities, fallible transitions, implicit grants or resource drops. Its typed IR records a predecessor index, state index, field-to-parameter mapping and retention bit per step. Once checked, the result is a parameter projection or a conditional choice between two projections. The target must never use this erasure for effectful or fallible transitions. Order.Paid(...) is pilot syntax, pending language review.
+Outside the guarded pilot below this profile has no effects, general control flow, external identities, fallible transitions, implicit grants or resource drops. Its typed IR records a predecessor index, state index, field-to-parameter mapping and retention bit per step. Once checked, the result is a parameter projection or a conditional choice between two projections. The target must never use this erasure for effectful or fallible transitions. Order.Paid(...) is pilot syntax, pending language review.
 
 Run the Forge CLI with `run-machine-v1 consume.atto 17 42 99` or `emit-machine-asm-v1 x86_64 consume.atto`. Run the following commands from this directory on Linux x86-64.
 
@@ -35,6 +35,67 @@ The executable pilot accepts local declarations such as `define distinct Receipt
 
 See named.atto for `transition pay: Pending -> Paid;`. An operation name must be unique and distinct from all state names. Once named, an edge requires that exact operation. Calling the destination constructor directly fails. Anonymous edges retain their prior spelling.
 
-The branch.atto fixture exercises one terminal `if decision eq 0 then ... else ... fi` with an int parameter. Each branch starts with an independent copy of the compiler's ownership facts. Both branches must finish with a valid terminal owner and matching return type. A local actor session selects the path at construction using the immutable arguments. A denied request leaves the revision unchanged. The same unrevoked grant can retry the expected operation. This covers local denial only. No external payment is attempted.
+The branch.atto fixture exercises statement mode with `if decision eq 0 do ... else ... fi`. Each arm must explicitly exit via return or caret in this terminal profile. The value_branch.atto fixture uses `return if decision eq 0 then ... else ... fi` with implicit field values. The callable tail may omit the outer return. Redundant return and caret markers are accepted. A binding initializer may be followed by returning its result or a compatible parameter. An explicit arm exit bypasses that continuation. Nested conditionals and arbitrary continuation expressions are outside the pilot. Each branch starts with an independent copy of the compiler's ownership facts. Both branches must finish with a valid terminal owner and matching return type. A local actor session selects the path at construction using the immutable arguments. A denied request leaves the revision unchanged. The same unrevoked grant can retry the expected operation. This covers local denial only. No external payment is attempted.
 
 The portable and solver commands above run in atto-common-source. Forge uses the shared compiler headers and guest corpus and adds the local mailbox session tests.
+
+### Recoverable guarded transition pilot
+
+See recover.atto for the experimental guard and match syntax. A named edge can require one destination int field to satisfy `where receipt neq 0`. A guarded edge requires an exhaustive match with Success and Failure arms in that order. Failure(original, _) discards the error. Failure(original, failure) binds a NonZeroGuardError in that arm alone. Its int field failure.rejected_value can supply a transition argument, as in typed_failure.atto. The error cannot act as an owner. See the extensions below for named results and custom errors.
+
+The checker stages the successor separately. Success owns only the successor. Failure receives the original state and field slots under a new binding, with the original spelling permanently moved. Both arms must settle the owner before returning. Only the selected path executes. The local actor adapter chooses the valid path from immutable arguments before granting its next edge. A failed guard never grants payment and cancellation requires its own authorization.
+
+The example uses zero solely as a local validation failure. A nonzero integer provides no evidence of payment. The mechanism does not cover external calls, timeouts, unwinding, cancellation of a suspended operation, or resources with destructors.
+
+### Named linear results and scoped grants
+
+In result.atto, the guarded call consumes pending and binds a single result.
+The next statement must match it with `match take! attempt over`. The match
+can be the implicit callable tail or use return or caret. The compiler rejects
+aliases, early exits, use as an owner, and reuse of either consumed name.
+Both arms must settle their respective owners. The typed IR records the
+operation, optional binding, original index in owners and staged successor
+index in else_owners. A direct match still works. No result object is allocated
+in the scalar ABI. Storing results across suspension is outside this pilot.
+
+The Forge local controller now requires `issue("pay")` or another explicit
+operation. Grant issuance checks the immutable selected path and revision.
+After a zero receipt, asking for pay fails. The issuer must separately authorize
+cancel. The action is rechecked at publication and copies share revocation.
+Anonymous edges use the destination spelling. The model adds two guarded
+publication checks and three witnesses, including a graph-legal payment that
+the receipt guard excludes. This models one local step with a trusted issuer.
+
+### User-defined scalar failure payloads
+
+The experimental error.atto fixture declares a local enum before the machine.
+Each variant carries 1 to 64 named int or previously declared distinct int fields.
+The edge clause `where receipt neq 0 fails PaymentError.Declined(reason)`
+chooses one variant statically. On zero, copy reason from the original owner
+into Declined.code. The source name refers to a field of the predecessor,
+never a parameter or staged successor. Nominal types must agree even if main
+never calls the operation. The graph command records the unresolved type,
+variant and source. Only the typed pass resolves the enum declaration.
+
+The Failure arm may project failure.code as a transition argument or discard
+the error with _. Only the declared variant's field is available. The owner
+must still be settled exactly once. The result IR retains the error type,
+variant, field type, field name and source slot even if discarded. The scalar
+emitters need no additional runtime tag because the operation fixes the variant.
+Guards without a fails clause retain NonZeroGuardError.rejected_value.
+
+This pilot does not support dynamic variant selection, destructors, stored
+results, distributed outcomes or throwing arbitrary enum values.
+
+### Multiple error fields
+
+In multi_error.atto the edge selects Declined(reason, amount). The first
+source initializes code and the second initializes requested. Both refer to
+fields of Pending. Declaration order determines construction, while recovery
+projects fields by name in any order. Each projected field keeps its nominal
+type. This check runs even on unused edges. Repeated scalar sources are safe
+to copy. These rules do not authorize copying resources.
+
+The graph JSON keeps failure.source for one field and emits an ordered
+failure.sources array for multiple fields. The typed IR stores one slot per
+field. The same scalar projection lowering applies to each slot.

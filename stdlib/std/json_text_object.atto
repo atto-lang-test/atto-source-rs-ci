@@ -112,7 +112,7 @@ define pub module json_text_object as
       return Err("unterminated JSON string");
     }
 
-    read_object(mut self)() -> Result<TextObject, String> {
+    pub read_object(mut self)() -> Result<TextObject, String> {
       self.skip_space();
       if self.advance() != 123 do return Err("expected JSON object"); fi
       self.skip_space();

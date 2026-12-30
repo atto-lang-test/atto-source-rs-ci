@@ -11,13 +11,19 @@ const typed="type Duration = int where units in Second;";
 const cases=[];
 const add=(id,src,want)=>cases.push([id,src,want]);
 for(const [style,cast] of [["prefix",(x,t)=>"<"+t+">"+x],["postfix",(x,t)=>x+"::<"+t+">"],["keyword",(x,t)=>x+" as "+t]]){
- add(style+"-i64",main(cast("42","i64")),42n);
- add(style+"-int",main(cast("(40 + 2)","int")),42n);
- add(style+"-float","pub fnc main() -> int { val converted = "+cast("42","float")+"; if converted eq 42.0 then return 42; fi return 0; }",42n);
- add(style+"-minimum",main(cast("(-9223372036854775808)","i64")),-9223372036854775808n);
- add(style+"-invalid",main(cast("42","bool")),"E_UNSUPPORTED_CAST");
- add(style+"-void",main(cast("42","void")),"E_TYPE");
- add(style+"-narrow",main(cast("42.0","int")),"E_UNSUPPORTED_CAST");
+ // Ordinary source reserves leading angles for lambda result types.
+ // The quantity grammar has extra signed integer cast spellings.
+ const scalar=(id,src,want)=>add(style+"-"+id,src,
+   style==="prefix"?"E_SYNTAX":style==="postfix"?"E_SEMICOLON":want);
+ scalar("i64",main(cast("42","i64")),"E_UNSUPPORTED_TYPE");
+ scalar("int",main(cast("(40 + 2)","int")),42n);
+ scalar("float","pub fnc main() -> int { val converted = "+cast("42","float")+"; if converted eq 42.0 then return 42; fi return 0; }",42n);
+ scalar("minimum",main(cast("(-9223372036854775808)","i64")),"E_UNSUPPORTED_TYPE");
+ scalar("invalid",main(cast("42","bool")),"E_UNSUPPORTED_CAST");
+ scalar("void",main(cast("42","void")),"E_TYPE");
+ scalar("narrow",main(cast("42.0","int")),"E_UNSUPPORTED_CAST");
+ add(style+"-typed-i64",pre+typed+main(cast("42","i64")),42n);
+ add(style+"-typed-minimum",pre+typed+main(cast("(-9223372036854775808)","i64")),-9223372036854775808n);
  for(const [kind,extra] of [["closed",""],["typed",typed]]){
   add(style+"-"+kind+"-compose",pre+extra+main("("+cast("42","i64")+").<Second> / 1<Second>"),42n);
   add(style+"-"+kind+"-no-erasure",pre+extra+main(cast("(42<Second>)","i64")),"E_UNIT_ERASURE");
@@ -40,8 +46,8 @@ add("typed-call",pre+typed+"fnc attach_seconds(int n) -> Duration { return n::<i
 add("comparison","pub fnc main() -> int { if 1 < 2 then return 42; fi return 0; }",42n);
 add("ordinary-decimal","pub fnc main() -> int { if 21.5 eq 21.5 then return 42; fi return 0; }",42n);
 add("ordinary-colon",main("42 : int"),42n);
-add("postfix-precedence",main("40 + 2::<i64>"),42n);
-add("prefix-precedence",main("<i64>40 + 2"),42n);
+add("postfix-precedence",pre+typed+main("40 + 2::<i64>"),42n);
+add("prefix-precedence",pre+typed+main("<i64>40 + 2"),42n);
 add("malformed-postfix",main("42::<i64"),"reject");
 add("malformed-prefix",main("<i64 42"),"reject");
 add("generic-call-not-reinterpreted",main("calculate::<int>(42)"),"reject");

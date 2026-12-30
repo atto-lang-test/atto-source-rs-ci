@@ -97,10 +97,18 @@ fn parameter_proofs_use_the_return_edge_without_narrowing_the_signature() {
             if x >= 0 { return 0; }
             return x;
         end
-        pub fnc main() -> int { return cap(1) + cap(-1); }";
-    let ordinary = compile(source).unwrap();
-    assert_eq!(ordinary, compile_verified_strict(source).unwrap());
-    assert_eq!(ordinary, file(source).unwrap());
+        pub fnc main() -> int { return cap(1); }";
+    for input in [source.to_owned(), source.replace("cap(1)", "cap(-1)")] {
+        let ordinary = compile(&input).unwrap();
+        assert_eq!(ordinary, compile_verified_strict(&input).unwrap());
+        assert_eq!(ordinary, file(&input).unwrap());
+    }
+    // The signature alone does not give a lower bound for the sum.
+    let sum = source.replace("cap(1)", "cap(1) + cap(-1)");
+    assert_eq!(
+        compile_verified_strict(&sum).unwrap_err().code,
+        "E_VERIFY_UNPROVEN"
+    );
     let bad = source.replace("return x;", "return 0;");
     for check in [compile, compile_verified_strict, file] {
         assert_eq!(check(&bad).unwrap_err().code, "E_REFINEMENT_POSTCONDITION");

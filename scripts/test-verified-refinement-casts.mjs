@@ -127,6 +127,13 @@ strictCases.push(
  ["while-unchanged-mutable","pub fnc main() -> int { let int d = 1; let int n = 0; while n < 42 { n = n + 42 / d; } return n; }",42n],
  ["while-conditional-write","pub fnc main() -> int { let int d = 1; let int n = 0; while n < 42 { if n > 0 { d = 0; } n = n + 42 / d; } return n; }","E_VERIFY_UNPROVEN"]
 );
+for (const strict of [false,true]) {
+ const cap="fnc cap(int x) -> int ensures result <= x { if x >= 0 { return 0; } return x; } ";
+ const mode=strict?"strict-":"ordinary-";
+ cases.push([mode+"cap-nonnegative",cap+main("cap(9)"),0n,strict],
+            [mode+"cap-negative",cap+main("cap(-7)"),-7n,strict],
+            [mode+"cap-invalid",cap.replace("return x;", "return 0;")+main("cap(9)"),"E_REFINEMENT_POSTCONDITION",strict]);
+}
 for (const [id,body,want] of strictCases) cases.push(["strict-"+id,body,want,true]);
 const dir=mkdtempSync(join(tmpdir(),"atto-refinement-casts-"));
 try{

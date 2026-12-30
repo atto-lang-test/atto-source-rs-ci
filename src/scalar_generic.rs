@@ -501,6 +501,41 @@ fn signed_literal(tokens: &[Token]) -> Option<i64> {
     }
 }
 
+// Diagnostic-only continuation: require a simple identity return body,
+// authenticated immutable prefix, a fresh result binder, and an immediately
+// following write of a signed literal to that binder. Do not scan through
+// branches, mutable aliases, other statements or arbitrary result bodies.
+fn direct_result_write(template: &Template, signature: &ChannelSignature, base: &[Token], at: usize, end: usize, locals: &BTreeMap<String, crate::channel_width::PayloadWidth>, width: crate::channel_width::PayloadWidth) -> Option<Diagnostic> {
+    let params_end=pair(&template.source,template.binder_end,Tok::LParen,Tok::RParen)?;
+    let body=template.source.get(params_end+6..)?;
+    let [lb,ret,returned,semi,rb]=body else { return None; };
+    if lb.tok!=Tok::LBrace || word(ret)!=Some("return") || semi.tok!=Tok::Semi || rb.tok!=Tok::RBrace { return None; }
+    let returned=word(returned)?;
+    let valid_return=template.source[template.binder_end+1..params_end].split(|t| t.tok==Tok::Comma)
+        .zip(&signature.formals).any(|(formal,kind)| {
+            matches!(kind,ChannelFormal::Channel(slot) if *slot==signature.result_slot)
+                && formal.last().and_then(word)==Some(returned)
+        });
+    if !valid_return || locals.is_empty() { return None; }
+    let start=base[..at].iter().rposition(|t| matches!(t.tok,Tok::Semi|Tok::LBrace)).map_or(0,|i|i+1);
+    let name=match &base[start..at] {
+        [v,name,eq] if word(v)==Some("val") && eq.tok==Tok::Assign => word(name)?,
+        [v,ch,lt,ty,gt,name,eq] if word(v)==Some("val") && word(ch)==Some("Channel")
+            && lt.tok==Tok::Lt && gt.tok==Tok::Gt && eq.tok==Tok::Assign
+            && word(ty).and_then(crate::channel_width::PayloadWidth::from_source)==Some(width) => word(name)?,
+        _ => return None,
+    };
+    if crate::parser::is_reserved(name) || locals.contains_key(name) { return None; }
+    if base.get(end+1)?.tok!=Tok::Semi { return None; }
+    let following=base.get(end+2..)?;
+    let stop=following.iter().position(|t| t.tok==Tok::Semi)?;
+    let [write,target,comma,value @ ..]=&following[..stop] else { return None; };
+    if word(write)!=Some("writech") || word(target)!=Some(name) || comma.tok!=Tok::Comma { return None; }
+    let value_num=signed_literal(value)?;
+    if width.accepts_literal(value_num) { return None; }
+    Some(error(value[0].pos,"E_CHANNEL_LITERAL_RANGE","write literal does not fit the established generic Channel result width"))
+}
+
 fn check_direct_channel_call(template: &Template, signature: &ChannelSignature, base: &[Token], at: usize) -> Diagnostic {
     use crate::channel_width::{PayloadWidth, WidthSlots};
     let pos = base[at].pos;
@@ -559,6 +594,9 @@ fn check_direct_channel_call(template: &Template, signature: &ChannelSignature, 
                 }
             }
         }
+    }
+    if let Some(width)=ledger.get(signature.result_slot) {
+        if let Some(diagnostic)=direct_result_write(template,signature,base,at,end,&locals,width) { return diagnostic; }
     }
     error(pos,"E_CHANNEL_GUEST_UNSUPPORTED","Channel generic width witnesses agree; checked transport, ownership and guest ABI are not implemented")
 }
@@ -1018,6 +1056,18 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         let explicit = if base.get(args_at).map(|t| &t.tok) == Some(&Tok::Lt) {
             let mut chosen = Vec::<String>::new();
             args_at += 1;
+            // This first named profile binds exactly one declared scalar type
+            // slot. Preserve the existing multi-slot positional path.
+            let named = base.get(args_at + 1).map(|t| &t.tok) == Some(&Tok::Assign);
+            if named {
+                let template = &templates[tid];
+                if template.parameters.len() != 1
+                    || base.get(args_at).and_then(word) != Some(template.parameters[0].as_str())
+                {
+                    return Err(error(base[at].pos, "E_TYPE", "unknown or unsupported named generic parameter"));
+                }
+                args_at += 2;
+            }
             loop {
                 let ty = base.get(args_at).and_then(scalar).ok_or_else(|| {
                     error(base[at].pos, "E_UNSUPPORTED_TYPE", "generic type argument must be an admitted scalar")
@@ -1028,7 +1078,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
                 chosen.push(ty.into());
                 args_at += 1;
                 match base.get(args_at).map(|t| &t.tok) {
-                    Some(Tok::Comma) => args_at += 1,
+                    Some(Tok::Comma) if !named => args_at += 1,
                     Some(Tok::Gt) => { args_at += 1; break; }
                     _ => return Err(error(base[at].pos, "E_UNSUPPORTED", "expected generic type argument list")),
                 }
@@ -1121,9 +1171,7 @@ pub fn lower(tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         out.extend(specialize(&templates[*tid], to, generated)?);
     }
     out.push(eof);
-    if out.len() > MAX_TOKENS {
-        return Err(error(Pos::default(), "E_SOURCE_LIMIT", "expanded generics exceed token budget"));
-    }
+    debug_assert!(out.len() <= MAX_TOKENS);
     Ok(out)
 }
 
@@ -1219,6 +1267,72 @@ mod tests {
         let words: Vec<_> = lowered.iter().filter_map(word).collect();
         assert!(words.contains(&"__atto_generic_0_int"));
         assert!(!words.contains(&"T"));
+    }
+
+    #[test]
+    fn scalar_type_first_formal_cannot_shadow_generic_callable() {
+        let source = "fnc calculate<T>(int x): T { return x as T; } \
+                      fnc evaluate(int calculate): int { return calculate; } \
+                      pub fnc main(): int { return calculate<int>(5); }";
+        assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_DUPLICATE");
+    }
+
+    #[test]
+    fn colon_formal_and_typed_local_cannot_shadow_generic_callable() {
+        let generic = "fnc calculate<T>(int x): T { return x as T; } ";
+        for fragment in [
+            "fnc evaluate(calculate: int): int { return calculate; } ",
+            "fnc evaluate(): int { let calculate: int = 1; return calculate; } ",
+            "fnc evaluate(): int { const calculate: int = 1; return calculate; } ",
+        ] {
+            let source = format!("{generic}{fragment}pub fnc main(): int {{ return calculate<int>(5); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_DUPLICATE", "{fragment}");
+        }
+    }
+
+    #[test]
+    fn specialization_budget_rejects_before_materializing_large_instances() {
+        let mut source = String::new();
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            source.push_str(&format!("fnc repeat{n}<T>(int x): T {{ "));
+            for _ in 0..120 {
+                source.push_str("val unused = 1; ");
+            }
+            source.push_str("return x as T; } ");
+        }
+        source.push_str("pub fnc main(): int { ");
+        for n in 0..MAX_GENERIC_FUNCTIONS {
+            for ty in ["int", "float", "bool", "string"] {
+                source.push_str(&format!("val v = repeat{n}<{ty}>(5); "));
+            }
+        }
+        source.push_str("return 0; }");
+        let tokens = lex(&source).unwrap();
+        assert!(tokens.len() < MAX_TOKENS, "test must start under the original lexer limit");
+        assert_eq!(lower(tokens).unwrap_err().code, "E_SOURCE_LIMIT");
+    }
+
+    #[test]
+    fn ternary_value_arm_is_not_a_generic_type_position() {
+        for body in [
+            "return true ? 1 : T;",
+            "return (true ? 1 : T);",
+            "return true ? (1 + 2) : T;",
+            "return true ? 1 : (false ? 2 : T);",
+        ] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            assert_eq!(lower(lex(&source).unwrap()).unwrap_err().code, "E_GENERIC_SCOPE", "{source}");
+        }
+    }
+
+    #[test]
+    fn ordinary_generic_type_positions_survive_ternary_guard() {
+        for body in ["return (true ? 1 : 2) as T;", "return (true ? 1 : 2) : T;", "val x: T = 1; return x;"] {
+            let source = format!("fnc choose<T>(): T {{ {body} }} pub fnc main(): int {{ return choose<int>(); }}");
+            let lowered = lower(lex(&source).unwrap()).unwrap();
+            assert!(lowered.iter().all(|t| word(t) != Some("T")));
+            assert!(lowered.iter().any(|t| word(t) == Some("__atto_generic_0_int")));
+        }
     }
 
     #[test]
@@ -1355,6 +1469,28 @@ mod tests {
             assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
             assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
         }
+    }
+
+    #[test]
+    fn channel_identity_write_checks_immediate_literal_only() {
+        let decl="fnc carry<T>(Channel<T> input): Channel<T> { return input; }";
+        for (body,code) in [
+            ("val original = Channel.new<i8>(1); val transported = carry<i8>(original); writech transported, 127;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry<i8>(original); writech transported, 128;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, -129;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, -128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val Channel<i8> transported = carry(original); writech transported, 128;","E_CHANNEL_LITERAL_RANGE"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech original, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); transported = original; writech transported, 128;","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); if true then writech transported, 128; fi","E_CHANNEL_GUEST_UNSUPPORTED"),
+            ("val original = Channel.new<i8>(1); val transported = carry(original); writech transported, 127+1;","E_CHANNEL_GUEST_UNSUPPORTED"),
+        ] {
+            let src=format!("{decl} fnc compute(): int {{ {body} return 9; }}");
+            assert_eq!(lower(lex(&src).unwrap()).unwrap_err().code,code,"{src}");
+            assert_eq!(crate::compile(&src).expect_err(&src).code,code,"{src}");
+        }
+        let src="fnc carry<T>(Channel<T> input): Channel<T> { return unknown; } fnc compute(): int { val original = Channel.new<i8>(1); val transported = carry(original); writech transported, 128; return 9; }";
+        assert_eq!(crate::compile(src).expect_err(src).code,"E_CHANNEL_GUEST_UNSUPPORTED");
     }
 
 }
@@ -1499,4 +1635,63 @@ mod shared_selector_guest_tests {
         let good=source("val x = new C(); val y = new C(); val a = choose(true, x, y); return a.value;");
         assert!(crate::compile(&good.replace("if first { return x; }","if first { return y; }")).is_err());
     }
+}
+
+#[cfg(test)]
+mod named_single_slot_tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    #[test]
+    fn named_and_positional_calls_use_one_checked_specialization() {
+        let source = "fnc identity<T>(T x): T { return x; } pub fnc main(): int { return identity<T=int>(20) + identity<int>(22); }";
+        let lowered = lower(lex(source).unwrap()).unwrap();
+        assert_eq!(lowered.iter().filter(|t| word(t) == Some("__atto_generic_0_int")).count(), 3);
+        assert!(crate::compile(source).is_ok());
+        assert_eq!(crate::compile(source).unwrap(), crate::compile(source).unwrap());
+    }
+
+    #[test]
+    fn malformed_or_mixed_named_bindings_fail_closed() {
+        for expr in ["identity<U=int>(42)", "identity<t=int>(42)", "identity<T=3>(42)",
+            "identity<T=int,T=int>(42)", "identity<T=int,bool>(42)", "identity[T=int](42)",
+            "identity<T=int](42)", "identity<T=int>", "identity<T=int>(true)"] {
+            let source = format!("fnc identity<T>(T x): T {{ return x; }} pub fnc main(): int {{ return {expr}; }}");
+            assert!(crate::compile(&source).is_err(), "{expr}");
+        }
+    }
+
+    #[test]
+    fn named_slot_cannot_bypass_scope_or_multi_slot_gate() {
+        let shadow = "fnc identity<T>(T x): T { return x; } fnc other(int identity): int { return identity; } pub fnc main(): int { return identity<T=int>(42); }";
+        assert_eq!(lower(lex(shadow).unwrap()).unwrap_err().code, "E_DUPLICATE");
+        let multi = "fnc first<T,U>(T x,U y): T { return x; } pub fnc main(): int { return first<T=int,U=bool>(42,true); }";
+        assert!(crate::compile(multi).is_err());
+    }
+    #[test]
+    fn mixed_nominal_generic_argument_uses_ordinary_value_lookup() {
+        let source = include_str!("../tests/fixtures/fail/1000-class-type-as-generic-value.atto");
+        let tokens = lex(source).unwrap();
+        let argument = tokens.iter().rev().find(|t| word(t) == Some("Parcel")).unwrap().pos;
+        let rejected = lower(tokens).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+        let rejected = crate::compile(source).unwrap_err();
+        assert_eq!(rejected.code, "E_TYPE_NOT_VALUE");
+        assert_eq!(rejected.pos, argument);
+    }
+
+    #[test]
+    fn diagnostic_projection_never_admits_mixed_nominal_programs() {
+        for source in [
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val int Parcel = 42; return identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity<int>(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return identity(42); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { return other.identity(Parcel); }",
+            "define class Parcel as end fnc identity<T>(T item): T { return item; } pub fnc main(): int { val identity = 1; return identity(Parcel); }",
+        ] {
+            assert_eq!(lower(lex(source).unwrap()).unwrap_err().code, "E_UNSUPPORTED", "{source}");
+        }
+    }
+
 }

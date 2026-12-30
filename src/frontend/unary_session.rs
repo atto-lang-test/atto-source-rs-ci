@@ -40,7 +40,7 @@ pub(super) fn denial(p: &mut Parser<'_>) -> String {
     let code = match check(p) {
         Ok(()) => "E_PROTOCOL_RUNTIME_UNSUPPORTED".to_string(),
         Err(e) if e.starts_with("E_PROTOCOL_") => e,
-        Err(_) => CFG.to_string(),
+        Err(e) => format!("{CFG}: {e}"),
     };
     format!("DECL_KIND_UNSUPPORTED: {code}: unary protocol client cannot be emitted")
 }
@@ -90,8 +90,7 @@ fn check(p: &mut Parser<'_>) -> Result<(), String> {
         }
         while p.take(W("on"))? {
             let message = p.name()?;
-            p.expect(P(b'-'))?;
-            p.expect(P(b'>'))?;
+            p.expect(W("->"))?;
             let dest = p.name()?;
             p.expect(W("replies"))?;
             if edges
@@ -148,8 +147,7 @@ fn check(p: &mut Parser<'_>) -> Result<(), String> {
         p.expect(t)?;
     }
     if !p.take(P(b':'))? {
-        p.expect(P(b'-'))?;
-        p.expect(P(b'>'))?;
+        p.expect(W("->"))?;
     }
     p.expect(W("int"))?;
     p.expect(P(b'{'))?;

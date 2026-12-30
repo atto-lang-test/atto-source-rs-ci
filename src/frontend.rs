@@ -669,7 +669,7 @@ impl<'a> Parser<'a> {
             self.current = Token::Word("<-");
             return Ok(());
         }
-        if (self.attached_struct_target || self.finite_matcher_profile)
+        if (self.protocol_client || self.attached_struct_target || self.finite_matcher_profile)
             && self.input[start..].starts_with("->")
         {
             self.pos += 2;
@@ -936,11 +936,10 @@ impl<'a> Parser<'a> {
             if matches!(
                 self.current,
                 Token::Word("proxy")
-                    | Token::Word("spawn")
                     | Token::Word("stop")
                     | Token::Word("ActorRef")
                     | Token::Word("ActorId" | "Supervisor" | "SupervisorId" | "SupervisorRef")
-            ) {
+            ) || (!self.protocol_client && self.current == Token::Word("spawn")) {
                 return Err(
                     "actor and supervisor capabilities are unsupported in Cranelift stage-0".into(),
                 );

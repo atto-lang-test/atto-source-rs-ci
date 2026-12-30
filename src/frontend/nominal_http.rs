@@ -340,7 +340,7 @@ impl Checker<'_> {
                 return Err(error("handler.dispatch arity"));
             };
             let before = self.temporary_loans.clone();
-            let mut exchange = self.expression_expected(scope, arg, Some(Ty::HttpExchange))?;
+            let mut exchange = self.argument_value(scope, arg, Ty::HttpExchange, true)?;
             if !matches!(exchange.access, Access::Write | Access::Own) {
                 if matches!(arg, Expr::Name(name) if Self::local(scope, name)?.access == Access::Write)
                 {

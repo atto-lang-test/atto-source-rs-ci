@@ -1,73 +1,70 @@
-# Oreslang common source
+> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
-**Status: future architecture and planning only. No shared compiler implementation exists in this repository yet.**
+# atto-common-source
 
-This repository is the intended home for Oreslang's future common semantic compiler layer: **HIR → MIR**, before backend-specific lowering to LLVM and Java/Graal.
+Shared compiler definitions, language contracts, and source infrastructure across AttoLang backends.
 
-For now, the existing implementations remain separate:
+## Naming migration and language authority
 
-| Repository | Responsibility today and during migration |
-| --- | --- |
-| [oreslang-source.java](https://github.com/ores-truffle-oreslang/oreslang-source.java) | Independent Java/Graal compiler and runtime; later consumes the common representation through its own adapter |
-| [oreslang-source.llvm](https://github.com/ores-truffle-oreslang/oreslang-source.llvm) | Independent LLVM compiler and native runtime work; later consumes the common representation through its own adapter |
-| **oreslang-common-source** | Future shared semantic representations, HIR → MIR transformations, verifiers, and compatibility contracts |
+This repository is maintained at [atto-lang/atto-common-source](https://github.com/atto-lang/atto-common-source); use `https://github.com/atto-lang/atto-common-source.git` for Git remotes and canonical `.atto` source examples. The normative language contract is [atto-spec](https://github.com/atto-lang/atto-spec), with executable guest evidence tracked by [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Follow current ownership, borrowing, effects, actor, and syntax rules there; do not infer implemented features from a README or unexecuted CI.
 
-Creating this repository does not merge the other repositories, change their compiler pins, or establish feature parity.
+## Purpose
 
-## Core decisions
+Maintain shared IR, contract schemas, and reusable compiler building blocks.
 
-- Keep **two independent compilers and borrow checkers** for now. Neither backend waits for the other to implement a feature.
-- Share the language specification, TypeSpec/JSON Schema contracts, source fixtures and conformance expectations immediately.
-- Consolidate semantic compiler source here later, starting with a proven HIR → MIR boundary.
-- **Trusted code, shared actors and isolated actors must eventually support complete AOT in LLVM.** Equivalent Java/Graal guest-code AOT is a target to prove.
-- Untrusted guest code may be JIT-compiled, interpreted under policy, or optionally AOT-compiled. It does not require AOT.
-- Trust, actor isolation and compilation strategy are independent policy dimensions.
+## Repository responsibilities
 
-## Intended pipeline
+- Keep interfaces, schemas, and behavior documented in a backend-neutral form where applicable.
+- Use test fixtures and reproducible evidence to distinguish proposed behavior from implemented behavior.
+- Record breaking changes, migration notes, and dependencies on other AttoLang components.
 
-```mermaid
-flowchart TD
-  S["Oreslang source"] --> F["Independent frontends initially"]
-  F --> H["Common typed HIR contract"]
-  H --> M["Verified MIR"]
-  M --> L["LLVM adapter"]
-  M --> G["Java/Graal adapter"]
-  L --> N["LLVM IR and native runtime"]
-  G --> J["Graal execution integration"]
-```
+## Validation
 
-HIR means **high-level intermediate representation**. MIR means **mid-level intermediate representation**. These names describe this project's proposed compiler stages; they do not imply compatibility with another compiler's IR.
+Validation should rely on checked-in tests and exact-commit CI results. When reporting parity, distinguish **passed**, **failed**, **unsupported**, and **not executed**. Avoid inferring guest-runtime support from host-only tests.
 
-The common layer should preserve one language contract while allowing different execution strategies. LLVM IR is not the common MIR. Java bytecode, Truffle nodes, and Graal compiler graphs are not interchangeable representations.
+## Status and development
 
-The frontend's implementation language and eventual repository placement are not decided. Existing frontends may initially produce the shared HIR independently. The first shared implementation should focus on a small, verifiable HIR → MIR slice.
+This README records the intended role of this repository; it is not a claim of feature completeness. Consult the source tree and workflow files for actual implementation and verified build commands. Contributions should preserve compatibility with the canonical language contract.
 
-## Planned scope
+## Ecosystem
 
-- Backend-neutral types, symbols, source locations, and semantic identities.
-- Explicit ownership, borrowing, effects, capabilities, and evaluation order.
-- Shared semantic normalization and lowering from HIR to MIR.
-- IR verification, versioning, reproducible fixtures, and differential conformance.
-- Backend capability declarations and clear rejection of unsupported operations.
+- [AttoLang](https://github.com/atto-lang)
+- [Language specification](https://github.com/atto-lang/atto-spec)
+- [Cross-platform conformance](https://github.com/atto-lang/atto-platform-conformance)
 
-Backend code generation, machine-specific layout, runtime implementation, GC strategy, scheduling, and platform integration remain separate responsibilities. Their implementations may differ, but any observable language behavior must satisfy the same declared contract.
+## Repository ownership and contribution routing
 
-## Documents
+**Belongs here:** Backend-neutral compiler interfaces, IR/ABI schemas, shared semantic fixtures, portable reference `.atto` sources, and production library source shared by compiler repositories. Each `atto-source.*` backend owns the version it ships, its target-specific source and adapters, and its executable validation. Target: 50–80% of each compiler's core/alloc/std code comes from here; see the [sharing plan](docs/STDLIB_SHARING_PLAN_V1.md) and [shared core, alloc and std source](docs/SHARED_STDLIB.md).
 
-- [Architecture proposal](docs/ARCHITECTURE.md)
-- [HIR/MIR representation design sketch](docs/IR-DESIGN.md)
-- [Compilation, trust and backend policy](docs/COMPILATION-POLICY.md)
-- [Shared contracts and conformance](docs/CONFORMANCE.md)
-- [Ownership syntax: implicit by-value ownership, no public `owned` keyword](docs/OWNERSHIP_SYNTAX.md)
-- [Native I/O naming and execution contract](docs/NATIVE_IO_NAMING.md)
-- [Ownership-first, zero-GC native and low-GC Graal performance contract](docs/MEMORY_SAFETY_AND_PERFORMANCE.md)
-- [Migration roadmap and acceptance gates](docs/ROADMAP.md)
-- [Decisions, non-goals and unresolved choices](docs/DECISIONS.md)
+**Belongs elsewhere:** Backend-specific codegen and host runtime shims belong in the respective atto-source.* repositories; changing language rules requires atto-spec.
+- [Critical / suspends / actor-turn v1](contracts/v1/CRITICAL_SUSPENDS_ACTOR_TURN_V1.md) — **review-pending** separation of nonblocking critical guards, suspending effects and nonreentrant logical actor turns; [36 target vectors](contracts/v1/critical-suspends-actor-turn-v1.json), no guest execution claimed.
 
-## Decision status
+**Security and portability boundary:** Explicitly pinned shared fixtures and versioned artifacts must retain their declared identities; never silently let platform code redefine portable ownership, imports or concurrency.
 
-**Agreed direction:** keep Java/Graal and LLVM separate now; use this repository for future shared HIR → MIR work.
+AttoLang is the canonical project name; new source, examples and documentation use `.atto` and the `atto-lang` repository organization. This README defines scope, not feature readiness.
+- [Top-12 AOT-first language features and formal admission gates](docs/TOP12_FEATURE_ADMISSION_AOT_V1.md) — proposed source-contract matrix for all 12 opportunities; backend execution unverified.
 
-**Proposals requiring implementation evidence:** exact IR forms, packaging, frontend consolidation, shared optimizations, and adapter APIs.
+**Acceptance:** name the exact source SHA/tree, runtime/toolchain, positive and negative checks and execution receipt before claiming support. Host-only tests and empty CI steps do not prove guest execution.
 
-No runtime parity, performance improvement, or completed migration is claimed by these documents.
+For the audited 68-repository routing index and distinctions between compiler backends, platform adapters and demos, see [Repository ownership map](docs/REPOSITORY_MAP.md). Keep this private catalog out of public organization metadata.
+
+- [AttoLang instrumentation API v1](docs/INSTRUMENTATION_API_V1.md) — native core/std span timing, function/HTTP/TCP/I-O/actor phase IDs, W3C propagation design, and strict execution gates (partial Java proposal; no distributed-tracing parity claim).
+- [Zero-code AOT automatic tracing v1](docs/AUTO_INSTRUMENTATION_AND_DISTRIBUTED_TRACING_V1.md) — compiler-emitted typed probes, runtime and std-lib hooks, runtime opt-in, actors/await propagation, bounded collection and OpenTelemetry interoperability; **proposed, not yet implemented**.
+
+## Organization boundary and migration safeguards
+
+`atto-lang` owns language semantics, compiler backends, conformance and portable libraries. Hosted product infrastructure, deployment, identity and billing belong to separately governed product repositories. This repository is already maintained in `atto-lang`; historical migration proposals are not instructions to transfer, rename or overwrite it. AttoLang (formerly Oreslang / ores-lang) uses `.atto` source and the `atto` developer CLI and `attoc` compiler CLI where implemented. Preserve explicit legacy Oreslang `.ores` compatibility profiles and existing exported identifiers until a separately validated migration.
+
+Any future repository transfer requires explicit authorization, verified repository identity and exact tree, consumer and workflow inventory, access/ruleset review, rollback planning and post-transfer verification. A mirror must be separately authorized; exact-tree identity alone does not confer permission to copy confidential source. A zero-step job is `NOT_EXECUTED`, not a pass.
+
+## AOT and zero-GC controlled dynamism
+
+See the [shared HIR/MIR review checklist](docs/AOT_ZERO_GC_CONTROLLED_DYNAMISM_V1.md) for proposed sealed-AOT admission, finite proxy/dispatch metadata, ownership/reclamation and executable per-backend evidence. This is a target, not proof of compiler support.
+
+## Actor fault classes (target only)
+
+The [v1 failure taxonomy](contracts/v1/actor-fatal-fault-classes-v1.json) distinguishes recoverable guest failures from fatal host failures, with all seven backend profiles explicitly pending. See [AttoSpec chapter 07](https://github.com/atto-lang/atto-spec/blob/main/spec/07-errors-and-failure.md) and [chapter 18](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md). The external-process evidence rule applies only to an optional stronger containment claim; it does not change the standard shared-process TenantVM profile or promise survival of a host-fatal event. `node --test tests/actor-fatal-fault-classes-v1.test.mjs` validates classifications only, not isolation.
+
+## Freestanding library reference guard
+
+The [core / alloc / std audit](docs/FREESTANDING_LIBRARY_LAYERS.md) and [versioned layer manifest](contracts/library-layers-v1.json) enforce a conservative, host-only structural dependency boundary over `stdlib/`. Run `node --test tests/library-layers.test.mjs && node src/library-layers.mjs .`. A compiler's adoption lock identifies the shared production sources it consumes. Executed guest evidence belongs to the compiler and target profile that produced it.

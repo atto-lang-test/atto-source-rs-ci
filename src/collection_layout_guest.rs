@@ -271,6 +271,8 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
 // CollectionAlloc/Load/Store IR as the nominal struct layout path.
 // The whole program must be a single scalar entry with one local owner.
 // No aliases, calls, escaping values, dynamic indices, or recovery are admitted.
+const MAX_FLOAT_CELLS: usize = 256;
+const MAX_FLOAT_STEPS: usize = 1024;
 const MAX_SCALAR_CELLS: usize = 32;
 const MAX_SCALAR_WRITES: usize = 128;
 
@@ -558,8 +560,8 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
     // emitting the module; no user-controlled offset is passed to Wasm.
     let mut steps=0;
     while !matches!(p.peek(),Tok::Ident(w) if w=="return") {
-        if steps==MAX_SCALAR_WRITES {
-            return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar Array exceeds 128 operations"));
+        if steps==MAX_FLOAT_STEPS {
+            return Err(error(p.pos(),"E_SOURCE_LIMIT","float Array exceeds 1024 operations"));
         }
         let mut budget=MAX_FLOAT_EXPR_NODES;
         if matches!(p.peek(),Tok::Ident(w) if w=="if") {
@@ -653,7 +655,10 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     let mut values = Vec::new();
     if !p.eat(Tok::RBracket) {
         loop {
-            if values.len() >= MAX_SCALAR_CELLS {
+            if float_owner && values.len() >= MAX_FLOAT_CELLS {
+                return Err(error(p.pos(), "E_SOURCE_LIMIT", "float Array exceeds 256 cells"));
+            }
+            if !float_owner && values.len() >= MAX_SCALAR_CELLS {
                 return Err(error(p.pos(), "E_SOURCE_LIMIT", "scalar Array exceeds 32 cells"));
             }
             values.push(if float_owner { scalar_float_const(p)? } else { i64_const(scalar_literal(p)?) });

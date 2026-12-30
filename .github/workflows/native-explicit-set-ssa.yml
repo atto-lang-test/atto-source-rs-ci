@@ -1,9 +1,6 @@
 name: Native explicit set SSA qualification
 on:
   pull_request:
-    paths:
-      - 'native/**'
-      - '.github/workflows/native-explicit-set-ssa.yml'
   workflow_dispatch:
 permissions:
   contents: read

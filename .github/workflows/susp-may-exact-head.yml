@@ -1,14 +1,6 @@
 name: May-suspend real Wasm guest candidate (exact head)
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/susp-may/**'
-      - 'tests/susp_may_guest.mjs'
-      - 'tests/immediate_await_guest.mjs'
-      - 'tests/nos_color_guest.mjs'
-      - 'tests/nos_color_pilot.rs'
-      - '.github/workflows/susp-may-exact-head.yml'
 permissions:
   contents: read
 jobs:

@@ -1,16 +1,7 @@
 name: Actual shared RNG map Rust-to-Wasm guest
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/random_u32_map_guest.rs'
-      - 'tests/fixtures/random-u32-map-guest-v1.atto'
-      - 'tests/fixtures/philox-word-at-v1.atto'
-      - '.github/workflows/random-u32-map-guest-v1.yml'
   push:
-    branches: [test/random-u32-map-guest-v1]
 permissions:
   contents: read
 jobs:

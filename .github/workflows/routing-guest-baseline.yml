@@ -2,8 +2,6 @@ name: Atto HTTP routing scalar guest - compiled Wasm proof
 
 on:
   push:
-    branches:
-      - 'feat/http-routing-scalar-guest-baseline-*'
   pull_request:
   workflow_dispatch:
 

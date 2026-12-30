@@ -1,7 +1,6 @@
 name: Actual buffered stdio owner-lane adapter
 on:
   pull_request:
-    paths: ['src/buffered_stdio.rs', 'src/stdio_scheduler.rs', 'src/lib.rs', 'Cargo.toml', 'verification/stdio_owner_lane_model.mjs', 'verification/stdio_abandonment_model.mjs', 'verification/stdio_generation_authority_model.mjs', 'verification/stdio_carrier_handoff_model.mjs', 'verification/stdio_bounded_locality_model.mjs', '.github/workflows/stdio-owner-lane-adapter.yml']
   workflow_dispatch:
 permissions:
   contents: read

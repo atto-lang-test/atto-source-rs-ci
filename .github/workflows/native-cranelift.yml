@@ -1,10 +1,7 @@
 name: Native Cranelift compiler (native/, imported from oreslang-source.rs)
 on:
   push:
-    branches: [main]
-    paths: ["native/**", ".github/workflows/native-cranelift.yml"]
   pull_request:
-    paths: ["native/**", ".github/workflows/native-cranelift.yml"]
 jobs:
   native-cranelift:
     runs-on: ubuntu-latest

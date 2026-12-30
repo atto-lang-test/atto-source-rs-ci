@@ -1,13 +1,6 @@
 name: Cleanup Wasm allocation envelope
 on:
   pull_request:
-    paths:
-      - 'tests/cleanup-wasm-allocation-envelope.mjs'
-      - 'tests/cleanup-reachable-wasm-check.mjs'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/cleanup-wasm-allocation-envelope.yml'
 permissions:
   contents: read
 jobs:

@@ -1,7 +1,6 @@
 name: Restored browser checked ESM ABI
 on:
   pull_request:
-    paths: ['src/lib.rs','tests/restored-browser-esm-abi.mjs','.github/workflows/restored-browser-esm-abi.yml']
 permissions:
   contents: read
 jobs:

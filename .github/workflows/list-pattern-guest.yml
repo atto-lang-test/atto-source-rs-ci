@@ -1,27 +1,7 @@
 name: Restricted List pattern guest (exact source or pinned tree)
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
-      - '.cargo/**'
-      - '.github/workflows/list-pattern-guest.yml'
   push:
-    branches:
-      - feat/typed-seq-fragment-admission-20261119
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
-      - '.cargo/**'
-      - '.github/workflows/list-pattern-guest.yml'
   workflow_dispatch:
 permissions:
   contents: read

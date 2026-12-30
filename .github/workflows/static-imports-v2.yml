@@ -1,30 +1,6 @@
 name: Static import v2 focused checks
 on:
   pull_request:
-    paths:
-      - 'src/import_v2.rs'
-      - 'src/const_import_link.rs'
-      - 'src/ref_layout.rs'
-      - 'src/import_tree.rs'
-      - 'tests/import_tree.rs'
-      - 'src/registry_namespace.rs'
-      - 'src/package_resolver.rs'
-      - 'tests/registry_namespace.rs'
-      - 'src/import_link.rs'
-      - 'tests/relative_file_imports.rs'
-      - 'tests/layout_plan.rs'
-      - 'tests/profile_cli.rs'
-      - 'src/static_import_graph.rs'
-      - 'tests/static_import_graph.rs'
-      - 'tests/shared_nominal_matrix.rs'
-      - 'src/target_syntax.rs'
-      - 'src/library.rs'
-      - 'src/lib.rs'
-      - 'tests/package_resolver.rs'
-      - 'src/linker.rs'
-      - 'tests/static_imports_v2.rs'
-      - 'tests/shared-import-v2/**'
-      - '.github/workflows/static-imports-v2.yml'
 permissions:
   contents: read
 jobs:

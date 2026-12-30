@@ -1,13 +1,6 @@
 name: Atto Rust native compiler core borrow REAL Wasm guest
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/fixtures/core-borrow-v1/**'
-      - 'tests/core-borrow-real-guest.mjs'
-      - '.github/workflows/atto-core-borrow-real-guest.yml'
   workflow_dispatch:
 permissions:
   contents: read

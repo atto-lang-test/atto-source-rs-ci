@@ -1,11 +1,6 @@
 name: Inline factory return scalar replacement
 on:
   pull_request:
-    paths:
-      - 'src/check.rs'
-      - 'src/check/inline_factory.rs'
-      - 'tests/inline_factory*'
-      - '.github/workflows/inline-factory.yml'
   workflow_dispatch:
 permissions:
   contents: read

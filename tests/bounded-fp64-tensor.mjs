@@ -1,27 +1,16 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {runGuest,backend} from './fp64-guest.mjs';
 
 // Qualification of real fixed owner-local FP64 storage, not a public tensor
 // API. All row-major locations are statically specialized; the compiler must
 // emit actual memory operations. No guest function/dynamic shape is admitted.
-const compiler=resolve(process.env.ATTOC||'target/debug/attoc');
 const dir=mkdtempSync(join(tmpdir(),'atto-fp64-tensor-'));
 let executions=0,rejections=0,assertions=0;
 function run(source,expected,diagnostic){
- const input=join(dir,'guest.atto'),out=join(dir,'guest.wasm');
- writeFileSync(input,source);rmSync(out,{force:true});
- const p=spawnSync(compiler,[input,'-o',out],{encoding:'utf8',timeout:30000});
- assert.ifError(p.error);assert.equal(p.signal,null);
- if(diagnostic){assert.notEqual(p.status,0,p.stderr);assert.ok(p.stderr.includes(diagnostic),p.stderr);assert.ok(!existsSync(out));rejections++;return;}
- assert.equal(p.status,0,p.stderr);
- const bytes=readFileSync(out);assert.ok(WebAssembly.validate(bytes));
- const mod=new WebAssembly.Module(bytes);assert.deepEqual(WebAssembly.Module.imports(mod),[]);
- const guest=new WebAssembly.Instance(mod,{});assert.equal(guest.exports.main(),BigInt(expected));
- if(guest.exports.panic_code)assert.equal(guest.exports.panic_code.value,0);
- executions++;
+ runGuest(dir,source,expected,diagnostic);
+ if(diagnostic)rejections++;else executions++;
 }
 function literal(x){assert.ok(Number.isFinite(x));return Number.isInteger(x)?x+'.0':String(x);}
 function slot(i){return 'buf['+i+']';}
@@ -173,7 +162,7 @@ try{
  run(fixture([1,2],['buf[4294967296] = 0.0;']),null,'E_LAYOUT_BOUNDS');
  run(fixture([1,2],['buf[-1] = 0.0;']),null,'E_LAYOUT_BOUNDS');
  assert.equal(executions,71);assert.equal(rejections,2);
- console.log('ATTO_FP64_TENSOR_WASM_PASS executions='+executions+' rejections='+rejections+' authored_guards='+assertions+' matmul_shapes=64 training_epochs=3 weight_cells=4 mutants=6');
+ console.log('ATTO_FP64_TENSOR_'+backend+'_PASS executions='+executions+' rejections='+rejections+' authored_guards='+assertions+' matmul_shapes=64 training_epochs=3 weight_cells=4 mutants=6');
  const asymmetric=[0.25,-0.125];
  xorTraining([0.25,-0.25]);
  xorTraining(asymmetric);
@@ -184,5 +173,5 @@ try{
    ['buf[1] - 0.125 * buf[11]','buf[1] - 0.125 * buf[10]']
  ])run(xorTraining(asymmetric,mutation),7);
  assert.equal(executions,77);
- console.log('ATTO_XOR_WASM_PASS runs=2 gradient_checks=28 mutants=4');
+ console.log('ATTO_XOR_'+backend+'_PASS runs=2 gradient_checks=28 mutants=4');
 }finally{rmSync(dir,{recursive:true,force:true});}

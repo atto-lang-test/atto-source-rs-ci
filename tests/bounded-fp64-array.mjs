@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
-import {spawnSync} from 'node:child_process';
-const compiler=resolve(process.env.ATTOC||'target/debug/attoc');
+import {runGuest,backend} from './fp64-guest.mjs';
 const dir=mkdtempSync(join(tmpdir(),'atto-fp64-array-'));
 let positives=0,negatives=0;
 function run(source,expected,diagnostic){
- const input=join(dir,'guest.atto'),out=join(dir,'guest.wasm');
- writeFileSync(input,source);rmSync(out,{force:true});
- const p=spawnSync(compiler,[input,'-o',out],{encoding:'utf8',timeout:30000});
- assert.ifError(p.error);assert.equal(p.signal,null);
- if(diagnostic){assert.notEqual(p.status,0,p.stderr);assert.ok(p.stderr.includes(diagnostic),p.stderr);assert.ok(!existsSync(out));negatives++;return;}
- assert.equal(p.status,0,p.stderr);
- const buf=readFileSync(out);assert.ok(WebAssembly.validate(buf));const mod=new WebAssembly.Module(buf);
- assert.deepEqual(WebAssembly.Module.imports(mod),[]);
- const g=new WebAssembly.Instance(mod,{});assert.equal(g.exports.main(),BigInt(expected));
- if(g.exports.panic_code)assert.equal(g.exports.panic_code.value,0);positives++;
+ runGuest(dir,source,expected,diagnostic);
+ if(diagnostic)negatives++;else positives++;
 }
 const fixture=(cells,body)=>'pub fnc main(): int { val Array<float> w = ['+cells.join(',')+']; '+body+' return 42; }';
 const update='w[0] = w[0] - 0.0625 * (2.0 * (w[0] * 2.0 - 4.0) * 2.0);';
@@ -35,9 +25,15 @@ try{
  run(fixture([],'w[0] = 1.0;'),null,'E_LAYOUT_BOUNDS');
  run(fixture(['1'],' '),null,'E_LAYOUT_TYPE');
  run(fixture(['1.0'],'w[0] = 1;'),null,'E_LAYOUT_TYPE');
- run(fixture(Array(33).fill('1.0'),' '),null,'E_SOURCE_LIMIT');
+ run(fixture(Array(257).fill('1.0'),' '),null,'E_SOURCE_LIMIT');
  run(fixture(['1.0'],'w[0] = '+ '('.repeat(33)+'1.0'+')'.repeat(33)+';'),null,'E_SOURCE_LIMIT');
  run(fixture(['1.0'],'w[0] = '+Array(70).fill('1.0').join(' + ')+';'),null,'E_SOURCE_LIMIT');
- assert.equal(positives,39);assert.equal(negatives,12);
- console.log('ATTO_FP64_ARRAY_WASM_PASS executions='+positives+' rejections='+negatives+' four_steps=1 neighbor_unchanged=1 ascent=1 wrong_oracle=1');
+ const large=Array(256).fill('0.0');
+ run(fixture(large,'w[255] = 42.0; if w[255] neq 42.0 then return 7; fi if w[0] neq 0.0 then return 8; fi'),42);
+ run(fixture(large,'w[256] = 1.0;'),null,'E_LAYOUT_BOUNDS');
+ const step='w[0] = w[0] + 1.0; ';
+ run(fixture(['0.0'],step.repeat(1023)+'if w[0] neq 1023.0 then return 7; fi'),42);
+ run(fixture(['0.0'],step.repeat(1025)),null,'E_SOURCE_LIMIT');
+ assert.equal(positives,41);assert.equal(negatives,14);
+ console.log('ATTO_FP64_ARRAY_'+backend+'_PASS executions='+positives+' rejections='+negatives+' four_steps=1 neighbor_unchanged=1 ascent=1 wrong_oracle=1');
 }finally{rmSync(dir,{recursive:true,force:true});}

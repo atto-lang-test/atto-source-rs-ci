@@ -12,6 +12,9 @@ on:
       - '.github/workflows/dispatch-return-match-result.yml'
 permissions:
   contents: read
+concurrency:
+  group: dispatch-return-match-result-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   exact-head:
     runs-on: ubuntu-24.04

@@ -14,6 +14,7 @@ type R<T> = Result<T, Diagnostic>;
 struct Capture { source: String, snapshot: String, ty: Type }
 
 struct Direct {
+    closed_const: bool,
     source: String,
     hidden: String,
     lambda: Expr,
@@ -40,6 +41,32 @@ fn literal_type(e: &Expr) -> Option<Type> {
         ExprKind::Ascribe(inner, ty, _) => literal_type(inner).filter(|found| found == ty),
         ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) if
             matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => literal_type(inner),
+        _ => None,
+    }
+}
+// Capture eligibility is type staging, not constant evaluation. The normal
+// checker still owns literal range, const evaluation, arithmetic overflow and
+// ownership admission. This walk cannot execute or fold an initializer.
+fn capture_source_type(e: &Expr, initialized: &BTreeMap<String, Type>,
+                       budget: &mut usize, depth: usize) -> Option<Type> {
+    if depth >= 32 || *budget == 0 { return None; }
+    *budget -= 1;
+    match &e.kind {
+        ExprKind::Int(_) => Some(Type::Int),
+        ExprKind::Bool(_) => Some(Type::Bool),
+        ExprKind::Float(_) => Some(Type::Float),
+        ExprKind::Var(name) => initialized.get(name).copied(),
+        ExprKind::Ascribe(inner, ty, _) =>
+            capture_source_type(inner, initialized, budget, depth + 1)
+                .filter(|actual| actual == ty),
+        ExprKind::Unary(UnOp::Plus | UnOp::Neg, inner) =>
+            capture_source_type(inner, initialized, budget, depth + 1)
+                .filter(|ty| matches!(ty, Type::Int | Type::Float)),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
+            let lhs = capture_source_type(left, initialized, budget, depth + 1)?;
+            let rhs = capture_source_type(right, initialized, budget, depth + 1)?;
+            if lhs == Type::Int && rhs == Type::Int { Some(Type::Int) } else { None }
+        }
         _ => None,
     }
 }
@@ -107,14 +134,9 @@ pub fn lower(input: &Program) -> R<Program> {
                         }
                         Some(want)
                     } else {
-                        // Leading explicit signatures may use canonical const.
-                        // Preserve legacy admission for other unannotated lambdas.
-                        let explicit_const = *kind == BindKind::Const
-                            && explicit.iter().all(Option::is_some)
-                            && matches!(&init.kind, ExprKind::Lambda { return_type: Some(_), .. });
-                        if (*kind != BindKind::Val && !explicit_const) || ty.is_some() {
+                        if !matches!(kind, BindKind::Val | BindKind::Const) || ty.is_some() {
                             return Err(error(*pos, "E_UNSUPPORTED",
-                                "direct lambdas need immutable val or fully typed const binding"));
+                                "direct lambdas need an immutable val or const binding"));
                         }
                         None
                     };
@@ -212,6 +234,7 @@ pub fn lower(input: &Program) -> R<Program> {
                         });
                     }
                     direct.push(Direct {
+                        closed_const: *kind == BindKind::Const && declared.is_some(),
                         source: name.clone(),
                         hidden,
                         lambda: init.clone(),
@@ -225,7 +248,7 @@ pub fn lower(input: &Program) -> R<Program> {
                 }
             }
             for d in &mut direct { rewrite_stmt(&mut stmt, d)?; }
-            if let Stmt::Bind { kind, name, init, .. } = &stmt {
+            if let Stmt::Bind { kind, name, ty, init, .. } = &stmt {
                 bindings_before_lambda.insert(name.clone());
                 // Replace stale ledger entries on a redeclaration; the
                 // ordinary checker remains responsible for binding validity.
@@ -236,16 +259,17 @@ pub fn lower(input: &Program) -> R<Program> {
                     const_int_literals.insert(name.clone());
                     scalar_immutables.insert(name.clone(), Type::Int);
                 }
-                if *kind == BindKind::Val {
-                    // A copied immutable scalar remains immutable even when
-                    // its initializer is a parameter rather than a literal.
+                if matches!(kind, BindKind::Val | BindKind::Const) {
+                    // A copied or computed immutable scalar remains immutable.
                     // Record only verified source types, never guessed types
                     // for calls, heap objects, mutable locals or ownership ops.
-                    let scalar_ty = literal_type(init).or_else(|| match &init.kind {
-                        ExprKind::Var(source) if source == name => prior_scalar,
-                        ExprKind::Var(source) => scalar_immutables.get(source).copied(),
-                        _ => None,
-                    });
+                    // A redeclaration may read the binding it replaces.
+                    let mut known = scalar_immutables.clone();
+                    if let Some(prior) = prior_scalar { known.insert(name.clone(), prior); }
+                    let mut budget = 256;
+                    let scalar_ty = capture_source_type(init, &known, &mut budget, 0)
+                        .or_else(|| literal_type(init))
+                        .filter(|actual| ty.as_ref().is_none_or(|declared| declared == actual));
                     if let Some(ty @ (Type::Int | Type::Bool | Type::Float)) = scalar_ty {
                         scalar_immutables.insert(name.clone(), ty);
                     }
@@ -254,7 +278,7 @@ pub fn lower(input: &Program) -> R<Program> {
             body.push(stmt);
         }
         for d in direct {
-            if d.calls == 0 {
+            if d.calls == 0 && !d.closed_const {
                 return Err(error(d.lambda.pos, "E_UNSUPPORTED",
                     "unused lambdas are not executable; first-class callables require verified indirect dispatch"));
             }
@@ -494,7 +518,15 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
     // argument order, arity, signature, captures and the private target.
     if let ExprKind::MethodCall(receiver, member, args) = &mut e.kind {
         if matches!(&receiver.kind, ExprKind::Var(name) if *name == d.source) {
-            if member == "call" {
+            if member == "call" || member == "$atto_bare_call" || member == crate::parser::SIGNED_BARE_CALL {
+                if member == crate::parser::SIGNED_BARE_CALL {
+                    if args.len() < 2 {
+                        return Err(error(e.pos, "E_SYNTAX", "invalid signed call candidate"));
+                    }
+                    // Resolve lexical callable before rewriting any argument;
+                    // the ordinary member interpretation is discarded.
+                    args.remove(0);
+                }
                 e.kind = ExprKind::Call(d.source.clone(), std::mem::take(args));
             } else if member == "apply" {
                 if d.declared.is_none() {
@@ -546,9 +578,22 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
                         d.params.len(), args.len())));
                 }
                 if d.inferred.is_none() {
-                    let types = args.iter().map(literal_type).collect::<Option<Vec<_>>>()
+                    // For a capturing val, infer from bounded closed scalar
+                    // arithmetic without evaluating it. Preserve the existing
+                    // literal-only inference contract for capture-free calls;
+                    // normal checking/lowering owns overflow and effects.
+                    let mut budget = 128;
+                    let empty = BTreeMap::new();
+                    let types = args.iter().map(|arg| {
+                        literal_type(arg).or_else(|| {
+                            if d.captures.is_empty() { None } else {
+                                capture_source_type(arg, &empty, &mut budget, 0)
+                                    .filter(|ty| *ty == Type::Int)
+                            }
+                        })
+                    }).collect::<Option<Vec<_>>>()
                         .ok_or_else(|| error(e.pos, "E_INFER",
-                            "first direct call must have scalar literal arguments"))?;
+                            "first direct call must have scalar literals or admitted closed integer arguments"))?;
                     d.inferred = Some(types);
                 }
                 *name = d.hidden.clone();
@@ -571,6 +616,10 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             rewrite_expr(x, d)?;
             rewrite_expr(y, d)
         }
+        ExprKind::Sequence(s, tail) => {
+            rewrite_statements(s, d)?;
+            rewrite_expr(tail, d)
+        }
         ExprKind::Ternary(c, x, y) => {
             rewrite_expr(c, d)?;
             rewrite_expr(x, d)?;
@@ -589,6 +638,16 @@ fn rewrite_expr_inner(e: &mut Expr, d: &mut Direct) -> R<()> {
             for a in args { rewrite_expr(a, d)?; }
             Ok(())
         }
+        ExprKind::Index(base, index) => {
+            rewrite_expr(base, d)?;
+            rewrite_expr(index, d)
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            rewrite_expr(base, d)?;
+            for expr in [start, end, step].into_iter().flatten() { rewrite_expr(expr, d)?; }
+            Ok(())
+        }
+        ExprKind::Spread(source) => rewrite_expr(source, d),
         ExprKind::Lambda { .. } => Err(error(e.pos, "E_UNSUPPORTED",
             "nested or escaping lambda needs closure lowering")),
         ExprKind::StateRead(_) => Err(error(e.pos, "E_UNSUPPORTED",
@@ -628,6 +687,8 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
         ExprKind::Binary(_, a, b) => {
             return Ok(calls_any_named(a, names, d)? || calls_any_named(b, names, d)?);
         }
+        ExprKind::Sequence(s, tail) => return Ok(calls_any_named_statements(s, names, d)?
+            || calls_any_named(tail, names, d)?),
         ExprKind::Ternary(a, b, c) => {
             return Ok(calls_any_named(a, names, d)?
                 || calls_any_named(b, names, d)?
@@ -639,6 +700,16 @@ fn calls_any_named(e: &Expr, names: &BTreeSet<String>, depth: usize) -> R<bool> 
                 if calls_any_named(arg, names, d)? { return Ok(true); }
             }
         }
+        ExprKind::Index(base, index) => {
+            if calls_any_named(base, names, d)? || calls_any_named(index, names, d)? { return Ok(true); }
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            if calls_any_named(base, names, d)? { return Ok(true); }
+            for e in [start, end, step].into_iter().flatten() {
+                if calls_any_named(e, names, d)? { return Ok(true); }
+            }
+        }
+        ExprKind::Spread(item) => return calls_any_named(item, names, d),
         ExprKind::Array(args) | ExprKind::New(_, args) => {
             for arg in args {
                 if calls_any_named(arg, names, d)? { return Ok(true); }
@@ -767,6 +838,30 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
             free_names(a, names, depth + 1)?;
             free_names(b, names, depth + 1)?;
         }
+        ExprKind::Sequence(steps, tail) => {
+            let mut locals = BTreeSet::new();
+            for step in steps {
+                let mut used = BTreeSet::new();
+                match step {
+                    Stmt::Bind { name, init, .. } => {
+                        free_names(init, &mut used, depth + 1)?;
+                        names.extend(used.difference(&locals).cloned());
+                        locals.insert(name.clone());
+                        continue;
+                    }
+                    Stmt::Assign { name, value, .. } => {
+                        used.insert(name.clone());
+                        free_names(value, &mut used, depth + 1)?;
+                    }
+                    Stmt::Expr(value) => free_names(value, &mut used, depth + 1)?,
+                    _ => return Err(error(e.pos, "E_UNSUPPORTED", "invalid sequence step")),
+                }
+                names.extend(used.difference(&locals).cloned());
+            }
+            let mut used = BTreeSet::new();
+            free_names(tail, &mut used, depth + 1)?;
+            names.extend(used.difference(&locals).cloned());
+        }
         ExprKind::Ternary(c, a, b) => {
             free_names(c, names, depth + 1)?;
             free_names(a, names, depth + 1)?;
@@ -780,6 +875,15 @@ fn free_names(e: &Expr, names: &mut BTreeSet<String>, depth: usize) -> R<()> {
         ExprKind::Trap(a) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Ascribe(a, _, _) =>
             free_names(a, names, depth + 1)?,
+        ExprKind::Index(base, index) => {
+            free_names(base, names, depth + 1)?;
+            free_names(index, names, depth + 1)?;
+        }
+        ExprKind::Slice { base, start, end, step } => {
+            free_names(base, names, depth + 1)?;
+            for e in [start, end, step].into_iter().flatten() { free_names(e, names, depth + 1)?; }
+        }
+        ExprKind::Spread(item) => free_names(item, names, depth + 1)?,
         ExprKind::Call(_, args) | ExprKind::New(_, args) |
         ExprKind::Array(args) => {
             for arg in args { free_names(arg, names, depth + 1)?; }

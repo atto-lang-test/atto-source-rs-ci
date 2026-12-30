@@ -29,7 +29,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("atto-pkg-{}-{id}", std::process::id()));
+        // Use the physical parent so discovery reaches the package being tested.
+        let temp_root = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_root.join(format!("atto-pkg-{}-{id}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let f = Self { root };
         f.write(".atto.pkg.toml", "[package]\nname = \"storefront\"\nversion = \"1.2.3\"\n");
@@ -730,7 +732,8 @@ fn manifest_qualified_root_selectors_resolve_exactly_or_fail_ambiguous() {
         assert!(compile_package(f.root(), "src/main.atto").is_ok(), "{clause}");
     }
     f.write("src/main.atto", "import http as web, other.http as other from pkg '@org/project/package'; pub fnc main(): int { return web.answer() + other.answer(); }");
-    rejects(f.root(), "src/main.atto", "E_DUPLICATE");
+    // Two namespaces may export the same function name; each alias keeps its own.
+    assert!(compile_package(f.root(), "src/main.atto").unwrap().starts_with(b"\0asm"));
 }
 
 #[test]

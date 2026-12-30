@@ -271,6 +271,7 @@ pub mod mobile_step_v1;
 mod counted_ready;
 /// Explicit closed-world ready-only counted selection, no actor/worker scheduler.
 pub fn compile_counted_ready_v1(source: &str) -> Result<Vec<u8>, Diagnostic> { counted_ready::compile(source) }
+pub mod browser_worker;
 
 pub use diag::{Diagnostic, Pos};
 mod gradual_bounds;

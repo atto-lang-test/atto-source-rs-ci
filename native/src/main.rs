@@ -306,6 +306,18 @@ fn main() -> ExitCode {
             };
             return publish_artifact(output.ok_or("missing actor output")?, &object);
         }
+        if matches!(mode, "object" | "--check") {
+            if let Some(app) = frontend::actor_application::parse(&source)? {
+                if profile_seen || freestanding || checked_i64 {
+                    return Err("E_ACTOR_APP unsupported profile".into());
+                }
+                if mode == "--check" {
+                    println!("OK: one-message actor application");
+                    return Ok(());
+                }
+                return publish_artifact(output.ok_or("missing actor output")?, &app.object()?);
+            }
+        }
         let parsed = frontend::parse(&source).map_err(|e| e.to_string())?;
         let checked = mir::lower(parsed).map_err(|e| e.to_string())?;
         let _freestanding = freestanding;

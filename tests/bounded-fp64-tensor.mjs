@@ -96,6 +96,70 @@ function train(mutation=null){
  for(const i of [0,1,2,3,4,9,10,11,12,21])body.push(guard(i,cells[i],8));
  return fixture(cells,body);
 }
+// A quadratic unit on bipolar inputs learns XOR. The host unrolls a fixed
+// schedule and checks results. All forward, reverse and SGD steps operate
+// on guest memory. Slots 0..1 weights, 2..5 projections, 6..9 residuals,
+// 10..11 gradients, 12..23 training triples, 24 canary.
+function xorTraining(initial,mutation=''){
+ const samples=[[-1,-1,0],[-1,1,1],[1,-1,1],[1,1,0]];
+ const cells=[...initial,...Array(10).fill(0),...samples.flat(),91.25];
+ const body=[];
+ const square=x=>x*x;
+ const predict=(w,[a,b])=>square(w[0]*a+w[1]*b);
+ const loss=w=>samples.reduce((sum,s)=>sum+square(predict(w,s)-s[2]),0)/4;
+ const feature=(i,j)=>slot(12+3*i+j);
+ const projection=i=>'buf[0] * '+feature(i,0)+' + buf[1] * '+feature(i,1);
+ let w=initial.slice();
+ assert.ok(loss(w)>0.2);
+ for(let epoch=0;epoch<7;epoch++){
+   for(let i=0;i<4;i++){
+     const z=slot(2+i);
+     body.push(z+' = '+projection(i)+';');
+     body.push(slot(6+i)+' = '+z+' * '+z+' - '+feature(i,2)+';');
+   }
+   // d mean((z^2-y)^2)/dw = sum((z^2-y)*z*x), batch size 4.
+   const gradient=[];
+   for(let j=0;j<2;j++){
+     const terms=samples.map((s,i)=>slot(6+i)+' * '+slot(2+i)+' * '+feature(i,j));
+     body.push(slot(10+j)+' = '+terms.join(' + ')+';');
+     gradient.push(samples.reduce((acc,[a,b,y])=>{
+       const z=w[0]*a+w[1]*b;
+       return acc+(z*z-y)*z*[a,b][j];
+     },0));
+     // Independent central differences check both partials at every step.
+     const h=2**-18;
+     const shift=d=>w.map((x,k)=>j===k?x+d:x);
+     const numeric=(loss(shift(h))-loss(shift(-h)))/(2*h);
+     assert.ok(Math.abs(gradient[j]-numeric)<1e-8);
+     body.push(guard(10+j,gradient[j]));
+   }
+   for(let j=0;j<2;j++){
+     body.push(slot(j)+' = '+slot(j)+' - 0.125 * '+slot(10+j)+';');
+     w[j]-=0.125*gradient[j];
+     body.push(guard(j,w[j]));
+   }
+ }
+ for(let i=0;i<4;i++){
+   const z=slot(2+i);
+   body.push(z+' = '+projection(i)+';',z+' = '+z+' * '+z+';');
+   const prediction=predict(w,samples[i]);
+   assert.equal(Number(prediction>=0.5),samples[i][2]);
+   body.push(guard(2+i,prediction));
+ }
+ body.push(guard(24,91.25));
+ assert.ok(body.length<=128);
+ assert.ok(loss(w)<0.0001);
+ const source=fixture(cells,body);
+ if(!mutation){
+   run(source,42);
+   console.log('XOR initial='+initial+' epochs=7 accuracy=4/4 mse='+loss(w));
+   return;
+ }
+ const [before,after]=mutation;
+ const changed=source.replace(before,after);
+ assert.notEqual(changed,source);
+ return changed;
+}
 try{
  for(let m=0;m<=3;m++)for(let k=0;k<=3;k++)for(let n=0;n<=3;n++)run(matmul(m,k,n),42);
  run(matmul(2,2,2,'wrong-oracle'),7);
@@ -110,4 +174,15 @@ try{
  run(fixture([1,2],['buf[-1] = 0.0;']),null,'E_LAYOUT_BOUNDS');
  assert.equal(executions,71);assert.equal(rejections,2);
  console.log('ATTO_FP64_TENSOR_WASM_PASS executions='+executions+' rejections='+rejections+' authored_guards='+assertions+' matmul_shapes=64 training_epochs=3 weight_cells=4 mutants=6');
+ const asymmetric=[0.25,-0.125];
+ xorTraining([0.25,-0.25]);
+ xorTraining(asymmetric);
+ for(const mutation of [
+   ['buf[2] * buf[2]','buf[2] + buf[2]'],
+   ['buf[6] * buf[2] * buf[12]','buf[6] * buf[12]'],
+   ['buf[0] - 0.125','buf[0] + 0.125'],
+   ['buf[1] - 0.125 * buf[11]','buf[1] - 0.125 * buf[10]']
+ ])run(xorTraining(asymmetric,mutation),7);
+ assert.equal(executions,77);
+ console.log('ATTO_XOR_WASM_PASS runs=2 gradient_checks=28 mutants=4');
 }finally{rmSync(dir,{recursive:true,force:true});}

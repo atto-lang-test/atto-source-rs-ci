@@ -33,3 +33,22 @@ The final section of checkpoint.sh runs cluster.sh with the two addition binarie
 Each actor starts with two ordered inputs. After the first update, a source writes an independent fork, hibernates the original, then publishes the handoff. The controller kills its own first child with SIGKILL while that child holds a journal lease after publication. The survivors must recover the lease, check the ownership revision and child contents, and process the pending second input. They reopen every original and verify its final count, cached second reply and empty pending queue. The negative authorization check uses the old supervisor with the current revision. The script checks the forced exit status and the exact number of verified actors per source.
 
 The METRIC label identifies the original shard, including when another process verifies it. Each worker compares its descriptor count with its own baseline after retirement and recovery. The /proc readings are process samples including the observation itself. Retained RSS is not live allocation accounting. This test uses a finite two-message workload, shared storage and a post-publication failure. It cannot establish power-loss durability, remote consensus, continuous throughput or absence of leaks. The separate common-source copy-on-write prototype is not used by this fixture.
+
+## Linux allocation balance
+
+Run `bash native/tests/actor_receive/checkpoint.sh` from the repository root.
+On Linux with glibc the script builds a separate `--cfg fleet_memory` binary
+using the compiled subtraction counter. Four cycles in one process each start
+1,000 actors, publish their independent forks, hand off the originals and
+resume them. After each worker joins and the fleet returns, the test requires
+the same number of live Rust allocation blocks, requested bytes and open
+descriptors as before any actors were created. A timed channel receive warms
+thread-local state first. The cold and warm counts are both logged.
+
+RSS and anonymous RSS are observations in KiB. The final `malloc_trim(0)`
+is a diagnostic performed only in the test binary after all cycles. A decrease
+shows pages returned by the allocator. The result depends on the allocator
+and OS, so neither a specific RSS nor a successful trim is required. Allocation
+balance cannot detect offsetting ownership errors, direct C allocations,
+external mappings or resources outside this process. The separate three-process
+crash scenario runs with its usual allocator.

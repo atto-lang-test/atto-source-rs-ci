@@ -155,5 +155,13 @@ mkdir "$work/fleet"
 timeout 240 "$a" "$work/fleet" fleet start
 timeout 240 "$b" "$work/fleet" fleet resume
 if [[ $(uname -s) == Linux ]]; then
+    if [[ $(rustc --print cfg) == *'target_env="gnu"'* ]]; then
+        # Reuse the last emitted counter object (subtraction). Keep the
+        # counting allocator out of the normal binaries and crash checks.
+        rustc --edition=2021 -D warnings --cfg fleet_memory tests/actor_receive/checkpoint.rs \
+            --extern codec="$work/libcodec.rlib" -C "link-arg=$work/cranelift.o" -o "$work/memory"
+        mkdir "$work/retention"
+        timeout 300 "$work/memory" "$work/retention" fleet-memory
+    fi
     timeout 600 bash tests/actor_receive/cluster.sh "$a" "$b"
 fi

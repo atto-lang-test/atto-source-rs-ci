@@ -12,6 +12,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataDescription, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+#[allow(dead_code)] // used by the CLI and tests, not the library build
 pub(crate) mod regex_guest;
 mod telemetry;
 pub use crate::frontend::native_readonly::Plan as ReadonlyPlan;

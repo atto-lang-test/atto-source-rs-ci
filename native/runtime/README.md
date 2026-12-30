@@ -36,8 +36,8 @@ and host must be trusted together.
 ## Output and backpressure
 
 The raw application requires a connected, nonblocking stream socket on
-descriptor 1. Optional tracing with `ATTO_TRACE_ONE` uses a separate socket
-on descriptor 2. The trusted launcher owns the descriptors and must keep
+descriptor 1. Budget diagnostics and optional tracing with `ATTO_TRACE_ONE`
+use a separate socket on descriptor 2. The trusted launcher owns the descriptors and must keep
 them open and nonblocking, including every alias, throughout the call.
 The guest checks the flags and uses `send` with `MSG_DONTWAIT` and
 `MSG_NOSIGNAL`. It never changes the flags. A terminal, regular file,
@@ -83,3 +83,15 @@ This profile tests synchronous completion with one message per actor. It
 cannot establish concurrent scheduling, general async lowering, tenant
 isolation, durable execution, or hard real-time guarantees. Scalar analysis
 exports and alternate build profiles remain outside its scope.
+
+## Worker budget
+
+The host may set ATTO_WORKERS_MAX_CHILDREN to a single digit from 1 through 8.
+The default is 8. Invalid settings report E_SPAWN_POLICY. Each child reserves
+4608 logical heap bytes, 1024 stack bytes, eight mailbox bytes and one message.
+These units follow the scalar .NET profile and do not bound process memory.
+The closed group reserves before readiness. Excess demand rolls back earlier
+reservations and reports E_SPAWN_QUOTA before any receive or output.
+Both failures exit with status 1 even when the diagnostic socket is
+unavailable or full. The diagnostic text is best effort.
+The gate is local to this synchronous root invocation.

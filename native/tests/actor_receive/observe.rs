@@ -76,6 +76,8 @@ fn benchmark(guest: &Path) -> io::Result<()> {
 }
 
 fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
+    let denial = mode.strip_prefix("deny-");
+    let mode = denial.unwrap_or(mode);
     let (out, sender) = UnixStream::pair()?;
     let (events, trace) = UnixStream::pair()?;
     let out = (mode != "closed-output").then_some(out);
@@ -128,7 +130,15 @@ fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
         .map(|s| collect(s, trace_padding))
         .transpose()?
         .unwrap_or_default();
-    if mode == "inherit-output" {
+    if denial.is_some() {
+        assert_eq!(status.code(), Some(1));
+        assert!(output.is_empty());
+        assert!(matches!(
+            mode,
+            "full-trace" | "blocking-trace" | "closed-trace" | "writable-blocking-trace"
+        ));
+        assert!(events.is_empty());
+    } else if mode == "inherit-output" {
         assert_eq!(status.code(), Some(1));
         assert_eq!(events, b"ready Concurrent\nsent\nfailed\n");
     } else if output_full
@@ -154,10 +164,13 @@ fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
             b"ready Concurrent\nready Concurrent\nsent\nsent\noutput\ndone\ndone\n"
         );
     } else {
-        assert!(mode.is_empty() && status.success());
-        // Emit the completed transcript for the shell conformance oracle.
+        assert!(mode.is_empty());
+        // Preserve failures and their diagnostic transcripts for the shell oracle.
         io::stdout().write_all(&output)?;
         io::stderr().write_all(&events)?;
+        if !status.success() {
+            std::process::exit(status.code().expect("guest terminated by signal"));
+        }
     }
     Ok(elapsed)
 }

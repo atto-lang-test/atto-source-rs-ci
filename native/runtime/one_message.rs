@@ -5,6 +5,10 @@
 #[path = "../src/receive_admission_v1.rs"]
 mod admission;
 use admission::{FrameDispatcher, Kind, Mode, Outcome};
+#[allow(dead_code)]
+#[path = "../../src/actor_spawn_reservation.rs"]
+mod reservation;
+use reservation::{Charge, Gate};
 
 // This example is linked directly with rustc, without Cargo dependencies.
 // Per-call MSG_DONTWAIT | MSG_NOSIGNAL from the platform socket ABI. Do
@@ -26,6 +30,22 @@ const O_NONBLOCK: i32 = 0x4;
     )
 )))]
 compile_error!("the one-message runtime needs a nonblocking socket ABI");
+
+// Fixed logical charges for the scalar profile, not measurements of RSS.
+fn budget(n: u64) -> Charge {
+    Charge::new(4608 * n, 1024 * n, 8 * n, n).expect("bounded positive child count")
+}
+
+fn child_limit() -> Result<u64, ()> {
+    match std::env::var("ATTO_WORKERS_MAX_CHILDREN") {
+        Err(std::env::VarError::NotPresent) => Ok(8),
+        Ok(s) if matches!(s.as_bytes(), [b'1'..=b'8']) => Ok(u64::from(s.as_bytes()[0] - b'0')),
+        _ => {
+            let _ = try_record(2, "E_SPAWN_POLICY\n");
+            Err(())
+        }
+    }
+}
 
 extern "C" {
     fn atto_receive_one_v1(mail: i64) -> i64;
@@ -73,9 +93,32 @@ fn run(serial: i64, input: i64, count: i64) -> Result<(), ()> {
             trace = false;
         }
     };
+    let mut gate = Gate::<8, 1>::new(budget(child_limit()?));
+    // Preflight the closed group before constructing or publishing any child.
+    let mut permits = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        match gate.reserve(budget(1)) {
+            Ok(p) => permits.push(p),
+            Err(error) => {
+                for p in &permits {
+                    gate.retire(p).map_err(|_| ())?;
+                    gate.release_after_quiescence(p).map_err(|_| ())?;
+                }
+                if gate.usage() == [0; 4] && error == reservation::Error::Quota {
+                    let _ = try_record(2, "E_SPAWN_QUOTA\n");
+                }
+                return Err(());
+            }
+        }
+    }
     let mut children = Vec::with_capacity(count as usize);
-    for id in 1..=count {
-        children.push(FrameDispatcher::<i64, 1>::new(id as u64, 1, mode, 1, 0).map_err(|_| ())?);
+    for (index, p) in permits.iter().enumerate() {
+        let init = gate.begin_init(p).map_err(|_| ())?;
+        let actor = FrameDispatcher::<i64, 1>::new(index as u64 + 1, 1, mode, 1, 0);
+        if !gate.complete_init(&init, actor.is_ok()).map_err(|_| ())? {
+            return Err(());
+        }
+        children.push(actor.map_err(|_| ())?);
     }
     // One terminal receipt per child, reserved before publishing readiness.
     let mut tickets = Vec::with_capacity(children.len());
@@ -86,7 +129,11 @@ fn run(serial: i64, input: i64, count: i64) -> Result<(), ()> {
         });
     }
     let mut value = input;
-    for actor in &children {
+    for (actor, p) in children.iter().zip(&permits) {
+        let lease = gate
+            .try_enter_receive_checked(p)
+            .map_err(|_| ())?
+            .ok_or(())?;
         let ticket = actor.submit(Kind::Data, value).map_err(|_| ())?;
         event("sent\n");
         let outcome = actor
@@ -100,18 +147,25 @@ fn run(serial: i64, input: i64, count: i64) -> Result<(), ()> {
             return Err(());
         }
         actor.fence();
+        gate.retire(p).map_err(|_| ())?;
+        gate.finish_receive(&lease).map_err(|_| ())?;
         tickets.push(ticket);
     }
     let result = try_record(1, &value.to_string());
     if result.is_ok() {
         event("output\n");
     }
-    for (actor, ticket) in children.into_iter().zip(tickets) {
+    for ((actor, ticket), p) in children.into_iter().zip(tickets).zip(&permits) {
         actor.retire(ticket).map_err(|_| ())?;
         if !actor.checkpoint_ready() {
             return Err(());
         }
+        drop(actor);
+        gate.release_after_quiescence(p).map_err(|_| ())?;
         event(if result.is_ok() { "done\n" } else { "failed\n" });
+    }
+    if gate.usage() != [0; 4] {
+        return Err(());
     }
     result
 }

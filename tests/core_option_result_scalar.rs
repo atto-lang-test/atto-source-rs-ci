@@ -228,6 +228,9 @@ fn postfix_failure_and_prefix_success_are_independent() {
 #[test]
 fn conditional_ternary_only_evaluates_selected_branch_once() {
     let source = "fnc attempt(int n): int { stdio.println(n); return n; } pub fnc main(): int { ^? false ? attempt(99) : attempt(0); return? true ? attempt(42) : attempt(98); return 1; }";
+    let error = compile(source).expect_err("effects in ternary arms must be rejected");
+    assert_eq!(error.code, "E_IF_EFFECT", "{error}");
+    let source = "fnc attempt(int n): int { stdio.println(n); return n; } pub fnc main(): int { ^? attempt(false ? 99 : 0); return? attempt(true ? 42 : 98); return 1; }";
     let bytes = compile(source).unwrap_or_else(|e| panic!("{source}: {e}"));
     execute_guest_with_trace(&bytes, 42, "0\n42\n");
 }

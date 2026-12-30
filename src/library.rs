@@ -53,6 +53,8 @@ struct Unit {
 
 const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "identity", os: OsFilter::Any, source: include_str!("../stdlib/core/identity.atto") },
+    Unit { layer: Layer::Core, name: "size_math", os: OsFilter::Any, source: include_str!("../stdlib/core/size_math.atto") },
+    Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
@@ -225,6 +227,19 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
         } else if quoted.as_deref().is_some_and(is_reserved) {
             if source.len() != 1 {
                 return Err(err(pos, "E_IMPORT", "malformed builtin selector"));
+            }
+            // These sources are compiled by the bounded embedded .atto linker.
+            // Never send an explicit package or an unknown path to a loader.
+            if let Some(raw) = quoted.as_deref() {
+                if crate::import_link::TEST_SCALAR_ALIASES.contains(&raw) {
+                    return Ok(None);
+                }
+                if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
+                    && normalize(raw).and_then(|(layer, unit)| find(layer, unit, target_os())).is_none()
+                {
+                    return Err(err(pos, "E_UNSUPPORTED", format!(
+                        "unknown compiler-owned atto.std module '{raw}' (standard library import)")));
+                }
             }
             selector = quoted;
         } else if bare_reserved {
@@ -500,6 +515,10 @@ fn visit(
         return Err(err(imp.pos, "E_IMPORT", format!(
             "module binding '{}' must match library unit '{}'", imp.binding, unit.name)));
     }
+    let file_root = layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds");
+    if file_root && !imp.v2 {
+        return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
+    }
     if done.iter().any(|(l, n, _)| *l == layer && *n == unit.name) {
         return Ok(());
     }
@@ -516,7 +535,13 @@ fn visit(
     }
     stack.pop();
     let spans: Vec<_> = deps.iter().map(|d| (d.start, d.end)).collect();
-    done.push((layer, unit.name, blank(unit.source, &spans)));
+    let text = blank(unit.source, &spans);
+    // Canonical file-root exports have a namespace view only. The module
+    // container is internal to the existing linker, never a source export.
+    let text = if file_root {
+        format!("define module {} as\n{}\nend\n", unit.name, text)
+    } else { text };
+    done.push((layer, unit.name, text));
     Ok(())
 }
 

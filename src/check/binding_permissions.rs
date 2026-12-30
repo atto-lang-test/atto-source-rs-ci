@@ -1,6 +1,6 @@
 //! Independent binding and direct referent-write permissions.
-//! The current parser still supplies the historical compatibility bit.
-//! Do not interpret this refactor as strict-profile source admission.
+//! Only ordinary local class roots opt into separate referent permissions.
+use crate::ast::BindKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BindingPermissions {
     rebind: bool,
@@ -12,8 +12,16 @@ impl BindingPermissions {
         Self { rebind, write_referent }
     }
 
-    // Legacy direct field write permission followed name rebinding. Preserve
-    // this mapping until the entire source-profile migration is executable.
+    pub(super) const fn local(kind: BindKind, class: bool) -> Self {
+        let rebind = kind.can_rebind();
+        if cfg!(feature = "local-owner-permissions") && class {
+            // The parser already normalizes `const mut` and `val mut` to `val`.
+            Self::new(rebind, matches!(kind, BindKind::Val | BindKind::LetMutOwner))
+        } else {
+            Self::legacy(rebind)
+        }
+    }
+
     pub(super) const fn legacy(mutable: bool) -> Self {
         Self::new(mutable, mutable)
     }

@@ -187,7 +187,7 @@ pub(super) fn lower(f: &Func) -> R<Option<TGenerator>> {
                 locals += 1;
                 bindings.insert(name, Binding {
                     local: FIRST_LOCAL_WASM_SLOT + local,
-                    mutable: kind == BindKind::Let,
+                    mutable: kind.can_rebind(),
                 });
                 TGenStep::Set { local, value: assigned }
             }

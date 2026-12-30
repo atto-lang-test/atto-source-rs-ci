@@ -1,8 +1,17 @@
-// PREVIEW ONLY: illustrative proposal, not pinned-compiler support — explicit ownership and borrow operations.
+// LANGUAGE PREVIEW — compiles and runs in this browser playground.
+// Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
+// Read the parcel through a scoped loan, then hand off the owner.
+define class Parcel as
+  pub let int items = 3;
+end
+
 pub fnc main(): int {
-  let value = Array.of(1, 2, 3);
-  val borrowed = rt borrow value;
-  // Taking value invalidates later uses of the original binding.
-  val moved = rt take value;
-  return moved.length;
+  val parcel = new Parcel();
+  block {
+    val view = borrow! parcel;
+    guard view.items > 0 { return 0; }
+  }
+  val dispatched = take! parcel;
+  return dispatched.items;
 }
+// INVALID: reading parcel.items after dispatch uses a moved owner.

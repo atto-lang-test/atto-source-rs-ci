@@ -74,7 +74,7 @@ test('every published language preview reaches the pinned compiler and never fab
   // print the exact stdout and return the exact value. Every other preview
   // must still be rejected with a positioned diagnostic and no artifact.
   const oracle = new Map(profile.preview.filter(x => x.expect === 'exec').map(x => [x.name, x]));
-  assert.equal(oracle.size, 55, 'executable preview count changed: update the oracle deliberately');
+  assert.equal(oracle.size, 58, 'executable preview count changed: update the oracle deliberately');
   for (const name of previewNames) {
     await t.test(name, async () => {
       const path = 'examples/preview/' + name + '.atto';
@@ -269,6 +269,9 @@ test('four added guest previews reject invalid counterpart programs', async () =
 test('ownership, return query and upload examples reject invalid edits in both editors', async () => {
   const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
   for (const [name, before, after, code] of [
+    ['ownership', 'return dispatched.items', 'return parcel.items', 'E_MOVED'],
+    ['binary-data', 'u32_lane1(header)', 'u32_lane1(false)', 'E_TYPE'],
+    ['error-propagation', 'digit(ones)?', 'digit(false)?', 'E_TYPE'],
     ['typeof-operator', 'typeof value', 'typeof missing', 'E_TYPE_QUERY_UNBOUND'],
     ['ownership-bang-operators', 'moved.name', 'profile.name', 'E_MOVED'],
     ['freeze-share', 'freeze! take! port', 'freeze! config', 'E_FREEZE_PROOF'],

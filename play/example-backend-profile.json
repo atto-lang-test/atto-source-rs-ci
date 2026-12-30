@@ -44,7 +44,9 @@
   "preview": [
     {
       "name": "binary-data",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "2018915346",
+      "stdout": ""
     },
     {
       "name": "bitwise",
@@ -102,7 +104,9 @@
     },
     {
       "name": "ownership",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "3",
+      "stdout": ""
     },
     {
       "name": "typed-messages",
@@ -110,7 +114,9 @@
     },
     {
       "name": "error-propagation",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": "invalid digit\n"
     },
     {
       "name": "pattern-collections",

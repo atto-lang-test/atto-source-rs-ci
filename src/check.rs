@@ -606,6 +606,7 @@ fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos) -> R<T
 type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 
 struct Globals<'a> {
+    pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
     suspending: BTreeSet<(String, usize)>,
@@ -1736,6 +1737,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let total = next as usize;
 
     let g = Globals {
+        pure_indices: p.funcs.iter().enumerate()
+            .filter_map(|(i, f)| f.is_pure.then_some(i as u32)).collect(),
         sigs,
         overloads,
         presence_families,
@@ -2199,11 +2202,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // A pure declaration is a checked transitive effect contract, not a hint.
     // Inspect fully resolved typed calls, including branches that are never
     // executed at runtime. Other functions are impure unless declared pure.
-    let pure_indices: BTreeSet<u32> = p.funcs.iter().enumerate()
-        .filter_map(|(idx, f)| f.is_pure.then_some(idx as u32)).collect();
     for (idx, f) in p.funcs.iter().enumerate() {
         if !f.is_pure { continue; }
-        if f.is_generator || !pure_stmts(&funcs[idx].body, &pure_indices) {
+        if f.is_generator || !pure_stmts(&funcs[idx].body, &g.pure_indices) {
             return Err(Diagnostic::new(f.pos, "E_PURE",
                 format!("pure fnc '{}' cannot perform I/O, use shared state, or call an impure function", f.name)));
         }
@@ -6679,6 +6680,12 @@ impl<'a> FnCx<'a> {
             let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
             self.moved.values_mut().for_each(|origin| *origin = None);
             let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
+            // Check resolved operands before folding. Compiler-generated joins
+            // for unrelated control flow do not enter this source checker.
+            if ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
+                return Err(Diagnostic::new(pos, "E_IF_EFFECT",
+                    "value conditions and branches require verified pure expressions"));
+            }
             self.moved.values_mut().for_each(|origin| *origin = None);
             if a.ty != b.ty {
                 return Err(type_err(

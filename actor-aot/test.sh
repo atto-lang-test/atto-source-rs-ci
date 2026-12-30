@@ -36,15 +36,21 @@ run_actor(){
         "$dir/cancel" > "$dir/results" || { cat "$dir/results"; exit 1; }
         grep -Fx "test suspended_cancel_fences_wake_and_preserves_other_child ... ok" "$dir/results"
         grep -Fx "test direct_mail_survives_tenant_revocation ... ok" "$dir/results"
+        grep -Fx "test copied_reply_outlives_retired_sender ... ok" "$dir/results"
         grep "test result: ok" "$dir/results"
     fi
     "$dir/actor" > "$dir/out" 2> "$dir/trace"
     printf '%s' "$expected" | cmp - "$dir/out"
-    printf 'ready %s\nsent\noutput\ndone\n' "$mode" | cmp - "$dir/trace"
+    if [ "$name" = siblings ]; then
+        printf 'ready %s\nready %s\nsent\nsent\noutput\ndone\ndone\n' "$mode" "$mode" | cmp - "$dir/trace"
+    else
+        printf 'ready %s\nsent\noutput\ndone\n' "$mode" | cmp - "$dir/trace"
+    fi
     echo "$name $mode output=$expected"
 }
 run_actor ordinary 42 Concurrent ordinary.atto
 run_actor serial 42 Serial serial.atto
+run_actor siblings 42 Concurrent siblings.atto
 sed 's/A1/Counter/g;s/41/70/;s/+ 1/+ 13/' ordinary.atto > "$tmp/changed.atto"
 run_actor changed 83 Concurrent "$tmp/changed.atto"
 

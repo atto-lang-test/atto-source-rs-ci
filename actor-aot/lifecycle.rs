@@ -1,4 +1,4 @@
-//! One trusted host supervisor with one bounded integer mailbox.
+//! One trusted host supervisor with bounded sibling mailboxes.
 #[path = "../src/actor_placement.rs"]
 pub mod actor_placement;
 #[path = "../src/actor_slab_heap.rs"]
@@ -39,14 +39,14 @@ struct Worker {
 }
 struct Supervisor {
     broker: Broker,
-    child: Option<Worker>,
+    children: Vec<Worker>,
 }
 impl Supervisor {
     fn spawn(&mut self) {
         self.spawn_direct(Dispatch::Shared);
     }
     fn spawn_direct(&mut self, dispatch: Dispatch) {
-        assert!(self.child.is_none());
+        assert!(self.children.len() < 8);
         let mut cfg = Config::new(65536, 65536);
         cfg.commit_granule = 4096;
         cfg.handle_capacity = 2;
@@ -65,7 +65,7 @@ impl Supervisor {
             .attach(a, mode, if SERIAL { 1 } else { 2 }, 0)
             .unwrap();
         let mail = self.broker.allocate(a, 8).unwrap();
-        self.child = Some(Worker {
+        self.children.push(Worker {
             actor: a,
             grant,
             mail,
@@ -73,8 +73,8 @@ impl Supervisor {
         });
         eprintln!("ready {mode:?}");
     }
-    fn send(&mut self, value: i64) {
-        let w = self.child.as_mut().unwrap();
+    fn send(&mut self, index: usize, value: i64) {
+        let w = &mut self.children[index];
         assert!(w.pending.is_none());
         self.broker
             .with_loan(w.actor, &w.mail, Loan::Write, |mut cell| {
@@ -86,8 +86,8 @@ impl Supervisor {
         w.pending = Some(self.broker.enqueue(w.grant, Kind::Data).unwrap());
         eprintln!("sent");
     }
-    fn dispatch(&mut self) -> i64 {
-        let w = self.child.as_mut().unwrap();
+    fn dispatch(&mut self, index: usize) -> i64 {
+        let w = &mut self.children[index];
         let id = w.pending.take().unwrap();
         let turn = self.broker.begin(w.grant, id).unwrap();
         let value = self
@@ -104,20 +104,27 @@ impl Supervisor {
         reply
     }
     fn stop(&mut self) {
-        let w = self.child.take().unwrap();
-        self.broker.retire(w.actor).unwrap();
-        assert!(self.broker.enqueue(w.grant, Kind::Data).is_err());
-        eprintln!("done");
+        for w in self.children.drain(..) {
+            self.broker.retire(w.actor).unwrap();
+            assert!(self.broker.enqueue(w.grant, Kind::Data).is_err());
+            eprintln!("done");
+        }
     }
 }
 fn main() {
     let mut workers = Supervisor {
-        broker: Broker::new(CAP),
-        child: None,
+        broker: Broker::new(STAGES * CAP),
+        children: Vec::new(),
     };
-    workers.spawn();
-    workers.send(INPUT);
-    let output = workers.dispatch();
+    for _ in 0..STAGES {
+        workers.spawn();
+    }
+    let mut output = INPUT;
+    for stage in 0..STAGES {
+        // Only the scalar crosses heaps. All handles and loans stay with their owner.
+        workers.send(stage, output);
+        output = workers.dispatch(stage);
+    }
     print!("{output}");
     std::io::stdout().flush().unwrap();
     eprintln!("output");
@@ -129,11 +136,11 @@ fn suspended_cancel_fences_wake_and_preserves_other_child() {
     use actor_slab_temporal_heap::Error;
     let mut host = Supervisor {
         broker: Broker::new(2 * CAP),
-        child: None,
+        children: Vec::new(),
     };
     host.spawn();
-    host.send(INPUT);
-    let old = host.child.take().unwrap();
+    host.send(0, INPUT);
+    let old = host.children.pop().unwrap();
     let id = old.pending.unwrap();
     let t = host.broker.begin(old.grant, id).unwrap();
     let w = host.broker.park(old.grant, t).unwrap();
@@ -141,8 +148,8 @@ fn suspended_cancel_fences_wake_and_preserves_other_child() {
     assert_eq!(host.broker.retire(old.actor), Err(Error::Draining));
     assert!(host.broker.wake(old.grant, w).is_err());
     host.spawn();
-    host.send(INPUT);
-    let next = host.child.as_ref().unwrap();
+    host.send(0, INPUT);
+    let next = &host.children[0];
     assert_ne!(old.actor, next.actor);
     assert!(
         host.broker
@@ -153,7 +160,7 @@ fn suspended_cancel_fences_wake_and_preserves_other_child() {
     host.broker.cleaned(old.grant, id, clean, true).unwrap();
     host.broker.retire(old.actor).unwrap();
     assert!(host.broker.wake(old.grant, w).is_err());
-    assert_eq!(host.dispatch(), INPUT + DELTA);
+    assert_eq!(host.dispatch(0), INPUT + DELTA);
     host.stop();
 }
 
@@ -163,11 +170,11 @@ fn direct_mail_survives_tenant_revocation() {
     for dispatch in [Dispatch::Shared, Dispatch::Isolated] {
         let mut host = Supervisor {
             broker: Broker::new(3 * CAP),
-            child: None,
+            children: Vec::new(),
         };
         host.spawn_direct(dispatch);
-        host.send(INPUT);
-        let direct = host.child.as_ref().unwrap();
+        host.send(0, INPUT);
+        let direct = &host.children[0];
         assert_eq!(
             host.broker.placement(direct.actor).unwrap(),
             Placement::Direct(dispatch)
@@ -210,7 +217,42 @@ fn direct_mail_survives_tenant_revocation() {
             spawn(&mut host.broker, Trust::Trusted, hosted),
             Err(Error::Authority)
         );
-        assert_eq!(host.dispatch(), INPUT + DELTA);
+        assert_eq!(host.dispatch(0), INPUT + DELTA);
         host.stop();
     }
+}
+
+#[test]
+fn copied_reply_outlives_retired_sender() {
+    let mut host = Supervisor {
+        broker: Broker::new(2 * CAP),
+        children: Vec::new(),
+    };
+    host.spawn();
+    host.spawn();
+    let sender = &host.children[0];
+    let receiver = &host.children[1];
+    assert_ne!(sender.actor, receiver.actor);
+    assert_eq!(sender.mail.word(), receiver.mail.word());
+    assert!(
+        host.broker
+            .with_loan(receiver.actor, &sender.mail, Loan::Read, |_| ())
+            .is_err()
+    );
+    host.send(0, -1 - DELTA);
+    let reply = host.dispatch(0);
+    host.send(1, reply);
+    let old = host.children.remove(0);
+    host.broker.retire(old.actor).unwrap();
+    assert!(host.broker.enqueue(old.grant, Kind::Data).is_err());
+    let child = &host.children[0];
+    let saved = host
+        .broker
+        .with_loan(child.actor, &child.mail, Loan::Read, |cell| {
+            i64::from_le_bytes(std::array::from_fn(|i| cell.read(i).unwrap()))
+        })
+        .unwrap();
+    assert_eq!(saved, -1);
+    assert_eq!(host.dispatch(0), DELTA - 1);
+    host.stop();
 }

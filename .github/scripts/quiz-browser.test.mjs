@@ -41,7 +41,11 @@ try {
   if(questions[n][1].some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
   check(inputs.length===questions[n][1].length,'all options rendered');
   check($('difficulty').textContent==='Level: '+difficultyLabels[difficultyByQuestion.get(questions[n][0])],'difficulty follows question');
-  if(questions[n][1].length===10)check($('difficulty').textContent==='Level: '+difficultyLabels.Advanced,'advanced difficulty follows question');
+  // Ten-option questions occur at multiple difficulty levels.
+  if(difficultyByQuestion.get(questions[n][0])==='Advanced'){
+   check($('difficulty').textContent==='Level: Hard / Advanced / Difficult','advanced difficulty follows question');
+   check($('difficulty').querySelector('.level-advanced'),'advanced difficulty styling');
+  }
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');

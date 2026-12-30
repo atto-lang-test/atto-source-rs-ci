@@ -1405,18 +1405,19 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A reporting actor needs to write to the reports bucket. Which event can authorize that operation?",
-    correct: ["A supervisor delegates its authorized write access for that bucket"],
-    alternatives: ["Writing the bucket name into local configuration", "Joining a group that mentions the bucket"],
-    hint: "Who already has the right to delegate the operation?",
-    explanation: "Naming a resource identifies it. A validated capability establishes what the actor can do with it.",
-    diagram: `- **Actor** → _request write_ → authority checks scope
-- **Authorized grant** → _specific bucket_ → write permitted`,
-    example: `| Who | Role | Example |
+    prompt: "A reporting actor can read files in the reports bucket, but it can’t upload sales.csv. Which change lets it save the file there?",
+    correct: ["The host gives the actor permission to write to reports/sales.csv."],
+    alternatives: ["The host lets the actor list every file in reports.", "The host lets the actor write to archive/sales.csv.", "The actor sets its upload path to reports/sales.csv."],
+    hint: "Compare the action and the bucket in each choice. Do both match the upload?",
+    explanation: "The actor needs write permission for reports/sales.csv. Listing files only shows their names, and a grant for archive covers a different bucket. The actor can choose an upload path, but it can’t give itself permission to use it.",
+    diagram: `- **Read only** → _upload to reports_ → denied
+- **Write in archive** → _upload to reports_ → denied
+- **Write in reports** → _upload to reports_ → allowed`,
+    example: `| Permission | File covered | Can upload to reports? |
 | --- | --- | --- |
-| Trusted host | Sets limits | May write reports |
-| Supervisor | Narrows scope | Only today’s report |
-| Child actor | Uses the grant | Writes today’s report |`
+| Read | reports/sales.csv | No |
+| Write | archive/sales.csv | No |
+| Write | reports/sales.csv | Yes |`
   },
   {
     level: "Advanced",
@@ -2017,7 +2018,7 @@ function renderMarkdownDiagram(markdown){
     cell.textContent=value.trim();
     if (cell.tagName === "TD") {
       cell.className = index === 1 ? "purple" : "green";
-      if (["Must wait", "Conflict"].includes(cell.textContent)) cell.className = "conflict";
+      if (["Must wait", "Conflict", "No"].includes(cell.textContent)) cell.className = "conflict";
     }
     row.append(cell);
    });

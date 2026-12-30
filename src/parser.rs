@@ -2330,10 +2330,14 @@ impl Parser {
                 !(matches!(self.word_at(0), Some("fnc" | "method" | "mtd")) || *self.peek_at(1) == Tok::LParen || self.is_return_first_header())) {
                 return Err(Diagnostic::new(mpos, "E_OVERRIDE", "override requires a class instance method declaration"));
             }
-            // Inline actor mtd receive is the same sealed ingress as bare
-            // receive. Keep the visibility and duplicate checks below; never
-            // parse it as an ordinary callable method or strip a general mtd.
-            if actor && self.is_word("mtd") && self.word_at(1) == Some("receive") {
+            // Route a susp receive through the same sealed mailbox checks
+            // as mtd receive. A handler without a suspension point runs in
+            // one mailbox turn. Leave await/task expressions subject to the
+            // ordinary synchronous handler restrictions. Persistence hooks
+            // still require their separate susp fnc signature below.
+            if actor && matches!(self.word_at(0), Some("mtd" | "susp" | "suspends"))
+                && self.word_at(1) == Some("receive")
+            {
                 self.advance();
             }
             let word = self.word_at(0).map(str::to_owned);

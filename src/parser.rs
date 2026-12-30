@@ -851,16 +851,20 @@ impl Parser {
     }
 
     fn parse_type_until(&mut self, pipe_terminator: bool) -> R<Type> {
+        self.parse_type_in_context(pipe_terminator, false)
+    }
+
+    fn parse_type_in_context(&mut self, pipe_terminator: bool, formal: bool) -> R<Type> {
         if self.type_depth >= 32 {
             return Err(Diagnostic::new(self.pos(), "E_NESTING", "type nesting limit"));
         }
         self.type_depth += 1;
-        let result = self.parse_type_inner(pipe_terminator);
+        let result = self.parse_type_inner(pipe_terminator, formal);
         self.type_depth -= 1;
         result
     }
 
-    fn parse_type_inner(&mut self, pipe_terminator: bool) -> R<Type> {
+    fn parse_type_inner(&mut self, pipe_terminator: bool, formal: bool) -> R<Type> {
         let pos = self.pos();
         if self.eat(&Tok::Pipe) {
             return self.parse_callable_delimited(Tok::Pipe, pos, false);
@@ -916,9 +920,10 @@ impl Parser {
                 self.expect(Tok::Gt, "'>' after Option payload")?;
                 match inner {
                     Type::Int => Type::OptionInt,
+                    Type::Str => Type::OptionStr,
                     Type::ResultIntStr => Type::OptionResultIntStr,
                     _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT admits only Option<int> and Option<Result<int,string>>")),
+                        "browser ADT admits Option<int>, Option<string> and Option<Result<int,string>>")),
                 }
             }
             "Future" => {
@@ -1012,9 +1017,10 @@ impl Parser {
         };
         // Type-position '?' is Option sugar, never formal omission or
         // expression propagation. Reuse the existing executable ADT ABI only.
-        let ty = if !self.default_pair() && self.eat(&Tok::Question) {
+        let ty = if !(self.default_pair() || (formal && self.none_fallback())) && self.eat(&Tok::Question) {
             match ty {
                 Type::Int => Type::OptionInt,
+                Type::Str => Type::OptionStr,
                 Type::ResultIntStr => Type::OptionResultIntStr,
                 _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                     "type suffix '?' requires a supported Option payload in this backend")),
@@ -1022,7 +1028,7 @@ impl Parser {
         } else { ty };
         if matches!(self.peek(), Tok::Lt | Tok::LBracket)
             || (!pipe_terminator && *self.peek() == Tok::Pipe)
-            || (*self.peek() == Tok::Question && !self.default_pair()) {
+            || (*self.peek() == Tok::Question && !(self.default_pair() || (formal && self.none_fallback()))) {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
@@ -2324,10 +2330,14 @@ impl Parser {
                 !(matches!(self.word_at(0), Some("fnc" | "method" | "mtd")) || *self.peek_at(1) == Tok::LParen || self.is_return_first_header())) {
                 return Err(Diagnostic::new(mpos, "E_OVERRIDE", "override requires a class instance method declaration"));
             }
-            // Inline actor mtd receive is the same sealed ingress as bare
-            // receive. Keep the visibility and duplicate checks below; never
-            // parse it as an ordinary callable method or strip a general mtd.
-            if actor && self.is_word("mtd") && self.word_at(1) == Some("receive") {
+            // Route a susp receive through the same sealed mailbox checks
+            // as mtd receive. A handler without a suspension point runs in
+            // one mailbox turn. Leave await/task expressions subject to the
+            // ordinary synchronous handler restrictions. Persistence hooks
+            // still require their separate susp fnc signature below.
+            if actor && matches!(self.word_at(0), Some("mtd" | "susp" | "suspends"))
+                && self.word_at(1) == Some("receive")
+            {
                 self.advance();
             }
             let word = self.word_at(0).map(str::to_owned);
@@ -3508,23 +3518,26 @@ impl Parser {
                 || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
         if name_first {
             let (name, pos) = self.ident("a parameter name")?;
-            let omittable = !self.default_pair() && self.eat(&Tok::Question);
+            let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
-            let ty = self.parse_type()?;
+            let ty = self.parse_type_in_context(false, true)?;
             let mutable = self.eat_word("mut");
             return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
         }
-        let ty = self.parse_type()?;
+        let ty = self.parse_type_in_context(false, true)?;
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
-        let omittable = !self.default_pair() && self.eat(&Tok::Question);
+        let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
         self.finish_param(name, ty, mutable, omittable, allow_omittable, pos)
     }
 
     // Keep '?' tokens separate from propagation and ternary. Only adjacent
     // pairs in formal-default position are coalescing delimiters.
-    fn default_pair(&self) -> bool {
-        if *self.peek() != Tok::Question || *self.peek_at(1) != Tok::Question { return false; }
+    fn default_pair(&self) -> bool { self.adjacent_question(Tok::Question) }
+    fn none_fallback(&self) -> bool { self.adjacent_question(Tok::Assign) }
+
+    fn adjacent_question(&self, next: Tok) -> bool {
+        if *self.peek() != Tok::Question || *self.peek_at(1) != next { return false; }
         let a = &self.toks[self.i].pos;
         let b = &self.toks[self.i + 1].pos;
         a.line == b.line && a.col.checked_add(1) == Some(b.col)
@@ -3532,11 +3545,19 @@ impl Parser {
 
     fn default_literal(&mut self, ty: Type) -> R<DefaultLiteral> {
         let pos = self.pos();
-        if ty == Type::OptionInt && self.eat_word("None") {
+        if matches!(ty, Type::OptionInt | Type::OptionStr) && self.eat_word("None") {
             return Ok(DefaultLiteral::None);
         }
-        let wrapped = ty == Type::OptionInt && self.eat_word("Some");
+        let wrapped = matches!(ty, Type::OptionInt | Type::OptionStr) && self.eat_word("Some");
         if wrapped { self.expect(Tok::LParen, "'(' after Some")?; }
+        if ty == Type::OptionStr {
+            let Tok::Str(text) = self.peek().clone() else {
+                return Err(Diagnostic::new(pos, "E_DEFAULT_LITERAL", "expected a string literal default"));
+            };
+            self.advance();
+            if wrapped { self.expect(Tok::RParen, "')' after Some payload")?; }
+            return Ok(DefaultLiteral::Str(text));
+        }
         let negative = self.eat(&Tok::Minus);
         let n = match self.peek() {
             Tok::Int(Some(n)) if *n <= i64::MAX as u64 => {
@@ -3563,23 +3584,24 @@ impl Parser {
         }
         let mut none_default = None;
         let mut omission_default = None;
-        while self.default_pair() {
+        while self.default_pair() || self.none_fallback() {
+            let pair = self.default_pair();
             let p = self.pos();
             self.advance();
             let question_pos = self.pos();
             self.advance();
             let equal_pos = self.pos();
-            let omission = *self.peek() == Tok::Assign && question_pos.line == equal_pos.line
+            let omission = pair && *self.peek() == Tok::Assign && question_pos.line == equal_pos.line
                 && question_pos.col.checked_add(1) == Some(equal_pos.col);
             if omission { self.advance(); }
             if !allow_omittable || mutable || (omission && (!omittable || omission_default.is_some()))
-                || (!omission && (ty != Type::OptionInt || none_default.is_some() || omission_default.is_some())) {
+                || (!omission && (!matches!(ty, Type::OptionInt | Type::OptionStr) || none_default.is_some() || omission_default.is_some())) {
                 return Err(Diagnostic::new(p, "E_DEFAULT_CLAUSE", "invalid, duplicate or out-of-order default clause"));
             }
             let value = self.default_literal(ty)?;
             if omission { omission_default = Some(value); } else { none_default = Some(value); }
         }
-        if omittable && (!allow_omittable || mutable || !(matches!(ty, Type::OptionInt | Type::OptionResultIntStr)
+        if omittable && (!allow_omittable || mutable || !(matches!(ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)
             || (ty == Type::Int && omission_default.is_some()))) {
             return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
                 "omittable scalar requires a supported explicit default"));
@@ -3752,7 +3774,7 @@ impl Parser {
                         "empty item in Erlang-style callable body"));
                 }
                 let start = self.i;
-                let stmt = self.parse_stmt()?;
+                let stmt = self.parse_stmt(&out)?;
                 if self.i == start {
                     return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                         "callable body did not consume a statement"));
@@ -4114,7 +4136,7 @@ impl Parser {
             && self.word_at(3) == Some("loop")
             && *self.peek_at(4) == Tok::LParen;
         if !typed_loop && !inferred_loop {
-            out.push(self.parse_stmt()?);
+            out.push(self.parse_stmt(out)?);
             return Ok(());
         }
         let pos = self.pos();
@@ -4185,7 +4207,7 @@ impl Parser {
         Ok(Stmt::Return(value, pos))
     }
 
-    fn parse_stmt(&mut self) -> R<Stmt> {
+    fn parse_stmt(&mut self, previous: &[Stmt]) -> R<Stmt> {
         let pos = self.pos();
         // Lifecycle syntax is recognized, never executed (#2284).
         if self.lifecycle_start() {
@@ -4750,6 +4772,10 @@ impl Parser {
                                 pos,
                             })
                         }
+                        ExprKind::Index(base, _) if crate::bounded_sequence_guest::is_local(previous, &base) => {
+                            Err(Diagnostic::new(at, "E_IMMUTABLE",
+                                "persistent sequence elements cannot be assigned; construct a new value"))
+                        }
                         _ => Err(Diagnostic::new(
                             at,
                             "E_ASSIGN_TARGET",
@@ -4946,6 +4972,71 @@ impl Parser {
 
     /// Local binding: qualifier (IDENT (":"|"as") type_ref | [type_ref] IDENT) "=" expression.
     fn parse_binding(&mut self) -> R<Stmt> {
+        // A typed local sequence is kept distinct until scalar replacement.
+        // This lane does not apply to untyped literals or mutable referents.
+        if matches!(self.word_at(0), Some("const" | "val" | "let")) {
+            let annotated = matches!(self.peek_at(1), Tok::Ident(_))
+                && (*self.peek_at(2) == Tok::Colon || self.word_at(2) == Some("as"));
+            let at = if annotated { 3 } else { 1 };
+            use crate::bounded_sequence_guest::{VECTOR, LIST, MAP, SET};
+            let shape = match (self.word_at(at), self.peek_at(at + 1), self.word_at(at + 2), self.peek_at(at + 3)) {
+                (Some("Vector"), Tok::Lt, Some("int"), Tok::Gt) => Some((VECTOR, 4)),
+                (Some("List"), Tok::Lt, Some("int"), Tok::Gt) => Some((LIST, 4)),
+                (Some("Set"), Tok::Lt, Some("int"), Tok::Gt) => Some((SET, 4)),
+                (Some("Map"), Tok::Lt, Some("string"), Tok::Comma)
+                    if self.word_at(at + 4) == Some("int") && *self.peek_at(at + 5) == Tok::Gt => Some((MAP, 6)),
+                _ => None,
+            };
+            if let Some((marker, width)) = shape {
+                let pos = self.pos();
+                let kind = if self.eat_word("const") { BindKind::Const }
+                    else if self.eat_word("val") { BindKind::Val }
+                    else { self.advance(); BindKind::Let };
+                let before_type = if annotated {
+                    let name = self.ident("a variable name")?.0;
+                    self.advance();
+                    Some(name)
+                } else { None };
+                for _ in 0..width { self.advance(); }
+                let name = match before_type {
+                    Some(name) => name,
+                    None => self.ident("a variable name")?.0,
+                };
+                // Scalar replacement can erase the binding before the ordinary checker sees it.
+                if name == "_" {
+                    return Err(Diagnostic::new(pos, "E_WILDCARD_BINDING",
+                        "'_' is a pattern wildcard, not a whole local binding"));
+                }
+                if self.state_method && name == "s" {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW", "cannot shadow the critical lease binder"));
+                }
+                self.expect(Tok::Assign, "'=' before a sequence initializer")?;
+                let value = if marker == MAP && self.eat(&Tok::LBrace) {
+                    let mut entries = Vec::new();
+                    while !self.eat(&Tok::RBrace) {
+                        if entries.len() >= 2 * crate::bounded_sequence_guest::MAX_ELEMENTS {
+                            return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT", "too many local map entries"));
+                        }
+                        entries.push(self.parse_expr()?);
+                        self.expect(Tok::FatArrow, "'=>' after a map key")?;
+                        entries.push(self.parse_expr()?);
+                        if !self.eat(&Tok::Comma) {
+                            self.expect(Tok::RBrace, "'}' after a map entry")?;
+                            break;
+                        }
+                    }
+                    Expr { kind: ExprKind::Call(crate::bounded_sequence_guest::ENTRIES.into(), entries), pos }
+                } else {
+                    self.parse_bare_root(false)?
+                };
+                if kind == BindKind::Const && !crate::bounded_sequence_guest::constant_literal(&value) {
+                    return Err(Diagnostic::new(value.pos, "E_NON_CONST_INITIALIZER",
+                        "constant integer sequences require a literal with constant elements"));
+                }
+                let init = Expr { pos: value.pos, kind: ExprKind::Call(marker.into(), vec![value]) };
+                return Ok(Stmt::Bind { kind, name, ty: None, init, pos });
+            }
+        }
         self.parse_binding_with_initializer(None)
     }
 
@@ -4969,13 +5060,13 @@ impl Parser {
         };
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
-            if kind == BindKind::Val {
+            if kind == BindKind::Val && !cfg!(feature = "local-owner-permissions") {
                 self.warnings.push(Diagnostic::new(
                     self.pos(), "redundant_mut", "'val' already implies mutable contents",
                 ));
             }
             self.advance();
-            if kind == BindKind::Const {
+            if kind == BindKind::Const && !cfg!(feature = "local-owner-permissions") {
                 kind = BindKind::Val;
             }
         }
@@ -5071,6 +5162,10 @@ impl Parser {
             }
             Expr { kind: ExprKind::Ascribe(Box::new(init), Type::Int, false), pos }
         } else { init };
+        if ty.is_none() && matches!(&init.kind, ExprKind::Array(items) if items.is_empty()) {
+            return Err(Diagnostic::new(init.pos, "E_TYPE_INFERENCE",
+                "an empty literal needs an explicit collection and element type"));
+        }
         Ok(self.finish_binding(kind, name, ty, init, pos, explicit_mut))
     }
 
@@ -5081,6 +5176,20 @@ impl Parser {
                 bindings.push(pos);
             }
         }
+        // Preserve the qualifier only for initializers eligible for a fresh
+        // class root. This grants no authority to aliases or borrowed handles.
+        let kind = if cfg!(feature = "local-owner-permissions") && explicit_mut
+            && (matches!(init.kind, ExprKind::New(..) |
+                ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _))
+                || matches!(&init.kind, ExprKind::MethodCall(base, method, _)
+                    if method == "of" && matches!(&base.kind, ExprKind::Var(n) if n == "Map")))
+        {
+            match kind {
+                BindKind::Val => BindKind::ValMutOwner,
+                BindKind::Let => BindKind::LetMutOwner,
+                other => other,
+            }
+        } else { kind };
         Stmt::Bind { kind, name, ty, init, pos }
     }
 
@@ -9491,7 +9600,7 @@ mod lifecycle_tests {
                 (name, arg, dest, binding)
             );
             let mut p = Parser::new(lex(src).unwrap());
-            assert_eq!(p.parse_stmt().err().unwrap().code, "E_UNSUPPORTED");
+            assert_eq!(p.parse_stmt(&[]).err().unwrap().code, "E_UNSUPPORTED");
             for tail in ["!x", "!(x)", "! (x)", "!/*gap*/ x", " ! x"] {
                 let bad = src.replace(&format!("! {arg}"), tail);
                 assert!(preview(&bad).is_err(), "{bad}");

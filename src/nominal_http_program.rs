@@ -1040,15 +1040,19 @@ impl RootLower<'_, '_, '_> {
                 .jump(join, &[BlockArg::Value(result)]);
             self.lower.builder.switch_to_block(thrown);
             self.lower.builder.seal_block(thrown);
-            let code = constant(self.lower.builder, 1);
-            let message = self
-                .lower
-                .expression(&Guest::Text("source callable failed".into()))?;
-            let error = self.lower.allocate_record(
-                crate::nominal_frontend::ERROR_SCHEMA,
-                0,
-                &[code, message],
-            )?;
+            let error = if self.lower.imports.cli.is_some() {
+                self.lower.cli_trapped_error()?
+            } else {
+                let code = constant(self.lower.builder, 1);
+                let message = self
+                    .lower
+                    .expression(&Guest::Text("source callable failed".into()))?;
+                self.lower.allocate_record(
+                    crate::nominal_frontend::ERROR_SCHEMA,
+                    0,
+                    &[code, message],
+                )?
+            };
             let tag = constant(self.lower.builder, 0);
             let result = self.lower.allocate_record(schema, 0, &[tag, error])?;
             self.lower

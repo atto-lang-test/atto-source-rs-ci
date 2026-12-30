@@ -847,6 +847,15 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/std/json_text_object.atto",
+      "layer": "std",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/std/metrics.atto",
       "layer": "std",
       "imports": [],

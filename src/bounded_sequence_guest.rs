@@ -3,7 +3,7 @@
 //! Elements are ordinary checked scalar bindings. A persistent update
 //! creates a fresh binding for the changed element and keeps the other
 //! immutable bindings, so earlier sequence values remain available.
-use crate::ast::{BindKind, Expr, ExprKind, LambdaBody, Program, Stmt, Type, UnOp};
+use crate::ast::{BindKind, Expr, ExprKind, LambdaBody, OwnershipOp, Program, Stmt, Type, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const VECTOR: &str = "$atto_local_vector_binding";
@@ -315,6 +315,13 @@ impl Scope {
             }
             // Resolve the entire RHS against the old version before rebinding.
             let family = previous.family;
+            // Only a persistent operation on a closed sequence constructs
+            // a replacement here. An arrow from a named owner still fails.
+            let value = match &value.kind {
+                ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
+                    if matches!(rhs.kind, ExprKind::MethodCall(..)) => rhs.as_ref(),
+                _ => value,
+            };
             let elements = self.sequence(value, family, false)?;
             self.sequences.get_mut(name)?.elements = elements;
             return Some(());

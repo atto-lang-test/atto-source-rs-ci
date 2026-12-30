@@ -519,10 +519,10 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     ['val Vector<int> a = [1,2,3]; val Vector<int> b = a.filter(|x| -> x == 2); val total = b.reduce(0, |acc,v| -> acc + 10 * v); return total + a[2];', 23n],
     ['val Vector<int> a = [9223372036854775807]; val Vector<int> b = a.filter(|x| -> x < 0); val total = b.reduce(1, |acc,v| -> acc + v); return total;', 1n],
     ['const Vector<int> empty = []; val Vector<int> next = empty.appended(42); return next[0];', 42n],
-    ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; current = current.updated(0,9); return seed[0]+current[0];', 10n],
+    ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; set current <- current.updated(0,9); return seed[0]+current[0];', 10n],
     ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
     ['val List<int> original = [2,3]; val List<int> prefixed = original.prepended(1); val List<int> empty = []; return prefixed[0]+original[0];', 3n],
-    ['let Vector<int> a = [4,8]; val Vector<int> old = a; a = a.updated(0,a[1]); return old[0]+a[0];', 12n],
+    ['let Vector<int> a = [4,8]; val Vector<int> old = a; set a <- a.updated(0,a[1]); return old[0]+a[0];', 12n],
   ];
   const rejected = [
     'val Map<string,int> m = {"x" => 1}; return m.get("absent").unwrap();',
@@ -538,7 +538,8 @@ test('persistent integer sequences keep prior snapshots and distinguish List fro
     'val Vector<int> a = []; return a[0];',
     'val Vector<int> a = [1]; return a[1];',
     'val Vector<int> a = [1]; val i = 0; return a[i];',
-    'val Vector<int> a = [1]; a = a.updated(0,2); return a[0];',
+    'let Vector<int> a = [1]; val Vector<int> b = [2]; set a <- b; return a[0];',
+    'val Vector<int> a = [1]; set a <- a.updated(0,2); return a[0];',
     'let Vector<int> a = [1]; a[0] = 2; return a[0];',
     'val Vector<int> a = [1]; val Vector<int> b = a.updated(1,3); return a[0];',
     'const Vector<int> a = [true]; return 1;',

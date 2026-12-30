@@ -212,7 +212,7 @@
         {
           "id": "higher-order-function",
           "title": "Higher-order function",
-          "description": "Pass behavior as a typed callable (advanced callable syntax may be unsupported).",
+          "description": "Pass a transformation to apply twice using a typed function object.",
           "expected": 42,
           "stdout": ""
         },
@@ -261,7 +261,7 @@
         {
           "id": "continuation",
           "title": "Continuation / CPS",
-          "description": "Make the remaining computation explicit using a continuation callable.",
+          "description": "Pass the remaining computation as an explicit continuation object.",
           "expected": 42,
           "stdout": ""
         },
@@ -336,7 +336,7 @@
         {
           "id": "entity-component-system",
           "title": "Entity component system (ECS)",
-          "description": "Join component columns by entity index in a separate system.",
+          "description": "Join position and velocity columns by entity in a movement system.",
           "expected": 42,
           "stdout": ""
         },
@@ -793,7 +793,7 @@
       {
         "id": "higher-order-function",
         "path": "play/examples/patterns/higher-order-function.atto",
-        "blob": "0726207456b69dcaa8a5578a0c3669d5356564e2"
+        "blob": "41bf09d75f53b14af0526e5b688537765681d31d"
       },
       {
         "id": "closure",
@@ -828,7 +828,7 @@
       {
         "id": "continuation",
         "path": "play/examples/patterns/continuation.atto",
-        "blob": "753eb94958bc72b727ed0b80ed7ecb7283796a2e"
+        "blob": "d2a93e1b27a298755cff712198c9945b13a40601"
       },
       {
         "id": "fold",
@@ -878,7 +878,7 @@
       {
         "id": "entity-component-system",
         "path": "play/examples/patterns/entity-component-system.atto",
-        "blob": "244c84711dc48cc72b02d9e31dd0019b68cc7692"
+        "blob": "649a327387955a750063727f024a0b16ad3a9d50"
       },
       {
         "id": "data-pipeline",
@@ -1093,6 +1093,9 @@
     "lens",
     "immutable-transform",
     "dependency-injection",
-    "ports-adapters"
+    "ports-adapters",
+    "higher-order-function",
+    "continuation",
+    "entity-component-system"
   ]
 }

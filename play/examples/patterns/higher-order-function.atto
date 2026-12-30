@@ -1,9 +1,19 @@
-// DESIGN PATTERN — unverified teaching example
-// Higher-order function: Pass behavior as a typed callable (advanced callable syntax may be unsupported).
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Higher-order function: Pass a transformation to apply twice using a typed function object.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
-fnc double(int n): int { return n * 2; }
-fnc apply(fnc(int) -> int transform, int value): int { return transform(value); }
+// The browser uses a concrete call method in place of an indirect fnc value.
+define class Add as
+  final int amount;
+  constructor(int amount) { self.amount = amount; }
+  pub call(int n): int { return n + self.amount; }
+end
+
+fnc apply_twice(Add transform, int value): int {
+  return transform.call(transform.call(value));
+}
+
 pub fnc main(): int {
-  return apply(double, 21);
+  val step = new Add(6);
+  return apply_twice(step, 30);
 }

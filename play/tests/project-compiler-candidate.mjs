@@ -85,8 +85,8 @@ for (const id of catalog.browser_repairs) {
   assert.ok(deniedPatterns.delete(id), 'repair must replace one historical denial: ' + id);
   expectedPatterns.add(id);
 }
-assert.equal(expectedPatterns.size, 65);
-assert.equal(deniedPatterns.size, 3);
+assert.equal(expectedPatterns.size, 68);
+assert.equal(deniedPatterns.size, 0);
 let patternRuns = 0;
 let patternDenials = 0;
 for (const entry of catalog.groups.flatMap(group => group.patterns)) {

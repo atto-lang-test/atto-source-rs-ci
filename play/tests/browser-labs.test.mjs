@@ -21,7 +21,7 @@ test('picker, deployment and browser cases agree', async () => {
   const html = await read('index.html');
   assert.deepEqual((await readdir(new URL('examples/labs/', root))).sort(),
     Object.keys(labs).map(key => key.slice(5) + '.atto').sort());
-  assert.equal(new Set(repairs).size, 17);
+  assert.equal(new Set(repairs).size, 20);
   assert.equal(Object.keys(labs).length, 23);
   for (const key of catalog.browser_repairs) assert.ok(catalog.requalification.structured_rejections.includes(key));
   assert.deepEqual(JSON.parse(app.match(/const LABS = new Set\((.*)\);/)[1]), Object.keys(labs));

@@ -15,7 +15,10 @@ try {
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
  check(count>=174&&count===questions.length,'question count');
- check(document.querySelector('main > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
+ check(document.querySelector('#welcome > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
+ check(!$('welcome').hidden&&$('game').hidden,'welcome before play');
+ $('start').click();
+ check($('welcome').hidden&&!$('game').hidden,'start opens quiz');
  check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
  const tiers=['Easy','Intermediate','Advanced'];
  const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=difficultyByQuestion.get(q[0]),rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>difficultyByQuestion.get(q[0]))).size===tiers.length,'all difficulty tiers present');};
@@ -37,13 +40,21 @@ try {
   if(questions[n][1].some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
   if(questions[n][1].some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
   check(inputs.length===questions[n][1].length,'all options rendered');
-  check($('difficulty').textContent==='Level: '+difficultyByQuestion.get(questions[n][0]),'difficulty follows question');
-  if(questions[n][1].length===10)check($('difficulty').textContent==='Level: Advanced','advanced difficulty follows question');
+  check($('difficulty').textContent==='Level: '+difficultyLabels[difficultyByQuestion.get(questions[n][0])],'difficulty follows question');
+  if(questions[n][1].length===10)check($('difficulty').textContent==='Level: '+difficultyLabels.Advanced,'advanced difficulty follows question');
   for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');
   if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
-  $('explanation-box').open=true;const diagram=explanationDiagrams[questions[n][0]];check($('text-diagram').hidden===!diagram,'diagram visibility');if(diagram)check($('text-diagram').textContent===diagram,'diagram content');
+  $('explanation-box').open=true;
+  const prompt=questions[n][0],diagram=explanationDiagrams[prompt];
+  const graphic=prompt.startsWith('If a checkout actor spawns')?'spawn-map':
+    prompt==='What are the five correctness-by-construction pillars?'?'pillar-map':
+    prompt==='Is a separate actor heap by itself a security sandbox?'?'tenant-security-diagram':
+    diagram?.startsWith('| ')?'placement-tables':diagram?.startsWith('- ')?'supervision-tree':null;
+  if(graphic)check($(graphic)&&!$(graphic).hidden,'missing '+graphic);
+  check($('text-diagram').hidden===(!diagram||!!graphic),'diagram visibility');
+  if(diagram)check($('text-diagram').textContent===diagram,'diagram content');
   if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
   if(n===0){check(!$('edit').hidden,'edit available');$('edit').click();check(!$('check').disabled&&$('edit').hidden&&$('next').hidden,'editing unlocks');check([...$('options').querySelectorAll('input:checked')].length===questions[n][2].length,'edit preserves selections');$('check').click();check($('feedback').textContent.startsWith('Correct!'),'recheck correct');}
   const order=inputs.map(x=>x.value).join(',');
@@ -53,6 +64,8 @@ try {
  check(!$('result').hidden&&$('score').textContent.includes(count+' / '+count),'final score');
  const beforeRetry=questions.map(q=>q[0]).join('|'),random=Math.random;
  Math.random=()=>0;$('retry').click();Math.random=random;
+ check(!$('welcome').hidden&&$('game').hidden,'retry returns to welcome');
+ $('start').click();
  check(!$('game').hidden&&$('bar').value===0,'restart');
  checkTierOrder();
  check(questions.map(q=>q[0]).join('|')!==beforeRetry,'retry reshuffles within tiers');
@@ -64,7 +77,7 @@ try {
 `;
 test('Chromium completes quiz, checks hints, diagrams, scoring and restart',async t=>{
  const files=new Map();
- for(const [path,type] of [['quiz/index.html','text/html'],['quiz/quiz.js','text/javascript'],['quiz/quiz.css','text/css'],['quiz/actor-execution.svg','image/svg+xml'],['quiz/rebind.svg','image/svg+xml'],['assets/site.css','text/css']]){
+ for(const [path,type] of [['quiz/index.html','text/html'],['quiz/quiz.js','text/javascript'],['quiz/quiz.css','text/css'],['quiz/actor-execution.svg','image/svg+xml'],['quiz/tenant-security.svg','image/svg+xml'],['quiz/rebind.svg','image/svg+xml'],['assets/site.css','text/css']]){
   let bytes=await readFile(join(root,path));
   if(path==='quiz/index.html')bytes=Buffer.from(bytes.toString().replace('</body>','<script defer src="driver.js"></script></body>'));
   files.set('/'+path,[bytes,type]);

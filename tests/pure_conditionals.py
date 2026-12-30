@@ -39,4 +39,10 @@ with TemporaryDirectory() as tmp:
         source.write_text("pub fnc main(int x):int{return "+expr+";}")
         rejection = invoke("ir")
         assert rejection.returncode == 1 and not rejection.stdout, (expr,rejection)
+    for marker in ["", "do"]:
+        source.write_text("pub fnc main(int x):int{if x < 0 do return 1; elif x eq 0 do return 2; else "
+                          +marker+" return 3; fi}")
+        for x,want in [(-1,1),(0,2),(1,3)]:
+            r=invoke("run",x)
+            assert r.returncode==0 and r.stdout.strip()==str(want),r
     print("396 JIT outcomes and 6 no-IR rejections passed")

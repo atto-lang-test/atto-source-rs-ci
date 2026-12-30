@@ -387,6 +387,7 @@ pub(crate) struct Parser<'a> {
     attached_scalar_values: bool,
     conditional_ternary: bool,
     value_region: bool,
+    task_count: usize,
     ordinary_bool_profile: bool,
     finite_matcher_profile: bool,
     portable_unresolved: Option<(&'a str, usize)>,
@@ -483,6 +484,7 @@ impl<'a> Parser<'a> {
             attached_scalar_values: false,
             conditional_ternary: false,
             value_region: false,
+            task_count: 0,
             ordinary_bool_profile: false,
             finite_matcher_profile: false,
             portable_unresolved: None,
@@ -1118,6 +1120,7 @@ impl<'a> Parser<'a> {
             return Err("expression depth budget exceeded".into());
         }
         self.expect(Token::Word("sync"))?;
+        self.task_count += 1;
         if self.value_region {
             return Err("E_IF_EFFECT: task in value chain".into());
         }
@@ -3160,21 +3163,42 @@ impl<'a> Parser<'a> {
             locals.insert(name, slot);
         }
         let result = if self.take(Token::Word("if"))? {
-            let condition = self.ordinary_bool_expr(&locals, 0)?;
-            self.expect(Token::Word("then"))?;
-            self.expect(Token::Word("return"))?;
-            let yes = self.expr(0, 0)?;
-            self.expect(Token::Punct(b';'))?;
+            let mut arms = Vec::new();
+            let mut marker = "then";
+            loop {
+                if arms.len() >= 127 {
+                    return Err("E_VALUE_ARM: too many branches".into());
+                }
+                let condition = match self.current {
+                    Token::Word("true" | "false") | Token::UnicodeNot | Token::Punct(b'(') =>
+                        self.ordinary_bool_expr(&locals, 0)?,
+                    Token::Word(key) if locals.contains_key(key) =>
+                        self.ordinary_bool_expr(&locals, 0)?,
+                    _ => {
+                        let lhs = self.expr(0, 0)?;
+                        self.scalar_comparison(lhs, 0)?
+                    }
+                };
+                if arms.is_empty() && self.current == Token::Word("do") { marker = "do"; }
+                self.expect(Token::Word(marker))?;
+                self.expect(Token::Word("return"))?;
+                let yes = self.expr(0, 0)?;
+                self.expect(Token::Punct(b';'))?;
+                arms.push((condition, yes));
+                if !self.take(Token::Word("elif"))? { break; }
+            }
             self.expect(Token::Word("else"))?;
+            if marker == "do" && !self.newline_before_current {
+                self.take(Token::Word("do"))?;
+            }
             self.expect(Token::Word("return"))?;
-            let no = self.expr(0, 0)?;
+            let mut tail = self.expr(0, 0)?;
             self.expect(Token::Punct(b';'))?;
             self.expect(Token::Word("fi"))?;
-            self.node(Expr::Choose(
-                Box::new(condition),
-                Box::new(yes),
-                Box::new(no),
-            ))?
+            for (test, yes) in arms.into_iter().rev() {
+                tail = self.node(Expr::Choose(Box::new(test), Box::new(yes), Box::new(tail)))?;
+            }
+            tail
         } else {
             self.expect(Token::Word("return"))?;
             let condition = self.ordinary_bool_expr(&locals, 0)?;
@@ -3763,11 +3787,15 @@ impl<'a> Parser<'a> {
                 self.finish_named_aggregate("Record", name, None, false)?;
                 continue;
             }
+            let tasks_before = self.task_count;
             let was_ternary = std::mem::replace(&mut self.conditional_ternary, true);
             let mut initializer = self.expr(0, 0)?;
             if matches!(self.current, Token::Punct(b'<' | b'>') | Token::Word("eq" | "neq")) {
                 let condition = self.scalar_comparison(initializer, 0)?;
                 self.expect(Token::Punct(b'?'))?;
+                if self.task_count != tasks_before {
+                    return Err("E_IF_EFFECT: task in conditional predicate".into());
+                }
                 let previous = std::mem::replace(&mut self.value_region, true);
                 let yes = self.expr(0, 0)?;
                 self.expect(Token::Punct(b':'))?;

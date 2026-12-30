@@ -11,7 +11,7 @@ test('the boundary corpus calls every exported policy function',()=>{
   for(const n of names)assert.match(edges,new RegExp('\\b'+n+'\\('),n);
 });
 test('every boundary case has its own exit code, distinct from success',()=>{
-  const codes=[...edges.matchAll(/then return (\d+); fi$/gm)].map(m=>Number(m[1]));
+  const codes=[...edges.matchAll(/do return (\d+); fi$/gm)].map(m=>Number(m[1]));
   assert.deepEqual(codes,Array.from({length:137},(_,i)=>100+i));
   assert.ok(edges.endsWith('  return 42;\n}\n'));
 });

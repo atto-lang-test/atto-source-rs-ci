@@ -75,3 +75,23 @@ target/debug/orescranelift --router <pinned-routing-package> --runtime
 <pinned-native-runtime-path> --output <receipt-directory> --sanitize`. Each
 fixture is compiled to an object and linked with only the shared runtime and
 the entry wrapper. Expected stdout is compared byte-for-byte.
+
+The nominal source linker admits the compiler-owned alloc/string module from
+atto-common-source revision 5848329e3954efc2d05f255d48926325b22fe1a2.
+It uses canonical explicit borrows and executable shared UTF-8 validation.
+The checked scalar Array.get_copy/Option.unwrap_or, owned array field
+replacement, while loops, and bit operations are emitted from that source.
+The actual bounded HTML TextBuffer fixture performs its own byte staging and
+ownership transfer before commit.
+
+For a hosted source graph, ordinary tail-output fnc/method bodies are compiled
+as preparation of their actual typed output value. Call sites in the root
+or receive continuation await the corresponding native stdout/stderr
+provider on scheduler carriers. The runtime retains bounded owned lines
+across backpressure; no source String handle escapes to the output service.
+General multi-output ordinary functions currently require further
+continuation transformation. Standalone synchronous routine output uses the
+ordinary native process endpoint.
+
+The process prelude uses native checked monotonic/realtime clock values and
+one process-wide String ID namespace shared with actor state.

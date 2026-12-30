@@ -363,8 +363,7 @@ impl RootLower<'_, '_> {
             _ => Err(format!("E_HTTP_ROOT_AWAIT_TYPE {ty:?}")),
         }
     }
-    fn println(&mut self, ty: Ty, expression: &Guest) -> Result<(), String> {
-        let value = self.lower.expression(expression)?;
+    fn println_value(&mut self, ty: Ty, stderr: bool, value: Value) -> Result<(), String> {
         let stdout = self
             .lower
             .imports
@@ -380,13 +379,13 @@ impl RootLower<'_, '_> {
         one_guard(self.lower.builder, text, self.lower.fail);
         let (pc, resume) = self.resumes.add(self.lower.builder)?;
         let pc = constant(self.lower.builder, pc);
-        let function = self
+        let runtime = self
             .lower
             .imports
             .http
             .as_ref()
-            .ok_or("E_HTTP_ROOT_RUNTIME")?
-            .println;
+            .ok_or("E_HTTP_ROOT_RUNTIME")?;
+        let function = if stderr { runtime.log } else { runtime.println };
         let status = call(self.lower.builder, function, &[text, pc]);
         self.await_stage(status, resume);
         let function = self
@@ -411,7 +410,17 @@ impl RootLower<'_, '_> {
                 Instruction::Eval(Guest::Await(ty, future)) => {
                     self.await_value(*ty, future)?;
                 }
-                Instruction::Eval(Guest::Print(ty, value)) => self.println(*ty, value)?,
+                Instruction::Eval(Guest::Print(ty, stderr, expression)) => {
+                    let value = self.lower.expression(expression)?;
+                    self.println_value(*ty, *stderr, value)?;
+                }
+                Instruction::Eval(Guest::Call(function, args))
+                    if self.lower.prepared_outputs[*function].is_some() =>
+                {
+                    let output = self.lower.prepared_outputs[*function].unwrap();
+                    let value = self.lower.call_guest(*function, args)?;
+                    self.println_value(output.ty, output.stderr, value)?;
+                }
                 Instruction::Return(None) => {
                     self.end_scratch()?;
                     self.return_status(ROOT_COMPLETED);
@@ -524,6 +533,7 @@ fn emit_root(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
     ids: &[Option<FuncId>],
+    prepared_outputs: &[Option<PreparedOutput>],
     function: &Function,
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<(), String> {
@@ -583,6 +593,7 @@ fn emit_root(
         builder: &mut builder,
         imports: refs,
         functions,
+        prepared_outputs: prepared_outputs.to_vec(),
         texts: text,
         locals: LocalStorage::Root(storage),
         array_context,
@@ -719,13 +730,15 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         | Guest::TextLength(value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
-        | Guest::Print(_, value)
+        | Guest::Print(_, _, value)
         | Guest::ToText(_, value)
         | Guest::InterfaceCast(_, _, value)
         | Guest::Await(_, value)
         | Guest::ArrayPop(_, value) => local_reads(value, reads),
         Guest::Binary(_, lhs, rhs)
         | Guest::ArrayGet(lhs, rhs)
+        | Guest::ArrayGetCopy(_, lhs, rhs)
+        | Guest::SumUnwrapOr(_, lhs, rhs)
         | Guest::ArrayAdd(lhs, rhs)
         | Guest::StartsWith(lhs, rhs) => {
             local_reads(lhs, reads);
@@ -755,7 +768,7 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
                 local_reads(value, reads);
             }
         }
-        Guest::Int(_) | Guest::Text(_) => {}
+        Guest::Int(_) | Guest::Text(_) | Guest::Process(_) => {}
     }
 }
 fn statement_reads(code: &[Instruction], reads: &mut BTreeSet<usize>) {
@@ -769,6 +782,26 @@ fn loop_live(body: &[Instruction], after: &BTreeSet<usize>) -> BTreeSet<usize> {
     loop {
         let mut next = live_before(body, &live, after);
         next.extend(after);
+        if next == live {
+            return next;
+        }
+        live = next;
+    }
+}
+
+fn for_live(
+    condition: &Guest,
+    step: &[Instruction],
+    body: &[Instruction],
+    after: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let mut live = after.clone();
+    local_reads(condition, &mut live);
+    loop {
+        let step_live = live_before(step, &live, after);
+        let mut next = live_before(body, &step_live, after);
+        next.extend(after);
+        local_reads(condition, &mut next);
         if next == live {
             return next;
         }
@@ -799,7 +832,7 @@ fn live_before(
                 live.clear();
                 local_reads(value, &mut live);
             }
-            Instruction::SetField(_, _, receiver, value) => {
+            Instruction::SetField(_, _, _, receiver, value) => {
                 local_reads(receiver, &mut live);
                 local_reads(value, &mut live);
             }
@@ -814,11 +847,8 @@ fn live_before(
             // These general loop/catch forms are not yet suspendable actor
             // control regions. Keep their analysis conservative.
             Instruction::For(init, condition, step, body) => {
-                let mut joined = live_before(body, &live, break_exit);
-                joined.extend(live_before(step, &live, break_exit));
-                local_reads(condition, &mut joined);
-                joined.extend(live);
-                live = live_before(init, &joined, break_exit);
+                let header = for_live(condition, step, body, &live);
+                live = live_before(init, &header, break_exit);
             }
             Instruction::ForEach(_, _, _, array, body) => {
                 live.extend(live_before(body, &live, break_exit));
@@ -1058,6 +1088,91 @@ impl ActorLower<'_, '_, '_> {
             _ => Err(format!("E_HTTP_ACTOR_AWAIT_TYPE {ty:?}")),
         }
     }
+    fn println_value(
+        &mut self,
+        ty: Ty,
+        stderr: bool,
+        value: Value,
+        live_after: &BTreeSet<usize>,
+    ) -> Result<(), String> {
+        let output = self
+            .lower
+            .imports
+            .stdout
+            .as_ref()
+            .ok_or("E_HTTP_ACTOR_STDOUT")?;
+        let text = match ty {
+            Ty::Text => value,
+            Ty::Int => call(self.lower.builder, output.from_int, &[value]),
+            Ty::Bool => call(self.lower.builder, output.from_bool, &[value]),
+            _ => return Err("E_HTTP_ACTOR_STDOUT_TYPE".into()),
+        };
+        one_guard(self.lower.builder, text, self.lower.fail);
+        let mut live = Vec::new();
+        for index in live_after {
+            if !self.initialized.contains(index) {
+                continue;
+            }
+            if !self.resume_safe(*index) {
+                return Err(format!("E_HTTP_ACTOR_SUSPENDED_OWNER local {index}"));
+            }
+            let value = self.lower.load_local(*index)?;
+            self.saved_local(*index, value)?;
+            live.push(*index);
+        }
+        let (pc, resume) = self.resumes.add(self.lower.builder)?;
+        let pc = constant(self.lower.builder, pc);
+        let runtime = self
+            .lower
+            .imports
+            .http
+            .as_ref()
+            .ok_or("E_HTTP_ACTOR_RUNTIME")?;
+        let function = if stderr {
+            runtime.actor_log
+        } else {
+            runtime.actor_println
+        };
+        let status = call(self.lower.builder, function, &[text, pc]);
+        let ready = self
+            .lower
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, status, AWAIT_READY);
+        let join = self.lower.builder.create_block();
+        let pending = self.lower.builder.create_block();
+        self.lower
+            .builder
+            .ins()
+            .brif(ready, join, &[], pending, &[]);
+        self.lower.builder.switch_to_block(pending);
+        self.lower.builder.seal_block(pending);
+        let parked = self
+            .lower
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, status, AWAIT_PARKED);
+        guard(self.lower.builder, parked, self.lower.fail);
+        self.cleanup()?;
+        self.lower.builder.switch_to_block(resume);
+        for index in live {
+            let value = self.restore_local(index)?;
+            self.lower.store_local(index, value)?;
+        }
+        self.lower.builder.ins().jump(join, &[]);
+        self.lower.builder.switch_to_block(join);
+        self.lower.builder.seal_block(join);
+        let result = self
+            .lower
+            .imports
+            .http
+            .as_ref()
+            .ok_or("E_HTTP_ACTOR_RUNTIME")?
+            .actor_println_result;
+        let status = call(self.lower.builder, result, &[]);
+        self.lower.http_status(status);
+        Ok(())
+    }
     fn inline_actor_member(
         &mut self,
         body: &[Instruction],
@@ -1106,6 +1221,17 @@ impl ActorLower<'_, '_, '_> {
                 }
                 Instruction::Eval(Guest::ActorInline(body, value)) => {
                     self.inline_actor_member(body, value, &live)?;
+                }
+                Instruction::Eval(Guest::Print(ty, stderr, expression)) => {
+                    let value = self.lower.expression(expression)?;
+                    self.println_value(*ty, *stderr, value, &live)?;
+                }
+                Instruction::Eval(Guest::Call(function, args))
+                    if self.lower.prepared_outputs[*function].is_some() =>
+                {
+                    let output = self.lower.prepared_outputs[*function].unwrap();
+                    let value = self.lower.call_guest(*function, args)?;
+                    self.println_value(output.ty, output.stderr, value, &live)?;
                 }
                 Instruction::Let(index, value) | Instruction::Set(index, value) => {
                     let value = self.lower.expression(value)?;
@@ -1199,7 +1325,49 @@ impl ActorLower<'_, '_, '_> {
                     self.lower.builder.ins().jump(exit, &[]);
                     return Ok(true);
                 }
-                Instruction::For(..) | Instruction::ForEach(..) | Instruction::Try(..) => {
+                Instruction::For(init, condition, step, body) => {
+                    let header_live = for_live(condition, step, body, &live);
+                    if self.statements(init, &header_live)? {
+                        return Ok(true);
+                    }
+                    let before = self.initialized.clone();
+                    let header = self.lower.builder.create_block();
+                    let iteration = self.lower.builder.create_block();
+                    let advance = self.lower.builder.create_block();
+                    let exit = self.lower.builder.create_block();
+                    self.lower.builder.ins().jump(header, &[]);
+                    self.lower.builder.switch_to_block(header);
+                    let condition = self.lower.expression(condition)?;
+                    self.lower
+                        .builder
+                        .ins()
+                        .brif(condition, iteration, &[], exit, &[]);
+                    self.lower.builder.switch_to_block(iteration);
+                    self.lower.builder.seal_block(iteration);
+                    self.lower.breaks.push(exit);
+                    self.break_reads.push(live.clone());
+                    let step_live = live_before(step, &header_live, &live);
+                    let terminated = self.statements(body, &step_live)?;
+                    if !terminated {
+                        self.lower.builder.ins().jump(advance, &[]);
+                    }
+                    self.lower.builder.switch_to_block(advance);
+                    self.lower.builder.seal_block(advance);
+                    if !terminated && !self.statements(step, &header_live)? {
+                        self.lower.builder.ins().jump(header, &[]);
+                    } else if terminated {
+                        // The block has no predecessors when all iteration
+                        // paths terminate or break before reaching the step.
+                        self.lower.builder.ins().jump(exit, &[]);
+                    }
+                    self.break_reads.pop();
+                    self.lower.breaks.pop();
+                    self.lower.builder.seal_block(header);
+                    self.lower.builder.switch_to_block(exit);
+                    self.lower.builder.seal_block(exit);
+                    self.initialized = before;
+                }
+                Instruction::ForEach(..) | Instruction::Try(..) => {
                     return Err("E_HTTP_ACTOR_CONTINUATION_CONTROL_PROFILE".into());
                 }
                 _ => {
@@ -1224,11 +1392,13 @@ fn emit_actor<'a>(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
     ids: &[Option<FuncId>],
+    prepared_outputs: &[Option<PreparedOutput>],
     actor: &'a ActorSignature,
-    function: &Function,
-    init_function: Option<&Function>,
+    program: &Program,
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<crate::http_actor_native::Descriptor<'a>, String> {
+    let function = &program.functions[actor.function];
+    let init_function = actor.init.map(|index| &program.functions[index]);
     if function.parameters != 1 || function.locals >= 32 {
         return Err("E_HTTP_ACTOR_LOCAL_SLOT_LIMIT".into());
     }
@@ -1302,6 +1472,7 @@ fn emit_actor<'a>(
         builder: &mut builder,
         imports: refs,
         functions,
+        prepared_outputs: prepared_outputs.to_vec(),
         texts: actor_text_refs,
         locals: LocalStorage::Ssa(locals),
         array_context,
@@ -1422,6 +1593,7 @@ fn emit_actor<'a>(
             builder: &mut builder,
             imports: refs,
             functions,
+            prepared_outputs: prepared_outputs.to_vec(),
             texts: text,
             locals: LocalStorage::Ssa(locals),
             array_context: None,
@@ -1591,13 +1763,15 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
         | Guest::TextLength(value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
-        | Guest::Print(_, value)
+        | Guest::Print(_, _, value)
         | Guest::ToText(_, value)
         | Guest::InterfaceCast(_, _, value)
         | Guest::Await(_, value)
         | Guest::ArrayPop(_, value) => http_expression_ops(value, ops),
         Guest::Binary(_, a, b)
         | Guest::ArrayGet(a, b)
+        | Guest::ArrayGetCopy(_, a, b)
+        | Guest::SumUnwrapOr(_, a, b)
         | Guest::ArrayAdd(a, b)
         | Guest::StartsWith(a, b) => {
             http_expression_ops(a, ops);
@@ -1624,7 +1798,7 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
                 http_expression_ops(value, ops);
             }
         }
-        Guest::Int(_) | Guest::Text(_) | Guest::Local(_) => {}
+        Guest::Int(_) | Guest::Text(_) | Guest::Local(_) | Guest::Process(_) => {}
     }
 }
 fn http_statement_ops(code: &[Instruction], ops: &mut BTreeSet<HttpOp>) {
@@ -1635,7 +1809,7 @@ fn http_statement_ops(code: &[Instruction], ops: &mut BTreeSet<HttpOp>) {
             | Instruction::Eval(value)
             | Instruction::Return(Some(value))
             | Instruction::Panic(value) => http_expression_ops(value, ops),
-            Instruction::SetField(_, _, receiver, value) => {
+            Instruction::SetField(_, _, _, receiver, value) => {
                 http_expression_ops(receiver, ops);
                 http_expression_ops(value, ops);
             }
@@ -1674,6 +1848,7 @@ pub(super) fn emit_entries(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
     ids: &[Option<FuncId>],
+    prepared_outputs: &[Option<PreparedOutput>],
     program: &Program,
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<(), String> {
@@ -1681,6 +1856,7 @@ pub(super) fn emit_entries(
         module,
         imports,
         ids,
+        prepared_outputs,
         &program.functions[program.entry],
         texts,
     )?;
@@ -1690,9 +1866,9 @@ pub(super) fn emit_entries(
             module,
             imports,
             ids,
+            prepared_outputs,
             actor,
-            &program.functions[actor.function],
-            actor.init.map(|index| &program.functions[index]),
+            program,
             texts,
         )?);
     }

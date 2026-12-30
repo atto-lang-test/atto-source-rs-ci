@@ -28,7 +28,6 @@ pub(crate) enum HttpOp {
     StateReadText,
     StateWriteScalar,
     StateWriteText,
-    UniqueId,
     Sleep,
     Cooperate,
     FutureDiscard,

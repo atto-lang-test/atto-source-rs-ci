@@ -18,6 +18,10 @@ pub(super) struct HttpImports<T> {
     pub(super) shutdown: T,
     pub(super) shutdown_result: T,
     pub(super) println: T,
+    pub(super) log: T,
+    pub(super) actor_println: T,
+    pub(super) actor_log: T,
+    pub(super) actor_println_result: T,
     pub(super) println_result: T,
     pub(super) await_future: T,
     pub(super) take_void: T,
@@ -61,7 +65,6 @@ fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
         StateReadText => ("ores_actor_i64_heap_string_field_try_read", 4, true),
         StateWriteScalar => ("ores_actor_i64_heap_field_try_write", 5, false),
         StateWriteText => ("ores_actor_i64_heap_string_field_try_write", 5, false),
-        UniqueId => ("ores_actor_i64_heap_unique_id", 3, true),
         Method => ("ores_source_http_exchange_method", 1, true),
         Target => ("ores_source_http_exchange_target", 1, true),
         OperationId => ("ores_source_http_exchange_operation_id", 1, true),
@@ -144,6 +147,10 @@ impl HttpImports<FuncId> {
             shutdown: import("ores_source_http_server_shutdown", 3)?,
             shutdown_result: import("ores_source_http_shutdown_result", 1)?,
             println: import("ores_source_http_root_println", 2)?,
+            log: import("ores_source_http_root_log", 2)?,
+            actor_println: import("ores_source_http_actor_println", 2)?,
+            actor_log: import("ores_source_http_actor_log", 2)?,
+            actor_println_result: import("ores_source_http_actor_println_result", 0)?,
             println_result: import("ores_source_http_root_println_result", 0)?,
             await_future: import("ores_source_http_future_await", 2)?,
             take_void: import("ores_source_http_future_take_void", 1)?,
@@ -192,6 +199,10 @@ impl HttpImports<FuncId> {
             shutdown: reference(self.shutdown),
             shutdown_result: reference(self.shutdown_result),
             println: reference(self.println),
+            log: reference(self.log),
+            actor_println: reference(self.actor_println),
+            actor_log: reference(self.actor_log),
+            actor_println_result: reference(self.actor_println_result),
             println_result: reference(self.println_result),
             await_future: reference(self.await_future),
             take_void: reference(self.take_void),
@@ -357,7 +368,6 @@ impl Lower<'_, '_> {
                 | HttpOp::StateReadText
                 | HttpOp::StateWriteScalar
                 | HttpOp::StateWriteText
-                | HttpOp::UniqueId
         ) {
             self.actor_heap
                 .ok_or("E_HTTP_ACTOR_STATE_CONTEXT")?

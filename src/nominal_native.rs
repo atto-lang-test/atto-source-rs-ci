@@ -2,7 +2,7 @@
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
 use crate::nominal_frontend::{
-    Binary, Function, HttpOp, Instruction, Program, Ty, Unary, Value as Guest,
+    Binary, Function, HttpOp, Instruction, ProcessOp, Program, Ty, Unary, Value as Guest,
 };
 use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
@@ -121,6 +121,11 @@ struct PrintImports<T> {
     from_bool: T,
     write: T,
 }
+struct ProcessImports<T> {
+    unique_id: T,
+    monotonic_ns: T,
+    unix_ms: T,
+}
 struct Imports<T> {
     begin: T,
     end: T,
@@ -133,6 +138,7 @@ struct Imports<T> {
     text: Option<TextImports<T>>,
     arrays: Option<ArrayImports<T>>,
     stdout: Option<PrintImports<T>>,
+    process: Option<ProcessImports<T>>,
     http: Option<HttpImports<T>>,
 }
 impl Imports<FuncId> {
@@ -141,6 +147,7 @@ impl Imports<FuncId> {
         uses_text: bool,
         uses_arrays: bool,
         uses_stdout: bool,
+        uses_process: bool,
         uses_pop: bool,
         http_ops: Option<&BTreeSet<HttpOp>>,
     ) -> Result<Self, String> {
@@ -203,6 +210,15 @@ impl Imports<FuncId> {
         } else {
             None
         };
+        let process = if uses_process {
+            Some(ProcessImports {
+                unique_id: import("ores_source_process_unique_id", 1, I32)?,
+                monotonic_ns: import("ores_source_process_monotonic_ns", 1, I32)?,
+                unix_ms: import("ores_source_process_unix_ms", 1, I32)?,
+            })
+        } else {
+            None
+        };
         let arrays = if let Some((drop, end)) = array_void {
             Some(ArrayImports {
                 begin: import("oreslang_int_array_try_region_open", 1, I32)?,
@@ -233,6 +249,7 @@ impl Imports<FuncId> {
             text,
             arrays,
             stdout,
+            process,
             http,
         })
     }
@@ -253,6 +270,11 @@ impl Imports<FuncId> {
             check_shape: reference(self.check_shape),
             get: reference(self.get),
             set: reference(self.set),
+            process: self.process.as_ref().map(|process| ProcessImports {
+                unique_id: reference(process.unique_id),
+                monotonic_ns: reference(process.monotonic_ns),
+                unix_ms: reference(process.unix_ms),
+            }),
             stdout: self.stdout.as_ref().map(|stdout| PrintImports {
                 view: reference(stdout.view),
                 from_int: reference(stdout.from_int),
@@ -290,10 +312,33 @@ enum LocalStorage {
     Ssa(Vec<Variable>),
     Root(Value),
 }
+#[derive(Clone, Copy)]
+struct PreparedOutput {
+    ty: Ty,
+    stderr: bool,
+}
+
+fn tail_output(function: &Function) -> Option<PreparedOutput> {
+    if function.result != Ty::Void || function.body.len() < 2 {
+        return None;
+    }
+    match &function.body[function.body.len() - 2..] {
+        [
+            Instruction::Eval(Guest::Print(ty, stderr, _)),
+            Instruction::Return(None),
+        ] => Some(PreparedOutput {
+            ty: *ty,
+            stderr: *stderr,
+        }),
+        _ => None,
+    }
+}
+
 struct Lower<'a, 'b> {
     builder: &'a mut FunctionBuilder<'b>,
     imports: Imports<FuncRef>,
     functions: Vec<Option<FuncRef>>,
+    prepared_outputs: Vec<Option<PreparedOutput>>,
     texts: BTreeMap<String, cranelift_codegen::ir::GlobalValue>,
     locals: LocalStorage,
     array_context: Option<Value>,
@@ -374,6 +419,7 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), address, 0);
+        one_guard(self.builder, token, self.fail);
         Ok((region, token))
     }
     fn writable_array(&mut self, array: Value) -> Result<(Value, Value), String> {
@@ -536,7 +582,7 @@ impl Lower<'_, '_> {
         guard(self.builder, valid, self.fail);
         tag
     }
-    fn write_all(&mut self, write: FuncRef, ptr: Value, length: Value) {
+    fn write_all(&mut self, write: FuncRef, fd: i64, ptr: Value, length: Value) {
         let header = self.builder.create_block();
         let body = self.builder.create_block();
         let done = self.builder.create_block();
@@ -551,7 +597,7 @@ impl Lower<'_, '_> {
         self.builder.ins().brif(remaining, body, &[], done, &[]);
         self.builder.switch_to_block(body);
         self.builder.seal_block(body);
-        let fd = self.builder.ins().iconst(I32, 1);
+        let fd = self.builder.ins().iconst(I32, fd);
         let wrote = call(self.builder, write, &[fd, ptr, remaining]);
         let positive = self
             .builder
@@ -572,7 +618,11 @@ impl Lower<'_, '_> {
         self.builder.switch_to_block(done);
         self.builder.seal_block(done);
     }
-    fn print(&mut self, ty: Ty, value: Value) -> Result<Value, String> {
+    fn print(&mut self, ty: Ty, stderr: bool, value: Value) -> Result<Value, String> {
+        if self.imports.http.is_some() {
+            return Err("E_HTTP_STDIO_CONTINUATION_UNIMPLEMENTED".into());
+        }
+        let fd = if stderr { 2 } else { 1 };
         let stdout = self.imports.stdout.as_ref().ok_or("E_NOMINAL_STDOUT_ABI")?;
         let write = stdout.write;
         let view = stdout.view;
@@ -600,7 +650,7 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), length_slot, 0);
-        self.write_all(write, ptr, length);
+        self.write_all(write, fd, ptr, length);
         let newline = self
             .texts
             .get("\n")
@@ -608,8 +658,24 @@ impl Lower<'_, '_> {
             .ok_or("E_NOMINAL_STDOUT_NEWLINE")?;
         let ptr = self.builder.ins().symbol_value(I64, newline);
         let length = constant(self.builder, 1);
-        self.write_all(write, ptr, length);
+        self.write_all(write, fd, ptr, length);
         Ok(constant(self.builder, 0))
+    }
+    fn call_guest(&mut self, function: usize, arguments: &[Guest]) -> Result<Value, String> {
+        let next_depth = self.builder.ins().iadd_imm_s(self.depth, 1);
+        let mut args = vec![next_depth];
+        if let Some(context) = self.array_context {
+            args.push(context);
+        }
+        for argument in arguments {
+            args.push(self.expression(argument)?);
+        }
+        let function = self.functions[function].ok_or("E_NOMINAL_CALL_TARGET")?;
+        let emitted = self.builder.ins().call(function, &args);
+        let value = self.builder.inst_results(emitted)[0];
+        let status = self.builder.inst_results(emitted)[1];
+        self.checked_call_status(status);
+        Ok(value)
     }
     fn expression(&mut self, expr: &Guest) -> Result<Value, String> {
         let result = match expr {
@@ -661,6 +727,15 @@ impl Lower<'_, '_> {
                         };
                         zero_guard(self.builder, overflow, self.fail);
                         value
+                    }
+                    Binary::BitAnd => self.builder.ins().band(lhs, rhs),
+                    Binary::LogicalShiftRight => {
+                        let valid =
+                            self.builder
+                                .ins()
+                                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, rhs, 63);
+                        guard(self.builder, valid, self.fail);
+                        self.builder.ins().ushr(lhs, rhs)
                     }
                     Binary::Div => {
                         one_guard(self.builder, rhs, self.fail);
@@ -727,6 +802,16 @@ impl Lower<'_, '_> {
                 let tag = self.sum_tag(*schema, sum);
                 let equals = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, *expected);
                 self.builder.ins().uextend(I64, equals)
+            }
+            Guest::SumUnwrapOr(schema, sum, fallback) => {
+                let sum = self.expression(sum)?;
+                let fallback = self.expression(fallback)?;
+                let tag = self.sum_tag(*schema, sum);
+                let schema = constant(self.builder, *schema);
+                let field = constant(self.builder, 1);
+                let value = call(self.builder, self.imports.get, &[sum, schema, field]);
+                let some = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, 1);
+                self.builder.ins().select(some, value, fallback)
             }
             Guest::SumUnwrap(schema, expected, sum) => {
                 let sum = self.expression(sum)?;
@@ -795,6 +880,9 @@ impl Lower<'_, '_> {
                         actuals.extend(self.array_context);
                         actuals.push(object);
                         actuals.extend(args.iter().copied());
+                        if self.prepared_outputs[*function].is_some() {
+                            return Err("E_HTTP_STDIO_INTERFACE_CONTINUATION".into());
+                        }
                         let function =
                             self.functions[*function].ok_or("E_NOMINAL_DYNAMIC_CALL_TARGET")?;
                         let emitted = self.builder.ins().call(function, &actuals);
@@ -820,20 +908,10 @@ impl Lower<'_, '_> {
                 call(self.builder, self.imports.get, &[record, schema, index])
             }
             Guest::Call(function, arguments) => {
-                let next_depth = self.builder.ins().iadd_imm_s(self.depth, 1);
-                let mut args = vec![next_depth];
-                if let Some(context) = self.array_context {
-                    args.push(context);
+                if self.prepared_outputs[*function].is_some() {
+                    return Err("E_HTTP_STDIO_CALL_REQUIRES_CONTINUATION".into());
                 }
-                for argument in arguments {
-                    args.push(self.expression(argument)?);
-                }
-                let function = self.functions[*function].ok_or("E_NOMINAL_CALL_TARGET")?;
-                let emitted = self.builder.ins().call(function, &args);
-                let value = self.builder.inst_results(emitted)[0];
-                let status = self.builder.inst_results(emitted)[1];
-                self.checked_call_status(status);
-                value
+                self.call_guest(*function, arguments)?
             }
             Guest::ArrayNew(elements) => {
                 let mut values = Vec::new();
@@ -845,6 +923,34 @@ impl Lower<'_, '_> {
             Guest::ArraySize(array) => {
                 let token = self.expression(array)?;
                 self.array_size(token)?
+            }
+            Guest::ArrayGetCopy(schema, array, index) => {
+                let array = self.expression(array)?;
+                let index = self.expression(index)?;
+                let count = self.array_size(array)?;
+                let some = self.builder.create_block();
+                let none = self.builder.create_block();
+                let join = self.builder.create_block();
+                self.builder.append_block_param(join, I64);
+                let valid = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, index, count);
+                self.builder.ins().brif(valid, some, &[], none, &[]);
+                self.builder.switch_to_block(some);
+                self.builder.seal_block(some);
+                let value = self.array_read(array, index)?;
+                let tag = constant(self.builder, 1);
+                let result = self.allocate_record(*schema, 0, &[tag, value])?;
+                self.builder.ins().jump(join, &[BlockArg::Value(result)]);
+                self.builder.switch_to_block(none);
+                self.builder.seal_block(none);
+                let zero = constant(self.builder, 0);
+                let result = self.allocate_record(*schema, 0, &[zero, zero])?;
+                self.builder.ins().jump(join, &[BlockArg::Value(result)]);
+                self.builder.switch_to_block(join);
+                self.builder.seal_block(join);
+                self.builder.block_params(join)[0]
             }
             Guest::ArrayGet(array, index) => {
                 let token = self.expression(array)?;
@@ -905,6 +1011,19 @@ impl Lower<'_, '_> {
                     "E_HTTP_SOURCE_CONTINUATION_UNIMPLEMENTED await {ty:?}"
                 ));
             }
+            Guest::Process(op) => {
+                let process = self
+                    .imports
+                    .process
+                    .as_ref()
+                    .ok_or("E_NOMINAL_PROCESS_RUNTIME")?;
+                let function = match op {
+                    ProcessOp::UniqueId => process.unique_id,
+                    ProcessOp::MonotonicNs => process.monotonic_ns,
+                    ProcessOp::UnixMs => process.unix_ms,
+                };
+                self.http_out(function, Vec::new())
+            }
             Guest::ToText(ty, expression) => {
                 let value = self.expression(expression)?;
                 let text = self.imports.text.as_ref().ok_or("E_NOMINAL_TEXT_RUNTIME")?;
@@ -918,9 +1037,9 @@ impl Lower<'_, '_> {
                 guard(self.builder, valid, self.fail);
                 result
             }
-            Guest::Print(ty, value) => {
+            Guest::Print(ty, stderr, value) => {
                 let value = self.expression(value)?;
-                self.print(*ty, value)?
+                self.print(*ty, *stderr, value)?
             }
             Guest::TextLength(receiver) => {
                 let receiver = self.expression(receiver)?;
@@ -1103,17 +1222,47 @@ impl Lower<'_, '_> {
                     self.builder.switch_to_block(join);
                     self.builder.seal_block(join);
                 }
-                Instruction::SetField(class, field, receiver, rhs) => {
-                    let record = self.expression(receiver)?;
-                    let rhs = self.expression(rhs)?;
+                Instruction::SetField(class, field, owned_array, receiver, rhs) => {
+                    let receiver = self.expression(receiver)?;
+                    let value = self.expression(rhs)?;
                     let schema = constant(self.builder, *class as i64 + 1);
-                    let index = constant(self.builder, *field as i64);
+                    let field = constant(self.builder, *field as i64);
+                    let old = if *owned_array {
+                        let current =
+                            call(self.builder, self.imports.get, &[receiver, schema, field]);
+                        let distinct = self.builder.ins().icmp(IntCC::NotEqual, current, value);
+                        guard(self.builder, distinct, self.fail);
+                        // Both arrays must be live owners in this segment's
+                        // generation before the record can publish replacement.
+                        self.writable_array(value)?;
+                        let (region, token) = self.writable_array(current)?;
+                        Some((current, region, token))
+                    } else {
+                        None
+                    };
                     let status = call(
                         self.builder,
                         self.imports.set,
-                        &[record, schema, index, rhs],
+                        &[receiver, schema, field, value],
                     );
                     zero_guard(self.builder, status, self.fail);
+                    if let Some((old, region, token)) = old {
+                        let drop = self
+                            .imports
+                            .arrays
+                            .as_ref()
+                            .ok_or("E_NOMINAL_ARRAY_ABI")?
+                            .drop;
+                        self.builder.ins().call(drop, &[region, token]);
+                        let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
+                        let slot = self.builder.ins().band_imm_s(old, 0xffff_ffff);
+                        let slot = self.builder.ins().iadd_imm_s(slot, -1);
+                        let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
+                        let zero = constant(self.builder, 0);
+                        self.builder
+                            .ins()
+                            .store(MemFlagsData::new(), zero, address, 0);
+                    }
                 }
                 Instruction::Eval(expr) => {
                     self.expression(expr)?;
@@ -1175,13 +1324,15 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::TextLength(value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
-        | Guest::Print(_, value)
+        | Guest::Print(_, _, value)
         | Guest::ToText(_, value)
         | Guest::InterfaceCast(_, _, value)
         | Guest::Await(_, value)
         | Guest::ArrayPop(_, value) => collect_expr(value, texts, calls),
         Guest::Binary(_, left, right)
         | Guest::ArrayGet(left, right)
+        | Guest::ArrayGetCopy(_, left, right)
+        | Guest::SumUnwrapOr(_, left, right)
         | Guest::ArrayAdd(left, right)
         | Guest::StartsWith(left, right) => {
             collect_expr(left, texts, calls);
@@ -1224,7 +1375,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
                 collect_expr(payload, texts, calls);
             }
         }
-        Guest::Int(_) | Guest::Local(_) => {}
+        Guest::Int(_) | Guest::Local(_) | Guest::Process(_) => {}
     }
 }
 fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &mut Vec<usize>) {
@@ -1250,7 +1401,7 @@ fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &
                 collect_expr(array, texts, calls);
                 collect_code(body, texts, calls);
             }
-            Instruction::SetField(_, _, receiver, value) => {
+            Instruction::SetField(_, _, _, receiver, value) => {
                 collect_expr(receiver, texts, calls);
                 collect_expr(value, texts, calls);
             }
@@ -1289,6 +1440,7 @@ fn emit_function(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
     ids: &[Option<FuncId>],
+    prepared_outputs: &[Option<PreparedOutput>],
     index: usize,
     function: &Function,
     texts: &BTreeMap<String, cranelift_module::DataId>,
@@ -1345,6 +1497,7 @@ fn emit_function(
         builder: &mut builder,
         imports,
         functions: refs,
+        prepared_outputs: prepared_outputs.to_vec(),
         texts,
         locals: LocalStorage::Ssa(locals),
         array_context,
@@ -1354,7 +1507,18 @@ fn emit_function(
         fail,
         exception,
     };
-    if !lower.statements(&function.body)? {
+    if prepared_outputs[index].is_some() {
+        let split = function.body.len() - 2;
+        if lower.statements(&function.body[..split])? {
+            return Err("E_HTTP_STDIO_PREPARE_EARLY_RETURN".into());
+        }
+        let Instruction::Eval(Guest::Print(_, _, value)) = &function.body[split] else {
+            return Err("E_HTTP_STDIO_PREPARE".into());
+        };
+        let prepared = lower.expression(value)?;
+        let success = lower.builder.ins().iconst(I32, 0);
+        lower.builder.ins().return_(&[prepared, success]);
+    } else if !lower.statements(&function.body)? {
         return Err("E_NOMINAL_MISSING_NATIVE_RETURN".into());
     }
     builder.switch_to_block(fail);
@@ -1399,7 +1563,15 @@ fn retire_arrays_to(
     let token = builder.ins().load(I64, MemFlagsData::new(), address, 0);
     let address = region_address(builder, context, next);
     let region = builder.ins().load(I64, MemFlagsData::new(), address, 0);
+    let actual_drop = builder.create_block();
+    let update = builder.create_block();
+    builder.ins().brif(token, actual_drop, &[], update, &[]);
+    builder.switch_to_block(actual_drop);
+    builder.seal_block(actual_drop);
     builder.ins().call(arrays.drop, &[region, token]);
+    builder.ins().jump(update, &[]);
+    builder.switch_to_block(update);
+    builder.seal_block(update);
     builder
         .ins()
         .store(MemFlagsData::new(), next, context, ARRAY_COUNT);
@@ -1572,6 +1744,30 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
         edges.push(graph);
     }
     validate_calls(&edges, &program.functions)?;
+    let mut reachable = vec![false; program.functions.len()];
+    let mut pending = vec![program.entry];
+    for actor in &program.actors {
+        pending.push(actor.function);
+        pending.extend(actor.init);
+    }
+    while let Some(index) = pending.pop() {
+        if !reachable[index] {
+            reachable[index] = true;
+            pending.extend(edges[index].iter().copied());
+        }
+    }
+    let prepared_outputs = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(index, function)| {
+            if hosted && reachable[index] && index != program.entry && function.actor.is_none() {
+                tail_output(function)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
     if program.uses_stdout {
         literals.insert("\n".into(), ());
     }
@@ -1581,6 +1777,7 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
         program.uses_text,
         program.uses_arrays,
         program.uses_stdout,
+        program.uses_process,
         program.uses_pop,
         operations.as_ref(),
     )?;
@@ -1605,7 +1802,7 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     }
     let mut ids = Vec::new();
     for (index, function) in program.functions.iter().enumerate() {
-        if hosted && (index == program.entry || function.actor.is_some()) {
+        if !reachable[index] || (hosted && (index == program.entry || function.actor.is_some())) {
             ids.push(None);
             continue;
         }
@@ -1622,11 +1819,26 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     }
     for (index, function) in program.functions.iter().enumerate() {
         if ids[index].is_some() {
-            emit_function(&mut module, &imports, &ids, index, function, &texts)?;
+            emit_function(
+                &mut module,
+                &imports,
+                &ids,
+                &prepared_outputs,
+                index,
+                function,
+                &texts,
+            )?;
         }
     }
     if hosted {
-        http_program::emit_entries(&mut module, &imports, &ids, program, &texts)?;
+        http_program::emit_entries(
+            &mut module,
+            &imports,
+            &ids,
+            &prepared_outputs,
+            program,
+            &texts,
+        )?;
     } else {
         emit_wrapper(
             &mut module,

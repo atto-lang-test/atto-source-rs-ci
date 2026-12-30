@@ -76,12 +76,14 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
             while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b'_') {
                 at += 1;
             }
+        } else if source[at..].starts_with(">>>") {
+            at += 3;
         } else if ["->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++"]
             .iter()
             .any(|op| source[at..].starts_with(op))
         {
             at += 2;
-        } else if b"(){}[]:;,<>.+-*/!?=^|".contains(&bytes[at]) {
+        } else if b"(){}[]:;,<>.+-*/!?=^|&".contains(&bytes[at]) {
             at += 1;
         } else {
             return Err(error(format!("unexpected lexical token at byte {at}")));
@@ -246,6 +248,10 @@ impl Parser {
         &self.tokens[self.at]
     }
     fn eat(&mut self, token: &str) -> bool {
+        if token == ">" && matches!(self.peek(), ">>" | ">>>") {
+            self.tokens[self.at].remove(0);
+            return true;
+        }
         if self.peek() == token {
             self.at += 1;
             true
@@ -566,8 +572,9 @@ impl Parser {
                 "&&" | "and" => 2,
                 "==" | "!=" | "eq" | "neq" | "is" => 3,
                 "<" | "<=" | ">" | ">=" => 4,
-                "+" | "-" => 5,
-                "*" | "/" => 6,
+                "&" | ">>>" => 5,
+                "+" | "-" => 6,
+                "*" | "/" => 7,
                 _ => break,
             };
             if level < precedence {
@@ -630,9 +637,19 @@ impl Parser {
                 BindingFlavor::Read
             }
         };
-        let inferred = self.tokens.get(self.at + 1).is_some_and(|next| next == "=");
-        let ty = if inferred { None } else { Some(self.ty(0)?) };
-        let name = self.name()?;
+        let annotation = self.tokens.get(self.at + 1).map(String::as_str);
+        let (name, ty) = match annotation {
+            Some("=") => (self.name()?, None),
+            Some(":") => {
+                let name = self.name()?;
+                self.need(":")?;
+                (name, Some(self.ty(0)?))
+            }
+            _ => {
+                let ty = self.ty(0)?;
+                (self.name()?, Some(ty))
+            }
+        };
         self.need("=")?;
         let value = self.expr(0, 0)?;
         Ok(Stmt::Let(name, ty, value, flavor))
@@ -713,6 +730,18 @@ impl Parser {
                 stmt
             } else if self.eat("for") {
                 self.for_statement(depth)?
+            } else if self.eat("while") {
+                let condition = self.expr(0, 0)?;
+                self.need("do")?;
+                let body = self.statements(&["done"], depth + 1)?;
+                self.need("done")?;
+                let mut loop_body = vec![Stmt::If(
+                    Expr::Prefix("!".into(), Box::new(condition)),
+                    vec![Stmt::Break],
+                    Vec::new(),
+                )];
+                loop_body.extend(body);
+                Stmt::Loop(loop_body)
             } else if self.eat("loop") {
                 self.need("{")?;
                 let body = self.statements(&["}"], depth + 1)?;
@@ -1177,11 +1206,24 @@ impl Parser {
 struct ModuleGraph {
     units: Vec<RawUnit>,
     paths: HashMap<PathBuf, usize>,
+    libraries: HashMap<String, usize>,
 }
 impl ModuleGraph {
     fn imported(&mut self, unit: &LinkedUnit) -> Result<usize, String> {
-        if unit.kind != LinkedImportKind::Module || unit.compiler_owned {
+        if unit.kind != LinkedImportKind::Module {
             return Err(error("nominal module imports only"));
+        }
+        if unit.compiler_owned {
+            if let Some(index) = self.libraries.get(&unit.exported_name).copied() {
+                return Ok(index);
+            }
+            let mut parsed = Parser::new(&unit.source)?.unit(true)?;
+            Self::validate_export(&parsed, unit)?;
+            parsed.imports = self.imports(&unit.imports)?;
+            let index = self.units.len();
+            self.units.push(parsed);
+            self.libraries.insert(unit.exported_name.clone(), index);
+            return Ok(index);
         }
         let path = unit
             .source_identity
@@ -1200,11 +1242,9 @@ impl ModuleGraph {
         Ok(index)
     }
     fn validate_export(parsed: &RawUnit, unit: &LinkedUnit) -> Result<(), String> {
-        if parsed
-            .module
-            .as_ref()
-            .is_none_or(|(name, public)| name != &unit.exported_name || !public)
-        {
+        if parsed.module.as_ref().is_none_or(|(name, public)| {
+            name != &unit.exported_name || (!public && !unit.compiler_owned)
+        }) {
             return Err(error("module is missing or private"));
         }
         if unit
@@ -1287,6 +1327,8 @@ pub(crate) enum Binary {
     Sub,
     Mul,
     Div,
+    BitAnd,
+    LogicalShiftRight,
     Eq,
     Ne,
     Lt,
@@ -1298,6 +1340,12 @@ pub(crate) enum Binary {
     Concat,
     TextEq,
     TextNe,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessOp {
+    UniqueId,
+    MonotonicNs,
+    UnixMs,
 }
 pub(crate) enum Value {
     Int(i64),
@@ -1315,14 +1363,17 @@ pub(crate) enum Value {
     ArrayNew(Vec<Value>),
     ArraySize(Box<Value>),
     ArrayGet(Box<Value>, Box<Value>),
+    ArrayGetCopy(i64, Box<Value>, Box<Value>),
     ArrayAdd(Box<Value>, Box<Value>),
     Sum(i64, i64, Option<Box<Value>>),
     SumTest(i64, i64, Box<Value>),
     SumUnwrap(i64, i64, Box<Value>),
+    SumUnwrapOr(i64, Box<Value>, Box<Value>),
     InterfaceCast(usize, usize, Box<Value>),
     InterfaceCall(usize, Vec<(usize, usize)>, Box<Value>, Vec<Value>),
-    Print(Ty, Box<Value>),
+    Print(Ty, bool, Box<Value>),
     ToText(Ty, Box<Value>),
+    Process(ProcessOp),
     Http(HttpOp, Vec<Value>),
     Await(Ty, Box<Value>),
     StateGuard(Vec<Instruction>, Box<Value>),
@@ -1332,7 +1383,7 @@ pub(crate) enum Value {
 pub(crate) enum Instruction {
     Let(usize, Value),
     Set(usize, Value),
-    SetField(usize, usize, Value, Value),
+    SetField(usize, usize, bool, Value, Value),
     For(Vec<Instruction>, Value, Vec<Instruction>, Vec<Instruction>),
     ForEach(usize, usize, usize, Value, Vec<Instruction>),
     Loop(Vec<Instruction>),
@@ -1359,6 +1410,7 @@ pub(crate) struct Program {
     pub(crate) uses_text: bool,
     pub(crate) uses_arrays: bool,
     pub(crate) uses_stdout: bool,
+    pub(crate) uses_process: bool,
     pub(crate) root_suspends: bool,
     pub(crate) uses_http: bool,
     pub(crate) uses_pop: bool,
@@ -2139,6 +2191,7 @@ struct Checker<'a> {
     uses_text: bool,
     uses_arrays: bool,
     uses_stdout: bool,
+    uses_process: bool,
     uses_http: bool,
     uses_pop: bool,
     claimed_http: bool,
@@ -2288,7 +2341,8 @@ impl Checker<'_> {
             .ok_or_else(|| error("unknown mutable field"))?;
         if !field.mutable
             || (!field.public && self.signature.owner != Some(class))
-            || field.ty.owner()
+            || (field.ty.owner()
+                && !matches!(field.ty, Ty::Array(kind) if !self.declarations.array_element(kind).owner()))
         {
             return Err(error(
                 "field is private, fixed, or requires owned replacement lowering",
@@ -2808,7 +2862,17 @@ impl Checker<'_> {
                 _ => return Err(error("mutable loan or unsupported prefix")),
             },
             Expr::Binary(op, left, right) => {
+                let short_circuit = matches!(op.as_str(), "&&" | "and" | "||" | "or");
+                let before_reads = self.temporary_loans.clone();
+                let before_writes = self.temporary_exclusive.clone();
                 let lhs = self.expression(scope, left)?;
+                if short_circuit && lhs.ty == Ty::Bool {
+                    // A completed boolean arm cannot carry its call-scoped
+                    // receiver loan into the later short-circuit arm. Keep
+                    // only loans already held by the enclosing expression.
+                    self.temporary_loans = before_reads;
+                    self.temporary_exclusive = before_writes;
+                }
                 let before_right = scope.clone();
                 let rhs = self.expression(scope, right)?;
                 if lhs.ty != rhs.ty {
@@ -2825,6 +2889,8 @@ impl Checker<'_> {
                     ("-", Ty::Int) => (Binary::Sub, Ty::Int),
                     ("*", Ty::Int) => (Binary::Mul, Ty::Int),
                     ("/", Ty::Int) => (Binary::Div, Ty::Int),
+                    ("&", Ty::Int) => (Binary::BitAnd, Ty::Int),
+                    (">>>", Ty::Int) => (Binary::LogicalShiftRight, Ty::Int),
                     ("<", Ty::Int) => (Binary::Lt, Ty::Bool),
                     ("<=", Ty::Int) => (Binary::Le, Ty::Bool),
                     (">", Ty::Int) => (Binary::Gt, Ty::Bool),
@@ -3035,17 +3101,23 @@ impl Checker<'_> {
                 .ok_or_else(|| error(format!("unknown function or arity {name}")))?,
             Expr::Member(receiver, name) => {
                 if matches!(receiver.as_ref(), Expr::Name(module) if module == "process")
-                    && name == "unique_id"
+                    && !scope.contains_key("process")
+                    && !self.declarations.units[unit]
+                        .imports
+                        .contains_key("process")
                 {
-                    if !args.is_empty()
-                        || self.signature.actor.is_none()
-                        || self.state_guard.is_some()
-                    {
-                        return Err(error(
-                            "process.unique_id requires actor context without a state loan",
-                        ));
+                    if !args.is_empty() || self.state_guard.is_some() {
+                        return Err(error("process prelude arity or critical state loan"));
                     }
-                    return Ok(self.http_value(Ty::Text, HttpOp::UniqueId, Vec::new()));
+                    let (op, ty) = match name.as_str() {
+                        "unique_id" => (ProcessOp::UniqueId, Ty::Text),
+                        "monotonic_ns" => (ProcessOp::MonotonicNs, Ty::Int),
+                        "unix_ms" => (ProcessOp::UnixMs, Ty::Int),
+                        _ => return Err(error("unsupported process prelude operation")),
+                    };
+                    self.uses_process = true;
+                    self.uses_text |= ty == Ty::Text;
+                    return Ok(TypedValue::plain(ty, Value::Process(op)));
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "http") {
                     return self.http_global(scope, name, args);
@@ -3062,27 +3134,23 @@ impl Checker<'_> {
                     return self.actor_member_call(scope, name, args);
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "stdio")
-                    && name == "println"
+                    && matches!(name.as_str(), "println" | "log")
                 {
-                    if !self.signature.routine
-                        && !(self.signature.suspends && self.signature.actor.is_none())
-                    {
-                        return Err(error(
-                            "blocking stdio.println requires routine or source supervisor",
-                        ));
+                    if self.state_guard.is_some() {
+                        return Err(error("stdio output cannot park while holding a state loan"));
                     }
                     let [arg] = args else {
-                        return Err(error("stdio.println arity"));
+                        return Err(error("stdio output arity"));
                     };
                     let value = self.expression(scope, arg)?;
                     if !matches!(value.ty, Ty::Int | Ty::Bool | Ty::Text) {
-                        return Err(error("unsupported stdout value"));
+                        return Err(error("unsupported stdio output value"));
                     }
                     self.uses_stdout = true;
                     self.uses_text = true;
                     return Ok(TypedValue::plain(
                         Ty::Void,
-                        Value::Print(value.ty, Box::new(value.value)),
+                        Value::Print(value.ty, name == "log", Box::new(value.value)),
                     ));
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "Array")
@@ -3197,6 +3265,28 @@ impl Checker<'_> {
                         });
                     }
                     if let Some(schema) = Declarations::sum_schema(receiver.ty) {
+                        if name == "unwrap_or" && matches!(receiver.ty, Ty::Option(_)) {
+                            let [fallback] = args else {
+                                return Err(error("Option.unwrap_or arity"));
+                            };
+                            let payload = self.declarations.sum_payload(receiver.ty, true)?;
+                            if payload.owner() {
+                                return Err(error(
+                                    "Option.unwrap_or currently requires Copy payload",
+                                ));
+                            }
+                            let fallback = self
+                                .expression_expected(scope, fallback, Some(payload))?
+                                .expect(payload, false)?;
+                            return Ok(TypedValue::plain(
+                                payload,
+                                Value::SumUnwrapOr(
+                                    schema,
+                                    Box::new(receiver.value),
+                                    Box::new(fallback),
+                                ),
+                            ));
+                        }
                         if !args.is_empty() {
                             return Err(error("sum inspection arity"));
                         }
@@ -3254,6 +3344,29 @@ impl Checker<'_> {
                                 Ok(TypedValue::owned(
                                     ty,
                                     Value::ArrayPop(schema, Box::new(receiver.value)),
+                                ))
+                            }
+                            "get_copy" => {
+                                let [index] = args else {
+                                    return Err(error("Array.get_copy arity"));
+                                };
+                                let element = self.declarations.array_element(kind);
+                                if element.owner() {
+                                    return Err(error("Array.get_copy requires Copy element"));
+                                }
+                                let index =
+                                    self.expression(scope, index)?.expect(Ty::Int, false)?;
+                                let option = self.declarations.option_type(element);
+                                let schema =
+                                    Declarations::sum_schema(option).expect("Option schema");
+                                self.uses_arrays = true;
+                                Ok(TypedValue::owned(
+                                    option,
+                                    Value::ArrayGetCopy(
+                                        schema,
+                                        Box::new(receiver.value),
+                                        Box::new(index),
+                                    ),
                                 ))
                             }
                             "get" => {
@@ -3463,9 +3576,17 @@ impl Checker<'_> {
                         let (class, index, ty) = self.mutable_field(&receiver, name)?;
                         // Evaluate the target once. A RHS may read the same
                         // receiver before the write, but cannot move it.
-                        let rhs = self.expression(scope, value)?.expect(ty, false)?;
+                        let rhs = self
+                            .expression_expected(scope, value, Some(ty))?
+                            .expect(ty, ty.owner())?;
                         let receiver = self.acquire_write(scope, receiver, &before)?;
-                        result.push(Instruction::SetField(class, index, receiver.value, rhs));
+                        result.push(Instruction::SetField(
+                            class,
+                            index,
+                            matches!(ty, Ty::Array(_)),
+                            receiver.value,
+                            rhs,
+                        ));
                     }
                     _ => return Err(error("set requires a mutable local or field place")),
                 },
@@ -3790,6 +3911,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         .any(|actor| actor.fields.iter().any(|field| field.ty == Ty::Text));
     let mut uses_arrays = false;
     let mut uses_stdout = false;
+    let mut uses_process = false;
     let mut uses_http = false;
     let mut uses_pop = false;
     for signature in &declarations.functions {
@@ -3801,6 +3923,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
             uses_text: false,
             uses_arrays: false,
             uses_stdout: false,
+            uses_process: false,
             uses_http: false,
             uses_pop: false,
             claimed_http: false,
@@ -3868,6 +3991,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         uses_text |= checker.uses_text;
         uses_arrays |= checker.uses_arrays;
         uses_stdout |= checker.uses_stdout;
+        uses_process |= checker.uses_process;
         uses_http |= checker.uses_http;
         uses_pop |= checker.uses_pop;
     }
@@ -3877,6 +4001,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         uses_text,
         uses_arrays,
         uses_stdout,
+        uses_process,
         root_suspends,
         uses_http,
         uses_pop,

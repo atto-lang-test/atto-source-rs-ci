@@ -506,7 +506,17 @@ fn strict_block(p: &mut Parser<'_>, aliases: &Aliases, funcs: &Functions,
             // The straight-line proof can follow immutable initializers.
             // Under control flow an earlier assignment need not dominate
             // this return. Use only current facts and immutable parameters.
-            prove_contracts(p, proof.checks, &v, proof.params, &[], funcs)?;
+            if !proof.checks.is_empty() {
+                // Parameters occupy the first slots and cannot be rebound.
+                // Narrow a private snapshot, never the caller's preconditions.
+                let mut params = proof.params.to_vec();
+                for (slot, fact) in locals.values() {
+                    if let Some(param) = params.get_mut(*slot as usize) {
+                        param.range = fact.range;
+                    }
+                }
+                prove_contracts(p, proof.checks, &v, &params, &[], funcs)?;
+            }
             p.expect(Tok::Semi)?;
             body.push(TStmt::Return(Some(v.ir)));
             returned = true;

@@ -29,3 +29,5 @@ In files with scalar refinement aliases or a recognized scalar contract header, 
 Straight-line ordinary arithmetic can still trap at runtime. Strict verification additionally requires static arithmetic proofs in every callable. An unproved obligation in a verified body is a compilation error. The compiler never retries it in a less restrictive mode.
 
 The verifier is conservative. It can prove interval bounds, selected exclusions and direct parameter relationships. It may reject valid postconditions requiring symbolic reasoning across different mutable slots.
+
+The Rust API creates reduced positive scales with `Ratio::new` and bounded exponent vectors with `Dimension::new`. Read their components with `numerator()`, `denominator()` and `powers()`. A scale has no derived ordering because comparing its stored components lexicographically would misorder fractions.

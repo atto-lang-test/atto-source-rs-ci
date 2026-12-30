@@ -74,7 +74,7 @@ fn nominal_scales_cross_128_bits_and_stop_at_256() {
     guest::check(&compile(&make(&header, "84<MaxScale> / 2<MaxScale>")).unwrap(), 0);
     guest::check(&compile(&make(&header, "42 + 0<MaxScale>.to_unit<Base>() / 1<Base>")).unwrap(), 0);
     let extra = format!("{header} define unit TooWide: Time = MaxScale * 2;");
-    guest::check(&compile(&make(&extra, "42")).unwrap_err().code, "E_UNIT_LIMIT");
+    assert_eq!(compile(&make(&extra, "42")).unwrap_err().code, "E_UNIT_LIMIT");
 }
 
 #[test]

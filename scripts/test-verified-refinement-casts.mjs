@@ -120,7 +120,7 @@ strictCases.push(
  ["while-exit-zero","pub fnc main() -> int { let int n = 1; while n > 0 { n = n - 1; } return 42 / n; }","E_VERIFY_UNPROVEN"],
  ["while-no-return","pub fnc main() -> int { let int n = 0; while n < 42 { n = n + 1; } }","E_VERIFY_RETURN"],
  ["while-scope-leak","pub fnc main() -> int { let int n = 0; while n < 42 { val d = 1; n = n + d; } return d; }","E_UNIT_NAME"],
- ["while-break-unsupported","pub fnc main() -> int { let int n = 0; while n < 42 { break; } return n; }","E_RESERVED"]
+ ["while-break-exit","pub fnc main() -> int { let int n = 0; while n < 42 { break; } return n; }",0n]
 );
 strictCases.push(
  ["while-nested-writes-outer","type Counter = int where self >= 0 and self <= 42; pub fnc main() -> int { let Counter n = 0; while n < 42 { let Counter m = 0; while m < 1 { m = m + 1; n = 42; } n = n + 1; } return n; }","E_REFINEMENT_BINDING"],

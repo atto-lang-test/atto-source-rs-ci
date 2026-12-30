@@ -48,7 +48,9 @@ add("generic-call-not-reinterpreted",main("calculate::<int>(42)"),"reject");
 add("ordinary-dot-unit-not-admitted",main("42.<Second>"),"reject");
 const dir=mkdtempSync(join(tmpdir(),"atto-cast-ascription-"));
 try{
+ const failures=[];
  for(const [id,src,want] of cases){
+  try {
   const input=join(dir,id+".atto"),output=join(dir,id+".wasm");
   writeFileSync(input,src);
   const r=spawnSync(compiler,[input,"-o",output],{encoding:"utf8",cwd:dir,timeout:30000});
@@ -67,7 +69,9 @@ try{
    else{assert.throws(()=>guest.exports.main(),WebAssembly.RuntimeError,id);assert.equal(guest.exports.panic_code.value,want,id);}
   }
   console.log("PASS cast/ascription "+id);
+  } catch (err) { failures.push(id); console.error("FAIL",id,err.message,typeof err.actual==="string"?err.actual:""); }
  }
+ assert.deepEqual(failures,[]);
  console.log("verified "+cases.length+" actual cast/ascription source cases");
  console.log("compiler_sha256="+createHash("sha256").update(readFileSync(compiler)).digest("hex"));
 }finally{rmSync(dir,{recursive:true,force:true});}

@@ -1,5 +1,5 @@
-//! Compiler-verified units of measure v1: the dimension/scale algebra that
-//! the type checker uses for `Quantity<int, "unit">` style annotations.
+//! Exact dimension and scale algebra for compiler tools. The source
+//! quantity checker has its own wider nominal representation.
 //!
 //! A unit is an exact rational scale times a product of integer powers of
 //! the seven SI base dimensions plus two non-SI base dimensions that
@@ -41,18 +41,28 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 }
 
 /// Exact positive rational scale.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ratio {
-    pub num: u128,
-    pub den: u128,
+    num: u128,
+    den: u128,
 }
 
 impl Ratio {
+    pub const fn numerator(self) -> u128 {
+        self.num
+    }
+    pub const fn denominator(self) -> u128 {
+        self.den
+    }
+
     pub const ONE: Ratio = Ratio { num: 1, den: 1 };
 
     pub fn new(num: u128, den: u128) -> R<Ratio> {
         if num == 0 || den == 0 {
-            return Err(err("E_UNIT_SCALE", "unit scale must be a positive rational"));
+            return Err(err(
+                "E_UNIT_SCALE",
+                "unit scale must be a positive rational",
+            ));
         }
         let g = gcd(num, den);
         Ok(Ratio {
@@ -63,7 +73,10 @@ impl Ratio {
 
     fn validate(self) -> R<()> {
         if self.num == 0 || self.den == 0 || gcd(self.num, self.den) != 1 {
-            return Err(err("E_UNIT_SCALE", "unit scale must be positive and reduced"));
+            return Err(err(
+                "E_UNIT_SCALE",
+                "unit scale must be positive and reduced",
+            ));
         }
         Ok(())
     }
@@ -78,7 +91,10 @@ impl Ratio {
         let den = (self.den / g2).checked_mul(o.den / g1);
         match (num, den) {
             (Some(n), Some(d)) => Ratio::new(n, d),
-            _ => Err(err("E_UNIT_SCALE", "unit scale overflows exact 128-bit rational")),
+            _ => Err(err(
+                "E_UNIT_SCALE",
+                "unit scale overflows exact 128-bit rational",
+            )),
         }
     }
 
@@ -110,10 +126,21 @@ impl fmt::Display for Ratio {
 }
 
 /// Integer exponents of the nine base dimensions, in `BASE_NAMES` order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct Dimension(pub [i8; 9]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Dimension([i8; 9]);
 
 impl Dimension {
+    pub fn new(powers: [i8; 9]) -> R<Self> {
+        if powers.iter().any(|p| p.unsigned_abs() > MAX_EXPONENT as u8) {
+            return Err(err("E_UNIT_EXPONENT", "unit exponent exceeds +/-12"));
+        }
+        Ok(Self(powers))
+    }
+
+    pub const fn powers(self) -> [i8; 9] {
+        self.0
+    }
+
     pub fn is_dimensionless(&self) -> bool {
         self.0.iter().all(|&e| e == 0)
     }
@@ -137,7 +164,13 @@ impl fmt::Display for Dimension {
             .iter()
             .zip(self.0)
             .filter(|(_, e)| *e != 0)
-            .map(|(n, e)| if e == 1 { n.to_string() } else { format!("{n}^{e}") })
+            .map(|(n, e)| {
+                if e == 1 {
+                    n.to_string()
+                } else {
+                    format!("{n}^{e}")
+                }
+            })
             .collect();
         if parts.is_empty() {
             write!(f, "1")
@@ -147,7 +180,7 @@ impl fmt::Display for Dimension {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub scale: Ratio,
     pub dim: Dimension,
@@ -161,7 +194,12 @@ impl Unit {
 
     fn validate(self) -> R<()> {
         self.scale.validate()?;
-        if self.dim.0.iter().any(|e| e.unsigned_abs() > MAX_EXPONENT as u8) {
+        if self
+            .dim
+            .0
+            .iter()
+            .any(|e| e.unsigned_abs() > MAX_EXPONENT as u8)
+        {
             return Err(err("E_UNIT_EXPONENT", "unit exponent exceeds +/-12"));
         }
         Ok(())
@@ -266,7 +304,10 @@ impl Registry {
     /// Left-associative; no parentheses in v1 (fail closed rather than guess).
     pub fn parse(&self, expr: &str) -> R<Unit> {
         if expr.is_empty() || expr.len() > MAX_UNIT_EXPR || !expr.is_ascii() {
-            return Err(err("E_UNIT_SYNTAX", "unit expression must be 1..=128 ASCII bytes"));
+            return Err(err(
+                "E_UNIT_SYNTAX",
+                "unit expression must be 1..=128 ASCII bytes",
+            ));
         }
         let mut out = Unit::DIMENSIONLESS;
         let mut op = '*';
@@ -275,7 +316,11 @@ impl Registry {
             let end = rest.find(['*', '/']).unwrap_or(rest.len());
             let term = rest[..end].trim();
             let unit = self.term(term)?;
-            out = if op == '*' { out.mul(unit)? } else { out.div(unit)? };
+            out = if op == '*' {
+                out.mul(unit)?
+            } else {
+                out.div(unit)?
+            };
             if end == rest.len() {
                 return Ok(out);
             }
@@ -290,12 +335,19 @@ impl Registry {
         }
         let (name, exp) = match term.split_once('^') {
             Some((n, e)) => {
+                let digits = e.trim().strip_prefix('-').unwrap_or(e.trim());
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(err("E_UNIT_SYNTAX", "expected a signed decimal exponent"));
+                }
                 let e: i8 = e
                     .trim()
                     .parse()
                     .map_err(|_| err("E_UNIT_SYNTAX", format!("invalid exponent in '{term}'")))?;
                 if e == 0 || e.unsigned_abs() > MAX_EXPONENT as u8 {
-                    return Err(err("E_UNIT_EXPONENT", "unit exponent must be nonzero and within +/-12"));
+                    return Err(err(
+                        "E_UNIT_EXPONENT",
+                        "unit exponent must be nonzero and within +/-12",
+                    ));
                 }
                 (n.trim(), e)
             }
@@ -326,7 +378,10 @@ pub fn check_same(op: &str, a: Unit, b: Unit) -> R<Unit> {
     }
     Err(err(
         "E_UNIT_MISMATCH",
-        format!("'{op}' mixes incompatible dimensions {} and {}", a.dim, b.dim),
+        format!(
+            "'{op}' mixes incompatible dimensions {} and {}",
+            a.dim, b.dim
+        ),
     ))
 }
 
@@ -337,7 +392,10 @@ pub fn conversion_factor(from: Unit, to: Unit) -> R<Ratio> {
     if from.dim != to.dim {
         return Err(err(
             "E_UNIT_MISMATCH",
-            format!("cannot convert {} to {}: dimensions differ", from.dim, to.dim),
+            format!(
+                "cannot convert {} to {}: dimensions differ",
+                from.dim, to.dim
+            ),
         ));
     }
     from.scale.mul(to.scale.inv())
@@ -350,9 +408,13 @@ pub fn convert_int_exact(value: i64, from: Unit, to: Unit) -> R<i64> {
     let f = conversion_factor(from, to)?;
     let magnitude = u128::from(value.unsigned_abs());
     if magnitude % f.den != 0 {
-        return Err(err("E_UNIT_LOSSY", format!("conversion by {f} is not integral for this value")));
+        return Err(err(
+            "E_UNIT_LOSSY",
+            format!("conversion by {f} is not integral for this value"),
+        ));
     }
-    let result = (magnitude / f.den).checked_mul(f.num)
+    let result = (magnitude / f.den)
+        .checked_mul(f.num)
         .ok_or_else(|| err("E_UNIT_OVERFLOW", "converted value overflows i64"))?;
     if value < 0 && result == (1u128 << 63) {
         return Ok(i64::MIN);
@@ -360,4 +422,38 @@ pub fn convert_int_exact(value: i64, from: Unit, to: Unit) -> R<i64> {
     let signed = i64::try_from(result)
         .map_err(|_| err("E_UNIT_OVERFLOW", "converted value overflows i64"))?;
     Ok(if value < 0 { -signed } else { signed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raw_invalid_descriptors_fail_without_panics_or_cancellation() {
+        let good = Unit::DIMENSIONLESS;
+        for scale in [
+            Ratio { num: 0, den: 0 },
+            Ratio { num: 1, den: 0 },
+            Ratio { num: 2, den: 2 },
+        ] {
+            let bad = Unit {
+                scale,
+                dim: good.dim,
+            };
+            assert_eq!(bad.mul(good).unwrap_err().code, "E_UNIT_SCALE");
+            assert_eq!(bad.div(good).unwrap_err().code, "E_UNIT_SCALE");
+            assert_eq!(bad.pow(0).unwrap_err().code, "E_UNIT_SCALE");
+            assert_eq!(check_same("+", bad, bad).unwrap_err().code, "E_UNIT_SCALE");
+            assert_eq!(
+                conversion_factor(bad, good).unwrap_err().code,
+                "E_UNIT_SCALE"
+            );
+        }
+        let bad = Unit {
+            scale: Ratio::ONE,
+            dim: Dimension([13, 0, 0, 0, 0, 0, 0, 0, 0]),
+        };
+        assert_eq!(bad.div(bad).unwrap_err().code, "E_UNIT_EXPONENT");
+        assert_eq!(good.pow(13).unwrap_err().code, "E_UNIT_EXPONENT");
+        assert_eq!(good.pow(i8::MIN).unwrap_err().code, "E_UNIT_EXPONENT");
+    }
 }

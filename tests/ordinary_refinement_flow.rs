@@ -88,3 +88,21 @@ fn flow_mode_is_local_to_the_callable() {
         "E_REFINEMENT_POSTCONDITION"
     );
 }
+
+#[test]
+fn parameter_proofs_use_the_return_edge_without_narrowing_the_signature() {
+    let source = "type Small = int where self > 0;
+        @ensures(result <= x)
+        fnc cap(int x) -> int ::
+            if x >= 0 { return 0; }
+            return x;
+        end
+        pub fnc main() -> int { return cap(1) + cap(-1); }";
+    let ordinary = compile(source).unwrap();
+    assert_eq!(ordinary, compile_verified_strict(source).unwrap());
+    assert_eq!(ordinary, file(source).unwrap());
+    let bad = source.replace("return x;", "return 0;");
+    for check in [compile, compile_verified_strict, file] {
+        assert_eq!(check(&bad).unwrap_err().code, "E_REFINEMENT_POSTCONDITION");
+    }
+}

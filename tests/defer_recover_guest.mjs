@@ -808,18 +808,28 @@ pub fnc main(): int {
     }`,
     stdout: 'inner\nmiddle\nouter\n', panic: 1,
   },
+  ...['return big * big;', 'raise Error("failed");'].map(exit => ({
+    name: 'panic priority across failing finally after ' + exit,
+    src: `fnc outer(int big): int {
+        defer { stdio.println("older"); };
+        try { ${exit} }
+        finally { stdio.println("finally"); stdio.println(1 <<< big); }
+      }
+      pub fnc main(): int { return outer(4611686018427387904); }`,
+    stdout: 'finally\nolder\n', panic: exit.startsWith('return') ? 1 : 8,
+  })),
   ...['return 42;', 'return big * big;', 'raise Error("failed");'].map(exit => ({
     name: 'panicking cleanup preserves older defers after ' + exit,
-    src: `fnc boom(int n): void { stdio.println(n * n); }
+    src: `fnc boom(int n): void { stdio.println(1 <<< n); }
       fnc outer(int big): int {
         recover |err, cursor| -> { stdio.println("UNEXPECTED recover"); return 0; };
         defer { stdio.println("older"); };
-        defer boom(big);
+        defer boom(64);
         defer { stdio.println("newer"); };
         ${exit}
       }
       pub fnc main(): int { return outer(4611686018427387904); }`,
-    stdout: 'newer\nolder\n', panic: 1,
+    stdout: 'newer\nolder\n', panic: exit === 'return big * big;' ? 1 : 8,
   })),
   {
     name: 'no panic: cleanup module keeps ordinary results',

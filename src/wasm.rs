@@ -405,7 +405,32 @@ impl Emit<'_> {
             self.op(0x19); // catch_all: raise, uncaught throw or rethrown failure
             self.landing();
             self.depth_restore(saved);
-            self.stmts(cleanup);
+            if let Some(tag) = self.l.panic_tag {
+                // Run the cleanup once. Only a second failure needs to
+                // distinguish an existing panic from a throw or raise.
+                self.open(0x06, 0x40, Frame::Other);
+                self.stmts(cleanup);
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                self.op(0x1a); // payload remains available to rethrow
+                self.open(0x06, 0x40, Frame::Other);
+                self.op(0x09);
+                uleb(&mut self.code, 2); // original exception in outer catch_all
+                self.op(0x07);
+                uleb(&mut self.code, tag as u64);
+                self.landing();
+                self.op(0x09);
+                uleb(&mut self.code, 0); // original panic has priority
+                self.op(0x19);
+                self.landing();
+                self.op(0x09);
+                uleb(&mut self.code, 1); // cleanup panic outranks throw/raise
+                self.close();
+                self.close();
+            } else {
+                self.stmts(cleanup);
+            }
             self.op(0x09); // rethrow the caught exception unchanged
             uleb(&mut self.code, 0);
             self.close(); // end try

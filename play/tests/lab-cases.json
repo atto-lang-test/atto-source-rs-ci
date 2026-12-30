@@ -25,5 +25,9 @@
   "labs/vec-reserve": 12,
   "labs/file-quota": 40,
   "labs/stream-pressure": 4,
-  "labs/sample-period": 42
+  "labs/sample-period": 42,
+  "labs/borrow-ranges": 8,
+  "labs/fragmentation": 24,
+  "labs/partial-write": 11,
+  "labs/http-body": 206
 }

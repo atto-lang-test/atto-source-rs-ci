@@ -22,7 +22,7 @@ test('picker, deployment and browser cases agree', async () => {
   assert.deepEqual((await readdir(new URL('examples/labs/', root))).sort(),
     Object.keys(labs).map(key => key.slice(5) + '.atto').sort());
   assert.equal(new Set(repairs).size, 20);
-  assert.equal(Object.keys(labs).length, 27);
+  assert.equal(Object.keys(labs).length, 31);
   for (const key of catalog.browser_repairs) assert.ok(catalog.requalification.structured_rejections.includes(key));
   assert.deepEqual(JSON.parse(app.match(/const LABS = new Set\((.*)\);/)[1]), Object.keys(labs));
   assert.ok(app.includes('LABS.has(selector.value) || PATTERN_EXAMPLES.has(selector.value)'));
@@ -65,3 +65,22 @@ for (const key of [...Object.keys(labs), ...repairs]) {
     }
   });
 }
+
+// Verbatim vectors from atto-platform-conformance@62cd73798,
+// contracts/atto-core-borrow-ranges-v1.json. Only the pure decisions are tested.
+test('borrow lab evaluates all 64 platform range and loan-slot vectors', async () => {
+  const cases = JSON.parse(await read('tests/borrow-range-cases.json'));
+  assert.equal(cases.length, 64);
+  const source = await read('examples/labs/borrow-ranges.atto');
+  const prefix = source.slice(0, source.indexOf('pub fnc main()'));
+  for (const [i, {id, fn, args, expected}] of cases.entries()) {
+    assert.equal(id, 'CBR-' + String(i + 1).padStart(3, '0'));
+    assert.ok(args.every(v => typeof v === 'boolean' || Number.isSafeInteger(v)));
+    const program = prefix + 'pub fnc main(): int { return ' + fn + '(' +
+      args.join(', ') + ') ? 1 : 0; }';
+    for (const guest of [compiler.compile(program), compiler.compileProject([['main.atto', program]])]) {
+      assert.ok(guest.ok, id + JSON.stringify(guest.diagnostics));
+      await execute(guest.wasm, Number(expected));
+    }
+  }
+});

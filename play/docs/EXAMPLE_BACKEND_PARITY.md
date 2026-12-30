@@ -193,3 +193,19 @@ This evidence covers neither arbitrary-size collections nor cross-backend parity
 ### Additional pinned-compiler guest fixtures
 
 Four narrow examples use the existing compiler receipt without changing its bytes or approval, adapted from pass fixtures at Rust source revision `0070575f3f48997988a02c230eb3a21114fb187a` with matching fail fixtures. All return 42; only the guarded Result example prints `bad\n`. Broad syntax previews remain diagnostic-only. No native-backend parity or deployment claim is made by this source change.
+
+### Run the collection candidate in Chromium
+
+From the website root, point `CHROME_BIN` at a Chromium executable and
+`ATTO_RUST_WASM_COMPILER` at a locally built Rust compiler Wasm file.
+For a compiler with all four import kinds, grouped imports and the bounded
+collection implementation, run the following in a clean test profile.
+
+```sh
+ATTO_EXPECT_GROUPED_IMPORTS=1 ATTO_EXPECT_ALL_IMPORT_KINDS=1 \
+  ATTO_EXPECT_COLLECTION_GALLERY=1 npm --prefix play run test:project
+```
+
+The test checks the six collection files and the owned Dyn interface example
+in both editors. It serves the candidate only on loopback. Release files,
+digests, default test expectations and picker admission stay unchanged.

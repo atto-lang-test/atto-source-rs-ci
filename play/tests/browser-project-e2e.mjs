@@ -29,6 +29,18 @@ const expectBrowserConstructs = process.env.ATTO_EXPECT_BROWSER_CONSTRUCTS === '
 const expectAllImportKinds = process.env.ATTO_EXPECT_ALL_IMPORT_KINDS === '1';
 if (expectAllImportKinds) assert.ok(candidate && expectPackage, 'all import kinds qualification requires the package candidate');
 if (expectBrowserConstructs) assert.ok(candidate && expectPackage, 'language construct qualification requires the package candidate');
+// Candidate-only qualification does not change admission on the public pin.
+const galleryCandidate = process.env.ATTO_EXPECT_COLLECTION_GALLERY === '1';
+if (galleryCandidate) assert.ok(candidate && expectProject, 'collection gallery requires a project candidate');
+const galleryCases = [
+  ['immutable-vector-const', 9],
+  ['immutable-vector-updates', 139],
+  ['immutable-vector-rebinding', 10],
+  ['immutable-list', 3],
+  ['immutable-map-set', 60],
+  ['immutable-collection-pipelines', 14],
+  ['dyn-interfaces', 0, 'hello\n']
+];
 const browserConstructs = [
   ['hex and defaulted generics', 'fnc answer<T=int>(T n): T { return n; } pub fnc main(): int { val n = 0x2a; return answer(n); }'],
   ['string-keyed maps', 'pub fnc main(): int { val map: Map<string,int> = {"answer" => 42}; return map.get("answer").expect("missing"); }'],
@@ -63,11 +75,11 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const serverPort = server.address().port;
 const userDir = await mkdtemp(join(tmpdir(), 'atto-chrome-'));
-const debuggerPort = 9222;
+// Each concurrent qualification must connect only to its own Chrome profile.
 const chrome = spawn(process.env.CHROME_BIN || 'chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
   '--disable-background-networking', '--no-first-run', '--no-proxy-server',
-  `--remote-debugging-port=${debuggerPort}`, `--user-data-dir=${userDir}`, 'about:blank'
+  '--remote-debugging-port=0', `--user-data-dir=${userDir}`, 'about:blank'
 ], {stdio:['ignore','ignore','pipe']});
 let chromeLog='';
 chrome.stderr.on('data', chunk => {chromeLog=(chromeLog+chunk.toString()).slice(-3000);});
@@ -76,6 +88,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function waitForPort(){
   for(let i=0;i<300;i++){
     try {
+      const portFile = await readFile(join(userDir,'DevToolsActivePort'),'utf8');
+      const debuggerPort = Number(portFile.split('\n')[0]);
+      if (!Number.isInteger(debuggerPort) || debuggerPort < 1 || debuggerPort > 65535) throw new Error('Invalid DevTools port');
       const response=await fetch(`http://127.0.0.1:${debuggerPort}/json/list`,{signal:AbortSignal.timeout(900)});
       if(response.ok)return debuggerPort;
     }catch{}
@@ -242,6 +257,12 @@ try {
     for (const entry of profile.preview.filter(e => e.expect === 'exec')) {
       labs['preview/' + entry.name] = entry.return;
       expectedOutput['preview/' + entry.name] = entry.stdout;
+    }
+    if (galleryCandidate) {
+      for (const [name, value, stdout = ''] of galleryCases) {
+        labs['preview/' + name] = value;
+        expectedOutput['preview/' + name] = stdout;
+      }
     }
     // Only the deployed digest has the old package-selector limitation.
     const digest = candidate ? createHash('sha256').update(candidate).digest('hex') : receipt.compiler_sha256;
@@ -438,7 +459,20 @@ try {
         console.log('PASS: grouped local class and function imports highlight, execute, and recover after rejected edits');
       }
       if (expectBrowserConstructs) {
-        for (const [name, source] of browserConstructs) {
+        if (galleryCandidate) {
+      for (const [name, value, stdout = ''] of galleryCases) {
+        await editSource('source', await readFile(resolve(root, 'examples/preview', name + '.atto'), 'utf8'));
+        await js("document.querySelector('#run').click()");
+        await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && !document.querySelector('#run').disabled", name);
+        assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
+        const output = await js("document.querySelector('#output').textContent");
+        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms$/;
+        assert.match(output, footer, name);
+        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + value, name);
+      }
+      console.log('PASS: six persistent collections and Dyn execute in both editors');
+    }
+    for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
           await editSource('file-0', source);
           assert.equal(await runPackage(), 'main() → 42', name);
         }
@@ -461,7 +495,7 @@ try {
           'pub fnc main(): int { return limit + add(limit); }',
         ].join('\n'));
         assert.equal(await runPackage(), 'main() → 42', 'grouped constant and function imports');
-        console.log('PASS: new language constructs execute with the Package manifest profile');
+        if (expectBrowserConstructs) console.log('PASS: new language constructs execute with the Package manifest profile');
       }
     }
     const groupedSnapshot = "Array.from(document.querySelectorAll('[data-project-file], #package-manifest'), editor => editor.value)";
@@ -665,22 +699,37 @@ try {
     assert.match(await js("document.querySelector('#project-output').textContent"), /E_PRIVATE/);
     console.log('PASS: module, namespace, fnc and class imports run in one program, before and after moving providers');
   }
-  if (expectBrowserConstructs) {
+  if (expectBrowserConstructs || galleryCandidate) {
     const nav = await send('Page.navigate', {url: `http://127.0.0.1:${serverPort}/play/`});
     assert.ok(!nav.errorText, nav.errorText);
     await until("document.querySelector('#status')?.textContent === 'Ready' && document.querySelector('#source')?.value.length > 0", 'single-file playground');
-    for (const [name, source] of browserConstructs) {
+    if (galleryCandidate) {
+      for (const [name, value, stdout = ''] of galleryCases) {
+        await editSource('source', await readFile(resolve(root, 'examples/preview', name + '.atto'), 'utf8'));
+        await js("document.querySelector('#run').click()");
+        await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && !document.querySelector('#run').disabled", name);
+        assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
+        const output = await js("document.querySelector('#output').textContent");
+        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms$/;
+        assert.match(output, footer, name);
+        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + value, name);
+      }
+      console.log('PASS: six persistent collections and Dyn execute in both editors');
+    }
+    for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
       await editSource('source', source);
       await js("document.querySelector('#run').click()");
       await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && document.querySelector('#run')?.disabled === false", name);
       assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
       assert.match(await js("document.querySelector('#output').textContent"), /main\(\) → 42/, name);
     }
-    console.log('PASS: new language constructs execute in the single-file playground');
+    if (expectBrowserConstructs) console.log('PASS: new language constructs execute in the single-file playground');
   }
 } finally {
   try{ws?.close();}catch{}
-  if (chrome.exitCode === null) {
+  // Chrome helpers can inherit stderr and keep Node alive after the browser exits.
+  chrome.stderr.destroy();
+  if (chrome.exitCode === null && chrome.signalCode === null) {
     const closed = new Promise(resolve => chrome.once('close', resolve));
     chrome.kill('SIGKILL');
     await timeout(closed, 2500, 'Chrome shutdown').catch(() => {});

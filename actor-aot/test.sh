@@ -42,13 +42,16 @@ run_actor(){
     fi
     "$dir/actor" > "$dir/out" 2> "$dir/trace"
     printf '%s' "$expected" | cmp - "$dir/out"
-    if [ "$name" = siblings ]; then
+    if [ "$name" = counter ]; then
+        printf 'ready Serial\nsent\noutput\nsent\noutput\ndone\n' | cmp - "$dir/trace"
+    elif [ "$name" = siblings ]; then
         printf 'ready %s\nready %s\nsent\nsent\noutput\ndone\ndone\n' "$mode" "$mode" | cmp - "$dir/trace"
     else
         printf 'ready %s\nsent\noutput\ndone\n' "$mode" | cmp - "$dir/trace"
     fi
     echo "$name $mode output=$expected"
 }
+run_actor counter 742 Serial counter.atto
 run_actor ordinary 42 Concurrent ordinary.atto
 run_actor serial 42 Serial serial.atto
 run_actor siblings 42 Concurrent siblings.atto

@@ -15,24 +15,24 @@ use std::io::Write;
 include!(env!("ATTO_ENTRY"));
 #[cfg(native_object)]
 unsafe extern "C" {
-    fn oreslang_scalar_entry(payload: i64) -> i64;
+    fn oreslang_scalar_entry(payload: i64, prior: i64) -> i64;
 }
 #[cfg(checked_native_object)]
 unsafe extern "C" {
     fn oreslang_scalar_entry(
         payload: i64,
-        unused1: i64,
+        prior: i64,
         unused2: i64,
         unused3: i64,
         result: *mut i64,
     ) -> i32;
 }
-fn receive(payload: i64) -> i64 {
+fn receive(payload: i64, prior: i64) -> i64 {
     #[cfg(native_object)]
     {
-        // SAFETY: only link the trusted one-i64 LLVM fixture object produced for this plan.
-        let reply = unsafe { oreslang_scalar_entry(payload) };
-        assert_eq!(Some(reply), payload.checked_add(DELTA));
+        // SAFETY: only link the trusted two-i64 LLVM fixture object produced for this plan.
+        let reply = unsafe { oreslang_scalar_entry(payload, prior) };
+        assert_eq!(Some(reply), payload.checked_add(prior));
         reply
     }
     #[cfg(checked_native_object)]
@@ -40,14 +40,14 @@ fn receive(payload: i64) -> i64 {
         // The repository's Cranelift emitter exports its stable checked scalar
         // ABI: four input slots, an initialized output pointer, and an i32 status.
         let mut reply = 0i64;
-        let status = unsafe { oreslang_scalar_entry(payload, 0, 0, 0, &mut reply) };
+        let status = unsafe { oreslang_scalar_entry(payload, prior, 0, 0, &mut reply) };
         assert_eq!(status, 0, "checked compiled actor receive failed");
-        assert_eq!(Some(reply), payload.checked_add(DELTA));
+        assert_eq!(Some(reply), payload.checked_add(prior));
         reply
     }
     #[cfg(not(any(native_object, checked_native_object)))]
     {
-        payload.checked_add(DELTA).expect("validated addition")
+        payload.checked_add(prior).expect("validated addition")
     }
 }
 const CAP: usize = 1 << 20;
@@ -55,6 +55,7 @@ struct Worker {
     actor: Actor,
     grant: Grant,
     mail: ScopedHandle32,
+    state: Option<ScopedHandle32>,
     pending: Option<Invocation>,
 }
 struct Supervisor {
@@ -85,10 +86,20 @@ impl Supervisor {
             .attach(a, mode, if SERIAL { 1 } else { 2 }, 0)
             .unwrap();
         let mail = self.broker.allocate(a, 8).unwrap();
+        let state = (!TURNS.is_empty()).then(|| {
+            let handle = self.broker.allocate(a, 8).unwrap();
+            self.broker.with_loan(a, &handle, Loan::Write, |mut cell| {
+                for (i, byte) in DELTA.to_le_bytes().into_iter().enumerate() {
+                    cell.write(i, byte).unwrap();
+                }
+            }).unwrap();
+            handle
+        });
         self.children.push(Worker {
             actor: a,
             grant,
             mail,
+            state,
             pending: None,
         });
         eprintln!("ready {mode:?}");
@@ -116,22 +127,37 @@ impl Supervisor {
                 i64::from_le_bytes(std::array::from_fn(|i| cell.read(i).unwrap()))
             })
             .unwrap();
-        let reply = receive(value);
+        let reply = if let Some(handle) = &w.state {
+            self.broker.with_loan(w.actor, handle, Loan::Write, |mut cell| {
+                let prior = i64::from_le_bytes(std::array::from_fn(|i| cell.read(i).unwrap()));
+                let next = receive(value, prior);
+                for (i, byte) in next.to_le_bytes().into_iter().enumerate() {
+                    cell.write(i, byte).unwrap();
+                }
+                next
+            }).unwrap()
+        } else {
+            receive(value, DELTA)
+        };
         self.broker.returned(w.grant, turn).unwrap();
         let cleanup = self.broker.cleanup(w.grant, id).unwrap();
-        self.broker.destroy(w.actor, &w.mail).unwrap();
+
         self.broker.cleaned(w.grant, id, cleanup, true).unwrap();
         reply
     }
-    fn stop(&mut self) {
+    fn stop(&mut self, completed: bool) {
         for w in self.children.drain(..) {
+            self.broker.destroy(w.actor, &w.mail).unwrap();
+            if let Some(state) = &w.state {
+                self.broker.destroy(w.actor, state).unwrap();
+            }
             self.broker.retire(w.actor).unwrap();
             assert!(self.broker.enqueue(w.grant, Kind::Data).is_err());
-            eprintln!("done");
+            if completed { eprintln!("done"); }
         }
     }
 }
-fn main() {
+fn main() -> std::io::Result<()> {
     let mut workers = Supervisor {
         broker: Broker::new(STAGES * CAP),
         children: Vec::new(),
@@ -139,16 +165,31 @@ fn main() {
     for _ in 0..STAGES {
         workers.spawn();
     }
-    let mut output = INPUT;
-    for stage in 0..STAGES {
-        // Only the scalar crosses heaps. All handles and loans stay with their owner.
-        workers.send(stage, output);
-        output = workers.dispatch(stage);
-    }
-    print!("{output}");
-    std::io::stdout().flush().unwrap();
-    eprintln!("output");
-    workers.stop();
+    let result = (|| -> std::io::Result<()> {
+        let mut stdout = std::io::stdout().lock();
+        let mut publish = |value| -> std::io::Result<()> {
+            write!(stdout, "{value}")?;
+            stdout.flush()?;
+            eprintln!("output");
+            Ok(())
+        };
+        if TURNS.is_empty() {
+            let mut output = INPUT;
+            for stage in 0..STAGES {
+                workers.send(stage, output);
+                output = workers.dispatch(stage);
+            }
+            publish(output)?;
+        } else {
+            for &value in TURNS {
+                workers.send(0, value);
+                publish(workers.dispatch(0))?;
+            }
+        }
+        Ok(())
+    })();
+    workers.stop(result.is_ok());
+    result
 }
 
 #[test]
@@ -181,7 +222,7 @@ fn suspended_cancel_fences_wake_and_preserves_other_child() {
     host.broker.retire(old.actor).unwrap();
     assert!(host.broker.wake(old.grant, w).is_err());
     assert_eq!(host.dispatch(0), INPUT + DELTA);
-    host.stop();
+    host.stop(true);
 }
 
 #[test]
@@ -238,7 +279,7 @@ fn direct_mail_survives_tenant_revocation() {
             Err(Error::Authority)
         );
         assert_eq!(host.dispatch(0), INPUT + DELTA);
-        host.stop();
+        host.stop(true);
     }
 }
 
@@ -274,5 +315,5 @@ fn copied_reply_outlives_retired_sender() {
         .unwrap();
     assert_eq!(saved, -1);
     assert_eq!(host.dispatch(0), DELTA - 1);
-    host.stop();
+    host.stop(true);
 }

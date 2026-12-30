@@ -15,10 +15,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     fs::write(dir.join("receive.atto"), plan.scalar())?;
     fs::write(
         dir.join("receive.ll"),
-        format!(
-            "define i64 @oreslang_scalar_entry(i64 %payload) {{\n  %reply = add i64 %payload, {}\n  ret i64 %reply\n}}\n",
-            plan.delta
-        ),
+        "define i64 @oreslang_scalar_entry(i64 %payload, i64 %prior) {\n  %reply = add i64 %payload, %prior\n  ret i64 %reply\n}\n",
     )?;
     fs::write(dir.join("entry.rs"), plan.entry())?;
     Ok(())

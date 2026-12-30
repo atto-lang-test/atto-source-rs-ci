@@ -26,3 +26,14 @@ ACTOR_BACKEND=rust sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-
 ACTOR_BACKEND=llvm17 sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
 ACTOR_BACKEND=cranelift ATTO_COMPILER="$PWD/target/debug/orescranelift" sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
 ```
+
+## Serial counter extension
+
+The opt-in counter form executes 1–64 ordered rounds on one serial child.
+The broker holds separate mailbox and state handles. A scoped write loan
+passes the prior scalar and payload to the checked two-input Cranelift
+object and writes back the result before ending the loan. Each round
+flushes one reply. A failed write retires the child without reporting done.
+Use the same adapter with fixtures/supervised-counter-v1/check.sh.
+The standalone LLVM probe now uses a two-input ABI for every profile.
+The trusted broker still drives every turn synchronously.

@@ -6,6 +6,7 @@
 //! mis-parsed or silently approximated.
 
 mod virtual_scalar;
+mod callable_alias;
 use crate::ast::*;
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -435,6 +436,8 @@ pub struct Parser {
     /// Explicit lambda nesting is independently bounded to avoid stack
     /// exhaustion before generic parser recursion counters can fire.
     lambda_nesting: u32,
+    type_depth: u32,
+    callable_aliases: std::collections::BTreeMap<String, Type>,
     /// Spellings of user type references, see `Type::Named`.
     type_names: Vec<(String, Pos)>,
     // Closed file-prefix scalar denotations, no nominal or generic erasure.
@@ -621,6 +624,8 @@ impl Parser {
             delimited_match_end: None,
             ascription_colon: true,
             lambda_nesting: 0,
+            type_depth: 0,
+            callable_aliases: Default::default(),
             type_names: Vec::new(),
             scalar_denotations: std::collections::BTreeMap::new(),
             denotation_targets: std::collections::BTreeMap::new(),
@@ -797,7 +802,7 @@ impl Parser {
     // ---------------------------------------------------------------- types
 
     fn is_type_word(&self, n: usize) -> bool {
-        self.word_at(n).is_some_and(|w| self.scalar_denotations.contains_key(w) || is_builtin_type_word(w))
+        self.word_at(n).is_some_and(|w| self.callable_aliases.contains_key(w) || self.scalar_denotations.contains_key(w) || is_builtin_type_word(w))
     }
 
     /// Parser-internal identity for generic argument interning. Type::Named
@@ -815,7 +820,31 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> R<Type> {
+        self.parse_type_until(false)
+    }
+
+    fn parse_type_until(&mut self, pipe_terminator: bool) -> R<Type> {
+        if self.type_depth >= 32 {
+            return Err(Diagnostic::new(self.pos(), "E_NESTING", "type nesting limit"));
+        }
+        self.type_depth += 1;
+        let result = self.parse_type_inner(pipe_terminator);
+        self.type_depth -= 1;
+        result
+    }
+
+    fn parse_type_inner(&mut self, pipe_terminator: bool) -> R<Type> {
         let pos = self.pos();
+        if self.eat(&Tok::Pipe) {
+            return self.parse_callable_delimited(Tok::Pipe, pos, false);
+        }
+        if self.eat(&Tok::LParen) {
+            return self.parse_callable_delimited(Tok::RParen, pos, false);
+        }
+        if let Some(ty) = self.word_at(0).and_then(|n| self.callable_aliases.get(n)).copied() {
+            self.advance();
+            return Ok(ty);
+        }
         let name = match self.peek() {
             Tok::Ident(s) => s.clone(),
             _ => return Err(self.expected("a type")),
@@ -848,46 +877,11 @@ impl Parser {
                 Type::Array(idx)
             },
             "fnc" => {
-                // Canonical source type form: fnc(int, bool) -> float.
-                // The first profile admits scalar callback contracts only,
-                // without silently treating callable types as runtime values.
+                if self.eat(&Tok::Pipe) {
+                    return self.parse_callable_delimited(Tok::Pipe, pos, false);
+                }
                 self.expect(Tok::LParen, "'(' after fnc callable type")?;
-                let mut params = Vec::<Type>::new();
-                if *self.peek() != Tok::RParen {
-                    loop {
-                        if params.len() >= MAX_PARAMS {
-                            return Err(Diagnostic::new(self.pos(), "E_SOURCE_LIMIT",
-                                "callable signature exceeds maximum parameter count"));
-                        }
-                        let arg_pos = self.pos();
-                        let arg = self.parse_type()?;
-                        if !matches!(arg, Type::Int | Type::Bool | Type::Float | Type::Str) {
-                            return Err(Diagnostic::new(arg_pos, "E_UNSUPPORTED_TYPE",
-                                "callable parameter must be a non-void scalar type"));
-                        }
-                        params.push(arg);
-                        if !self.eat(&Tok::Comma) { break; }
-                    }
-                }
-                self.expect(Tok::RParen, "')' after callable parameters")?;
-                self.expect(Tok::Arrow, "'->' before callable result type")?;
-                let result_pos = self.pos();
-                let result = self.parse_type()?;
-                if !matches!(result,
-                    Type::Int | Type::Bool | Type::Float | Type::Str | Type::Void) {
-                    return Err(Diagnostic::new(result_pos, "E_UNSUPPORTED_TYPE",
-                        "callable return type must be scalar or void"));
-                }
-                let spelling = format!("fnc({})->{}",
-                    params.iter().map(|t| t.name()).collect::<Vec<_>>().join(","),
-                    result.name());
-                // Identical contracts have identical Type identity across
-                // declarations, regardless of whitespace and type aliases.
-                let id = match self.type_names.iter().position(|(n, _)| *n == spelling) {
-                    Some(existing) => existing as u32,
-                    None => self.type_name(spelling, pos),
-                };
-                Type::Callable(id)
+                self.parse_callable_delimited(Tok::RParen, pos, true)?
             }
             "Option" => {
                 self.expect(Tok::Lt, "'<' after Option")?;
@@ -999,7 +993,9 @@ impl Parser {
                     "type suffix '?' requires a supported Option payload in this backend")),
             }
         } else { ty };
-        if (matches!(self.peek(), Tok::Lt | Tok::LBracket | Tok::Pipe) || (*self.peek() == Tok::Question && !self.default_pair())) {
+        if matches!(self.peek(), Tok::Lt | Tok::LBracket)
+            || (!pipe_terminator && *self.peek() == Tok::Pipe)
+            || (*self.peek() == Tok::Question && !self.default_pair()) {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
@@ -1115,6 +1111,7 @@ impl Parser {
         crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
         let mut prog = Program::default();
+        let mut globals = std::collections::BTreeSet::new();
         let mut decls = 0usize;
         loop {
             // File-level export proofs are transparent to prefix declarations.
@@ -1125,7 +1122,11 @@ impl Parser {
                 self.parse_pattern_constant()?;
             } else if self.is_word("type") && matches!(self.peek_at(2), Tok::Assign)
                 && self.word_at(3) != Some("struct") {
-                self.parse_pattern_type_alias()?;
+                if self.callable_alias_ahead() {
+                    self.parse_callable_alias()?;
+                } else {
+                    self.parse_pattern_type_alias()?;
+                }
             } else { break; }
         }
         let mut denotation_prefix = true;
@@ -1155,6 +1156,18 @@ impl Parser {
             let public = self.is_word("pub");
             let at = usize::from(public);
             let start = self.pos();
+            if self.callable_alias_ahead() {
+                self.parse_callable_alias()?;
+                continue;
+            }
+            if self.is_word("const") {
+                let f = self.parse_callable_constant()?;
+                if !globals.insert(f.name.clone()) {
+                    return Err(Diagnostic::new(start, "E_DUPLICATE", "duplicate callable constant"));
+                }
+                prog.funcs.push(f);
+                continue;
+            }
             // Canonical class visibility aliases the existing public-class AST.
             // No new actor, enum or state-container visibility is introduced.
             if self.word_at(at) == Some("define")
@@ -1312,6 +1325,20 @@ impl Parser {
             }
         }
         if denotation_prefix { self.resolve_scalar_denotations()?; }
+        let mut seen_globals = std::collections::BTreeSet::new();
+        for f in &prog.funcs {
+            if self.callable_aliases.contains_key(&f.name) ||
+                (globals.contains(&f.name) && !seen_globals.insert(&f.name)) {
+                return Err(Diagnostic::new(f.pos, "E_DUPLICATE", "conflicting callable declaration"));
+            }
+        }
+        for (name, pos) in prog.classes.iter().map(|c| (&c.name,c.pos))
+            .chain(prog.actors.iter().map(|a| (&a.name,a.pos)))
+            .chain(prog.enums.iter().map(|e| (&e.name,e.pos))) {
+            if globals.contains(name) || self.callable_aliases.contains_key(name) {
+                return Err(Diagnostic::new(pos, "E_DUPLICATE", "conflicting nominal declaration"));
+            }
+        }
         // The checker uses distinct nominal references: never let a scalar
         // alias silently shadow a later class, actor, or enum declaration.
         for name in prog.classes.iter().map(|d| &d.name)
@@ -4875,7 +4902,11 @@ impl Parser {
                 kind = BindKind::Val;
             }
         }
-        let (name, ty) = if let Some(ty) = prefix_ty {
+        let (name, ty) = if matches!(self.peek(), Tok::LParen | Tok::Pipe) || self.is_word("fnc") && matches!(self.peek_at(1), Tok::LParen | Tok::Pipe) {
+            let ty = self.parse_type()?;
+            let (name, _) = self.ident("a callable binding")?;
+            (name, Some(ty))
+        } else if let Some(ty) = prefix_ty {
             let (name, _) = self.ident("a variable name")?;
             (name, Some(ty))
         } else if matches!(self.peek(), Tok::Ident(_))
@@ -6731,6 +6762,9 @@ impl Parser {
         if matches!(name.as_str(), "Pattern" | "Int" | "int" | "bool" | "boolean" | "float" | "f64" | "String" | "string")
             || self.pattern_constants.contains_key(&name) || self.pattern_type_aliases.contains_key(&name) || self.named_pattern_enums.contains_key(&name) {
             return Err(Diagnostic::new(pos, "E_PATTERN_NAME", "duplicate or reserved scalar pattern type alias"));
+        }
+        if self.callable_aliases.contains_key(&name) {
+            return Err(Diagnostic::new(pos, "E_DUPLICATE", "duplicate callable alias"));
         }
         if self.pattern_type_aliases.len() >= 128 {
             return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "scalar pattern alias declaration limit"));

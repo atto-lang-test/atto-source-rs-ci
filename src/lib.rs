@@ -111,6 +111,8 @@ pub mod library;
 pub mod io_shorthand;
 pub mod detached_io;
 pub mod parser;
+/// Typed AI contract descriptors; host-only.
+pub mod typed_ai;
 mod raw_pointer_slot;
 mod constructor_delegation_rank;
 mod struct_value_guest;

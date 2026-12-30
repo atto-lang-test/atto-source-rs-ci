@@ -180,16 +180,19 @@ pub(crate) fn admit(module: &GuardedI32Module) -> Result<(), String> {
         let r = range(e, &env)?;
         env.insert(name.clone(), r);
     }
-    if let Some(g) = module.guard() {
-        let (yes, no) = condition(&g.condition, Some(env))?;
+    let mut pending = Some(env);
+    let mut invert = module.guard().is_some_and(|g| g.invert_first);
+    for (predicate, result) in module.guard().into_iter().flat_map(|g| &g.arms) {
+        let (yes, no) = condition(predicate, pending)?;
+        let (yes, no) = if invert { (no, yes) } else { (yes, no) };
+        invert = false;
         if let Some(e) = yes {
-            range(&g.yes, &e)?;
+            range(result, &e)?;
         }
-        if let Some(e) = no {
-            range(&f.return_value, &e)?;
-        }
-    } else {
-        range(&f.return_value, &env)?;
+        pending = no;
+    }
+    if let Some(e) = pending {
+        range(&f.return_value, &e)?;
     }
     Ok(())
 }

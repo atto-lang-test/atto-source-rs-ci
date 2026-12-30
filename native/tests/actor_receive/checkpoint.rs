@@ -46,6 +46,8 @@ fn drive<T>(request: impl Future<Output = T>) -> T {
 }
 
 mod activation;
+#[cfg(fleet_memory)]
+mod fleet_memory;
 mod batch;
 #[path = "../../src/durable_inbox.rs"]
 pub mod durable_inbox;
@@ -134,6 +136,8 @@ fn main() -> io::Result<()> {
         "batch" => return batch::run(root, op, &args[3..]),
         "life" => return activation::run(root, op, &args[3..]),
         "fleet" => return activation::fleet(root, op, &args[3]),
+        #[cfg(fleet_memory)]
+        "fleet-memory" => return fleet_memory::run(root, op),
         "cluster" => return activation::cluster(root, op, &args[3]),
         "seed" => (1, 0, 40, 2),
         "resume" => {

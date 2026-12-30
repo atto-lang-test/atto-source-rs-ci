@@ -28,6 +28,7 @@ pub mod index_facts;
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+pub mod durable_counter_actor;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 mod slab_owned_bytes;
@@ -1080,6 +1081,37 @@ fn normalize_define_pub_class(tokens: &mut [lexer::Token]) -> Result<(), Diagnos
 fn source_local_nominals(tokens: &[lexer::Token]) -> bool {
     !tokens.iter().any(|t| matches!(&t.tok, lexer::Tok::Ident(w)
         if matches!(w.as_str(), "use" | "import" | "module" | "namespace")))
+}
+
+/// Compile a closed scalar module with a checked durable transition export.
+pub fn compile_durable_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "durable scalar source exceeds source cap"));
+    }
+    let mut captured = None;
+    compile_inner_mode(source, None, false, false, Some(&mut captured))?;
+    let typed = captured.ok_or_else(|| Diagnostic::new(Pos::default(), "E_DURABLE_SCALAR_ABI",
+        "expected a checked scalar program"))?;
+    use ast::Type;
+    let bad = || Diagnostic::new(Pos { line: 1, col: 1 }, "E_DURABLE_SCALAR_ABI",
+        "requires a stateless, import-free scalar module with durable_transition(int,int,int)->int");
+    if typed.task_main || !typed.tasks.is_empty() || !typed.imports.is_empty() || !typed.globals.is_empty() ||
+        !typed.actors.is_empty() || !typed.generators.is_empty() ||
+        !typed.data.is_empty() || typed.heap || typed.strings || typed.guest_eh ||
+        typed.raise_tag || typed.catch_depth ||
+        typed.funcs.iter().any(|f| !matches!(f.ret, Type::Int | Type::Bool | Type::Void) ||
+            f.params.iter().chain(f.locals.iter()).any(|t| !matches!(t, Type::Int | Type::Bool))) {
+        return Err(bad());
+    }
+    let mut candidates = typed.funcs.iter().enumerate().filter(|(_, f)| f.name == "durable_transition");
+    let (idx, entry) = candidates.next().ok_or_else(bad)?;
+    if candidates.next().is_some() || entry.params.as_slice() != [Type::Int; 3] ||
+        entry.ret != Type::Int {
+        return Err(bad());
+    }
+    let bytes = wasm::emit_durable_scalar(&typed, idx as u32);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(bad()); }
+    Ok(bytes)
 }
 
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)

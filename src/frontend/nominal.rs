@@ -3377,8 +3377,13 @@ impl Checker<'_> {
                 )));
             }
         }
-        if formal.loan == Loan::Take && value.access == Access::Write {
-            return Err(error("cannot consume an exclusive loan"));
+        if formal.loan == Loan::Take {
+            if value.access == Access::Write {
+                return Err(error("cannot consume an exclusive loan"));
+            }
+            if value.access == Access::Read {
+                return Err(error("cannot consume a borrowed value"));
+            }
         }
         self.expect_value(value, formal.ty, formal.loan == Loan::Take)
     }
@@ -5080,15 +5085,22 @@ impl Checker<'_> {
         if signature.suspends && self.state_guard.is_some() {
             return Err(error("suspending helper in state guard"));
         }
-        if signature.suspends
-            && signature
-                .params
-                .iter()
-                .any(|formal| formal.loan == Loan::BorrowMut)
+        if signature
+            .params
+            .iter()
+            .any(|formal| formal.loan == Loan::BorrowMut)
         {
             // This bounded frontend does not prove exclusive loans remain
-            // pinned and nonescaping throughout a suspending call frame.
-            return Err(error("exclusive call loan cannot cross suspension"));
+            // pinned and nonescaping throughout a suspending call frame
+            // or a blocking routine's implicit park.
+            if signature.suspends {
+                return Err(error("exclusive call loan cannot cross suspension"));
+            }
+            if signature.routine {
+                return Err(error(
+                    "exclusive call loan requires proof of nonparking routine",
+                ));
+            }
         }
         if signature.routine && !self.signature.routine {
             return Err(error("fnc cannot call blocking routine"));
@@ -6146,6 +6158,52 @@ mod library_checks {
         let diagnostic = check(&suspend, &[]).unwrap_err();
         assert!(
             diagnostic.contains("exclusive call loan cannot cross suspension"),
+            "{diagnostic}"
+        );
+        let future = r#"
+          fnc response(mut HttpExchange exchange): Future<void> {
+            return exchange.respond(200, "text/plain", "ok");
+          }
+          define actor Echo as
+            susp receive(ActorMail<String> mail): void {
+              val exchange = http.claim(mail.value);
+              await response(borrow! exchange);
+              return;
+            }
+          end
+        "#;
+        let diagnostic = check(future, &[]).unwrap_err();
+        assert!(
+            diagnostic.contains("terminal response requires an owned HttpExchange"),
+            "{diagnostic}"
+        );
+        let independent_future = format!(
+            r#"{declarations}
+              fnc response(mut Cell target, take! HttpExchange mut exchange): Future<void> {{
+                set target.value <- 42;
+                return exchange.respond(200, "text/plain", "ok");
+              }}
+              define actor Echo as
+                susp receive(ActorMail<String> mail): void {{
+                  val exchange = http.claim(mail.value);
+                  val cell = new Cell();
+                  await response(borrow! cell, take! exchange);
+                  return;
+                }}
+              end
+            "#,
+        );
+        assert!(
+            check(&independent_future, &[]).is_ok(),
+            "{:?}",
+            check(&independent_future, &[])
+        );
+        let routine = format!(
+            "{declarations} routine log_value(mut Cell target): void {{ stdio.println(target.value); return; }} pub routine main(): int {{ val cell = new Cell(); log_value(borrow! cell); return 0; }}"
+        );
+        let diagnostic = check(&routine, &[]).unwrap_err();
+        assert!(
+            diagnostic.contains("exclusive call loan requires proof of nonparking routine"),
             "{diagnostic}"
         );
     }

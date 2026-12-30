@@ -1130,7 +1130,7 @@ impl Parser {
         }
         Ok((read, write))
     }
-    fn unit(mut self, module: bool) -> Result<RawUnit, String> {
+    fn unit(mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
         let namespace = if self.eat("namespace") {
             let value = self.path()?.join(".");
             self.need(";")?;
@@ -1138,7 +1138,21 @@ impl Parser {
         } else {
             None
         };
-        let module = if module {
+        let library_module = allow_library
+            && self.peek() == "define"
+            && (self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|word| word == "module")
+                || (self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|word| word == "pub")
+                    && self
+                        .tokens
+                        .get(self.at + 2)
+                        .is_some_and(|word| word == "module")));
+        let module = if module || library_module {
             self.need("define")?;
             let public = self.eat("pub");
             self.need("module")?;
@@ -1219,7 +1233,7 @@ impl ModuleGraph {
             if let Some(index) = self.libraries.get(&unit.exported_name).copied() {
                 return Ok(index);
             }
-            let mut parsed = Parser::new(&unit.source)?.unit(true)?;
+            let mut parsed = Parser::new(&unit.source)?.unit(true, false)?;
             Self::validate_export(&parsed, unit)?;
             parsed.imports = self.imports(&unit.imports)?;
             let index = self.units.len();
@@ -1235,7 +1249,7 @@ impl ModuleGraph {
             Self::validate_export(&self.units[index], unit)?;
             return Ok(index);
         }
-        let mut parsed = Parser::new(&unit.source)?.unit(true)?;
+        let mut parsed = Parser::new(&unit.source)?.unit(true, false)?;
         Self::validate_export(&parsed, unit)?;
         parsed.imports = self.imports(&unit.imports)?;
         let index = self.units.len();
@@ -3954,24 +3968,66 @@ impl Checker<'_> {
 }
 
 pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
+    checked(source, imports, true)?.ok_or_else(|| error("main is missing"))
+}
+
+/// Check a source library or actor-only unit through the same type and
+/// ownership checker. This path cannot produce an executable graph without
+/// an actual declared entry, nor silently accept an invalid main.
+pub(crate) fn check(source: &str, imports: &[LinkedUnit]) -> Result<(), String> {
+    checked(source, imports, false).map(|_| ())
+}
+
+fn checked(
+    source: &str,
+    imports: &[LinkedUnit],
+    require_entry: bool,
+) -> Result<Option<Program>, String> {
     let mut graph = ModuleGraph::default();
-    let mut root = Parser::new(source)?.unit(false)?;
+    let mut root = Parser::new(source)?.unit(false, !require_entry)?;
+    let library_module = root.module.is_some();
+    if !require_entry
+        && !library_module
+        && root.classes.is_empty()
+        && root.interfaces.is_empty()
+        && root.actors.is_empty()
+        && root.functions.is_empty()
+    {
+        return Err(error("source library has no declarations"));
+    }
     root.imports = graph.imports(imports)?;
     let root_id = graph.units.len();
     graph.units.push(root);
     let declarations = Declarations::build(graph.units)?;
-    let entry = *declarations
-        .function_names
-        .get(&(root_id, "main".into(), 0))
-        .ok_or_else(|| error("main is missing"))?;
-    let signature = &declarations.functions[entry];
-    if !signature.public
-        || !signature.params.is_empty()
-        || !matches!(signature.result, Ty::Int | Ty::Void)
-    {
-        return Err(error("expected public int or void main without parameters"));
-    }
-    let root_suspends = signature.suspends;
+    let entry = if library_module {
+        None
+    } else {
+        declarations
+            .function_names
+            .get(&(root_id, "main".into(), 0))
+            .copied()
+    };
+    let root_suspends = if let Some(entry) = entry {
+        let signature = &declarations.functions[entry];
+        if !signature.public
+            || !signature.params.is_empty()
+            || !matches!(signature.result, Ty::Int | Ty::Void)
+        {
+            return Err(error("expected public int or void main without parameters"));
+        }
+        signature.suspends
+    } else {
+        if require_entry
+            || !library_module
+                && declarations
+                    .function_names
+                    .keys()
+                    .any(|(unit, name, _)| *unit == root_id && name == "main")
+        {
+            return Err(error("expected public int or void main without parameters"));
+        }
+        false
+    };
     let mut functions = Vec::new();
     let mut uses_text = declarations
         .actors
@@ -4066,7 +4122,7 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         uses_pop |= checker.uses_pop;
         serve_callbacks.extend(checker.serve_callbacks);
     }
-    Ok(Program {
+    Ok(entry.map(|entry| Program {
         functions,
         entry,
         uses_text,
@@ -4082,5 +4138,36 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
             callbacks.sort_unstable();
             callbacks
         },
-    })
+    }))
+}
+
+#[cfg(test)]
+mod library_checks {
+    use super::*;
+
+    const ACTOR: &str = r#"define actor Echo as
+      susp receive(ActorMail<String> mail): void {
+        val request = http.claim(mail.value);
+        await request.respond(200, "text/plain", "echo");
+        return;
+      }
+    end"#;
+
+    #[test]
+    fn check_library_validates_actor_without_fabricating_entry() {
+        assert!(check(ACTOR, &[]).is_ok());
+        assert!(parse(ACTOR, &[]).is_err());
+        let invalid = ACTOR.replace("return;", "return 42;");
+        assert!(check(&invalid, &[]).is_err());
+    }
+
+    #[test]
+    fn check_library_distinguishes_invalid_main_and_module() {
+        assert!(check("pub fnc main(int x): int { return x; }", &[]).is_err());
+        assert!(check("fnc main(): int { return 42; }", &[]).is_err());
+        assert!(check("", &[]).is_err());
+        let module = "define pub module helper as pub fnc answer(): int { return 42; } end";
+        assert!(check(module, &[]).is_ok());
+        assert!(parse(module, &[]).is_err());
+    }
 }

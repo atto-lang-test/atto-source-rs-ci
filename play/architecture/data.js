@@ -77,7 +77,7 @@ export const EVIDENCE = [
   {id:'wasm',name:'oreslang-source.wasm',sub:'Native LLVM bridge · core Wasm host',compile:'documented',browser:'missing',node:'documented',actor:'missing',release:'not supplied'},
   {id:'rs',name:'oreslang-source.rs',sub:'Cranelift native object compiler',compile:'documented',browser:'unsupported',node:'missing',actor:'missing',release:'not applicable'},
   {id:'js',name:'oreslang-source.js',sub:'ESM transpiler · serial Worker reference',compile:'documented',browser:'documented',node:'documented',actor:'missing',release:'not supplied'},
-  {id:'release',name:'Public Pages deployment',sub:'atto-lang.github.io/play/',compile:'documented',browser:'missing',node:'missing',actor:'missing',release:'deployed digest unverified'}
+  {id:'release',name:'Public Pages deployment',sub:'atto-lang.org/play/',compile:'documented',browser:'missing',node:'missing',actor:'missing',release:'deployed digest unverified'}
 ];
 export const TASKS = [
  {id:'T01',priority:'P0',title:'Pin the deployed playground release',area:'Provenance',desc:'Fetch HTTPS site assets and compare SHA-256 against a reviewed release manifest and compiler receipt; capture Pages build/deploy SHA.',accept:'Public URL + Pages deploy run/attempt + actual bytes + exact compiler/guest digest; fail a one-byte mutation.'},

@@ -7,7 +7,7 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 
-export const ORIGIN='https://atto-lang.github.io';
+export const ORIGIN='https://atto-lang.org';
 export const ROUTES=Object.freeze([
   {url:'/',source:'index.html',head:'./assets/atto-logo-blue.png',foot:'./assets/atto-logo-blue.png'},
   {url:'/play/',source:'play/index.html',head:'/assets/atto-logo-blue.png',foot:'/assets/atto-logo-blue.png'},

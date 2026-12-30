@@ -253,6 +253,7 @@ pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
 pub mod mobile_step_v1;
+mod bend_checked_sum;
 
 pub use diag::{Diagnostic, Pos};
 
@@ -1239,6 +1240,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if allocation_guarantees::present(&tokens) {
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
+    }
+    if let Some(program) = bend_checked_sum::try_lower(&tokens)? {
+        if javascript { return Err(js_scalar::unsupported()); }
+        let typed = check::check(&program)?;
+        actor_stack_bound::verify(&typed)?;
+        let bytes = wasm::emit(&typed);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(tokens[0].pos, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;

@@ -3,9 +3,9 @@
   "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "c7a91a53d0524131ec9e2870eabf63f434333b81",
-    "tree": "8624ec6b51b3502d8d87046afa6264a89e2dd6ff",
-    "profile_blob": "14b19b8975ef66a262d3aeca81fee845e03f22fb"
+    "commit": "01d173a0a10020f55553697cd718e6f21d1b6d34",
+    "tree": "2c6ffdfa9abb10b142c9a6dd183edcfe9f082002",
+    "profile_blob": "46b49e75995e89bb70e6f319745cbab3a5472509"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -389,6 +389,13 @@
       "stdout": "8080\n"
     },
     {
+      "name": "typed-actor-messaging",
+      "path": "play/examples/preview/typed-actor-messaging.atto",
+      "blob": "144edf532c16fca9652bfabffcebc2fc7ac8d9b0",
+      "return": "0",
+      "stdout": "-40\n32\n212\n"
+    },
+    {
       "name": "caret-return",
       "path": "play/examples/preview/caret-return.atto",
       "blob": "8e91c6796a3ff6f394d9e4b94cff2024d657c0dd",
@@ -436,6 +443,13 @@
       "blob": "c647a83d3b4a5ff041750263cb616d50cdddc0a4",
       "return": "8",
       "stdout": "Atto\n"
+    },
+    {
+      "name": "checked-arithmetic-division",
+      "path": "play/examples/preview/checked-arithmetic-division.atto",
+      "blob": "25d38d6dcd6f393702eacb9cbd0b0bd35341870c",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "core-alloc-stdlib",

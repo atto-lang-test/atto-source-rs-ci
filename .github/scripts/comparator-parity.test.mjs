@@ -17,14 +17,14 @@ function verify(x){
   assert.equal(x.schema,'atto.comparator.parity-candidates.v1');
   assert.equal(x.source.repository,'atto-lang/atto-lang.github.io');
   assert.match(x.source.commit,sha);assert.match(x.source.tree,sha);
-  assert.equal(x.source.commit,'c7a91a53d0524131ec9e2870eabf63f434333b81');
-  assert.equal(x.source.tree,'8624ec6b51b3502d8d87046afa6264a89e2dd6ff');
-  assert.equal(x.source.profile_blob,'14b19b8975ef66a262d3aeca81fee845e03f22fb');
+  assert.equal(x.source.commit,'01d173a0a10020f55553697cd718e6f21d1b6d34');
+  assert.equal(x.source.tree,'2c6ffdfa9abb10b142c9a6dd183edcfe9f082002');
+  assert.equal(x.source.profile_blob,'46b49e75995e89bb70e6f319745cbab3a5472509');
   assert.equal(x.source.profile_blob,blob(read('play/example-backend-profile.json')));
   assert.equal(blob(historicalProfileBytes),'6b46b728aca62a0ba882c2f89b4545886b384141');
   const prior = historicalProfile.preview.filter(p=>p.expect==='exec');
   const live = profile.preview.filter(p=>p.expect==='exec');
-  assert.equal(live.length,60);
+  assert.equal(live.length,62);
   assert.deepEqual(live.filter(p=>prior.some(old=>old.name===p.name)),prior,
     'preserve every historical executable oracle when extending the corpus');
   assert.deepEqual(x.browser_compiler,{source_head:receipt.source_head,source_tree:receipt.source_tree,compiler_sha256:receipt.compiler_sha256,target:receipt.target});

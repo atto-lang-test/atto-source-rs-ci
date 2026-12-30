@@ -33,7 +33,7 @@ test('a non-Result operand is wrapped once, and an Option stays inside the Resul
 });
 
 test('ordinary throw is Err, not None, and panic/raise bypass trap', () => {
-  assert.match(source, /if id eq 13 then\s+throw! Error\("unexpected id"\);/);
+  assert.match(source, /if id eq 13 do\s+throw! Error\("unexpected id"\);/);
   assert.match(source, /fnc checked_or_throw\(int id\): Result<int, Error> throws\(Error\)/);
   assert.match(source, /val Result<int, Error> thrown = trap checked_or_throw\(13\);/);
   assert.match(source, /Err\(Error\("unexpected id"\)\)/);

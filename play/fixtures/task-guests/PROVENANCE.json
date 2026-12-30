@@ -18,13 +18,13 @@
     },
     "borrow-suspension": {
       "source": "examples/preview/borrow-suspension.atto",
-      "source_sha256": "a452b181a2a25421c1554b597ecdb3a7d57ba468e10667e2b22edbbaf455dbbc",
+      "source_sha256": "7b15bf97c02508b283ee4b7beb326ce0c4edb728f481165ad67ab67fb57d3ffe",
       "wasm_sha256": "e7ec2c756fb22e8da510dbdaaf670c39ab1b1f9890ab7a477d1839a3f7507d4e",
       "bytes": 2747
     },
     "interleaving": {
       "source": "fixtures/task-guests/interleaving.atto",
-      "source_sha256": "068f8ce7317c4fe4640da2c18790e8d89263235fb00c33c8479502059ad86a9c",
+      "source_sha256": "4547e1c3b3f2a66833f14df7b8453122cd521e9e238a52880905a14b49c7986e",
       "wasm_sha256": "bb4e88c17144cccc827c5f1bd49de9bbc4b33d59988cbf57475edc991d591fb4",
       "bytes": 6500
     },

@@ -21,5 +21,9 @@
   "labs/arena-drain": 1,
   "labs/byte-budget": 2,
   "labs/byte-range": 12,
-  "labs/upload-policy": 8
+  "labs/upload-policy": 8,
+  "labs/vec-reserve": 12,
+  "labs/file-quota": 40,
+  "labs/stream-pressure": 4,
+  "labs/sample-period": 42
 }

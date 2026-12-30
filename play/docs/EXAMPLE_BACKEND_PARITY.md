@@ -35,8 +35,8 @@ compiler and executes generated guest Wasm where applicable.
 | Executable browser-v2 compatibility | actors, enums | Runtime uses v2 actor ABI; enum spelling tracks an LLVM design form not established in Java |
 | Expected guest panic | overflow | Checked signed-i64 overflow, never a silent wrap |
 | Expected compilation rejection | error | Immutable `val` reassignment must produce a diagnostic **and no guest artifact** |
-| Executable language examples (**Language showcase** menu) | 62 of 155 `examples/preview/*.atto` source files (`expect: "exec"`) | Pinned compiler and guest execution with exact stdout and return oracles under `pinned-preview-admission.test.mjs`. Format stays disabled. |
-| **Unqualified previews** | The other 93 `examples/preview/*.atto` files | Admission requires positioned diagnostics and no artifact, or a deliberate executable profile promotion backed by exact guest oracles; Format stays disabled |
+| Executable language examples (**Language showcase** menu) | 64 of 155 `examples/preview/*.atto` source files (`expect: "exec"`) | Pinned compiler and guest execution with exact stdout and return oracles under `pinned-preview-admission.test.mjs`. Format stays disabled. |
+| **Unqualified previews** | The other 91 `examples/preview/*.atto` files | Admission requires positioned diagnostics and no artifact, or a deliberate executable profile promotion backed by exact guest oracles; Format stays disabled |
 
 Conditional-return is an executable candidate under the unchanged browser compiler pin. Hosted CI on bd1011ffe33efbfe71dcf9ddb32805e799e5627c executed the scalar and complete gallery oracles; the updated catalog requires full release qualification. Other compiler parity is not claimed.
 
@@ -218,3 +218,24 @@ editors and requires an empty stdout and a return value of 42.
 Set `ATTO_EXPECT_OPTIONAL_STRING=1` to check the three exact greetings for
 an omitted argument, an explicit None and a supplied Some. The caller wraps
 the string explicitly as required by the [optional argument contract](https://github.com/atto-lang/atto-spec/blob/9e2c61d81bfcd3edde39a6b1d971da6adb609a2d/spec/27-optional-and-named-arguments.md).
+
+### Checked values and bounded library examples
+
+The integer demo uses the executable [verified-core language profile](https://github.com/atto-lang/atto-platform-conformance/tree/62cd73798ce4c070175266e9817901089f990f50/fixtures/verified-core-refinements-v1).
+A literal digit requires a static proof. The checked cast from a computed integer
+can fail at runtime. The sample-period lab uses the same profile to divide a
+positive duration by a period with matching units.
+
+The string demo executes the predicate from the [Zorde proposal](https://github.com/atto-lang/atto-spec/blob/884dc0a0e634249fc9146b993c44fcd332d2a708/language/zorde-string-refinements-v1.md).
+It scans up to eight packed bytes using the exact UTF-8 transition function
+and validation helpers in [core](https://github.com/atto-lang/atto-common-source/tree/18dfa9119e0755664ea0cba4e65f60fd6ae9970f/stdlib/core).
+The proposed `denote type Z` declaration is shown in a comment. The guest
+produces a numeric status. Constructing an owned refined string with
+`Z.try_from` remains unsupported.
+
+The vector reserve lab uses the capacity planner in
+[alloc](https://github.com/atto-lang/atto-common-source/blob/18dfa9119e0755664ea0cba4e65f60fd6ae9970f/stdlib/alloc/policy/vec.atto)
+with the browser's conditional spelling. The quota and backpressure labs
+use the [std policy functions](https://github.com/atto-lang/atto-common-source/tree/18dfa9119e0755664ea0cba4e65f60fd6ae9970f/stdlib/std).
+The browser runs the decisions without allocating a vector, writing a file
+or opening a stream.

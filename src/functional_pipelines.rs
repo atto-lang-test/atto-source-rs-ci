@@ -13,6 +13,11 @@ pub(crate) fn parse_cli_linked_native(source: &str) -> Result<(Vec<Fn>, bool), S
     Parser::new(source, LINKED_MAX_ARITY)?.parse_with_source_route()
 }
 
+pub(crate) fn parse_cli_hosted_text(source: &str) -> Result<Vec<Fn>, String> {
+    validate_source_envelope(source)?;
+    Parser::with_scope(source, LINKED_MAX_ARITY, LinkScope::File)?.parse()
+}
+
 // Select the complete, tokenized terminal overflow profile. No fallback after
 // selection; no import graph, generic or tuple/named-AOT expansion is granted.
 pub(crate) fn parse_cli_overflow_linked_native(source: &str) -> Result<Option<Vec<Fn>>, String> {

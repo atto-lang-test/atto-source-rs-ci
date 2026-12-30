@@ -174,7 +174,9 @@ fn qualified_module_calls_use_the_selected_modules_own_native_helpers() {
         match mode {
             "check" => assert!(output.stdout.is_empty()),
             "ir" => assert_eq!(
-                String::from_utf8_lossy(&output.stdout).matches("call ").count(),
+                String::from_utf8_lossy(&output.stdout)
+                    .matches("call ")
+                    .count(),
                 4
             ),
             "run" => assert_eq!(output.stdout, b"42\n"),
@@ -211,18 +213,30 @@ fn canonical_package_resolves_local_modules_within_declared_source_roots() {
         "define pub module value as pub fnc answer(): int { return 0; } end",
     );
     for spec in ["../src/value", "+/src/value.atto"] {
-        let file = if spec.starts_with("..") { "relative" } else { "root" };
+        let file = if spec.starts_with("..") {
+            "relative"
+        } else {
+            "root"
+        };
         let entry = project.write(
             &format!("verification/{file}.atto"),
             &format!("import module value from \"{spec}\";\npub fnc main(): int {{ return value.answer(); }}\n"),
         );
         let result = invoke("run", &entry);
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert_eq!(result.stdout, b"42\n");
     }
     for (file, spec, diagnostic) in [
         ("escape", "../../src/value", "E_LINK_OUTSIDE_PACKAGE"),
-        ("outside", "../elsewhere/value", "E_LINK_OUTSIDE_SOURCE_ROOTS"),
+        (
+            "outside",
+            "../elsewhere/value",
+            "E_LINK_OUTSIDE_SOURCE_ROOTS",
+        ),
         ("legacy", "../src/value.ores", "E_LINK_PATH_SYNTAX"),
     ] {
         let entry = project.write(
@@ -256,9 +270,21 @@ fn module_imports_preserve_visibility_and_lexical_authority() {
         "define pub module math as pub fnc run(int n): int { return caller(n); } end\n",
     );
     for (name, body, diagnostic) in [
-        ("private-member", "return selected.private_step(41);", "E_LINK_MODULE_MEMBER_NOT_PUBLIC_OR_MISSING"),
-        ("missing-member", "return selected.missing(41);", "E_LINK_MODULE_MEMBER_NOT_PUBLIC_OR_MISSING"),
-        ("local-shadow", "val selected = 0; return selected.run(41);", "E_LINK_MODULE_ALIAS_SHADOW"),
+        (
+            "private-member",
+            "return selected.private_step(41);",
+            "E_LINK_MODULE_MEMBER_NOT_PUBLIC_OR_MISSING",
+        ),
+        (
+            "missing-member",
+            "return selected.missing(41);",
+            "E_LINK_MODULE_MEMBER_NOT_PUBLIC_OR_MISSING",
+        ),
+        (
+            "local-shadow",
+            "val selected = 0; return selected.run(41);",
+            "E_LINK_MODULE_ALIAS_SHADOW",
+        ),
         ("bare-member", "return run(41);", "E_LINK_UNBOUND_CALLEE"),
     ] {
         let entry = project.write(
@@ -268,8 +294,18 @@ fn module_imports_preserve_visibility_and_lexical_authority() {
         reject_all(&entry, diagnostic);
     }
     for (name, selector, file, diagnostic) in [
-        ("private-module", "math", "private", "E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING"),
-        ("wrong-name", "other", "math", "E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING"),
+        (
+            "private-module",
+            "math",
+            "private",
+            "E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING",
+        ),
+        (
+            "wrong-name",
+            "other",
+            "math",
+            "E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING",
+        ),
         ("ambient-capture", "math", "open", "E_LINK_UNBOUND_CALLEE"),
     ] {
         let entry = project.write(
@@ -327,6 +363,127 @@ fn native_text_checks_nominal_types_and_stops_on_empty_needle() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E_LINK_TEXT_OPERATION"));
+}
+
+#[test]
+fn native_text_objects_link_and_retire_invocation_regions() {
+    let project = Project::new();
+    project.write(
+        "src/text.atto",
+        "define pub module text as pub fnc escape(String value): String { return value.replace_literal(\"&\", \"&amp;\"); } end",
+    );
+    let library = project.base.join("libatto_link_text_v1.a");
+    let runtime_source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("native/linked_text_v1_runtime.rs");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let runtime = Command::new(rustc)
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "staticlib",
+            "--crate-name",
+            "atto_link_text_v1",
+            "-D",
+            "warnings",
+            "-C",
+            "opt-level=2",
+            "--print",
+            "native-static-libs",
+        ])
+        .arg(runtime_source)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .unwrap();
+    let runtime_log = String::from_utf8_lossy(&runtime.stderr);
+    assert!(runtime.status.success(), "{runtime_log}");
+    let native_libs = runtime_log
+        .lines()
+        .find_map(|line| line.strip_prefix("note: native-static-libs: "))
+        .expect("native runtime link flags");
+    let host = project.write(
+        "host.c",
+        r#"
+#include <stdint.h>
+extern int32_t oreslang_scalar_entry(int64_t,int64_t,int64_t,int64_t,int64_t*);
+extern int32_t atto_link_text_begin_v1(void);
+extern void atto_link_text_end_v1(void);
+int main(void) {
+  int64_t value = -1;
+  if (atto_link_text_begin_v1() != 0) return 1;
+  if (oreslang_scalar_entry(0,0,0,0,&value) != 10 || value != -1) return 2;
+  if (atto_link_text_begin_v1() != 10) return 3;
+  atto_link_text_end_v1();
+  for (unsigned i = 0; i < 3; ++i) {
+    value = -1;
+    if (oreslang_scalar_entry(0,0,0,0,&value) != EXPECT_STATUS) return 4;
+    if (value != EXPECT_VALUE) return 5;
+    if (atto_link_text_begin_v1() != 0) return 6;
+    atto_link_text_end_v1();
+  }
+  return 0;
+}
+"#,
+    );
+    for (name, expression, status, value) in [
+        (
+            "success",
+            r#"return text.escape("é&😀" + "") == "é&amp;😀" ? 42 : 0;"#,
+            0,
+            42,
+        ),
+        (
+            "failure",
+            r#"return text.escape("x").replace_literal("", "y") == "x" ? 42 : 0;"#,
+            10,
+            -1,
+        ),
+    ] {
+        let entry = project.write(
+            &format!("src/{name}.atto"),
+            &format!(
+                "import module text from \"./text.atto\";\npub fnc main(): int {{ {expression} }}\n"
+            ),
+        );
+        let closed_object = invoke("emit-object", &entry);
+        assert!(!closed_object.status.success());
+        assert!(closed_object.stdout.is_empty());
+        let object = invoke("emit-hosted-text-object-v1", &entry);
+        assert!(
+            object.status.success(),
+            "{}",
+            String::from_utf8_lossy(&object.stderr)
+        );
+        let object_path = project.base.join(format!("{name}.o"));
+        fs::write(&object_path, object.stdout).unwrap();
+        for optimization in ["-O0", "-O2"] {
+            let executable = project.base.join(format!("{name}-{optimization}"));
+            let link = Command::new("cc")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", optimization])
+                .arg(format!("-DEXPECT_STATUS={status}"))
+                .arg(format!("-DEXPECT_VALUE={value}"))
+                .arg(&host)
+                .arg(&object_path)
+                .arg(&library)
+                .args(native_libs.split_whitespace())
+                .arg("-o")
+                .arg(&executable)
+                .output()
+                .unwrap();
+            assert!(
+                link.status.success(),
+                "{}",
+                String::from_utf8_lossy(&link.stderr)
+            );
+            let outcome = Command::new(executable).output().unwrap();
+            assert!(
+                outcome.status.success(),
+                "{name} {optimization}: {:?}",
+                outcome.status.code()
+            );
+        }
+    }
 }
 
 #[test]

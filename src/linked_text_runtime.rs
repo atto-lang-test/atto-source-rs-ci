@@ -1,4 +1,4 @@
-//! Invocation-owned immutable text for trusted linked JIT guests.
+//! Invocation-owned immutable text for trusted linked native guests.
 //! Native helpers receive integer handles. Each handle denotes one UTF-8
 //! value, and canonical interning makes handle equality content equality.
 use std::cell::RefCell;
@@ -49,35 +49,62 @@ struct Invocation;
 
 impl Drop for Invocation {
     fn drop(&mut self) {
-        ACTIVE.with(|slot| {
-            slot.replace(None);
-        });
+        end_region();
     }
+}
+
+pub(super) fn begin_region() -> bool {
+    ACTIVE.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return false;
+        };
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(TextRegion::default());
+        true
+    })
+}
+
+pub(super) fn seed_literal(text: &str, expected: i64) -> bool {
+    operate(|region| {
+        if text.len() > region.remaining() {
+            return None;
+        }
+        region.publish(text.to_owned())
+    }) == expected
+        && expected > 0
+}
+
+pub(super) fn end_region() {
+    ACTIVE.with(|slot| {
+        slot.replace(None);
+    });
 }
 
 pub(super) fn run(
     literals: &[String],
     invoke: impl FnOnce() -> Result<i64, String>,
 ) -> Result<i64, String> {
-    let mut region = TextRegion::default();
-    for literal in literals {
-        region
-            .publish(literal.clone())
-            .ok_or("E_LINK_TEXT_BUDGET")?;
+    if !begin_region() {
+        return Err("E_LINK_TEXT_REENTRANT".into());
     }
-    let _invocation = ACTIVE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_some() {
-            return Err("E_LINK_TEXT_REENTRANT");
+    let _invocation = Invocation;
+    for (index, literal) in literals.iter().enumerate() {
+        if !seed_literal(literal, index as i64 + 1) {
+            return Err("E_LINK_TEXT_BUDGET".into());
         }
-        *slot = Some(region);
-        Ok(Invocation)
-    })?;
+    }
     invoke()
 }
 
 fn operate(operation: impl FnOnce(&mut TextRegion) -> Option<i64>) -> i64 {
-    ACTIVE.with(|slot| slot.borrow_mut().as_mut().and_then(operation).unwrap_or(0))
+    ACTIVE.with(|slot| {
+        slot.try_borrow_mut()
+            .ok()
+            .and_then(|mut region| region.as_mut().and_then(operation))
+            .unwrap_or(0)
+    })
 }
 
 pub(super) extern "C" fn concat(left: i64, right: i64) -> i64 {

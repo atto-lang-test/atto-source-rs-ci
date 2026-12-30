@@ -5159,7 +5159,15 @@ impl Checker<'_> {
                 for field in fields {
                     let value = if let Some(initial) = field.init {
                         match initial {
-                            Expr::New(..) if matches!(field.ty, Ty::Array(_) | Ty::Class(_)) => {
+                            // Declaration checking has already resolved the element
+                            // type in the owning class's module and checked arity.
+                            // Re-resolving its syntax in the caller's module would
+                            // incorrectly require imports of private element types.
+                            Expr::New(..) if matches!(field.ty, Ty::Array(_)) => {
+                                self.uses_arrays = true;
+                                TypedValue::owned(field.ty, Value::ArrayNew(Vec::new()))
+                            }
+                            Expr::New(..) if matches!(field.ty, Ty::Class(_)) => {
                                 self.expression(scope, &initial)?
                             }
                             Expr::Int(_) | Expr::Bool(_) | Expr::Text(_) | Expr::ChannelNew(..) => {

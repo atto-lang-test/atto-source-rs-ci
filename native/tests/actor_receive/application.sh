@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset ATTO_WORKERS_MAX_CHILDREN
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -94,3 +95,23 @@ for spec in '8 9223372036854775800' '9 0'; do
     test ! -e "$work/invalid.o"
 done
 echo 'PASS bounded supervised siblings and late overflow'
+
+# Reuse each compiled object across budgets. Denial must precede readiness.
+for source in tests/fixtures/siblings-lifecycle.atto "$work/pair.atto" "$work/eight.atto"; do
+    "$compiler" "$source" "$work/limited.o"
+    cc -Wl,-z,text "$work/limited.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/limited"
+    limit=2
+    if [[ $source == "$work/eight.atto" ]]; then limit=8; fi
+    for cap in "$((limit-1))" 0 9 bad ''; do
+        status=0
+        ATTO_TRACE_ONE=1 ATTO_WORKERS_MAX_CHILDREN="$cap" timeout 10 "$work/limited" >"$work/out" 2>"$work/events" || status=$?
+        test "$status" = 1
+        test ! -s "$work/out"
+        expected=E_SPAWN_POLICY
+        if [[ $cap == "$((limit-1))" ]]; then expected=E_SPAWN_QUOTA; fi
+        printf '%s\n' "$expected" | cmp - "$work/events"
+    done
+    ATTO_TRACE_ONE=1 ATTO_WORKERS_MAX_CHILDREN="$limit" timeout 10 "$work/limited" >"$work/out" 2>"$work/events"
+    test "$(grep -c '^done$' "$work/events")" = "$limit"
+done
+echo 'PASS compiled quota boundaries and malformed host policy'

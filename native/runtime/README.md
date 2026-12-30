@@ -36,3 +36,13 @@ This profile tests synchronous completion with one message per actor. It
 cannot establish concurrent scheduling, general async lowering, tenant
 isolation, durable execution, or hard real-time guarantees. Scalar analysis
 exports and alternate build profiles remain outside its scope.
+
+### Worker budget
+
+The host may set ATTO_WORKERS_MAX_CHILDREN to a single digit from 1 through 8.
+The default is 8. Invalid settings return E_SPAWN_POLICY. Each child reserves
+4608 logical heap bytes, 1024 stack bytes, eight mailbox bytes and one message.
+These units follow the scalar .NET profile and do not bound process memory.
+The closed group reserves before readiness. Excess demand rolls back earlier
+reservations and exits with E_SPAWN_QUOTA before any receive or output.
+The gate is local to this synchronous root invocation.

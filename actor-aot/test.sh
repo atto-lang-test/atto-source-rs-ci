@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export ATTO_WORKERS_MAX_CHILDREN=2
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
@@ -64,3 +65,23 @@ if [ -n "${ATTO_COMPILER:-}" ]; then
     if "$ATTO_COMPILER" emit-actor-bundle-v1 ordinary.atto "$tmp/existing"; then exit 1; fi
     test ! -e "$tmp/existing/receive.o"
 fi
+
+# Reuse linked guests. A refused group must emit nothing before the diagnostic.
+ATTO_WORKERS_MAX_CHILDREN=1
+for name in ordinary serial; do
+    "$tmp/$name/actor" > "$tmp/out" 2> "$tmp/events"
+    printf 42 | cmp - "$tmp/out"
+    grep -Fx done "$tmp/events"
+done
+denied() {
+    status=0
+    "$tmp/siblings/actor" > "$tmp/out" 2> "$tmp/events" || status=$?
+    test "$status" = 1
+    test ! -s "$tmp/out"
+    printf '%s\n' "$1" | cmp - "$tmp/events"
+}
+denied E_SPAWN_QUOTA
+for ATTO_WORKERS_MAX_CHILDREN in '' 0 9 01 '1 ' +1 bad; do
+    denied E_SPAWN_POLICY
+done
+echo 'PASS supervised worker budget'

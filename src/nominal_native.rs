@@ -310,7 +310,7 @@ impl Imports<FuncId> {
 
 enum LocalStorage {
     Ssa(Vec<Variable>),
-    Root(Value),
+    Root(Value, i32),
 }
 #[derive(Clone, Copy)]
 struct PreparedOutput {
@@ -319,7 +319,10 @@ struct PreparedOutput {
 }
 
 fn tail_output(function: &Function) -> Option<PreparedOutput> {
-    if function.result != Ty::Void || function.body.len() < 2 {
+    if function.result != Ty::Void
+        || function.body.len() < 2
+        || direct_output(&function.body[..function.body.len() - 2])
+    {
         return None;
     }
     match &function.body[function.body.len() - 2..] {
@@ -334,11 +337,38 @@ fn tail_output(function: &Function) -> Option<PreparedOutput> {
     }
 }
 
+struct FunctionGraph<'a> {
+    ids: &'a [Option<FuncId>],
+    prepared: &'a [Option<PreparedOutput>],
+    serve: &'a BTreeMap<usize, (FuncId, FuncId)>,
+    inline: &'a BTreeSet<usize>,
+}
+fn serve_refs(
+    module: &mut ObjectModule,
+    ctx: &mut cranelift_codegen::Context,
+    graph: &FunctionGraph<'_>,
+) -> BTreeMap<usize, (FuncRef, FuncRef)> {
+    graph
+        .serve
+        .iter()
+        .map(|(index, (step, retire))| {
+            (
+                *index,
+                (
+                    module.declare_func_in_func(*step, &mut ctx.func),
+                    module.declare_func_in_func(*retire, &mut ctx.func),
+                ),
+            )
+        })
+        .collect()
+}
+
 struct Lower<'a, 'b> {
     builder: &'a mut FunctionBuilder<'b>,
     imports: Imports<FuncRef>,
     functions: Vec<Option<FuncRef>>,
     prepared_outputs: Vec<Option<PreparedOutput>>,
+    serve_callbacks: BTreeMap<usize, (FuncRef, FuncRef)>,
     texts: BTreeMap<String, cranelift_codegen::ir::GlobalValue>,
     locals: LocalStorage,
     array_context: Option<Value>,
@@ -352,21 +382,24 @@ impl Lower<'_, '_> {
     fn load_local(&mut self, index: usize) -> Result<Value, String> {
         match &self.locals {
             LocalStorage::Ssa(locals) => Ok(self.builder.use_var(locals[index])),
-            LocalStorage::Root(base) => {
-                Ok(self
-                    .builder
-                    .ins()
-                    .load(I64, MemFlagsData::new(), *base, (index * 8) as i32))
-            }
+            LocalStorage::Root(base, offset) => Ok(self.builder.ins().load(
+                I64,
+                MemFlagsData::new(),
+                *base,
+                *offset + (index * 8) as i32,
+            )),
         }
     }
     fn store_local(&mut self, index: usize, value: Value) -> Result<(), String> {
         match &self.locals {
             LocalStorage::Ssa(locals) => self.builder.def_var(locals[index], value),
-            LocalStorage::Root(base) => {
-                self.builder
-                    .ins()
-                    .store(MemFlagsData::new(), value, *base, (index * 8) as i32);
+            LocalStorage::Root(base, offset) => {
+                self.builder.ins().store(
+                    MemFlagsData::new(),
+                    value,
+                    *base,
+                    *offset + (index * 8) as i32,
+                );
             }
         }
         Ok(())
@@ -670,7 +703,8 @@ impl Lower<'_, '_> {
         for argument in arguments {
             args.push(self.expression(argument)?);
         }
-        let function = self.functions[function].ok_or("E_NOMINAL_CALL_TARGET")?;
+        let function =
+            self.functions[function].ok_or_else(|| format!("E_NOMINAL_CALL_TARGET {function}"))?;
         let emitted = self.builder.ins().call(function, &args);
         let value = self.builder.inst_results(emitted)[0];
         let status = self.builder.inst_results(emitted)[1];
@@ -997,6 +1031,19 @@ impl Lower<'_, '_> {
                 self.allocate_record(*schema, 0, &[tag, payload])?
             }
             Guest::Http(op, args) => self.http_operation(*op, args)?,
+            Guest::HttpServe(index, server, receiver, lanes) => {
+                let server = self.expression(server)?;
+                let receiver = self.expression(receiver)?;
+                let lanes = self.expression(lanes)?;
+                let (step, retire) = *self
+                    .serve_callbacks
+                    .get(index)
+                    .ok_or("E_HTTP_SERVE_CALLBACK")?;
+                let step = self.builder.ins().func_addr(I64, step);
+                let retire = self.builder.ins().func_addr(I64, retire);
+                let serve = self.imports.http.as_ref().ok_or("E_HTTP_RUNTIME")?.serve;
+                self.http_out(serve, vec![server, receiver, lanes, step, retire])
+            }
             Guest::ActorInline(_, _) => {
                 return Err("E_HTTP_ACTOR_INLINE_REQUIRES_CONTINUATION".into());
             }
@@ -1343,6 +1390,12 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
             collect_expr(yes, texts, calls);
             collect_expr(no, texts, calls);
         }
+        Guest::HttpServe(index, server, receiver, lanes) => {
+            calls.push(*index);
+            for value in [server, receiver, lanes] {
+                collect_expr(value, texts, calls);
+            }
+        }
         Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
             collect_code(body, texts, calls);
             collect_expr(value, texts, calls);
@@ -1439,13 +1492,12 @@ fn validate_calls(edges: &[Vec<usize>], functions: &[Function]) -> Result<(), St
 fn emit_function(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
-    ids: &[Option<FuncId>],
-    prepared_outputs: &[Option<PreparedOutput>],
+    graph: &FunctionGraph<'_>,
     index: usize,
     function: &Function,
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<(), String> {
-    let function_id = ids[index].ok_or("E_NOMINAL_MISSING_FUNCTION")?;
+    let function_id = graph.ids[index].ok_or("E_NOMINAL_MISSING_FUNCTION")?;
     let mut ctx = module.make_context();
     ctx.func.signature = module
         .declarations()
@@ -1453,7 +1505,8 @@ fn emit_function(
         .signature
         .clone();
     let imports = imports.references(module, &mut ctx);
-    let refs = ids
+    let refs = graph
+        .ids
         .iter()
         .map(|id| id.map(|id| module.declare_func_in_func(id, &mut ctx.func)))
         .collect();
@@ -1466,6 +1519,7 @@ fn emit_function(
             )
         })
         .collect();
+    let serve_callbacks = serve_refs(module, &mut ctx, graph);
     let mut fbctx = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fbctx);
     let entry = builder.create_block();
@@ -1497,7 +1551,8 @@ fn emit_function(
         builder: &mut builder,
         imports,
         functions: refs,
-        prepared_outputs: prepared_outputs.to_vec(),
+        prepared_outputs: graph.prepared.to_vec(),
+        serve_callbacks,
         texts,
         locals: LocalStorage::Ssa(locals),
         array_context,
@@ -1507,7 +1562,7 @@ fn emit_function(
         fail,
         exception,
     };
-    if prepared_outputs[index].is_some() {
+    if graph.prepared[index].is_some() {
         let split = function.body.len() - 2;
         if lower.statements(&function.body[..split])? {
             return Err("E_HTTP_STDIO_PREPARE_EARLY_RETURN".into());
@@ -1711,6 +1766,20 @@ fn emit_wrapper(
         .map_err(|e| e.to_string())
 }
 
+fn direct_output(code: &[Instruction]) -> bool {
+    code.iter().any(|instruction| match instruction {
+        Instruction::Eval(Guest::Print(..)) => true,
+        Instruction::If(_, yes, no) | Instruction::Try(yes, _, no) => {
+            direct_output(yes) || direct_output(no)
+        }
+        Instruction::For(init, _, step, body) => {
+            direct_output(init) || direct_output(step) || direct_output(body)
+        }
+        Instruction::ForEach(_, _, _, _, body) | Instruction::Loop(body) => direct_output(body),
+        _ => false,
+    })
+}
+
 pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     let hosted = program.root_suspends || program.uses_http || !program.actors.is_empty();
     if hosted && (!program.root_suspends || program.actors.is_empty()) {
@@ -1768,6 +1837,42 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
             }
         })
         .collect::<Vec<_>>();
+    let mut output_effects = program
+        .functions
+        .iter()
+        .map(|function| direct_output(&function.body))
+        .collect::<Vec<_>>();
+    loop {
+        let mut changed = false;
+        for (index, targets) in edges.iter().enumerate() {
+            if !output_effects[index]
+                && targets.iter().any(|target| {
+                    output_effects[*target] && !program.serve_callbacks.contains(target)
+                })
+            {
+                output_effects[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let inline_outputs = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, function)| {
+            (hosted
+                && reachable[index]
+                && index != program.entry
+                && function.actor.is_none()
+                && !program.serve_callbacks.contains(&index)
+                && output_effects[index]
+                && prepared_outputs[index].is_none())
+            .then_some(index)
+        })
+        .collect::<BTreeSet<_>>();
     if program.uses_stdout {
         literals.insert("\n".into(), ());
     }
@@ -1802,7 +1907,13 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     }
     let mut ids = Vec::new();
     for (index, function) in program.functions.iter().enumerate() {
-        if !reachable[index] || (hosted && (index == program.entry || function.actor.is_some())) {
+        if !reachable[index]
+            || inline_outputs.contains(&index)
+            || (hosted
+                && (index == program.entry
+                    || function.actor.is_some()
+                    || program.serve_callbacks.contains(&index)))
+        {
             ids.push(None);
             continue;
         }
@@ -1817,28 +1928,38 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
             &[I64, I32],
         )?));
     }
+    let mut serve_callbacks = BTreeMap::new();
+    for index in &program.serve_callbacks {
+        let step = declare(
+            &mut module,
+            &format!("atto_http_serve_step_{index}"),
+            Linkage::Local,
+            4,
+            &[I64],
+        )?;
+        let retire = declare(
+            &mut module,
+            &format!("atto_http_serve_retire_{index}"),
+            Linkage::Local,
+            1,
+            &[],
+        )?;
+        serve_callbacks.insert(*index, (step, retire));
+    }
+    let graph = FunctionGraph {
+        ids: &ids,
+        prepared: &prepared_outputs,
+        serve: &serve_callbacks,
+        inline: &inline_outputs,
+    };
     for (index, function) in program.functions.iter().enumerate() {
         if ids[index].is_some() {
-            emit_function(
-                &mut module,
-                &imports,
-                &ids,
-                &prepared_outputs,
-                index,
-                function,
-                &texts,
-            )?;
+            emit_function(&mut module, &imports, &graph, index, function, &texts)
+                .map_err(|error| format!("{error} in native callable {index}"))?;
         }
     }
     if hosted {
-        http_program::emit_entries(
-            &mut module,
-            &imports,
-            &ids,
-            &prepared_outputs,
-            program,
-            &texts,
-        )?;
+        http_program::emit_entries(&mut module, &imports, &graph, program, &texts)?;
     } else {
         emit_wrapper(
             &mut module,

@@ -89,9 +89,21 @@ as preparation of their actual typed output value. Call sites in the root
 or receive continuation await the corresponding native stdout/stderr
 provider on scheduler carriers. The runtime retains bounded owned lines
 across backpressure; no source String handle escapes to the output service.
-General multi-output ordinary functions currently require further
-continuation transformation. Standalone synchronous routine output uses the
+Root-context multi-output ordinary void methods with terminal local
+return are inlined into checked persistent continuation slots, preserving
+their source calls and separate stdout/stderr output operations. Standalone synchronous routine output uses the
 ordinary native process endpoint.
 
 The process prelude uses native checked monotonic/realtime clock values and
 one process-wide String ID namespace shared with actor state.
+
+HttpServer.serve resolves a literal callback name against the typed source
+receiver's declared public suspending method with read receiver and consuming
+HttpExchange formal. Native step/retire callback descriptors carry no source
+address. The root awaits its owned serve Future while the scheduler admits
+independent logical callback lanes. Callback compiler storage persists across
+parks. Each physically serialized callback segment opens a new compiler array
+scratch generation against the authenticated main allocation table and
+retires it before parking or final completion; the runtime separately owns
+per-lane record and String scratch. Current callback profile admits the
+persistent receiver and scalar, String, and HTTP capabilities as lane locals.

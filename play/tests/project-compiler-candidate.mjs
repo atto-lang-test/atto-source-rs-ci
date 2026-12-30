@@ -79,6 +79,14 @@ console.log(`PASS: explicit import kinds across real compiler lanes (${runs} exe
 const catalog = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url)));
 const expectedPatterns = new Set(catalog.requalification.must_execute);
 const deniedPatterns = new Set(catalog.requalification.structured_rejections);
+// The historical split predates the reviewed source repairs. Keep all
+// previous successes mandatory and require every repair to run as well.
+for (const id of catalog.browser_repairs) {
+  assert.ok(deniedPatterns.delete(id), 'repair must replace one historical denial: ' + id);
+  expectedPatterns.add(id);
+}
+assert.equal(expectedPatterns.size, 65);
+assert.equal(deniedPatterns.size, 3);
 let patternRuns = 0;
 let patternDenials = 0;
 for (const entry of catalog.groups.flatMap(group => group.patterns)) {
@@ -107,3 +115,14 @@ for (const entry of catalog.groups.flatMap(group => group.patterns)) {
 assert.equal(patternRuns, expectedPatterns.size);
 assert.equal(patternDenials, deniedPatterns.size);
 console.log(`PASS: pattern baseline on candidate (${patternRuns} executed guests, ${patternDenials} denials)`);
+
+const labs = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url)));
+for (const [key, expected] of Object.entries(labs)) {
+  const source = await readFile(new URL('../examples/' + key + '.atto', import.meta.url), 'utf8');
+  const result = compiler.compileProject([['main.atto', source]]);
+  assert.ok(result.ok, key + ' ' + JSON.stringify(result.diagnostics));
+  const guest = await WebAssembly.instantiate(result.wasm, {});
+  assert.equal(guest.instance.exports.main(), BigInt(expected), key);
+}
+assert.equal(Object.keys(labs).length, 18);
+console.log('PASS: all 18 labs executed as candidate projects');

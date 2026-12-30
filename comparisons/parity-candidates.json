@@ -3,9 +3,9 @@
   "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "01d173a0a10020f55553697cd718e6f21d1b6d34",
-    "tree": "2c6ffdfa9abb10b142c9a6dd183edcfe9f082002",
-    "profile_blob": "46b49e75995e89bb70e6f319745cbab3a5472509"
+    "commit": "00bd984b5859fbc98167090cc77f931c82662dc1",
+    "tree": "74024cb19bd7fa027ee1a768f1e6447857bdadb6",
+    "profile_blob": "73ea7c79087c1656b9f8b46881c2ea6063941765"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -224,6 +224,20 @@
       "name": "with-scoped-deadlines",
       "path": "play/examples/preview/with-scoped-deadlines.atto",
       "blob": "f72e55b1eab60e1dd5ef8f49ae0a8adeb97fe81a",
+      "return": "0",
+      "stdout": ""
+    },
+    {
+      "name": "with-refined-integers",
+      "path": "play/examples/preview/with-refined-integers.atto",
+      "blob": "5d91a1dea7995166f4810ff283c83f55b21faa19",
+      "return": "42",
+      "stdout": ""
+    },
+    {
+      "name": "with-refined-strings",
+      "path": "play/examples/preview/with-refined-strings.atto",
+      "blob": "5146614d8b6794f6ceab0003a92cfba80f07d2fe",
       "return": "0",
       "stdout": ""
     },

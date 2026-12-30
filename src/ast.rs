@@ -373,8 +373,7 @@ pub struct Param {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
-    /// Explicit writable referent on a direct owner initializer.
-    ValMutOwner,
+    /// `let mut`, kept apart from `let` only when owner permissions are checked.
     LetMutOwner,
     /// `val`
     Val,
@@ -382,6 +381,13 @@ pub enum BindKind {
     Const,
     /// `let`
     Let,
+}
+
+impl BindKind {
+    /// Whether the name can be assigned again. Independent of object writes.
+    pub const fn can_rebind(self) -> bool {
+        matches!(self, Self::Let | Self::LetMutOwner)
+    }
 }
 
 #[derive(Clone, Debug)]

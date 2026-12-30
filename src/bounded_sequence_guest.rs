@@ -378,7 +378,7 @@ impl Scope {
                     Sequence {
                         family,
                         elements,
-                        rebindable: *kind == BindKind::Let,
+                        rebindable: kind.can_rebind(),
                     },
                 );
                 return Some(());

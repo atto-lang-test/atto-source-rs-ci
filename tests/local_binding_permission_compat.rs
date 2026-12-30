@@ -10,6 +10,8 @@ end
 fn check(body: &str) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
     compile(&format!("{DECL}\npub fnc main(): int {{ {body} }}"))
 }
+// The opt-in profile makes plain `let` owners read-only; see local_owner_permissions.rs.
+#[cfg(not(feature = "local-owner-permissions"))]
 #[test]
 fn existing_legacy_binding_behavior_is_preserved() {
     assert!(check("let c = new Cell(); c.value = 42; return c.value;").is_ok());

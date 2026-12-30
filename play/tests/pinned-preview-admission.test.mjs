@@ -262,7 +262,7 @@ test('four added guest previews reject invalid counterpart programs', async () =
   {
     "name": "borrow-nll-copy-guest",
     "code": "E_BORROW",
-    "source": "define class Person as\n  pub let string name = \"Alice\";\n  pub let int age = 30;\nend\npub fnc main(): int {\n  let person = new Person();\n  val name_view = borrow! person.name;\n  person.name = \"Bob\";\n  if true then\n    stdio.println(name_view);\n  fi\n  return person.age;\n}"
+    "source": "define class Person as\n  pub let string name = \"Alice\";\n  pub let int age = 30;\nend\npub fnc main(): int {\n  let person = new Person();\n  val name_view = borrow! person.name;\n  person.name = \"Bob\";\n  if true do\n    stdio.println(name_view);\n  fi\n  return person.age;\n}"
   }
 ];
   for (const {name, code, source} of cases) {

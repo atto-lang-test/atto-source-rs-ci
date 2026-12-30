@@ -5,12 +5,12 @@
 fnc *gen values(): Generator<int> {
   yield 10;
   yield 12;
-  yield 20;
+  yield 42;
 }
 pub fnc main(): int {
-  let total = 0;
+  // Stop at the first item above the threshold.
   for value in values() do
-    total += value;
+    if value > 20 do return value; fi
   done
-  return total;
+  return -1;
 }

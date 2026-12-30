@@ -12,7 +12,7 @@ fnc invert(bool flag): typeof flag {
 }
 
 pub fnc main(): int {
-  if invert(false) then return advance(41); fi
+  if invert(false) do return advance(41); fi
   return 0;
 }
 // INVALID: typeof! value is not a binding query.

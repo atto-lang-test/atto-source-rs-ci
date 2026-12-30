@@ -4,7 +4,7 @@ pub fnc main(): int {
   val capacity = 8;
   let cursor = 6;
   for (let i = 0; i < 4; i++) do
-    cursor = (cursor + 1) & (capacity - 1);
+    set cursor <- (cursor + 1) & (capacity - 1);
   done
   return cursor;
 }

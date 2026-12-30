@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
 const root = new URL('../', import.meta.url);
@@ -168,8 +168,8 @@ test('generator preview requires explicit *gen and runs in the browser', async (
   assert.match(source, /yield 0;/);
   assert.match(source, /yield\* count_to\(limit\);/);
   assert.doesNotMatch(source, /yield \* count_to/);
-  assert.match(source, /for value in count_with_zero\(4\) do/);
-  assert.match(source, /stdio\.println\(sum\); \/\/ 10/);
+  assert.match(source, /for value in count_with_zero\(12\) do/);
+  assert.match(source, /stdio\.println\(found\); \/\/ 10/);
 });
 
 test('alternate Result/Option functions preserve semantics and optional ::', async () => {
@@ -196,7 +196,7 @@ test('actor-pipeline preview demonstrates both actor routing spellings', async (
     assert.match(source, new RegExp('define actor ' + actor + ' as\\n  receive\\(ActorMail<int> mail\\): void'));
   }
   assert.match(source, /emit\(mail\.value \+ 1\)/);
-  assert.match(source, /if mail\.value > 0 then emit\(mail\.value\); fi/);
+  assert.match(source, /if mail\.value > 0 do emit\(mail\.value\); fi/);
   assert.match(source, /stdio\.println\(mail\.value\)/);
   const symbolic = 'val pipelineResultOne = spawn Parse() | spawn Validate() | spawn Sink();';
   const keyword = 'val pipelineResultTwo = spawn Parse() pipe spawn Validate() pipe spawn Sink();';
@@ -870,5 +870,15 @@ test('shipped class/interface and module subsets fail closed on genuine invalid 
     assert.equal(recovered.ok, true, name + ': compiler failed after invalid source');
     assert.deepEqual(recovered.wasm, publishedClassBytes,
       name + ': invalid input changed subsequent accepted Wasm bytes');
+  }
+});
+
+test('Play examples use explicit local rebinding and imperative do', async () => {
+  const files = await readdir(new URL('examples/', root), {recursive: true});
+  for (const file of files.filter(name => name.endsWith('.atto'))) {
+    const source = (await read('examples/' + file)).replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, ' ');
+    // Field writes, named arguments and declaration initializers are separate syntax.
+    assert.doesNotMatch(source, /(?:^|[;{}]|\b(?:do|else)\b)\s*[a-zA-Z_]\w*\s*(?:=(?![=>])|[-+*/]=)/m, file);
+    assert.doesNotMatch(source, /(?:^|[;{}]|\belse\b)\s*(?:if|elif|unless|ifnot)\b[^;{}]*?\bthen\b/m, file);
   }
 });

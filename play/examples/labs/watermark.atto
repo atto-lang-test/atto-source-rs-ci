@@ -3,12 +3,12 @@ pub fnc main(): int {
   let peak = 0;
   let pending = 0;
   for (let tick = 1; tick <= 8; tick++) do
-    if tick <= 5 then
-      pending = pending + tick;
+    if tick <= 5 do
+      set pending <- pending + tick;
     else
-      pending = pending - 2;
+      set pending <- pending - 2;
     fi
-    if pending > peak then peak = pending; fi
+    if pending > peak do set peak <- pending; fi
   done
   return peak;
 }

@@ -7,7 +7,7 @@ define class DomainError extends Error as
 end
 
 fnc may_fail(bool valid): int throws(Error) {
-  if !valid then throw new DomainError("invalid"); fi
+  if !valid do throw new DomainError("invalid"); fi
   return 42;
 }
 fnc escalate(): void raises(Error) {

@@ -20,7 +20,7 @@ pub fnc main(): int {
   val xor_bits: int = 12 ^^ 10;
   val left_bit: int = 1 <<< 63;
   val boolean_xor: bool = Xor(true, false);
-  if positive eq 2 && negative eq -2 && xor_bits eq 6 && boolean_xor && left_bit < 0 then
+  if positive eq 2 && negative eq -2 && xor_bits eq 6 && boolean_xor && left_bit < 0 do
     ^ checked;
   fi
   return 1;

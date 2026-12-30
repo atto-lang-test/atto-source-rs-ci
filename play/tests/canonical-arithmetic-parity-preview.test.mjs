@@ -57,7 +57,7 @@ test('checked division runs with a proven divisor in both editor APIs', async ()
   }
   assert.match(canonicalTrap, /trap checked_id\(5\)/);
   assert.equal(createHash('sha1').update('blob ' + Buffer.byteLength(legacyTrap) + '\0').update(legacyTrap).digest('hex'),
-    'd58da3fb80e726daee2f66a87191d367d122d23a', 'preserve historical legacy trap source identity');
+    '0dba8a3913bbe57c498b851e5934cc29a691d89c', 'pin the updated trap example with imperative do');
   assert.match(legacyTrap, /trap expression.*Option<T>/);
   assert.match(app, /Legacy pinned-compiler demonstration: trap returns Option here/);
 });

@@ -36,7 +36,7 @@ as
   receive(ActorMail<WorkerMsg> mail): void {
     do match mail.value over
       on Run { job_id, value, reply_to } -> {
-        if value eq 0 then panic new Error("worker failed"); fi
+        if value eq 0 do panic new Error("worker failed"); fi
         do match reply_to.send(WorkerEvent.Completed { job_id: job_id, result: value }) over
           on Ok(_) -> {}
           on Err(_) -> { stdio.println("reply not admitted"); }

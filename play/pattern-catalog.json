@@ -572,8 +572,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "c7a91a53d0524131ec9e2870eabf63f434333b81",
-    "source_tree": "8624ec6b51b3502d8d87046afa6264a89e2dd6ff",
+    "source_head": "703c8958d57b6c2afe4c5f3602c806d5b2591f89",
+    "source_tree": "4f9d0f102a454ef15eefc93f292b3b4f84dc5e67",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {
@@ -733,7 +733,7 @@
       {
         "id": "iterator",
         "path": "play/examples/patterns/iterator.atto",
-        "blob": "e52308c222117fcb945a6ac246c924fff2e60335"
+        "blob": "ae7d7093c8f31b939755975161b62fb1ba9440fd"
       },
       {
         "id": "mediator",
@@ -743,7 +743,7 @@
       {
         "id": "memento",
         "path": "play/examples/patterns/memento.atto",
-        "blob": "fa64387217c2e919673b4d5bb025a2d98a44c87d"
+        "blob": "b2975fcd2a552bdca93c7402acc46dd5ac524813"
       },
       {
         "id": "observer",
@@ -758,7 +758,7 @@
       {
         "id": "strategy",
         "path": "play/examples/patterns/strategy.atto",
-        "blob": "23240f9e24b619d82484d1446b0bf76168709b74"
+        "blob": "9d8c40d042f716384f7bb95039c710151a346221"
       },
       {
         "id": "template-method",
@@ -783,7 +783,7 @@
       {
         "id": "visitor-multi-element",
         "path": "play/examples/patterns/visitor-multi-element.atto",
-        "blob": "0d53f21a29f36f0f2cf0afbcabbc810fd9a63100"
+        "blob": "4423c95bfcc8b938a218d23f8adad803abaa8f8b"
       },
       {
         "id": "function-composition",
@@ -853,7 +853,7 @@
       {
         "id": "immutable-transform",
         "path": "play/examples/patterns/immutable-transform.atto",
-        "blob": "990c811b74ae3106cd08884ca8c86fe3fef0e971"
+        "blob": "e815bffcb2f049304c25398941370a66c539bd7a"
       },
       {
         "id": "schema-as-data",

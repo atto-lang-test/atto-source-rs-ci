@@ -13,7 +13,7 @@ define class Increment implements Strategy as
 end
 // Static dispatch on each branch keeps the two concrete types separate.
 fnc run(bool scale, int value): int {
-  if scale then
+  if scale do
     val twice = new Double();
     return twice.apply(value);
   fi

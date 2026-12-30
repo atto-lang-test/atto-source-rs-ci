@@ -12,11 +12,16 @@ fnc *gen count_with_zero(int limit): Generator<int> {
   yield* count_to(limit);
 }
 
-pub fnc main(): int {
-  let sum = 0;
-  for value in count_with_zero(4) do
-    sum += value;
+// Search the delegated sequence and stop at the first matching item.
+fnc first_at_least(int threshold): int {
+  for value in count_with_zero(12) do
+    if value >= threshold do return value; fi
   done
-  stdio.println(sum); // 10
-  return sum;
+  return -1;
+}
+
+pub fnc main(): int {
+  val found = first_at_least(10);
+  stdio.println(found); // 10
+  return found;
 }

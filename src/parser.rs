@@ -109,6 +109,8 @@ const RESERVED: &[&str] = &[
     "let",
     "mut",
     "if",
+    "ifnot",
+    "unless",
     "guard",
     "then",
     "else",
@@ -8431,7 +8433,7 @@ impl Parser {
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return false,
                 Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
-                Tok::Ident(w) if depth == 0 && w == "if" => keyword_if_depth += 1,
+                Tok::Ident(w) if depth == 0 && matches!(w.as_str(), "if" | "ifnot" | "unless") => keyword_if_depth += 1,
                 Tok::Ident(w) if depth == 0 && w == "fi" && keyword_if_depth != 0 => {
                     keyword_if_depth -= 1;
                 }

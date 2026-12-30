@@ -749,6 +749,8 @@ struct FnCx<'a> {
     cleanup_depth: u32,
     /// Only a checked literal Boolean may prove a ternary arm unreachable.
     dead_division_arm: bool,
+    declared_pure: bool,
+    value_region: bool,
     cleanup_io_shadow: [bool; 3],
     telemetry_aliases: Vec<String>,
     /// Cursor binder of the recovery callback being checked.
@@ -3277,6 +3279,7 @@ fn body_check_with_return_origin(
         constructor_self_stmts(body, false)?;
     }
     let mut cx = FnCx::new(g, owner, ret, imports, data);
+    cx.declared_pure = g.pure_indices.contains(&index);
     cx.nparams = named.len() as u32;
     cx.suspending = matches!(owner, Owner::TopLevel)
         && g.suspending.contains(&(label.to_string(), named.len()));
@@ -3679,6 +3682,8 @@ impl<'a> FnCx<'a> {
             unwind: None,
             cleanup_depth: 0,
             dead_division_arm: false,
+            declared_pure: false,
+            value_region: false,
             cleanup_io_shadow: [false; 3],
             telemetry_aliases: Vec::new(),
             recover_cursor: None,
@@ -4424,6 +4429,11 @@ impl<'a> FnCx<'a> {
                 TStmt::Set(slot, v)
             }
             Stmt::Assign { name, value, pos } => {
+                // A write and a fresh local share TStmt::Set after lowering.
+                if self.value_region || self.declared_pure {
+                    let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
+                    return Err(Diagnostic::new(*pos, code, "assignment in pure context"));
+                }
                 if name == "_" {
                     return Err(Diagnostic::new(*pos, "E_WILDCARD_ASSIGNMENT",
                         "'_' is a pattern wildcard, not an assignment target"));
@@ -6675,6 +6685,14 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
+        let previous = std::mem::replace(&mut self.value_region, true);
+        let result = self.check_value_region(c, a, b, pos);
+        self.value_region = previous;
+        result
+    }
+
+    #[inline(never)]
+    fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
             let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
@@ -6683,7 +6701,8 @@ impl<'a> FnCx<'a> {
             // Check resolved operands before folding. Compiler-generated joins
             // for unrelated control flow do not enter this source checker.
             if ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
-                return Err(Diagnostic::new(pos, "E_IF_EFFECT",
+                let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
+                return Err(Diagnostic::new(pos, code,
                     "value conditions and branches require verified pure expressions"));
             }
             self.moved.values_mut().for_each(|origin| *origin = None);

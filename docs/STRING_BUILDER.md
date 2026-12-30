@@ -61,3 +61,25 @@ borrowed slice appends and failure behavior on the host.
 Before compiler admission, run the platform-conformance string-builder-v1
 fixtures and exercise native quotas, allocation failure, unwinding, actor
 termination, cancellation and rejected overlapping loans on each target.
+
+## Short ASCII fields
+
+For at most seven ASCII bytes, the separate alloc/small_ascii_builder unit
+stores the payload in one signed word plus an explicit byte count. Use it
+for short tags or protocol fields with a known maximum. The class itself can
+still require allocation. Appending needs no secondary buffer.
+
+```atto
+import class SmallAsciiBuilder from "atto.alloc/small_ascii_builder";
+
+pub fnc main(): int {
+  let mut SmallAsciiBuilder tag = new SmallAsciiBuilder();
+  if !tag.append(42) then return 1; fi
+  return tag.byte_at(0);
+}
+```
+
+Check append's boolean result. A full builder or a byte outside 0 through 127
+returns false and leaves all prior bytes intact. A zero byte is ordinary data.
+byte_at returns -1 outside the committed prefix. clear resets both words.
+This bounded type cannot substitute for the dynamic UTF-8 StringBuilder.

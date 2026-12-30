@@ -9,18 +9,22 @@ impl<'a> Tokens<'a> {
             return Err("E_SOURCE");
         }
         let mut tokens = VecDeque::new();
-        for line in src.lines() {
+        for line in src.split(['\r', '\n']) {
             let mut s = line.split_once("//").map_or(line, |p| p.0);
             while !s.is_empty() {
                 s = s.trim_start();
                 if s.is_empty() {
                     break;
                 }
-                let n = s
+                let n = if s.starts_with("critical-write") && !s.as_bytes().get(14).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+                    14
+                } else if s.starts_with("->") {
+                    2
+                } else { s
                     .bytes()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
                     .count()
-                    .max(1);
+                    .max(1) };
                 tokens.push_back(&s[..n]);
                 s = &s[n..];
             }
@@ -49,7 +53,8 @@ impl<'a> Tokens<'a> {
     fn name(&mut self) -> Result<&'a str> {
         let s = self.next()?;
         let reserved = "define serial actor receive main end return spawn val with under self \
-                        await pub async routine supervisor int void workers stdio cpu gpu quantum";
+                        await pub async routine supervisor int void workers stdio cpu gpu quantum \
+                        stop state let handle_state if else mut const task throw raise panic ActorMail true false";
         if !s.as_bytes()[0].is_ascii_alphabetic()
             || reserved.split_ascii_whitespace().any(|w| w == s)
         {
@@ -71,6 +76,7 @@ pub struct Plan {
     stages: usize,
     input: i64,
     pub delta: i64,
+    turns: Vec<i64>,
 }
 pub fn parse(src: &str) -> Result<Plan> {
     let mut p = Tokens::lex(src)?;
@@ -78,15 +84,42 @@ pub fn parse(src: &str) -> Result<Plan> {
     let serial = p.accept("serial");
     p.require("actor")?;
     let ty = p.name()?;
-    p.require("as receive ( ActorMail < int >")?;
-    let mail = p.name()?;
-    p.require(") : void { self . send (")?;
-    if p.name()? != mail {
-        return Err("E_MAIL");
+    p.require("as")?;
+    let counter = p.accept("state");
+    let delta;
+    if counter {
+        if !serial {
+            return Err("E_SERIAL_REQUIRED");
+        }
+        p.require("{ let int")?;
+        let field = p.name()?;
+        p.require(":")?;
+        delta = p.number()?;
+        p.require("; } receive ( ActorMail < int >")?;
+        let mail = p.name()?;
+        p.require(") : void { val")?;
+        let total = p.name()?;
+        p.require("= handle_state ( critical-write |")?;
+        let view = p.name()?;
+        if view == mail || mail == total || view == total {
+            return Err("E_DUPLICATE");
+        }
+        p.require("| -> {")?;
+        let projection = format!("{view} . {field}");
+        p.require(&format!("{projection} = {projection} + {mail} . value ; {projection} ; }} ) ;"))?;
+        p.require(&format!("self . send ( {total} ) ;"))?;
+    } else {
+        p.require("receive ( ActorMail < int >")?;
+        let mail = p.name()?;
+        p.require(") : void { self . send (")?;
+        if p.name()? != mail {
+            return Err("E_MAIL");
+        }
+        p.require(". value +")?;
+        delta = p.number()?;
+        p.require(") ; self . end ( ) ;")?;
     }
-    p.require(". value +")?;
-    let delta = p.number()?;
-    p.require(") ; self . end ( ) ; return ; } end pub async routine main ( ) : void {")?;
+    p.require("return ; } end pub async routine main ( ) : void {")?;
     let mut workers = Vec::new();
     while p.accept("val") {
         if workers.len() == 8 {
@@ -117,6 +150,43 @@ pub fn parse(src: &str) -> Result<Plan> {
         return Err("E_NO_ACTOR");
     }
     let mut replies = Vec::new();
+    if counter {
+        if workers.len() != 1 {
+            return Err("E_COUNTER_CHILD");
+        }
+        let worker = workers[0];
+        let mut turns = Vec::new();
+        let mut sum = delta;
+        while p.accept(worker) {
+            if turns.len() == 64 {
+                return Err("E_TURN_LIMIT");
+            }
+            p.require(". send (")?;
+            let value = p.number()?;
+            sum = sum.checked_add(value).ok_or("E_OVERFLOW")?;
+            turns.push(value);
+            p.require(") ; val")?;
+            let reply = p.name()?;
+            if reply == worker || replies.contains(&reply) {
+                return Err("E_DUPLICATE");
+            }
+            replies.push(reply);
+            p.require("= ( await")?;
+            p.require(worker)?;
+            p.require(". outputs . next ( ) ) . value . unwrap ( ) ;")?;
+            p.require("stdio . stdout . write (")?;
+            if p.name()? != reply {
+                return Err("E_REPLY_BINDING");
+            }
+            p.require(". value ) ;")?;
+        }
+        p.require(&format!("stop {worker} ; await {worker} . get_done ( ) ; return ; }}"))?;
+        if !p.0.is_empty() {
+            return Err("E_TRAILING");
+        }
+        let input = *turns.first().ok_or("E_NO_TURNS")?;
+        return Ok(Plan { serial, stages: 1, input, delta, turns });
+    }
     let mut input = 0;
     let mut value = 0;
     for &worker in &workers {
@@ -159,11 +229,15 @@ pub fn parse(src: &str) -> Result<Plan> {
         stages: workers.len(),
         input,
         delta,
+        turns: Vec::new(),
     })
 }
 
 impl Plan {
     pub fn scalar(&self) -> String {
+        if !self.turns.is_empty() {
+            return "pub fnc main(int payload, int prior): int { return payload + prior; }".into();
+        }
         format!(
             "pub fnc main(int payload): int {{ return payload + {}; }}",
             self.delta
@@ -171,8 +245,8 @@ impl Plan {
     }
     pub fn entry(&self) -> String {
         format!(
-            "const STAGES:usize={}; const SERIAL:bool={}; const INPUT:i64={}; const DELTA:i64={};",
-            self.stages, self.serial, self.input, self.delta
+            "const STAGES:usize={}; const SERIAL:bool={}; const INPUT:i64={}; const DELTA:i64={}; const TURNS:&[i64]=&{:?};",
+            self.stages, self.serial, self.input, self.delta, self.turns
         )
     }
 }
@@ -273,4 +347,30 @@ fn sibling_bindings_and_arithmetic() {
         parse(&src.replace("first.send", &(extra + "first.send"))).unwrap_err(),
         "E_STAGE_LIMIT"
     );
+}
+
+#[test]
+fn serial_counter() {
+    let source = include_str!("counter.atto");
+    let plan = parse(source).unwrap();
+    assert_eq!(plan.turns, [4, 35]);
+    assert_eq!(plan.delta, 3);
+    assert!(plan.scalar().contains("payload + prior"));
+    for (before, after) in [
+        ("serial actor", "actor"),
+        ("critical-write", "critical-read"),
+        ("critical-write", "critical - write"),
+        ("s.count =", "other.count ="),
+        ("second.value", "first.value"),
+        ("send(35)", "send(9223372036854775801)"),
+        ("stop worker;", ""),
+    ] {
+        assert!(parse(&source.replace(before, after)).is_err(), "{after}");
+    }
+    let extra = |n| (0..n).map(|i| format!(
+        "worker.send(1); val r{i} = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r{i}.value);"
+    )).collect::<String>();
+    let expand = |n| source.replace("stop worker;", &(extra(n) + "stop worker;"));
+    assert_eq!(parse(&expand(62)).unwrap().turns.len(), 64);
+    assert_eq!(parse(&expand(63)).unwrap_err(), "E_TURN_LIMIT");
 }

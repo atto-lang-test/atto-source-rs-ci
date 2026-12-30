@@ -1,6 +1,8 @@
 // Fail-closed, bounded subset of Oreslang. Not a general Oreslang parser.
 #[path = "frontend/attached_scalar_values.rs"]
 pub(crate) mod attached_scalar_values;
+#[path = "frontend/unary_session.rs"]
+mod unary_session;
 #[path = "closed_option.rs"]
 mod closed_option;
 #[path = "ordered_scalar_helpers.rs"]
@@ -373,6 +375,7 @@ pub(crate) struct Parser<'a> {
     mutex_scan: bool,
     pub(crate) strict_fixed_arrays: bool,
     pub(crate) closed_growing_array_profile: bool,
+    protocol_client: bool,
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
@@ -448,19 +451,43 @@ pub(crate) fn skip_block_comment(bytes: &[u8], start: usize) -> Result<usize, St
     Err(format!("unterminated block comment at byte {start}"))
 }
 
+type LexicalFailure = (&'static str, std::ops::Range<usize>);
+
+/// Only report a token when the ordinary scalar frontend rejects with the
+/// same failure. Never infer a position from prose or a later rejected token.
+pub fn diagnostic_lexical_failure(input: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
+    let rejected = parse(input).err()?;
+    let mut parser = Parser::before_first_token(input, false).ok()?;
+    loop {
+        let mut failure = None;
+        match parser.advance_observed(false, &mut failure) {
+            Err(error) if error == rejected => return failure,
+            Err(_) => return None,
+            Ok(()) if parser.current == Token::End => return None,
+            Ok(()) => {}
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
     pub(crate) fn new(input: &'a str) -> Result<Self, String> {
         Self::with_mutex_scan(input, false)
     }
 
     fn with_mutex_scan(input: &'a str, mutex_scan: bool) -> Result<Self, String> {
+        let mut p = Self::before_first_token(input, mutex_scan)?;
+        p.next()?;
+        Ok(p)
+    }
+
+    fn before_first_token(input: &'a str, mutex_scan: bool) -> Result<Self, String> {
         if input.len() > MAX_SOURCE {
             return Err("source exceeds 1 MiB limit".into());
         }
         if input.as_bytes().contains(&0) {
             return Err("source contains NUL byte".into());
         }
-        let mut p = Self {
+        Ok(Self {
             input,
             pos: 0,
             newline_before_current: false,
@@ -470,6 +497,7 @@ impl<'a> Parser<'a> {
             mutex_scan,
             strict_fixed_arrays: false,
             closed_growing_array_profile: false,
+            protocol_client: false,
             closed_option_profile: false,
             reusable_slot_profile: false,
             point_placement_profile: false,
@@ -490,9 +518,7 @@ impl<'a> Parser<'a> {
             ordinary_bool_profile: false,
             finite_matcher_profile: false,
             portable_unresolved: None,
-        };
-        p.next()?;
-        Ok(p)
+        })
     }
 
     /// True when the next significant byte (after whitespace and line
@@ -571,6 +597,11 @@ impl<'a> Parser<'a> {
     // Only the exact initializer of a closed grouped class getter may consume
     // one "new" token. No receiver allocation is emitted or otherwise enabled.
     fn advance_token(&mut self, grouped_initializer: bool) -> Result<(), String> {
+        self.advance_observed(grouped_initializer, &mut None)
+    }
+
+    fn advance_observed(&mut self, grouped_initializer: bool,
+                        failure: &mut Option<LexicalFailure>) -> Result<(), String> {
         let previous_end = self.pos;
         let b = self.input.as_bytes();
         let preceded_by_sync = self.current == Token::Word("sync");
@@ -640,7 +671,7 @@ impl<'a> Parser<'a> {
             self.current = Token::Word("<-");
             return Ok(());
         }
-        if (self.attached_struct_target || self.finite_matcher_profile)
+        if (self.protocol_client || self.attached_struct_target || self.finite_matcher_profile)
             && self.input[start..].starts_with("->")
         {
             self.pos += 2;
@@ -729,6 +760,7 @@ impl<'a> Parser<'a> {
             // Look ahead with the existing trivia-aware cursor before the parser
             // can consume or reject the reserved rt token on its own.
             if self.current == Token::Word("rt") && self.next_significant_word_is("fail") {
+                *failure = Some((E_REMOVED_RT_FAIL, start..self.pos));
                 return Err(format!(
                     "{E_REMOVED_RT_FAIL}: use typed throw! or raise! at byte {start}"
                 ));
@@ -809,6 +841,7 @@ impl<'a> Parser<'a> {
                         1
                     };
                 if !b.get(after).is_some_and(|c| b" \t\r\n\x0b\x0c".contains(c)) {
+                    *failure = Some((E_BANG_KEYWORD_WHITESPACE, start..after));
                     return Err(format!(
                         "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
                     ));
@@ -905,11 +938,10 @@ impl<'a> Parser<'a> {
             if matches!(
                 self.current,
                 Token::Word("proxy")
-                    | Token::Word("spawn")
                     | Token::Word("stop")
                     | Token::Word("ActorRef")
                     | Token::Word("ActorId" | "Supervisor" | "SupervisorId" | "SupervisorRef")
-            ) {
+            ) || (!self.protocol_client && self.current == Token::Word("spawn")) {
                 return Err(
                     "actor and supervisor capabilities are unsupported in Cranelift stage-0".into(),
                 );
@@ -1038,7 +1070,8 @@ impl<'a> Parser<'a> {
         } else if first == b'!' && b.get(self.pos) != Some(&b'=') {
             // Bang invocation is not a runtime scalar call.
             return Err("CRANELIFT_MACRO_EXPANDER_REQUIRED: bang invocation requires compile-time macro expansion before AOT/CLIF; no runtime/JIT fallback".into());
-        } else if ((self.closed_option_profile
+        } else if ((self.protocol_client
+            || self.closed_option_profile
             || self.attached_struct_target
             || self.conditional_ternary
             || self.ordinary_bool_profile)
@@ -3435,7 +3468,7 @@ impl<'a> Parser<'a> {
             // Preserve the generic declaration-denial category for existing
             // clients, but make the unsupported protocol runtime explicit.
             if kind == "protocol" {
-                return Err("DECL_KIND_UNSUPPORTED: E_PROTOCOL_RUNTIME_UNSUPPORTED: typed protocol graph, affine authority and reply lowering are not verified in scalar Cranelift".into());
+                return Err(unary_session::denial(&mut self));
             }
             if kind == "singleton" {
                 return Err("DECL_KIND_UNSUPPORTED: ORES-SINGLETON-UNSUPPORTED: singleton requires compiler-resolved application-domain identity, once-only immutable publication and guarded unique-owner RW lowering; scalar Cranelift cannot provide it".into());

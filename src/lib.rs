@@ -214,6 +214,10 @@ pub mod routine_lower;
 pub mod state_admission;
 /// Owner-thread-only bounded stdio admission; not a guest transport.
 pub mod buffered_stdio;
+/// Bounded host-locality selection and diagnostic counters.
+pub mod locality_budget;
+/// Fixed-capacity ready-slot list for serialized owner-lane dispatch.
+pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;

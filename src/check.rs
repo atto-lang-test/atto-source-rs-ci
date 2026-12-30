@@ -233,6 +233,7 @@ pub enum TExpr {
     Not(Box<TE>),
     /// Same-type binary operation, or exact mixed int/float comparison.
     Bin(BinOp, Box<TE>, Box<TE>),
+    Sequence(Vec<TStmt>, Box<TE>),
     Ternary(Box<TE>, Box<TE>, Box<TE>),
     Call(u32, Vec<TE>),
     Builtin(Builtin, Box<TE>, Box<TE>),
@@ -1172,6 +1173,72 @@ fn validate_unlowered_nominal_types(p: &Program) -> R<()> {
         "production nominal Result typed AST is admitted but owned RangeError objects, generic Wasm layout and public AOT ABI are not yet implemented"))
 }
 
+/// Shared declaration validation for the ordinary checker and restricted machine check-only path.
+fn validate_nominal_declarations(p: &Program) -> R<()> {
+    let mut seen: BTreeMap<&str, Pos> = BTreeMap::new();
+    let decl_names = p
+        .classes
+        .iter()
+        .map(|c| (c.name.as_str(), c.pos, "class"))
+        .chain(p.enums.iter().map(|e| (e.name.as_str(), e.pos, "enum")))
+        .chain(p.actors.iter().map(|a| (a.name.as_str(), a.pos, "actor")));
+    for (name, pos, kind) in decl_names {
+        if matches!(
+            name,
+            "And" | "Or" | "Xor" | "stdio" | "ActorRef" | "ActorMail" | "int" | "bool" | "boolean"
+        ) || is_reserved_collection_or_loan_name(name) {
+            return Err(Diagnostic::new(
+                pos,
+                "E_DUPLICATE",
+                format!("'{name}' is a builtin and cannot be redefined"),
+            ));
+        }
+        if seen.insert(name, pos).is_some() {
+            return Err(Diagnostic::new(
+                pos,
+                "E_DUPLICATE",
+                format!("duplicate type name '{name}' ({kind})"),
+            ));
+        }
+    }
+    for f in &p.funcs {
+        if seen.contains_key(f.name.as_str()) {
+            return Err(Diagnostic::new(
+                f.pos,
+                "E_DUPLICATE",
+                format!("'{}' is already declared as a type", f.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl ClassDecl {
+    pub(crate) fn machine_event_eligible(&self) -> bool {
+        !self.state_container && self.bases.is_empty() && self.implements.is_empty()
+            && self.fields.is_empty() && self.methods.is_empty() && self.ctor.is_none()
+    }
+}
+
+/// Resolve a machine event using the production nominal resolver, not the graph's
+/// local spelling order. This does not prove Sendable, constructors or an ABI.
+pub(crate) fn resolve_machine_event_class(p: &Program, event: &str, pos: Pos) -> R<u32> {
+    validate_nominal_declarations(p)?;
+    let classes: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
+    let actors: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
+    let names = [(event.to_owned(), pos)];
+    match resolve(Type::Named(0), &names, &classes, &p.enums, &actors)? {
+        Type::Class(id) => {
+            let class = &p.classes[id as usize];
+            if !class.machine_event_eligible() {
+                return Err(Diagnostic::new(pos, "E_MACHINE_EVENT_TYPE", "restricted event requires an empty ordinary class"));
+            }
+            Ok(id)
+        }
+        _ => Err(Diagnostic::new(pos, "E_MACHINE_EVENT_TYPE", "event must be an ordinary class")),
+    }
+}
+
 pub fn check(p: &Program) -> R<TProgram> {
     check_with_return_origin(p, &BTreeMap::new(), &mut None)
 }
@@ -1323,41 +1390,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let tn = &p.type_names;
     // ---- one namespace for functions, classes, enums and actors
-    let mut seen: BTreeMap<&str, Pos> = BTreeMap::new();
-    let decl_names = p
-        .classes
-        .iter()
-        .map(|c| (c.name.as_str(), c.pos, "class"))
-        .chain(p.enums.iter().map(|e| (e.name.as_str(), e.pos, "enum")))
-        .chain(p.actors.iter().map(|a| (a.name.as_str(), a.pos, "actor")));
-    for (name, pos, kind) in decl_names {
-        if matches!(
-            name,
-            "And" | "Or" | "Xor" | "stdio" | "ActorRef" | "ActorMail" | "int" | "bool" | "boolean"
-        ) || is_reserved_collection_or_loan_name(name) {
-            return Err(Diagnostic::new(
-                pos,
-                "E_DUPLICATE",
-                format!("'{name}' is a builtin and cannot be redefined"),
-            ));
-        }
-        if seen.insert(name, pos).is_some() {
-            return Err(Diagnostic::new(
-                pos,
-                "E_DUPLICATE",
-                format!("duplicate type name '{name}' ({kind})"),
-            ));
-        }
-    }
-    for f in &p.funcs {
-        if seen.contains_key(f.name.as_str()) {
-            return Err(Diagnostic::new(
-                f.pos,
-                "E_DUPLICATE",
-                format!("'{}' is already declared as a type", f.name),
-            ));
-        }
-    }
+    validate_nominal_declarations(p)?;
     let class_names: Vec<String> = p.classes.iter().map(|c| c.name.clone()).collect();
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
@@ -1440,10 +1473,15 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         next += 1;
         next - 1
     };
-    let methods_of = |owner: &str, ms: &[Method], fields: &[Field]| -> R<Vec<MethodInfo>> {
+    let methods_of = |owner: &str, ms: &[Method], fields: &[Field], instance_overloads: bool| -> R<Vec<MethodInfo>> {
         let mut out: Vec<MethodInfo> = Vec::new();
         for m in ms {
-            if out.iter().any(|o| o.name == m.name) || fields.iter().any(|f| f.name == m.name) {
+            // Only ordinary instance slots may overload by explicit arity.
+            // Keep actor, protected state and static namespaces unchanged.
+            if out.iter().any(|o| o.name == m.name && (!instance_overloads
+                || o.is_static || m.is_static || o.params.len() == m.params.len()))
+                || fields.iter().any(|f| f.name == m.name)
+            {
                 return Err(Diagnostic::new(
                     m.pos,
                     "E_DUPLICATE",
@@ -1586,7 +1624,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             return Err(Diagnostic::new(c.pos, "E_COPY_UNPROVEN",
                 "nested immutable copy layout requires a constructor-free ordinary root without methods"));
         }
-        let mut methods = methods_of(&c.name, &c.methods, &c.fields)?;
+        let mut methods = methods_of(&c.name, &c.methods, &c.fields, !c.state_container)?;
         let new_idx = take();
         let ctor_idx = c.ctor.as_ref().map(|_| take());
         for m in &mut methods {
@@ -1637,7 +1675,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
         globals.extend(fields.iter().map(|f| f.ty));
-        let mut methods = methods_of(&a.name, &a.methods, &a.fields)?;
+        let mut methods = methods_of(&a.name, &a.methods, &a.fields, false)?;
         if let Some(m) = a.methods.iter().find(|m| m.name == "receive") {
             return Err(Diagnostic::new(
                 m.pos,
@@ -2507,6 +2545,9 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b)
         | TExpr::Send { target: a, value: b } =>
             combine([a.as_ref(), b.as_ref()], effects),
+        TExpr::Sequence(steps, tail) =>
+            stmts_escape_effects(steps, effects)
+                .union(expr_escape_effects(tail, effects)),
         TExpr::Ternary(cond, yes, no) =>
             combine([cond.as_ref(), yes.as_ref(), no.as_ref()], effects),
         TExpr::Str(_, receiver, arg) =>
@@ -2818,6 +2859,8 @@ mod constructor_flow_join_tests {
 
 fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) -> R<()> {
     match &e.kind {
+        ExprKind::Sequence(..) => Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
+            "sequence expressions in constructors require initialization flow analysis")),
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } =>
             Err(Diagnostic::new(e.pos, "E_SUSPEND", "constructors cannot suspend or start tasks")),
         ExprKind::Duration(_) => Ok(()),
@@ -3066,6 +3109,8 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
     let denied = || Diagnostic::new(e.pos, "E_OWNERSHIP",
         "under-construction self cannot escape, be captured or dispatch methods");
     match &e.kind {
+        ExprKind::Sequence(..) => Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
+            "sequence expressions in constructors require initialization flow analysis")),
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } => Err(denied()),
         ExprKind::Duration(_) => Ok(()),
         ExprKind::SelfRef => Err(denied()),
@@ -3339,7 +3384,9 @@ fn returns(body: &[TStmt]) -> bool {
             finally.as_ref().is_some_and(|f| returns(f))
                 || (returns(body) && catch.as_ref().is_none_or(|c| returns(c))),
         TStmt::If(arms, Some(other)) => arms.iter().all(|(_, b)| returns(b)) && returns(other),
-        TStmt::Loop { cond: None, body, .. } => !breaks(body),
+        TStmt::Loop { cond, body, .. } =>
+            (cond.is_none() || cond.as_ref().is_some_and(|c|
+                matches!(&c.e, TExpr::Bool(true)) && returns(body))) && !breaks(body),
         TStmt::Block(b) | TStmt::StateCriticalWrite(b) => returns(b),
         _ => false,
     })
@@ -3445,6 +3492,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
+        TExpr::Sequence(steps, tail) =>
+            pure_stmts(steps, pure_indices) && pure_expr(tail, pure_indices),
         TExpr::Ternary(c, a, b) =>
             pure_expr(c, pure_indices) &&
             pure_expr(a, pure_indices) && pure_expr(b, pure_indices),
@@ -3548,6 +3597,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Trap { value, .. } | TExpr::ErrorNew { message: value, .. } => any_in(value, f),
         TExpr::RefinementCheck(a, _, _, _) | TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
+        TExpr::Sequence(s, e) => any_in_stmts(s, f) || any_in(e, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
         TExpr::Str(_, a, b) => any_in(a, f) || b.as_ref().is_some_and(|b| any_in(b, f)),
         TExpr::Call(_, args) => args.iter().any(|a| any_in(a, f)),
@@ -6130,6 +6180,39 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Throw(self.guest_error_handle(error, "throw", pos)?))
     }
 
+
+
+    /// Check a comma sequence as a proper lexical scope. Discarded expression
+    /// steps still run all effect, generator and ownership admission checks.
+    /// The tail is consumed before the temporary bindings leave scope.
+    #[inline(never)]
+    fn sequence(&mut self, steps: &[Stmt], tail: &Expr, pos: Pos) -> R<TE> {
+        self.scopes.push(Vec::new());
+        let result = (|| -> R<TE> {
+            let mut checked = Vec::with_capacity(steps.len());
+            let mut locals = BTreeSet::new();
+            for step in steps {
+                match step {
+                    Stmt::Bind { name, pos, .. } if !locals.insert(name) =>
+                        return Err(Diagnostic::new(*pos, "E_DUPLICATE", "duplicate sequence local")),
+                    Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::Expr(_) => {}
+                    _ => return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid sequence prefix")),
+                }
+                checked.push(self.stmt(step)?);
+            }
+            let value = self.consume(tail)?;
+            // Initial browser admission is scalar and immutable-string only.
+            // Object/actor/resource tails need owned cleanup and escape proofs.
+            if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                    "sequence result needs owned, escape-safe lowering for this type"));
+            }
+            Ok(TE { ty: value.ty, e: TExpr::Sequence(checked, Box::new(value)) })
+        })();
+        self.pop_scope();
+        result
+    }
+
     fn expr(&mut self, e: &Expr) -> R<TE> {
         if self.ix.is_none() { return self.expr_checked(e); }
         self.ix_expr(e)
@@ -6219,6 +6302,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(..) => self.binary_tree(e),
+            ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
@@ -6642,6 +6726,8 @@ impl<'a> FnCx<'a> {
             }
         }
         Ok(match &e.kind {
+            ExprKind::Sequence(..) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "sequence requires a checked scalar value")),
             ExprKind::Await(_) => return Err(Diagnostic::new(pos, "E_SUSPEND",
                 "await is only valid inside a susp/suspends callable, as a statement-level operand")),
             ExprKind::SuspLambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
@@ -7561,7 +7647,7 @@ impl<'a> FnCx<'a> {
                 // Calls on a loan may only return copyable, lifetime-independent
                 // values. Owned object returns need result-lifetime provenance.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
-                    if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name) {
+                    if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
                         if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt) {
                             return Err(Diagnostic::new(pos, "E_BORROW",
                                 "borrowed receiver cannot return an owned handle without result provenance"));
@@ -7619,8 +7705,12 @@ impl<'a> FnCx<'a> {
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let class = &self.g.classes[c as usize];
-        let m = match class.methods.iter().find(|m| m.name == name) {
+        let m = match class.methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
             Some(m) => m.clone(),
+            None if class.methods.iter().any(|m| m.name == name) => {
+                return Err(Diagnostic::new(pos, "E_ARITY",
+                    format!("no matching arity for '{}.{name}' with {} argument(s)", class.name, args.len())));
+            }
             None => {
                 return Err(Diagnostic::new(
                     pos,
@@ -7716,6 +7806,35 @@ impl<'a> FnCx<'a> {
         }
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+        }
+        // Resolve a direct lexical instance call before considering *any*
+        // file callable, including a same-name suspending function. Select
+        // the family first so a bad argument list cannot escape to a global.
+        if let Owner::Class { c, ctor: false, is_static: false } = self.owner {
+            let class = &self.g.classes[c as usize];
+            if !class.state_container
+                && !matches!(name, "init" | "receive" | "And" | "Or" | "Xor" | "print"
+                    | "task_context" | "task_cancel_requested" | "sleeper")
+                && class.methods.iter().any(|m| !m.is_static && m.name == name)
+            {
+                if self.lookup(name).is_some()
+                    || self.catch_views.iter().any(|(binder, _)| binder == name)
+                    || self.recover_cursor.as_deref() == Some(name)
+                    || self.recover_error.as_deref() == Some(name)
+                {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        format!("'{name}' is a local value, not a function")));
+                }
+                if self.cleanup_depth != 0 {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "implicit receiver capture in cleanup is not supported"));
+                }
+                if let Some(tr) = self.trace.as_mut() {
+                    tr.unavailable("method call (receiver effect summary not exported)");
+                }
+                let receiver = Expr { kind: ExprKind::SelfRef, pos };
+                return self.method_call(&receiver, name, args, pos);
+            }
         }
         if self.g.suspending.contains(&(name.to_string(), args.len())) {
             return Err(Diagnostic::new(pos, "E_SUSPEND", format!(
@@ -8165,7 +8284,7 @@ fn exits_anywhere(body: &[TStmt]) -> bool {
 }
 
 /// Whether any statement in `body` (recursively) satisfies `f`.
-fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
+pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
     body.iter().any(|s| f(s) || match s {
         TStmt::If(arms, other) => arms.iter().any(|(_, b)| stmt_exists(b, f))
             || other.as_ref().is_some_and(|b| stmt_exists(b, f)),

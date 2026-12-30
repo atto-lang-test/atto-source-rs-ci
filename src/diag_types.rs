@@ -1,3 +1,7 @@
+mod bank {
+    include!("diagnostic_codes.rs");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Pos {
     pub line: u32,
@@ -38,7 +42,7 @@ impl Diagnostic {
     }
 
     pub(crate) fn unresolved_value(pos: Pos, name: &str) -> Self {
-        let mut d = Self::new(pos, "E_UNBOUND", format!("unknown name '{name}'"));
+        let mut d = Self::new(pos, bank::E_RS_UNBOUND, format!("unknown name '{name}'"));
         d.unresolved_identifier = Some(name.to_owned());
         d
     }
@@ -71,5 +75,3 @@ impl std::fmt::Display for Diagnostic {
         write!(f, "{}:{}: {}", self.pos.line, self.pos.col, self.render())
     }
 }
-
-

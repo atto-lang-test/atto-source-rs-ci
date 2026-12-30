@@ -63,8 +63,24 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
 fn split_entry(source: &str) -> Result<(String, Vec<NamedImport>), String> {
     // This narrow header scanner is line-based, not a general lexer. Do not
     // let import-looking text in multiline comments become an actual import.
-    if source.contains("/*") || source.contains("*/") {
-        return Err("E_LINK_BLOCK_COMMENT_UNSUPPORTED".into());
+    // A wildcard route such as "/files/*rest" is a string, not a comment.
+    // Scan individual lines so a multiline literal cannot hide a header.
+    for line in source.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'/' if bytes.get(at + 1) == Some(&b'/') => break,
+                b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                    return Err("E_LINK_BLOCK_COMMENT_UNSUPPORTED".into());
+                }
+                b'*' if bytes.get(at + 1) == Some(&b'/') => {
+                    return Err("E_LINK_BLOCK_COMMENT_UNSUPPORTED".into());
+                }
+                b'"' | b'\'' | b'`' => at = crate::frontend::quoted_source::scan_quoted(line, at)?,
+                _ => at += 1,
+            }
+        }
     }
     let mut stripped = String::with_capacity(source.len());
     let mut imports = Vec::new();
@@ -311,6 +327,33 @@ pub fn parse(entry_path: &Path, source: &str) -> Result<Vec<ScalarFn>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wildcard_routes_do_not_open_comments() {
+        let header = "import a from \"./a.atto\";\n";
+        let route = "val path = \"/files/*rest\"; // don't parse /* here\n";
+        let (body, imports) = split_entry(&format!("{header}{route}")).unwrap();
+        assert_eq!(imports.len(), 1);
+        assert_eq!(body, format!("\n{route}"));
+        for newline in ["\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let hidden = format!("{header}// comment{newline}/*\nimport b from \"./b.atto\";\n*/");
+            assert_eq!(
+                split_entry(&hidden).err().as_deref(),
+                Some("E_LINK_BLOCK_COMMENT_UNSUPPORTED")
+            );
+        }
+        for suffix in [
+            "/*\nimport b from \"./b.atto\";\n*/",
+            "*/",
+            "\"x\\\"/*\" /*",
+        ] {
+            assert_eq!(
+                split_entry(&format!("{header}{suffix}")).err().as_deref(),
+                Some("E_LINK_BLOCK_COMMENT_UNSUPPORTED")
+            );
+        }
+        assert!(split_entry(&format!("{header}\"unterminated/*")).is_err());
+    }
+
     #[test]
     fn all_invalid_path_spellings_fail_closed() {
         for path in [

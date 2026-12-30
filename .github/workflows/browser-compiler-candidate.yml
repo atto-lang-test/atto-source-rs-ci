@@ -6,7 +6,9 @@ on:
       - 'play/tests/project-compiler-candidate.mjs'
       - 'play/tests/browser-project-e2e.mjs'
       - 'play/create/**'
-      - 'play/examples/patterns/**'
+      - 'play/examples/**'
+      - 'play/example-backend-profile.json'
+      - 'play/tests/lab-cases.json'
       - 'play/pattern-catalog.json'
   workflow_dispatch:
 permissions:
@@ -16,9 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      COMPILER_HEAD: 54ca81eef9228f9ce47d7fc78578986f26af93f6
-      COMPILER_TREE: b7cffcaa70a253b6ccf8375be3c2a0250ca30b13
-      ATTO_RUST_WASM_SHA256: 78a0abc0dfa71e1c0cb1f77c3aa82572b30fadf1253fc9c4ead4ad2c7df37a3a
+      COMPILER_HEAD: 2b7a90a1afbdcf13bcab5c38ad1ff88fefa8a777
+      COMPILER_TREE: 45fcdedd1b31feb0f950491d538fb1caf6d3eb43
+      ATTO_RUST_WASM_SHA256: e6f1d1ff0ba6a52e55452d9d60ce9dd8a4191017661d72f0cf2987fe62fd3ec6
       ATTO_EXPECT_GROUPED_IMPORTS: '1'
       ATTO_EXPECT_BROWSER_CONSTRUCTS: '1'
       ATTO_EXPECT_ALL_IMPORT_KINDS: '1'

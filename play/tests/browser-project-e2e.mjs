@@ -110,6 +110,7 @@ function timeout(promise, ms, label){
   let timer;
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label} timed out`)),ms);})]).finally(()=>clearTimeout(timer));
 }
+const playCases = [];
 let ws;
 try {
   const port=await waitForPort();
@@ -276,7 +277,11 @@ try {
       ? ['preview/use-using-with', 'preview/with-scoped-deadlines'] : []);
     let executions = 0;
     for (const [name, expected] of Object.entries(labs)) {
-      await editSource('file-0', await readFile(resolve(root, 'examples', name + '.atto'), 'utf8'));
+      const source = await readFile(resolve(root, 'examples', name + '.atto'), 'utf8');
+      // Keep the exact source for Play, including the two inputs whose package
+      // selectors only the deployed project compiler must reject.
+      playCases.push({name, source, expected, stdout: expectedOutput[name] ?? ''});
+      await editSource('file-0', source);
       assert.equal(await js("document.querySelector('#project-output').textContent"), '', name);
       await js("document.querySelector('#run-project').click()");
       await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", name);
@@ -289,7 +294,8 @@ try {
       assert.equal(await js("document.querySelector('#project-output').textContent"), (expectedOutput[name] ?? '') + 'main() → ' + expected, name);
     }
     await editSource('file-0', starter);
-    assert.equal(executions, Object.keys(labs).length - denied.size);
+    assert.equal(playCases.length, Object.keys(labs).length);
+    assert.equal(executions, playCases.length - denied.size);
     console.log('PASS: Create executed ' + executions + ' Play examples and checked ' + denied.size + ' expected diagnostics');
     assert.equal(await js(`(() => {
       const files = [...document.querySelectorAll('[data-project-file]')];
@@ -692,22 +698,22 @@ try {
     assert.match(await js("document.querySelector('#project-output').textContent"), /E_PRIVATE/);
     console.log('PASS: module, namespace, fnc and class imports run in one program, before and after moving providers');
   }
-  if (expectBrowserConstructs || galleryCandidate) {
+  if (expectBrowserConstructs || playCases.length) {
     const nav = await send('Page.navigate', {url: `http://127.0.0.1:${serverPort}/play/`});
     assert.ok(!nav.errorText, nav.errorText);
     await until("document.querySelector('#status')?.textContent === 'Ready' && document.querySelector('#source')?.value.length > 0", 'single-file playground');
-    if (galleryCandidate) {
-      for (const [name, value, stdout = ''] of galleryCases) {
-        await editSource('source', await readFile(resolve(root, 'examples/preview', name + '.atto'), 'utf8'));
+    if (playCases.length) {
+      for (const {name, source, expected, stdout} of playCases) {
+        await editSource('source', source);
         await js("document.querySelector('#run').click()");
         await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && !document.querySelector('#run').disabled", name);
         assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
         const output = await js("document.querySelector('#output').textContent");
-        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms$/;
+        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms(?: · \d+ actors? in one tenant worker)?(?: · OresVM (?:carrier thread|event-loop driver \(page not cross-origin isolated\)))?$/;
         assert.match(output, footer, name);
-        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + value, name);
+        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + expected, name);
       }
-      console.log('PASS: candidate examples executed in both editors: ' + galleryCases.map(([id]) => id).join(', '));
+      console.log('PASS: Play executed ' + playCases.length + ' catalog examples with exact output');
     }
     for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
       await editSource('source', source);

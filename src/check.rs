@@ -7786,6 +7786,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if crate::bounded_sequence_guest::is_marker(name) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "expected a bounded local collection with valid static keys and persistent operations"));
+        }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));

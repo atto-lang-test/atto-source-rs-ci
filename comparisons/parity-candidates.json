@@ -3,9 +3,9 @@
   "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "792ee309932febb4aec930fdc8658e51f2e4af14",
-    "tree": "4a3255424bf3b77287153fc5474b1d05534580f0",
-    "profile_blob": "0d4e2d75d6501be3c38bbdacdc19e20e84d9d85f"
+    "commit": "dfe3c6e30140723eff8307423aa40c05f1b15c5d",
+    "tree": "c5679c7afafdc1de5ee77c52475376b4a8f4ca8a",
+    "profile_blob": "5883b9cbd4d34ef283bf3ab9e4d804edccd84424"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -116,6 +116,13 @@
   ],
   "cases": [
     {
+      "name": "binary-data",
+      "path": "play/examples/preview/binary-data.atto",
+      "blob": "7d7fd6460740feb21ae4d9b06182cb7e63bfbfe4",
+      "return": "2018915346",
+      "stdout": ""
+    },
+    {
       "name": "bitwise",
       "path": "play/examples/preview/bitwise.atto",
       "blob": "c30dec3df3dc71146dd139e50269ada90cda5e41",
@@ -135,6 +142,20 @@
       "blob": "fc253eb8aba223d2a8a3663f5d357103398a069b",
       "return": "83",
       "stdout": ""
+    },
+    {
+      "name": "ownership",
+      "path": "play/examples/preview/ownership.atto",
+      "blob": "15d9dda8538079981c42b09f4e5bf85d5fbf3b53",
+      "return": "3",
+      "stdout": ""
+    },
+    {
+      "name": "error-propagation",
+      "path": "play/examples/preview/error-propagation.atto",
+      "blob": "863df420df2e6f82bdb994eacad21cf4d94e3bbc",
+      "return": "42",
+      "stdout": "invalid digit\n"
     },
     {
       "name": "boolean-operators",

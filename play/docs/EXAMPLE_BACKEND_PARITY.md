@@ -1,19 +1,19 @@
 # Playground examples: Rust/Wasm admission and AttoLang backend parity audit
 
-Status: **compatibility ledger, not a parity certification** (updated 2026-11-21).
+Status: **compatibility ledger, not a parity certification** (updated 2026-12-30).
 
 The checked-in `play/example-backend-profile.json` accounts for every published
 `.atto` example. `play/tests/example-backend-profile.test.mjs` makes a missing,
 misclassified or accidentally published preview a test failure. The existing
 `play/tests/compiler.test.mjs` is the separate **execution** gate for the nine
-runnable examples; it compiles with the pinned `atto-source.rs` WebAssembly
+starter examples. It compiles with the pinned `atto-source.rs` WebAssembly
 compiler and executes generated guest Wasm where applicable.
 
 ## Which compiler is actually running?
 
 - `public/atto_compiler.receipt.json` is the only authoritative identity for
   the shipped browser compiler. At this audit it names Rust source HEAD
-  `71fcdf98877e9d78213f12ff3cb037846f7466b0`, compiler ABI 2, and guest
+  `b66761aa5fa12b1b2fd11194641a936b194d1b4c`, compiler ABI 2, and guest
   ABI `atto.browser.guest.v2`. Tests re-read the receipt; this prose is
   historical, **not** a live source pin.
 - The page compiles in a compiler Web Worker. A separate **tenant** Web Worker
@@ -46,18 +46,18 @@ explicit invalid examples. Their constructors, dynamic-dispatch representation,
 sender-capability projections, refcount lifecycle and cross-tenant admission
 have **no verified public browser/compiler contract**. In particular,
 `Sends<T>` is a design candidate distinct from `Send`/`Sendable` bounds,
-`Serializable`, and an actor declaration's `sends` clause. None is implicitly
-promoted to the 35 executable preview samples.
+`Serializable`, and an actor declaration's `sends` clause. All six remain in the syntax picker.
 
-Eight additional **diagnostic-only ownership tutorials** demonstrate the
-target rules for `Borrow<T>` and named `lt!` lifetimes, exclusive `mut` loans,
-suspension boundaries, `Sendable` versus `Serializable`, deep freezing,
-`copy!!` graph cloning and scoped `RwLock<T>` guards. These are TEACHING
-PROPOSALS: a pinned compiler diagnostic is expected, not evidence that a
-runtime supports their syntax or semantics. The bare `Borrow<T>` lifetime
-shorthand, generic bounds and any lock callback API must be ratified and
-compiler-verified separately; no preview grants cross-tenant permissions.
-They add no executable examples and modify no vendor compiler artifact.
+Three of the eight ownership tutorials run in Play. They cover suspension
+boundaries, freezing a scalar and cloning a flat object. The five remaining
+tutorials on typed loans, lifetimes, mutable calls, sendability and locks
+still require diagnostics. No example grants cross-tenant permissions.
+
+The binary header example inlines the six byte-lane helpers from
+[core/u32_endian.atto](https://github.com/atto-lang/atto-common-source/blob/8f4bc92b729b46cacc47e5edc4a6dfd8feed2a0e/stdlib/core/u32_endian.atto).
+It checks a little-endian round trip and returns the reversed byte order.
+The upload example combines core byte limits, alloc generation checks and
+std compute admission without opening a device.
 
 The actor sample is deliberately marked **legacy compatibility**, because
 direct `self.total` access is not the canonical sealed actor-state contract.
@@ -184,14 +184,11 @@ functional `map`/`filter`/`reduce` with explicit `|...|` lambda delimiters.
 
 **All six remain `preview-only`:** the public `atto_compiler.wasm` is unchanged
 and must reject them with a positioned diagnostic and no executable guest.
-Narrow bounded scalar Vector browser/native guest evidence exists separately on
-[atto-source.rs #491](https://github.com/atto-lang/atto-source.rs/pull/491)
-and [#493](https://github.com/atto-lang/atto-source.rs/pull/493), but their
-unmerged stacks do not establish a public compiler pin or general persistent
-collections. [atto-spec #195](https://github.com/atto-lang/atto-spec/pull/195)
-remains a proposed contract, with all seven normative fixtures `NOT_EXECUTED`.
-No actor sharing, deep graph freeze, Map/Set runtime, arbitrary-size vector trie,
-Java/LLVM/.NET/Forge parity, deployment, or live HTTPS support is claimed.
+The local compiler from [atto-source.rs #2395](https://github.com/atto-lang/atto-source.rs/pull/2395)
+ran these six examples and matched three returns and four diagnostics in the
+[seven contract fixtures](https://github.com/atto-lang/atto-spec/tree/96a9a83eb5ff6d9454c7fbf0a97a37b113aff180/contracts/persistent-immutable-collections-v1).
+It uses scalar bindings for small collections in a closed main function.
+This evidence covers neither arbitrary-size collections nor cross-backend parity.
 
 ### Additional pinned-compiler guest fixtures
 

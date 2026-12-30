@@ -1,5 +1,17 @@
 # Experimental integer actor initialization
 
+## Backend integration
+
+The ordinary attoc compiler emits a distinct actor_spawn_init import and a matching actor_init signature with i64 parameters. The same module produced matching output through the browser and Python Wasmtime test hosts. Other hosts need support for the new import. The native.atto example uses one ordinary actor, 1–32 integer fields, a single state assignment and integer mail. Spawns appear in pub fnc main. The conformance driver checks source order, two instances and 11 invalid programs.
+
+Run from the checkout root.
+
+```sh
+python3 compiler/actor-init/native.py rs
+```
+
+## Initial experimental runner
+
 Specialized Atto actors compile through attoc to Wasm. The counter driver must pass --nonzero-mail-v1 to encode its zero fault. Ordinary mail still permits zero. Replies must print once each in spawn order. Missing startup assignment fails during lowering.
 
 From the repository root, run these commands with Node.js.

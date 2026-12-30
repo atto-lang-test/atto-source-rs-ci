@@ -1900,6 +1900,7 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
 /// Opt-in emission profile; the default is the ordinary browser artifact.
 #[derive(Default)]
 struct EmitProfile {
+    startup: Option<(crate::actor_init::Plan,u32)>,
     nonzero_mail: bool,
     quantity_division: bool,
     function_coverage: bool,
@@ -1911,8 +1912,14 @@ struct EmitProfile {
     private_scalar_memory: bool,
 }
 
+pub(crate) fn emit_actor_startup(p:&TProgram,plan:crate::actor_init::Plan,start:u32)->Vec<u8>{
+    emit_inner(p,EmitProfile {startup:Some((plan,start)),..Default::default()})
+}
+
 fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
-    let EmitProfile { nonzero_mail, quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
+    let mut init_params=vec![I32];
+    if let Some((plan,_))=&profile.startup {init_params.resize(1+plan.slots,I64);}
+    let EmitProfile { startup, nonzero_mail, quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
     // Private panic tag after throw (0) and raise (1); see `panic`.
     let panic_tag = has_panic_cleanup(p).then(|| 1 + u32::from(p.raise_tag));
     let _panic_scope = PanicTagScope::enter(panic_tag);
@@ -1993,7 +2000,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintStr => Sig(vec![I32, I32], vec![]),
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
-            Import::ActorSpawn => Sig(vec![I32], vec![I32]),
+            Import::ActorSpawn => Sig(init_params.clone(), vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
@@ -2002,7 +2009,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
         name(&mut import_sec, "atto");
-        name(&mut import_sec, imp.name());
+        name(&mut import_sec, if startup.is_some() && matches!(imp,Import::ActorSpawn) {"actor_spawn_init"} else {imp.name()});
         import_sec.push(0x00);
         uleb(&mut import_sec, types.idx(sig) as u64);
     }
@@ -2102,7 +2109,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             landings: Vec::new(),
         };
         if function_coverage { coverage_hit(&mut e.code, coverage_base + i as u32); }
-        if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
+        if let Some(order)=startup.as_ref().and_then(|(plan,_)|plan.site(&f.name)) {
+            e.i32c(0);
+            for slot in 0..order.len() {
+                e.get(order.iter().position(|k|*k==slot).unwrap() as u32);
+            }
+            e.call(layout.import(Import::ActorSpawn));
+            e.op(0x0f);
+        } else if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
             // Creator is lazy: allocate a 56-byte checked continuation frame
             // and return its generation-fenced handle. No body runs here.
             e.i32c(gen_id as i32);
@@ -2157,7 +2171,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let actor_init_idx = layout.func(p.funcs.len() as u32
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
-        func_types.push(types.idx(Sig(vec![I32], vec![])));
+        func_types.push(types.idx(Sig(init_params.clone(), vec![])));
         let mut e = Emit {
             l: &layout,
             code: vec![0],
@@ -2165,7 +2179,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             void_main: false,
             active_iterators: Vec::new(),
             state_ticket_slot: None,
-            shift_slot: 1, // actor_init has one i32 parameter and no user locals
+            shift_slot: init_params.len() as u32,
             shift_used: false,
             state_write_depth: 0,
             uw: None,
@@ -2179,7 +2193,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             e.op(0x46);
             e.open(0x04, 0x40, Frame::Other);
             for (g, init) in &a.inits {
-                e.stmt(&TStmt::GlobalSet(*g, init.clone()));
+                if let Some((plan,start))=&startup {
+                    for i in 1..=plan.slots { e.get(i as u32); }
+                    e.call(layout.func(*start));
+                    e.global_set(layout.state_base+g);
+                } else {
+                    e.stmt(&TStmt::GlobalSet(*g, init.clone()));
+                }
             }
             e.op(0x0F);
             e.close();

@@ -8,6 +8,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
+mod actor_init;
 pub mod ast;
 pub mod callback_contract;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
@@ -1564,6 +1565,13 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             _ => {}
         }
     }
+    let mut toks=toks;
+    let startup=actor_init::lower(&mut toks)?;
+    if startup.is_some() && (target || javascript || direct.is_some() || capture.is_some()
+        || return_origin.is_some() || policy.is_some() || output != WasmOutput::Plain
+        || !visibility.exports.is_empty()) {
+        return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","requires ordinary Wasm lowering"));
+    }
     // Only an unchanged ordinary token stream may carry the direct source
     // declaration projection. Transformations require explicit provenance.
     if let Some((source,_))=&direct{
@@ -1666,6 +1674,15 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
     let mut bytes = match output {
+        WasmOutput::Plain if startup.is_some() => {
+            let plan=startup.unwrap();
+            let start=typed.funcs.iter().position(|f|f.name==plan.start());
+            if typed.actors.len()!=1 || typed.actors[0].inits.len()!=1 || typed.task_main ||
+                typed.guest_eh || !typed.tasks.is_empty() || !typed.generators.is_empty() || start.is_none() {
+                return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","expected one scalar actor and one field"));
+            }
+            wasm::emit_actor_startup(&typed,plan,start.unwrap() as u32)
+        }
         WasmOutput::Plain => wasm::emit(&typed),
         WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?,

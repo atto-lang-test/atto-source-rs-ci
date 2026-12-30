@@ -31,6 +31,7 @@ pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
 mod inline_factory;
+mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
@@ -1292,6 +1293,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
             }
         }
     }
+    let specialized = static_callback::specialize(p);
+    let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     let checked=check_lowered(&lowered,bodies,origin,queries)?;

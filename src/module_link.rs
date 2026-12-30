@@ -772,6 +772,12 @@ fn resolve_package_export(
 /// to separate native Cranelift helper functions by the linked ABI builder.
 /// This is a trusted, restricted scalar subset, not a general module loader.
 pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn>, String> {
+    let (body, units) = load_linked_units(entry_path, source)?;
+    functional_pipelines::parse_linked_native(&body, &units)
+}
+
+/// Resolve and read declared imports before selecting a typed lowering profile.
+pub(crate) fn load_linked_units(entry_path: &Path, source: ImportHeader<'_>) -> Result<(String, Vec<LinkedUnit>), String> {
     // Modern cross-file semantics must not be silently enabled for the
     // historical .ores compatibility profile.
     if entry_path.extension().and_then(|ext| ext.to_str()) != Some("atto") {
@@ -824,7 +830,7 @@ pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn
             source: text,
         });
     }
-    functional_pipelines::parse_linked_native(&body, &units)
+    Ok((body, units))
 }
 
 #[cfg(test)]

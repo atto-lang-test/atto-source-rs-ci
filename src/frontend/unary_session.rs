@@ -114,16 +114,15 @@ fn check(p: &mut Parser<'_>) -> Result<(), String> {
     {
         return Err(STATE.into());
     }
-    if let Some((sends, receives)) = header {
-        if sends != edges.keys().map(|(_, m)| m.clone()).collect::<HashSet<_>>()
+    if let Some((sends, receives)) = header
+        && (sends != edges.keys().map(|(_, m)| m.clone()).collect::<HashSet<_>>()
             || receives
                 != edges
                     .values()
                     .map(|(_, r)| r.clone())
-                    .collect::<HashSet<_>>()
-        {
-            return Err(HEADER.into());
-        }
+                    .collect::<HashSet<_>>())
+    {
+        return Err(HEADER.into());
     }
     if p.current == End {
         return Ok(());

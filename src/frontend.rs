@@ -3,6 +3,9 @@
 pub(crate) mod attached_scalar_values;
 #[path = "frontend/unary_session.rs"]
 mod unary_session;
+#[path = "frontend/http_actor.rs"]
+#[allow(dead_code)] // Used by the CLI hosted object compiler, not the scalar host library.
+pub(crate) mod http_actor;
 #[path = "closed_option.rs"]
 mod closed_option;
 #[path = "ordered_scalar_helpers.rs"]
@@ -376,6 +379,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) strict_fixed_arrays: bool,
     pub(crate) closed_growing_array_profile: bool,
     protocol_client: bool,
+    hosted_http_actor: bool,
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
@@ -455,6 +459,7 @@ type LexicalFailure = (&'static str, std::ops::Range<usize>);
 
 /// Only report a token when the ordinary scalar frontend rejects with the
 /// same failure. Never infer a position from prose or a later rejected token.
+#[allow(dead_code)] // Shared with the diagnostics_v4 example.
 pub fn diagnostic_lexical_failure(input: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
     let rejected = parse(input).err()?;
     let mut parser = Parser::before_first_token(input, false).ok()?;
@@ -498,6 +503,7 @@ impl<'a> Parser<'a> {
             strict_fixed_arrays: false,
             closed_growing_array_profile: false,
             protocol_client: false,
+            hosted_http_actor: false,
             closed_option_profile: false,
             reusable_slot_profile: false,
             point_placement_profile: false,
@@ -671,7 +677,10 @@ impl<'a> Parser<'a> {
             self.current = Token::Word("<-");
             return Ok(());
         }
-        if (self.protocol_client || self.attached_struct_target || self.finite_matcher_profile)
+        if (self.protocol_client
+            || self.attached_struct_target
+            || self.finite_matcher_profile
+            || self.hosted_http_actor)
             && self.input[start..].starts_with("->")
         {
             self.pos += 2;
@@ -846,6 +855,18 @@ impl<'a> Parser<'a> {
                         "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
                     ));
                 }
+            }
+            // Only the hosted HTTP signature parser admits its exact
+            // mutable exchange loan. No ownership operation is made available
+            // to the scalar compiler or to unrestricted actor bodies.
+            if self.hosted_http_actor
+                && self.current == Token::Word("borrow")
+                && b.get(self.pos) == Some(&b'!')
+                && !comparison
+            {
+                self.pos += 1;
+                self.current = Token::Word("borrow!");
+                return Ok(());
             }
             if matches!(
                 self.current,

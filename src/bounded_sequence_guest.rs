@@ -3,7 +3,7 @@
 //! Elements are ordinary checked scalar bindings. A persistent update
 //! creates a fresh binding for the changed element and keeps the other
 //! immutable bindings, so earlier sequence values remain available.
-use crate::ast::{BindKind, Expr, ExprKind, Program, Stmt, Type, UnOp};
+use crate::ast::{BindKind, Expr, ExprKind, LambdaBody, Program, Stmt, Type, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const VECTOR: &str = "$atto_local_vector_binding";
@@ -63,6 +63,9 @@ struct Scope {
     scalars: BTreeSet<String>,
     maps: BTreeMap<String, BTreeMap<String, String>>,
     sets: BTreeMap<String, BTreeSet<u64>>,
+    // Filtered vectors have runtime cardinality. Keep the mask separate
+    // so that indexing cannot accidentally address unfiltered elements.
+    filtered: BTreeMap<String, Vec<(String, String)>>,
     sequences: BTreeMap<String, Sequence>,
     body: Vec<Stmt>,
 }
@@ -74,7 +77,90 @@ fn set_item(expr: &Expr) -> Option<u64> {
     }
 }
 
+// Inline only pure, closed scalar expressions. The type checker still
+// checks every result and the guest performs checked arithmetic.
+fn apply(lambda: &Expr, args: &[&str], result: &str) -> Option<Expr> {
+    let ExprKind::Lambda {
+        params,
+        parameter_types,
+        return_type,
+        body: LambdaBody::Expression(body),
+    } = &lambda.kind
+    else {
+        return None;
+    };
+    if params.len() != args.len()
+        || parameter_types.len() != args.len()
+        || parameter_types.iter().flatten().any(|t| t != "int")
+        || return_type.as_deref().is_some_and(|ty| ty != result)
+        || params.iter().any(|name| name == "_")
+        || params.iter().collect::<BTreeSet<_>>().len() != args.len()
+    {
+        return None;
+    }
+    fn substitute(e: &Expr, params: &[String], args: &[&str]) -> Option<Expr> {
+        let sub = |child| substitute(child, params, args).map(Box::new);
+        let kind = match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) => e.kind.clone(),
+            ExprKind::Var(name) => ExprKind::Var(args[params.iter().position(|p| p == name)?].to_string()),
+            ExprKind::Unary(op, a) => ExprKind::Unary(*op, sub(a)?),
+            ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, sub(a)?, sub(b)?),
+            _ => return None,
+        };
+        Some(Expr { pos: e.pos, kind })
+    }
+    substitute(body, params, args)
+}
+
 impl Scope {
+    fn temporary(&mut self, init: Expr, ty: Type) -> String {
+        let name = format!("$atto_sequence_step_{}", self.body.len());
+        self.body.push(Stmt::Bind {
+            kind: BindKind::Val,
+            name: name.clone(),
+            ty: Some(ty),
+            pos: init.pos,
+            init,
+        });
+        name
+    }
+
+    fn reduce(&mut self, owner: &Expr, args: &[Expr]) -> Option<Expr> {
+        let ExprKind::Var(name) = &owner.kind else { return None };
+        let [initial, lambda] = args else { return None };
+        let values: Vec<_> = if let Some(masked) = self.filtered.get(name) {
+            masked.iter().map(|(v, m)| (v.clone(), Some(m.clone()))).collect()
+        } else {
+            let seq = self.sequences.get(name)?;
+            if seq.family != VECTOR {
+                return None;
+            }
+            seq.elements.iter().map(|v| (v.clone(), None)).collect()
+        };
+        // Without an element the lambda body would escape type checking.
+        if values.is_empty() {
+            return None;
+        }
+        let mut acc = self.new_element(initial, false)?;
+        let var = |n: String| Expr {
+            kind: ExprKind::Var(n),
+            pos: lambda.pos,
+        };
+        for (value, mask) in values {
+            let update = apply(lambda, &[&acc, &value], "int")?;
+            let next = if let Some(mask) = mask {
+                Expr {
+                    pos: lambda.pos,
+                    kind: ExprKind::Ternary(Box::new(var(mask)), Box::new(update), Box::new(var(acc))),
+                }
+            } else {
+                update
+            };
+            acc = self.temporary(next, Type::Int);
+        }
+        Some(var(acc))
+    }
+
     fn map_value(&mut self, value: &Expr) -> Option<BTreeMap<String, String>> {
         match &value.kind {
             ExprKind::Call(marker, items) if marker == ENTRIES => {
@@ -199,6 +285,11 @@ impl Scope {
                 }
                 let mut elements = source.elements.clone();
                 match (method.as_str(), args.as_slice()) {
+                    ("map", [lambda]) if family == VECTOR && !elements.is_empty() => {
+                        for element in &mut elements {
+                            *element = self.temporary(apply(lambda, &[element], "int")?, Type::Int);
+                        }
+                    }
                     ("prepended", [value]) if family == LIST && elements.len() < MAX_ELEMENTS => {
                         elements.insert(0, self.new_element(value, false)?);
                     }
@@ -235,13 +326,14 @@ impl Scope {
             || self.sequences.contains_key(name)
             || self.sets.contains_key(name)
             || self.maps.contains_key(name)
+            || self.filtered.contains_key(name)
             || matches!(name.as_str(), "Vector" | "List" | "Map" | "Set")
         {
             return None;
         }
         if let ExprKind::Call(marker, args) = &init.kind {
             if is_marker(marker) {
-                if self.sequences.len() + self.maps.len() + self.sets.len() >= MAX_BINDINGS {
+                if self.sequences.len() + self.maps.len() + self.sets.len() + self.filtered.len() >= MAX_BINDINGS {
                     return None;
                 }
                 let [value] = args.as_slice() else { return None };
@@ -254,6 +346,23 @@ impl Scope {
                     let set = self.set_value(value)?;
                     self.sets.insert(name.clone(), set);
                     return Some(());
+                }
+                if let ExprKind::MethodCall(base, method, args) = &value.kind {
+                    if method == "filter" && marker == VECTOR && *kind == BindKind::Val {
+                        let ExprKind::Var(owner) = &base.kind else { return None };
+                        let seq = self.sequences.get(owner)?;
+                        let [lambda] = args.as_slice() else { return None };
+                        if seq.family != VECTOR || seq.elements.is_empty() {
+                            return None;
+                        }
+                        let mut masked = Vec::new();
+                        for element in seq.elements.clone() {
+                            let keep = self.temporary(apply(lambda, &[&element], "bool")?, Type::Bool);
+                            masked.push((element, keep));
+                        }
+                        self.filtered.insert(name.clone(), masked);
+                        return Some(());
+                    }
                 }
                 let family = if marker == VECTOR { VECTOR } else { LIST };
                 let elements = self.sequence(value, family, *kind == BindKind::Const)?;
@@ -268,7 +377,10 @@ impl Scope {
                 return Some(());
             }
         }
-        let init = self.scalar(init)?;
+        let init = match &init.kind {
+            ExprKind::MethodCall(owner, method, args) if method == "reduce" && *kind != BindKind::Const => self.reduce(owner, args)?,
+            _ => self.scalar(init)?,
+        };
         self.scalars.insert(name.clone());
         self.body.push(Stmt::Bind {
             kind: *kind,

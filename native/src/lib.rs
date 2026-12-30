@@ -112,8 +112,12 @@ pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usiz
     Ok((codegen::emit_object_checked_i64(&module)?, count))
 }
 
-/// Compile the admitted scalar subset using the default managed-reference layout.
+/// Compile a scalar module or a closed one-message actor application.
+/// Actor objects link with runtime/one_message.rs.
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
+    if let Some(application) = frontend::actor_application::parse(source)? {
+        return application.object();
+    }
     compile_with_ref_layout(source, ref_layout::ManagedRefLayout::default())
 }
 

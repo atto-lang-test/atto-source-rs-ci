@@ -13,6 +13,7 @@ struct Param {
     max: u64,
     unary: bool,
     needs: Vec<usize>,
+    after_init: Option<String>,
 }
 struct Policy {
     params: Vec<Param>,
@@ -87,6 +88,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
             return Err(fail(pos, PROFILE, "at most eight callback parameters"));
         }
         let mut bounds = None;
+        let mut after_init = None;
         let mut seen = BTreeSet::new();
         while c.eat(Tok::At) {
             let tag = c.ident()?;
@@ -114,6 +116,16 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
                     };
                     c.expect(Tok::RParen)?;
                     b
+                }
+                "after_init" => {
+                    c.expect(Tok::LParen)?;
+                    let local = c.ident()?;
+                    if local == "_" || crate::parser::is_reserved(&local) {
+                        return Err(fail(pos, BAD, "expected a named val milestone"));
+                    }
+                    after_init = Some(local);
+                    c.expect(Tok::RParen)?;
+                    continue;
                 }
                 "after" | "before" => {
                     c.expect(Tok::LParen)?;
@@ -158,6 +170,7 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
             max,
             unary,
             needs: vec![],
+            after_init,
         });
         if c.i == f.args_end {
             break;
@@ -203,7 +216,11 @@ fn parse(t: &[Token], f: &Func, group: Vec<String>) -> R<(Policy, usize)> {
 
 // Keep an independent interval for the group sum. Adding individual lower
 // bounds after a branch would lose the correlation between alternative outcomes.
-type Counts = [(u64, u64); LIMIT + 1];
+// The group occupies LIMIT. One additional bit per callback records
+// successful completion of its own outer-scope initializer.
+const READY: usize = LIMIT + 1;
+const COUNT_SLOTS: usize = READY + LIMIT;
+type Counts = [(u64, u64); COUNT_SLOTS];
 fn join(a: Option<Counts>, b: Option<Counts>) -> Option<Counts> {
     match (a, b) {
         (Some(mut x), Some(y)) => {
@@ -310,6 +327,15 @@ impl Policy {
                     self.expr(arg, s, depth + 1, work)?
                 }
                 let p = &self.params[i];
+                if let Some(local) = &p.after_init {
+                    if s[READY + i].0 == 0 {
+                        return Err(fail(
+                            e.pos,
+                            "E_CALLBACK_ORDER",
+                            format!("{name} requires prior initialization of {local}"),
+                        ));
+                    }
+                }
                 for j in &p.needs {
                     if s[*j].0 == 0 {
                         return Err(fail(
@@ -370,6 +396,29 @@ impl Policy {
         if depth > 48 {
             return Err(fail(pos, PROFILE, "callback nesting limit"));
         }
+        if depth == 0 {
+            for p in &self.params {
+                if let Some(local) = &p.after_init {
+                    let mut defs = body
+                        .iter()
+                        .filter(|stmt| matches!(stmt, Stmt::Bind { name, .. } if name == local));
+                    if !matches!(
+                        defs.next(),
+                        Some(Stmt::Bind {
+                            kind: crate::ast::BindKind::Val,
+                            ..
+                        })
+                    ) || defs.next().is_some()
+                    {
+                        return Err(fail(
+                            pos,
+                            BAD,
+                            format!("expected one outer val named {local}"),
+                        ));
+                    }
+                }
+            }
+        }
         let mut flow = Some(entry);
         for stmt in body {
             let Some(mut s) = flow else {
@@ -378,6 +427,16 @@ impl Policy {
             flow = match stmt {
                 Stmt::Bind { init: e, .. } | Stmt::Expr(e) => {
                     self.expr(e, &mut s, 0, work)?;
+                    // A call inside the initializer still sees the old state.
+                    if let Stmt::Bind { name, .. } = stmt {
+                        if depth == 0 {
+                            for (i, p) in self.params.iter().enumerate() {
+                                if p.after_init.as_ref() == Some(name) {
+                                    s[READY + i] = (1, 1);
+                                }
+                            }
+                        }
+                    }
                     Some(s)
                 }
                 Stmt::Return(e, p) => {
@@ -455,6 +514,7 @@ impl Policy {
                                 p.min = 0;
                                 p.max = u64::MAX;
                                 p.needs.clear();
+                                p.after_init = None;
                             }
                             shape.block(body, s, *pos, depth + 1, work)?;
                             Some(s)
@@ -506,7 +566,7 @@ fn validate_leaf(t: &[Token], f: &Func, unary: bool) -> R<()> {
         params: vec![],
         group: vec![],
     }
-    .block(&p.body, [(0, 0); LIMIT + 1], p.pos, 0, &mut Work(100_000))?;
+    .block(&p.body, [(0, 0); COUNT_SLOTS], p.pos, 0, &mut Work(100_000))?;
     Ok(())
 }
 // Local lambdas are visible only in main, after their declaration. Each
@@ -806,14 +866,32 @@ fn alias_prefix(
     Ok((i, aliases))
 }
 
-// Private, synchronous tail forwarding has no work after the delegated
-// call, so starts and successful returns are identical by parameter slot.
-// Check each boundary before removing any declarations.
+// Straight-line scalar work may trap, but cannot reenter or catch a failed
+// call. Every normal return still passes through the same callback slots.
 struct TemplateInfo<'a> {
     f: &'a Func,
     start: usize,
     policy: Policy,
     scalar: String,
+    rest: usize,
+}
+
+// A forwarding helper with arithmetic must survive specialization. Keep
+// its original checked operations and positions, removing only the callback
+// formals and actuals. Direct tail relays still need no generated function.
+struct Adapter {
+    name: String,
+    code: Vec<Token>,
+    call: usize,
+}
+
+type Routes<'a> = BTreeMap<usize, Vec<&'a Adapter>>;
+
+fn scalar_op(t: &[Token], at: usize) -> bool {
+    matches!(
+        t.get(at).map(|x| &x.tok),
+        Some(Tok::Plus | Tok::Minus | Tok::Star)
+    ) && matches!(t.get(at + 1).map(|x| &x.tok), Some(Tok::Int(Some(n))) if *n <= i64::MAX as u64)
 }
 
 fn forward(
@@ -858,15 +936,35 @@ fn forward(
                 start,
                 policy,
                 scalar,
+                rest,
             },
         );
     }
+    let mut adapters = BTreeMap::new();
     let mut removed = BTreeMap::new();
     let mut edges = BTreeMap::new();
     for (name, src) in &templates {
         let mut c = Cursor {
             t,
             i: src.f.body_start + 1,
+        };
+        // Optional "val y = x OP literal;" before the delegated call.
+        // If this is the concrete implementation, its ordinary verifier
+        // owns the entire body, including any leading local declarations.
+        let first = c.i;
+        let prepared = if first + 7 < src.f.body_end
+            && is(t, first, "val")
+            && t[first + 2].tok == Tok::Assign
+            && is(t, first + 3, &src.scalar)
+            && scalar_op(t, first + 4)
+            && t[first + 6].tok == Tok::Semi
+        {
+            c.i += 1;
+            let local = c.ident()?;
+            c.i = first + 7;
+            Some(local)
+        } else {
+            None
         };
         if !c.eat(Tok::Ident("return".into())) {
             continue;
@@ -876,6 +974,17 @@ fn forward(
             continue;
         };
         let pos = t[src.start].pos;
+        let callee = c.i - 1;
+        if let Some(local) = &prepared {
+            if local == "_"
+                || local == &src.scalar
+                || crate::parser::is_reserved(local)
+                || known.contains_key(local)
+                || src.policy.params.iter().any(|p| p.name == *local)
+            {
+                return Err(fail(t[first + 1].pos, PROFILE, "invalid forwarding local"));
+            }
+        }
         c.expect(Tok::LParen)?;
         for p in &src.policy.params {
             c.expect(Tok::Ident(p.name.clone()))?;
@@ -884,14 +993,34 @@ fn forward(
             }
             c.expect(Tok::Comma)?;
         }
-        c.expect(Tok::Ident(src.scalar.clone()))?;
+        let argument = c.i;
+        c.expect(Tok::Ident(prepared.as_ref().unwrap_or(&src.scalar).clone()))?;
         c.expect(Tok::RParen)?;
+        let suffix = scalar_op(t, c.i);
+        if suffix {
+            c.i += 2;
+        }
         c.expect(Tok::Semi)?;
+        if prepared.is_some() || suffix {
+            let mut code = t[src.f.start..=src.f.args_start].to_vec();
+            code.extend_from_slice(&t[src.rest..callee]);
+            let call = code.len();
+            code.extend_from_slice(&t[callee..callee + 2]);
+            code.extend_from_slice(&t[argument..src.f.end]);
+            adapters.insert(
+                name.clone(),
+                Adapter {
+                    name: name.clone(),
+                    code,
+                    call,
+                },
+            );
+        }
         if c.i != src.f.body_end {
             return Err(fail(
                 c.pos(),
                 PROFILE,
-                "forwarding requires a single tail return",
+                "forwarding requires a single delegated return",
             ));
         }
         if src.policy.params.len() != dst.policy.params.len()
@@ -910,6 +1039,11 @@ fn forward(
             ));
         }
         for (outer, inner) in src.policy.params.iter().zip(&dst.policy.params) {
+            // Each helper owns its milestone. Delegation occurs only
+            // after its checked preparation has completed successfully.
+            if outer.after_init.is_some() && outer.after_init != prepared {
+                return Err(fail(pos, BAD, "missing forwarding val milestone"));
+            }
             if inner.min < outer.min || inner.max > outer.max {
                 return Err(fail(
                     pos,
@@ -958,6 +1092,7 @@ fn forward(
         }
     }
     let root = root.expect("multiple templates");
+    let mut routes = Routes::new();
     let mut out = Vec::with_capacity(t.len());
     let mut i = 0;
     while i < t.len() {
@@ -979,6 +1114,18 @@ fn forward(
                     "forwarder must be called directly from main",
                 ));
             }
+            if let Tok::Ident(mut node) = token.tok {
+                let mut chain = Vec::new();
+                while let Some(next) = edges.get(&node) {
+                    if let Some(adapter) = adapters.get(&node) {
+                        chain.push(adapter);
+                    }
+                    node = next.clone();
+                }
+                if !chain.is_empty() {
+                    routes.insert(out.len(), chain);
+                }
+            }
             token.tok = Tok::Ident(root.clone());
         }
         out.push(token);
@@ -986,10 +1133,18 @@ fn forward(
     }
     // Re-index after removal. Exactly one annotated implementation remains.
     let functions = funcs(&out)?;
-    lower(&out, &functions)
+    lower_routed(&out, &functions, &routes)
 }
 
 pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec<Token>>> {
+    lower_routed(t, known, &Routes::new())
+}
+
+fn lower_routed(
+    t: &[Token],
+    known: &BTreeMap<String, Func>,
+    routes: &Routes<'_>,
+) -> R<Option<Vec<Token>>> {
     // Restrict recognition to parameter headers and an immediately preceding
     // declaration group. In particular, never treat a local @once as metadata.
     let mut selected = Vec::new();
@@ -1111,7 +1266,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         j += 1;
     }
     let ast = parsed(&decl, t.last().unwrap())?;
-    if let Some(s) = policy.block(&ast.body, [(0, 0); LIMIT + 1], pos, 0, &mut Work(100_000))? {
+    if let Some(s) = policy.block(&ast.body, [(0, 0); COUNT_SLOTS], pos, 0, &mut Work(100_000))? {
         policy.exit(s, t[f.body_end].pos)?
     }
     let locals = locals(t, known, &f.name, policy.params.len())?;
@@ -1119,6 +1274,8 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
     let scalar = rest != f.args_end;
     let mut out = Vec::new();
     let mut variants = BTreeMap::<Vec<String>, String>::new();
+    let mut wrappers = BTreeMap::new();
+    let mut generated = Vec::new();
     let mut validated = BTreeSet::new();
     let mut i = 0;
     while i < t.len() - 1 {
@@ -1207,8 +1364,29 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
         let internal = variants
             .entry(args)
             .or_insert_with(|| format!("{PREFIX}annotated_{index}"));
+        let mut destination = internal.clone();
+        if let Some(chain) = routes.get(&i) {
+            // Build from the implementation out. The callee specialization
+            // is part of the key so two distinct targets never share a body.
+            for adapter in chain.iter().rev() {
+                let key = (adapter.name.clone(), destination.clone());
+                let index = wrappers.len();
+                if index >= MAX_SPECIALIZATIONS && !wrappers.contains_key(&key) {
+                    return Err(fail(t[i].pos, PROFILE, "too many callback adapters"));
+                }
+                let entry = wrappers.entry(key).or_insert_with(|| {
+                    let name = format!("{PREFIX}adapter_{index}");
+                    let mut code = adapter.code.clone();
+                    code[1].tok = Tok::Ident(name.clone());
+                    code[adapter.call].tok = Tok::Ident(destination.clone());
+                    generated.extend(code);
+                    name
+                });
+                destination = entry.clone();
+            }
+        }
         out.push(Token {
-            tok: Tok::Ident(internal.clone()),
+            tok: Tok::Ident(destination),
             pos: t[i].pos,
         });
         out.push(t[i + 1].clone());
@@ -1224,6 +1402,7 @@ pub(super) fn lower(t: &[Token], known: &BTreeMap<String, Func>) -> R<Option<Vec
     for local in locals.into_values() {
         out.extend(local.code)
     }
+    out.extend(generated);
     if variants.is_empty()
         || variants.len() > MAX_SPECIALIZATIONS
         || out.len() + variants.len() * decl.len() + 1 > crate::lexer::MAX_TOKENS

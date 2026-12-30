@@ -9,6 +9,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
 pub mod ast;
+/// Bounded cooperative receive profile with its own single-frame Wasm API.
+pub mod actor_cooperate;
 pub mod callback_contract;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
@@ -1592,6 +1594,19 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
+    // The M8 cooperative receive profile emits a separate, single-frame Wasm
+    // API, not the normal actor host ABI. Anything outside it fails closed.
+    if actor_cooperate::is_candidate(&toks) {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
+        let plan = actor_cooperate::lower(&toks)?;
+        let bytes = actor_cooperate::emit(&plan);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(toks[0].pos, "E_OUTPUT_LIMIT",
+                "M8 compiled actor exceeds guest output budget"));
+        }
+        return Ok(bytes);
+    }
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
         if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }

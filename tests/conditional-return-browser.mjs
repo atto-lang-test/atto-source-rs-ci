@@ -182,3 +182,38 @@ test('conditional return native and browser compiler differential (non-release)'
     });
   } finally { await rm(scratch,{recursive:true,force:true}); }
 });
+
+test('Chapter 27 browser compiler emits lazy pure value chains', async () => {
+  const data = JSON.parse(await readFile(new URL('./fixtures/pure-conditionals-scalar-v1.json', import.meta.url), 'utf8'));
+  let results = 0;
+  for (const {id, source, expected} of data.cases) {
+    for (const [i, x] of data.inputs.entries()) {
+      const result = compileViaBrowserAbi(source.replace('pub fnc main(', 'fnc probe(') +
+        ' pub fnc main(): int { return probe(' + x + '); }');
+      assert.ok(result.ok, id + ': ' + result.message);
+      const module = new WebAssembly.Module(result.bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      const guest = new WebAssembly.Instance(module).exports;
+      if (expected[i] === 'checked_overflow') {
+        assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+        assert.equal(guest.panic_code.value, 1);
+      } else {
+        assert.equal(guest.main(), BigInt(expected[i]), id);
+      }
+      results++;
+    }
+  }
+  assert.equal(results, 396);
+  const output = 'fnc output(int x):int{stdio.println(x);return x;} ';
+  const via = 'fnc via(int x):int{return output(x);} ';
+  for (const value of ['if true then 42 else via(1) fi', 'false ? via(2) : 42',
+      'if true then 42 elif via(3) eq 0 then 0 else 2 fi']) {
+    const result = compileViaBrowserAbi(output + via + main('return ' + value + ';'));
+    assert.equal(result.ok, false);
+    assert.match(result.message, /E_IF_EFFECT/);
+  }
+  const ok = compileViaBrowserAbi('pure fnc double(int x):int{return x*2;} ' +
+    main('return if true then double(21) else 0 fi;'));
+  assert.ok(ok.ok, ok.message);
+  executeGuest(ok.bytes, 42, '', 'pure helper');
+});

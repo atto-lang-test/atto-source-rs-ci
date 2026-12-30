@@ -3,8 +3,8 @@
   "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "03a848b92cfbbf4c73f3e5fc246d2cc38a78ed6a",
-    "tree": "fd6f40f7e2400c634d54c7bd009e37a36a55b772",
+    "commit": "c7a91a53d0524131ec9e2870eabf63f434333b81",
+    "tree": "8624ec6b51b3502d8d87046afa6264a89e2dd6ff",
     "profile_blob": "14b19b8975ef66a262d3aeca81fee845e03f22fb"
   },
   "browser_compiler": {
@@ -286,7 +286,7 @@
     {
       "name": "borrow-checking",
       "path": "play/examples/preview/borrow-checking.atto",
-      "blob": "d626ba9f6a2ebfa15873f124145cc4b101bedaaf",
+      "blob": "4c90fa8ca0cd2956df37fd3aa33661797b8e64cc",
       "return": "63",
       "stdout": "84\n43\n"
     },
@@ -468,7 +468,7 @@
     {
       "name": "copy-doublebang-flat-guest",
       "path": "play/examples/preview/copy-doublebang-flat-guest.atto",
-      "blob": "2ce2bba703c37fc6fad8aaccc831d58aef41ece0",
+      "blob": "6c92adbef39f225c10496a2a472356d1f7d227a6",
       "return": "42",
       "stdout": ""
     },
@@ -531,7 +531,7 @@
     {
       "name": "borrow-nll-copy-guest",
       "path": "play/examples/preview/borrow-nll-copy-guest.atto",
-      "blob": "b1bfff7a336bc7a64b650334ada5f7d40499641c",
+      "blob": "016e8cfe7d8ff68fff6ce203902b5ecf6ea72218",
       "return": "42",
       "stdout": ""
     }

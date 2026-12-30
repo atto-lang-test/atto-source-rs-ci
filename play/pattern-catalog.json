@@ -572,8 +572,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "d1e1b6ba83f9bbdf37c09bc33c765bcb7709dbc3",
-    "source_tree": "da5cf38ba5b587d80560dfe4994d1f9b5204c131",
+    "source_head": "c7a91a53d0524131ec9e2870eabf63f434333b81",
+    "source_tree": "8624ec6b51b3502d8d87046afa6264a89e2dd6ff",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {
@@ -673,12 +673,12 @@
       {
         "id": "builder",
         "path": "play/examples/patterns/builder.atto",
-        "blob": "078f46cb6c0ce95d7b534eaea6f44df21476311d"
+        "blob": "70362ca7a63bc3b97f817ce6902c91c1782ccea8"
       },
       {
         "id": "prototype",
         "path": "play/examples/patterns/prototype.atto",
-        "blob": "85364e475cd4da9bc4b6de4e316d658cfd1ef0fe"
+        "blob": "d3be533cf332abf6fd3c6db90ae1a2ec7db0690b"
       },
       {
         "id": "adapter",
@@ -743,7 +743,7 @@
       {
         "id": "memento",
         "path": "play/examples/patterns/memento.atto",
-        "blob": "e705f1b7c0b0680edb195ca109e7146edef596ee"
+        "blob": "fa64387217c2e919673b4d5bb025a2d98a44c87d"
       },
       {
         "id": "observer",

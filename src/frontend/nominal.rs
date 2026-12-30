@@ -189,6 +189,7 @@ struct RawConstructor {
 #[derive(Clone)]
 struct RawFunction {
     name: String,
+    type_parameter: Option<String>,
     lifetimes: Vec<String>,
     public: bool,
     receiver_mut: bool,
@@ -1281,7 +1282,20 @@ impl Parser {
         routine: bool,
     ) -> Result<RawFunction, String> {
         let mut lifetimes = Vec::new();
+        let mut type_parameter = None;
         if self.eat("<") {
+            if !matches!(self.peek(), "lt!" | "lifetime!") {
+                let parameter = self
+                    .name()
+                    .map_err(|_| error("E_LIFETIME: invalid type parameter"))?;
+                if matches!(parameter.as_str(), "lt" | "lifetime" | "static" | "Borrow") {
+                    return Err(error("E_LIFETIME: reserved generic type parameter"));
+                }
+                self.need(",").map_err(|_| {
+                    error("E_LIFETIME: generic borrow signature requires named lifetime binders")
+                })?;
+                type_parameter = Some(parameter);
+            }
             loop {
                 if !self.eat("lt!") && !self.eat("lifetime!") {
                     return Err(error(
@@ -1291,6 +1305,7 @@ impl Parser {
                 let lifetime = self.name()?;
                 if matches!(lifetime.as_str(), "static" | "lt" | "lifetime")
                     || lifetimes.contains(&lifetime)
+                    || type_parameter.as_ref() == Some(&lifetime)
                     || lifetimes.len() == 2
                 {
                     return Err(error(
@@ -1325,6 +1340,7 @@ impl Parser {
         };
         Ok(RawFunction {
             name,
+            type_parameter,
             lifetimes,
             public,
             receiver_mut,
@@ -1571,6 +1587,7 @@ impl Parser {
             Some((
                 RawFunction {
                     name: "$on_start".into(),
+                    type_parameter: None,
                     lifetimes: Vec::new(),
                     public: false,
                     receiver_mut: false,
@@ -1612,6 +1629,7 @@ impl Parser {
             members.push((
                 RawFunction {
                     name,
+                    type_parameter: None,
                     lifetimes: Vec::new(),
                     public: false,
                     receiver_mut: false,
@@ -1645,6 +1663,7 @@ impl Parser {
             Some((
                 RawFunction {
                     name: "$tear_down".into(),
+                    type_parameter: None,
                     lifetimes: Vec::new(),
                     public: false,
                     receiver_mut: false,
@@ -1663,6 +1682,7 @@ impl Parser {
         self.need("end")?;
         let receive = RawFunction {
             name: "$receive".into(),
+            type_parameter: None,
             lifetimes: Vec::new(),
             public: false,
             receiver_mut: false,
@@ -2329,6 +2349,10 @@ impl ActorSignature {
         self.pipe.is_some() || self.generic.as_ref().is_some_and(|g| g.v2)
     }
 }
+struct GenericBorrowDispatch {
+    first_type_argument: usize,
+    instances: HashMap<usize, usize>,
+}
 struct Declarations {
     units: Vec<RawUnit>,
     classes: Vec<Class>,
@@ -2338,6 +2362,7 @@ struct Declarations {
     implements: HashSet<(usize, usize)>,
     functions: Vec<Signature>,
     function_names: HashMap<(usize, String, usize), usize>,
+    generic_borrows: HashMap<(usize, String, usize), GenericBorrowDispatch>,
     method_names: HashMap<(usize, String, usize), usize>,
     static_names: HashMap<(usize, String, usize), usize>,
     constructors: HashMap<usize, usize>,
@@ -2946,8 +2971,20 @@ impl Declarations {
         owner: Option<usize>,
         function: RawFunction,
     ) -> Result<(), String> {
+        if let Some(parameter) = function.type_parameter.clone() {
+            return self.register_generic_borrow(unit, owner, function, &parameter);
+        }
         if self.functions.len() == MAX_FUNCTIONS {
             return Err(error("function graph limit"));
+        }
+        if owner.is_none()
+            && self.generic_borrows.contains_key(&(
+                unit,
+                function.name.clone(),
+                function.params.len(),
+            ))
+        {
+            return Err(error("duplicate callable"));
         }
         let named_lifetime = self.named_lifetime_contract(unit, owner, &function)?;
         let mut params = Vec::new();
@@ -3051,6 +3088,125 @@ impl Declarations {
         });
         Ok(())
     }
+    fn substitute_borrow_type(syntax: &mut TypeSyntax, parameter: &str, actual: &str) -> bool {
+        if syntax.name.as_slice() != ["Borrow"] || syntax.lifetime.is_none() {
+            return false;
+        }
+        let [target] = syntax.args.as_mut_slice() else {
+            return false;
+        };
+        if target.name.as_slice() != [parameter]
+            || !target.args.is_empty()
+            || target.lifetime.is_some()
+        {
+            return false;
+        }
+        target.name = vec![actual.to_owned()];
+        true
+    }
+
+    fn register_generic_borrow(
+        &mut self,
+        unit: usize,
+        owner: Option<usize>,
+        function: RawFunction,
+        parameter: &str,
+    ) -> Result<(), String> {
+        // This closed-world profile monomorphizes one nominal type binder
+        // together with its explicit lifetime signature, not erased handles.
+        // Arbitrary generic members, owned generic returns and generic
+        // module exports still require their own effect/type contracts.
+        if owner.is_some()
+            || function.public
+            || function.routine
+            || function.suspends
+            || function.static_method
+            || self.units.len() != 1
+            || self.units[unit].module.is_some()
+        {
+            return Err(error(
+                "E_LIFETIME: generic borrow requires a private synchronous single-file callable",
+            ));
+        }
+        if self.class_names.contains_key(&(unit, parameter.to_owned()))
+            || self
+                .interface_names
+                .contains_key(&(unit, parameter.to_owned()))
+        {
+            return Err(error(
+                "E_LIFETIME: generic type parameter conflicts with a nominal declaration",
+            ));
+        }
+        let key = (unit, function.name.clone(), function.params.len());
+        if self.function_names.contains_key(&key) || self.generic_borrows.contains_key(&key) {
+            return Err(error("duplicate callable"));
+        }
+        let mut sample = function.clone();
+        if !Self::substitute_borrow_type(&mut sample.result, parameter, parameter) {
+            return Err(error(
+                "E_LIFETIME: generic result must Borrow the declared type parameter",
+            ));
+        }
+        let mut first_type_argument = None;
+        for (index, formal) in sample.params.iter_mut().enumerate() {
+            if Self::substitute_borrow_type(&mut formal.ty, parameter, parameter) {
+                if first_type_argument.is_none() {
+                    first_type_argument = Some(index);
+                }
+            } else if self.resolve_type(unit, &formal.ty)? != Ty::Bool {
+                return Err(error(
+                    "E_LIFETIME: generic arguments must Borrow the bound type or be bool selectors",
+                ));
+            }
+        }
+        let first_type_argument = first_type_argument
+            .ok_or_else(|| error("E_LIFETIME: generic result requires an input owner"))?;
+        let cases: Vec<_> = self.units[unit]
+            .classes
+            .iter()
+            .filter_map(|raw| {
+                let id = self.class_names[&(unit, raw.name.clone())];
+                self.classes[id]
+                    .fields
+                    .iter()
+                    .all(|field| matches!(field.ty, Ty::Int | Ty::Bool | Ty::Text))
+                    .then(|| (id, raw.name.clone()))
+            })
+            .collect();
+        if cases.is_empty() {
+            return Err(error(
+                "E_LIFETIME: no closed-world nominal borrow specialization is supported",
+            ));
+        }
+        let mut instances = HashMap::new();
+        for (class, actual) in cases {
+            let mut specialized = function.clone();
+            specialized.type_parameter = None;
+            specialized.name = format!("{}<{}>", function.name, actual);
+            if !Self::substitute_borrow_type(&mut specialized.result, parameter, &actual) {
+                return Err(error("E_LIFETIME: invalid generic result substitution"));
+            }
+            for formal in &mut specialized.params {
+                Self::substitute_borrow_type(&mut formal.ty, parameter, &actual);
+            }
+            let specialized_key = (unit, specialized.name.clone(), specialized.params.len());
+            let index = self.functions.len();
+            // Every specialization is checked by the existing typed named
+            // lifetime signature and body checker before guest publication.
+            self.register_function(unit, None, specialized)?;
+            self.function_names.remove(&specialized_key);
+            instances.insert(class, index);
+        }
+        self.generic_borrows.insert(
+            key,
+            GenericBorrowDispatch {
+                first_type_argument,
+                instances,
+            },
+        );
+        Ok(())
+    }
+
     // A default nominal initializer must construct a fresh owner each
     // time. The bounded single-file profile admits only a zero-argument
     // implicit constructor and a finite acyclic default-initializer graph.
@@ -3103,6 +3259,7 @@ impl Declarations {
             implements: HashSet::new(),
             functions: Vec::new(),
             function_names: HashMap::new(),
+            generic_borrows: HashMap::new(),
             method_names: HashMap::new(),
             static_names: HashMap::new(),
             constructors: HashMap::new(),
@@ -3301,6 +3458,7 @@ impl Declarations {
                         Some(id),
                         RawFunction {
                             name: "$constructor".into(),
+                            type_parameter: None,
                             lifetimes: Vec::new(),
                             public: constructor.public,
                             receiver_mut: false,
@@ -4446,6 +4604,42 @@ impl Checker<'_> {
         }
         value.expect(contract.result.ty, false)
     }
+    fn resolve_source_callable(
+        &mut self,
+        scope: &Scope,
+        unit: usize,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<usize>, String> {
+        let key = (unit, name.to_owned(), args.len());
+        if let Some(index) = self.declarations.function_names.get(&key) {
+            return Ok(Some(*index));
+        }
+        let Some(dispatch) = self.declarations.generic_borrows.get(&key) else {
+            return Ok(None);
+        };
+        let Some(Expr::Name(local)) = args.get(dispatch.first_type_argument) else {
+            return Err(error(
+                "E_LIFETIME: generic borrow specialization requires a stable nominal input",
+            ));
+        };
+        if let (Some(audit), Some(binding)) = (&mut self.audit, scope.get(local))
+            && (binding.moved || binding.loan_expired)
+        {
+            audit.read(binding);
+        }
+        let binding = Self::local(scope, local)?;
+        let Ty::Class(class) = binding.ty else {
+            return Err(error(
+                "E_LIFETIME: generic borrow specialization requires a nominal class",
+            ));
+        };
+        let index = dispatch.instances.get(&class).copied().ok_or_else(|| {
+            error("E_LIFETIME: no checked generic borrow specialization for the input type")
+        })?;
+        Ok(Some(index))
+    }
+
     fn named_lifetime_projection(
         &mut self,
         scope: &mut Scope,
@@ -4458,10 +4652,7 @@ impl Checker<'_> {
         let Expr::Name(name) = callee.as_ref() else {
             return Ok(None);
         };
-        let Some(&index) =
-            self.declarations
-                .function_names
-                .get(&(self.signature.unit, name.clone(), args.len()))
+        let Some(index) = self.resolve_source_callable(scope, self.signature.unit, name, args)?
         else {
             return Ok(None);
         };
@@ -5463,10 +5654,8 @@ impl Checker<'_> {
         }
         let mut actuals = Vec::new();
         let index = match callee {
-            Expr::Name(name) => *self
-                .declarations
-                .function_names
-                .get(&(unit, name.clone(), args.len()))
+            Expr::Name(name) => self
+                .resolve_source_callable(scope, unit, name, args)?
                 .ok_or_else(|| error(format!("unknown function or arity {name}")))?,
             Expr::Member(receiver, name) => {
                 if matches!(receiver.as_ref(), Expr::Name(module) if module == "process")
@@ -7226,6 +7415,7 @@ fn checked(
         };
         if let Some(audit) = &mut checker.audit
             && (signature.routine
+                || signature.name.contains('<')
                 || signature.result.owner() && signature.named_lifetime.is_none()
                 || declarations
                     .classes
@@ -7510,6 +7700,67 @@ mod library_checks {
                 < rejected.find(r#""op":"ReadThrough""#).unwrap()
         );
         assert!(!rejected.contains(r#""op":"EndBorrow""#));
+    }
+
+    #[test]
+    fn generic_borrow_specializations_instantiate_type_and_lifetime_origins() {
+        let classes = r#"
+          define class Left as pub let int value = 20; end
+          define class Right as pub let int value = 22; end
+        "#;
+        let identity = "fnc identity<T, lifetime! a>(Borrow<T, lt=a> value): Borrow<T, lt=a> { return value; }";
+        let valid = format!(
+            "{classes}{identity} pub fnc main(): int {{ val x = new Left(); val y = new Right(); val a = identity(x); val b = identity(y); return a.value + b.value; }}"
+        );
+        assert!(parse(&valid, &[]).is_ok(), "{:?}", parse(&valid, &[]).err());
+        let selector = "fnc choose<T, lt! a>(bool first, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> { if first do return x; fi return y; }";
+        let valid = format!(
+            "{classes}{selector} pub fnc main(): int {{ val x = new Left(); val y = new Left(); set y.value <- 22; return choose(true,x,y).value + choose(false,x,y).value; }}"
+        );
+        assert!(parse(&valid, &[]).is_ok(), "{:?}", parse(&valid, &[]).err());
+        for body in [
+            "val x = new Left(); val y = new Right(); return choose(true,x,y).value;",
+            "val x = new Left(); val y = new Left(); val alias = choose(true,x,y); return alias.value;",
+            "val x = new Left(); val alias = identity(x); set x.value <- 42; return alias.value;",
+        ] {
+            let source = format!("{classes}{identity}{selector} pub fnc main(): int {{ {body} }}");
+            assert!(check(&source, &[]).is_err(), "{body}");
+        }
+        let invalid = format!(
+            "{classes} fnc bad<T, lt! a, lt! b>(Borrow<T, lt=a> x, Borrow<T, lt=b> y): Borrow<T, lt=a> {{ return y; }} pub fnc main(): int {{ return 0; }}"
+        );
+        assert!(check(&invalid, &[]).unwrap_err().contains("E_LIFETIME"));
+    }
+
+    #[test]
+    fn method_self_and_unique_named_results_bind_the_original_read_owner() {
+        let declarations = r#"
+          define class Child as pub let int value = 21; end
+          define class Parent as
+            pub val mut Child child = new Child();
+            pub get_child(): Borrow<Child> { return self.child; }
+          end
+          fnc left<lt! a, lt! b>(Borrow<Child, lt=a> x, Borrow<Child, lt=b> y): Borrow<Child, lt=a> { return x; }
+        "#;
+        let source = |body: &str| format!("{declarations} pub fnc main(): int {{ {body} }}");
+        for body in [
+            "val p = new Parent(); val v = p.get_child(); return v.value + v.value;",
+            "val x = new Child(); val y = new Child(); val v = left(x,y); set y.value <- 22; return v.value + y.value - 1;",
+            "val p = new Parent(); val v = p.get_child(); val old = v.value; set p.child.value <- 22; return old + p.child.value - 1;",
+        ] {
+            assert!(
+                parse(&source(body), &[]).is_ok(),
+                "{body}: {:?}",
+                parse(&source(body), &[]).err()
+            );
+        }
+        for body in [
+            "val p = new Parent(); val v = p.get_child(); set p.child.value <- 22; return v.value;",
+            "val x = new Child(); val y = new Child(); val v = left(x,y); set x.value <- 42; return v.value;",
+        ] {
+            let failure = check(&source(body), &[]).unwrap_err();
+            assert!(failure.contains("E_BORROW"), "{failure}");
+        }
     }
 
     #[test]

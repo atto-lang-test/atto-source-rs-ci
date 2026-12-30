@@ -765,7 +765,12 @@ fn lower_shared_identity_guest(tokens: &[Token]) -> Option<Vec<Token>> {
                 || !matches!(at(p+4),Some(Tok::Int(Some(_)))) || at(p+5)!=Some(&Tok::Semi) {return None;}
             out.extend_from_slice(&tokens[p..p+6]);p+=6;continue;
         }
-        if w(p)!=Some("val") && !(selector && w(p)==Some("let") && w(p+3)==Some("new")){break;}
+        // Preserve the qualifier through selector lowering. The ordinary
+        // checker still decides whether the initialization write is legal.
+        if selector && matches!(w(p), Some("let" | "val")) && w(p+1)==Some("mut") && w(p+4)==Some("new") {
+            out.push(tokens[p].clone());
+            p+=1;
+        } else if w(p)!=Some("val") && !(selector && w(p)==Some("let") && w(p+3)==Some("new")){break;}
         let local=identifier(p+1)?;
         if local==name || classes.contains_key(local) || !locals.insert(local)
             || locals.len()>64 || at(p+2)!=Some(&Tok::Assign) { return None; }
@@ -1614,7 +1619,7 @@ mod shared_selector_guest_tests {
     fn source(body:&str)->String{format!("{DECL} pub fnc main(): int {{ {body} }}")}
     #[test]
     fn literal_selector_both_origins_and_census() {
-        let src=source("val x = new C(); let y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
+        let src=source("val x = new C(); let mut y = new C(); y.value = 22; val a = choose(true, x, y); val b = choose(false, x, y); return 2 * a.value + b.value - 22;");
         let (bytes,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
         assert_eq!(bytes,crate::compile(&src).unwrap());
         assert_eq!(loans.len(),2);

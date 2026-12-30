@@ -1524,3 +1524,5 @@ mod tests {
         assert_eq!(parsed.functions[0].expression, Expr::Integer(42));
     }
 }
+
+pub mod actor_receive;

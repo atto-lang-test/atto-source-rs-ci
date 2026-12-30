@@ -29,7 +29,7 @@ fn parse(src: &[u8]) -> Option<Region> {
         return None;
     }
     let mut rows = Vec::new();
-    for row in src[11..].chunks_exact(6) {
+    for row in src[11..].as_chunks::<6>().0 {
         let d = decimal(&row[1..3])?;
         let s = decimal(&row[3..5])?;
         if !matches!(row[0], b'a' | b's' | b'x' | b'w')

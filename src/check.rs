@@ -21,6 +21,10 @@ use crate::checked_const_i64::{self, Scalar as ConstScalar};
 mod generator_lower;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
+
+pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
+    BindingPermissions::local(kind, true).can_write_referent()
+}
 mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
@@ -589,14 +593,27 @@ struct ActorInfo {
     payload: Type,
 }
 
-/// Program-wide declaration tables shared by every body check.
-fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos) -> R<TE> {
+fn store_string(data: &mut Vec<u8>, text: &str, pos: Pos) -> R<(u32, u32)> {
+    if data.len() + text.len() > MAX_STRING_DATA {
+        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too much string literal data"));
+    }
+    let offset = data.len() as u32;
+    data.extend_from_slice(text.as_bytes());
+    Ok((offset, text.len() as u32))
+}
+
+fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: &mut Vec<u8>) -> R<TE> {
     match (value, ty) {
         (DefaultLiteral::Int(n), Type::Int) => Ok(TE { ty, e: TExpr::I64(*n) }),
         (DefaultLiteral::Int(n), Type::OptionInt) => Ok(TE { ty, e: TExpr::AdtNew {
             tag: 1, payload: Some(Box::new(TE { ty: Type::Int, e: TExpr::I64(*n) })), tmp,
         }}),
-        (DefaultLiteral::None, Type::OptionInt) => Ok(TE { ty, e: TExpr::AdtNew {
+        (DefaultLiteral::Str(text), Type::OptionStr) => {
+            let (offset, len) = store_string(data, text, pos)?;
+            let payload = TE { ty: Type::Str, e: TExpr::StrConst(offset, len) };
+            Ok(TE { ty, e: TExpr::AdtNew { tag: 1, payload: Some(Box::new(payload)), tmp } })
+        }
+        (DefaultLiteral::None, Type::OptionInt | Type::OptionStr) => Ok(TE { ty, e: TExpr::AdtNew {
             tag: 0, payload: None, tmp,
         }}),
         _ => Err(type_err(pos, "default literal does not match formal type")),
@@ -1419,7 +1436,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             // This bounded profile only admits exact, concrete Copy-like
             // caller types. Never select a generator or nominal owner by guess.
             let admitted = |t: Type| matches!(t, Type::Int | Type::Bool | Type::Float
-                | Type::Str | Type::OptionInt | Type::OptionResultIntStr);
+                | Type::Str | Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr);
             let family = overloads.entry(key.clone()).or_insert_with(|| vec![first.clone()]);
             if f.name == "main" || f.is_generator || family.iter().any(|s| p.funcs[s.0 as usize].is_generator)
                 || !params.iter().copied().all(admitted)
@@ -1444,12 +1461,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let mut presence_families: BTreeMap<String, Vec<(u32, Vec<crate::call_presence_v2::Formal>, Type)>> = BTreeMap::new();
     for f in &p.funcs {
         for q in &f.params {
-            if (q.none_default.is_some() && (q.ty != Type::OptionInt || q.mutable))
+            if (q.none_default.is_some() && (!matches!(q.ty, Type::OptionInt | Type::OptionStr) || q.mutable))
                 || (q.omission_default.is_some() && (!q.omittable || q.mutable))
-                || (q.omittable && !matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) && q.omission_default.is_none()) {
+                || (q.omittable && !matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) && q.omission_default.is_none()) {
                 return Err(type_err(q.pos, "invalid default metadata"));
             }
-            if let Some(value) = &q.omission_default { constant_default(value, q.ty, 0, q.pos)?; }
+            if let Some(value) = &q.omission_default { constant_default(value, q.ty, 0, q.pos, &mut Vec::new())?; }
         }
         if f.params.iter().any(|q| q.omittable || q.none_default.is_some() || q.omission_default.is_some()) {
             if f.name == "main" || f.is_generator || f.params.len() + f.params.iter().filter(|q| q.omittable).count() > crate::parser::MAX_PARAMS {
@@ -1460,8 +1477,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     for (i, f) in p.funcs.iter().enumerate() {
         if let Some(family) = presence_families.get_mut(&f.name) {
-            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
-                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionResultIntStr) || (q.ty == Type::Int && q.omission_default.is_some())))) {
+            if f.is_generator || f.params.iter().any(|q| !matches!(q.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)) || f.params.iter().any(|q| q.omittable &&
+                (q.mutable || !(matches!(q.ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr) || (q.ty == Type::Int && q.omission_default.is_some())))) {
                 return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED", "unsupported omittable overload family"));
             }
             let formals = f.params.iter().map(|q| Ok(crate::call_presence_v2::Formal {
@@ -1870,7 +1887,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         for (j, q) in f.params.iter().enumerate() {
             let omitted_slot = if q.omittable { let s = flag; flag += 1; Some(s) } else { None };
             if let Some(default) = &q.none_default {
-                if q.ty != Type::OptionInt || q.mutable {
+                if !matches!(q.ty, Type::OptionInt | Type::OptionStr) || q.mutable {
                     return Err(type_err(q.pos, "unsupported None default formal"));
                 }
                 if body.1.len() >= MAX_LOCALS {
@@ -1878,7 +1895,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 }
                 let tmp = named.len() as u32 + body.1.len() as u32;
                 body.1.push(q.ty);
-                let value = constant_default(default, q.ty, tmp, q.pos)?;
+                let value = constant_default(default, q.ty, tmp, q.pos, &mut data)?;
                 let is_none = TE { ty: Type::Bool, e: TExpr::AdtIs {
                     obj: Box::new(TE { ty: q.ty, e: TExpr::Local(j as u32) }), tag: 0,
                 }};
@@ -2163,13 +2180,20 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // Explicit DATA effects must survive actual typed body lowering. Task
     // and generator bodies have separate IR; do not silently audit stubs.
     if p.actors.iter().any(|a| a.sends.is_some()) {
-        if !tasks.is_empty() || !generators.is_empty() {
+        // A sole straight-line task main is an external sender. Its typed
+        // body is retained in funcs and has no suspended continuation.
+        // Reject any edge into that entry from the actor effect graph.
+        let simple_entry = matches!(tasks.as_slice(), [entry] if entry.function == main
+            && entry.steps.iter().all(|step| matches!(step,
+                TTaskStep::Run(_) | TTaskStep::Return(_) | TTaskStep::Unreachable)));
+        if (!tasks.is_empty() && !simple_entry) || !generators.is_empty() {
             return Err(Diagnostic::new(Pos::default(), "E_ACTOR_SEND_CONTRACT",
                 "explicit actor DATA effects are not yet verified across task/generator lowering"));
         }
         let inspect = |e: &TE, sends: &mut Vec<Type>, calls: &mut Vec<u32>| {
             match &e.e {
                 TExpr::Send { value, .. } => sends.push(value.ty),
+                TExpr::Call(index, _) if simple_entry && *index == main => calls.push(u32::MAX),
                 TExpr::Call(index, _) => calls.push(*index),
                 // Spawn has implicit actor initialization effects not modeled
                 // by ordinary typed function edges. Reject a reachable spawn
@@ -3909,11 +3933,12 @@ impl<'a> FnCx<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos) -> R<u32> {
-        self.declare_local(name, ty, mutable, pos, false)
+        self.declare_local(name, ty, BindingPermissions::legacy(mutable), pos, false)
     }
 
-    fn declare_local(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos,
+    fn declare_local(&mut self, name: &str, ty: Type, permissions: BindingPermissions, pos: Pos,
                      allow_scalar_let_shadow: bool) -> R<u32> {
+        let mutable = permissions.can_rebind();
         if self.catch_views.iter().any(|(binder, _)| binder == name) {
             return Err(Diagnostic::new(pos, "E_RESERVED", "caught Error view cannot be shadowed"));
         }
@@ -3953,7 +3978,7 @@ impl<'a> FnCx<'a> {
             name: name.to_string(),
             slot,
             ty,
-            permissions: BindingPermissions::legacy(mutable),
+            permissions,
             mail: None,
         });
         if self.ix.is_some() {
@@ -4343,7 +4368,7 @@ impl<'a> FnCx<'a> {
                         _ => return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
                             "Error local requires a fresh constructor or explicit take! of a local owner")),
                     };
-                    let slot = self.declare_local(name, Type::Error, false, *pos, false)?;
+                    let slot = self.declare_local(name, Type::Error, BindingPermissions::legacy(false), *pos, false)?;
                     // Commit the move only after destination admission succeeds.
                     // The old physical local is unreachable by source operations;
                     // reclamation and exception pin accounting are not yet implemented.
@@ -4401,7 +4426,8 @@ impl<'a> FnCx<'a> {
                 } else {
                     None
                 };
-                let slot = self.declare_local(name, v.ty, *kind == BindKind::Let, *pos, true)?;
+                let permissions = BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_)));
+                let slot = self.declare_local(name, v.ty, permissions, *pos, true)?;
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
                 }
@@ -4466,6 +4492,15 @@ impl<'a> FnCx<'a> {
                 if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
                 }
+                // A fresh constructor has no source binding to retire. Retain
+                // the normal class, loan and mutability checks for replacement.
+                let value = match &value.kind {
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
+                        if cfg!(feature = "local-owner-permissions")
+                            && matches!(ty, Type::Class(_))
+                            && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
+                    _ => value,
+                };
                 let v = self.consume_expected(value, ty)?;
                 if v.ty != ty {
                     return Err(type_err(
@@ -4473,8 +4508,11 @@ impl<'a> FnCx<'a> {
                         format!("cannot assign {} to '{name}' of type {}", self.tn(v.ty), self.tn(ty)),
                     ));
                 }
-                // Never restore freshness after reassignment; monotone across joins.
-                self.fresh_class_roots.remove(&slot);
+                // Replacing one fresh root with another preserves uniqueness.
+                // Never insert here: a prior join may already have lost it.
+                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                    self.fresh_class_roots.remove(&slot);
+                }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -4923,7 +4961,7 @@ impl<'a> FnCx<'a> {
             lowered = a;
             lowered.as_slice()
         } else { arms };
-        if matches!(sty, Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -5263,7 +5301,7 @@ impl<'a> FnCx<'a> {
         match sty {
             Type::Bool => scalar(var()),
             Type::Int => scalar(compare(BinOp::Ne, int(0))),
-            Type::OptionInt | Type::OptionResultIntStr =>
+            Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr =>
                 Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
             Type::ResultIntStr | Type::ResultIntInt =>
                 Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
@@ -5314,8 +5352,9 @@ impl<'a> FnCx<'a> {
                         (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
                         (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
                         (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-                        (Type::OptionInt, "None") => (0, None),
+                        (Type::OptionInt | Type::OptionStr, "None") => (0, None),
                         (Type::OptionInt, "Some") => (1, Some(Type::Int)),
+                        (Type::OptionStr, "Some") => (1, Some(Type::Str)),
                         (Type::OptionResultIntStr, "None") => (0, None),
                         (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
                         _ => return Err(type_err(arm.pos,
@@ -5546,6 +5585,10 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
+                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                    return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                        "direct class field writes require an explicit mut binding"));
+                }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
@@ -5733,8 +5776,9 @@ impl<'a> FnCx<'a> {
             (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
             (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
             (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
-            (Type::OptionInt, "None") => (0, None),
+            (Type::OptionInt | Type::OptionStr, "None") => (0, None),
             (Type::OptionInt, "Some") => (1, Some(Type::Int)),
+            (Type::OptionStr, "Some") => (1, Some(Type::Str)),
             (Type::OptionResultIntStr, "None") => (0, None),
             (Type::OptionResultIntStr, "Some") => (1, Some(Type::ResultIntStr)),
             _ => return Err(type_err(e.pos,
@@ -5850,8 +5894,8 @@ impl<'a> FnCx<'a> {
                     "borrow! requires a named owner or checked scalar field"));
             }
         };
-        let (owner, owner_ty) = match self.lookup(owner_name) {
-            Some(l) => (l.slot, l.ty),
+        let (owner, owner_ty, writable) = match self.lookup(owner_name) {
+            Some(l) => (l.slot, l.ty, l.permissions.can_write_referent()),
             None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
         };
         if self.shared_handles.contains(&owner) {
@@ -5875,6 +5919,12 @@ impl<'a> FnCx<'a> {
         }
         if self.borrowed_slots.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
+        }
+        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
+            && matches!(owner_ty, Type::Class(_)) && !writable
+        {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                "a mutable class loan requires a writable owner"));
         }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots
@@ -6000,7 +6050,7 @@ impl<'a> FnCx<'a> {
                 // A concrete Copy carrier can be read from a named owner,
                 // not borrowed from a temporary. Do not turn borrow! into
                 // a general expression-copy operator for ADT temporaries.
-                if matches!(value.ty, Type::OptionInt | Type::ResultIntStr
+                if matches!(value.ty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr
                     | Type::ResultIntInt | Type::OptionResultIntStr)
                     && !matches!(&inner.kind, ExprKind::Var(_))
                 {
@@ -6646,7 +6696,7 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -7643,8 +7693,8 @@ impl<'a> FnCx<'a> {
     #[inline(never)]
     fn method_on(&mut self, recv: TE, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let predicate = match (recv.ty, name) {
-            (Type::OptionInt | Type::OptionResultIntStr, "is_none") => Some(0),
-            (Type::OptionInt | Type::OptionResultIntStr, "is_some") => Some(1),
+            (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_none") => Some(0),
+            (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_some") => Some(1),
             (Type::ResultIntStr | Type::ResultIntInt, "is_ok") => Some(0),
             (Type::ResultIntStr | Type::ResultIntInt, "is_err") => Some(1),
             _ => None,
@@ -7656,6 +7706,7 @@ impl<'a> FnCx<'a> {
         if name == "expect" {
             let carrier = match recv.ty {
                 Type::OptionInt => Some((1, Type::Int)),
+                Type::OptionStr => Some((1, Type::Str)),
                 Type::OptionResultIntStr => Some((1, Type::ResultIntStr)),
                 Type::ResultIntStr | Type::ResultIntInt => Some((0, Type::Int)),
                 _ => None,
@@ -7811,6 +7862,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Call(name, args) if name == "Some" && args.len() == 1 => {
                 match self.overload_item(&args[0])? {
                     Item::Typed(Type::Int) => Type::OptionInt,
+                    Item::Typed(Type::Str) => Type::OptionStr,
                     Item::Typed(Type::ResultIntStr) => Type::OptionResultIntStr,
                     _ => return Err(type_err(arg.pos, "unsupported Some payload for typed overload")),
                 }
@@ -7822,6 +7874,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if crate::bounded_sequence_guest::is_marker(name) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "expected a bounded local collection with valid static keys and persistent operations"));
+        }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));
@@ -8077,7 +8133,7 @@ impl<'a> FnCx<'a> {
             let candidates = family.iter().map(|s| s.1.clone()).collect::<Vec<_>>();
             let plan = call_presence_v2::select(&candidates, &items).map_err(|err| {
                 Diagnostic::new(pos, match err {
-                    Error::Ambiguous => "E_AMBIGUOUS",
+                    Error::Ambiguous => "E_AMBIGUOUS_OVERLOAD",
                     Error::NoMatch => "E_ARITY",
                     _ => "E_DUPLICATE",
                 }, format!("omittable overload selection for '{name}' failed: {err:?}"))
@@ -8096,7 +8152,7 @@ impl<'a> FnCx<'a> {
                     Origin::ExplicitHole(_) | Origin::Absent => {
                         if let Some(default) = self.g.omission_defaults[idx as usize][j].clone() {
                             let tmp = if formal.ty == Type::Int { 0 } else { self.temp(formal.ty, pos)? };
-                            typed.push(constant_default(&default, formal.ty, tmp, pos)?);
+                            typed.push(constant_default(&default, formal.ty, tmp, pos, self.data)?);
                         } else {
                             let none = Expr { kind: ExprKind::Var("None".into()), pos };
                             typed.push(self.consume_expected(&none, formal.ty)?);
@@ -8189,12 +8245,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn string(&mut self, s: &str, pos: Pos) -> R<(u32, u32)> {
-        if self.data.len() + s.len() > MAX_STRING_DATA {
-            return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too much string literal data"));
-        }
-        let offset = self.data.len() as u32;
-        self.data.extend_from_slice(s.as_bytes());
-        Ok((offset, s.len() as u32))
+        store_string(self.data, s, pos)
     }
 
     /// `Name{a=1, b=true}`: the Java reference's object rendering.
@@ -8338,7 +8389,7 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 /// Identity-free admitted scalars: value copies, never ownership roots.
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
 }
 
 // ---------------------------------------------------------------------------

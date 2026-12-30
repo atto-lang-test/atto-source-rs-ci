@@ -2142,13 +2142,20 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // Explicit DATA effects must survive actual typed body lowering. Task
     // and generator bodies have separate IR; do not silently audit stubs.
     if p.actors.iter().any(|a| a.sends.is_some()) {
-        if !tasks.is_empty() || !generators.is_empty() {
+        // A sole straight-line task main is an external sender. Its typed
+        // body is retained in funcs and has no suspended continuation.
+        // Reject any edge into that entry from the actor effect graph.
+        let simple_entry = matches!(tasks.as_slice(), [entry] if entry.function == main
+            && entry.steps.iter().all(|step| matches!(step,
+                TTaskStep::Run(_) | TTaskStep::Return(_) | TTaskStep::Unreachable)));
+        if (!tasks.is_empty() && !simple_entry) || !generators.is_empty() {
             return Err(Diagnostic::new(Pos::default(), "E_ACTOR_SEND_CONTRACT",
                 "explicit actor DATA effects are not yet verified across task/generator lowering"));
         }
         let inspect = |e: &TE, sends: &mut Vec<Type>, calls: &mut Vec<u32>| {
             match &e.e {
                 TExpr::Send { value, .. } => sends.push(value.ty),
+                TExpr::Call(index, _) if simple_entry && *index == main => calls.push(u32::MAX),
                 TExpr::Call(index, _) => calls.push(*index),
                 // Spawn has implicit actor initialization effects not modeled
                 // by ordinary typed function edges. Reject a reachable spawn

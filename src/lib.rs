@@ -1314,7 +1314,14 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                                 return Err(Diagnostic::new(original_tokens[start].pos, "E_UNSUPPORTED",
                                     "attached struct execution requires leading file-local declarations"));
                             }
-                            return emit_struct();
+                            // The bounded Array layout grammar declares fields as
+                            // name: type. Leave those to its full checked parser
+                            // below, including the normal nominal preflight.
+                            let layout = start == 0 && word(0) == Some("define")
+                                && matches!(original_tokens.get(5).map(|t| &t.tok), Some(lexer::Tok::Colon))
+                                && original_tokens.windows(2).any(|w| matches!((&w[0].tok, &w[1].tok),
+                                    (lexer::Tok::Ident(name), lexer::Tok::Lt) if name == "Array"));
+                            if !layout { return emit_struct(); }
                         }
                     }
                 }

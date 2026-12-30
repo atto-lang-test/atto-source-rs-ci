@@ -4344,6 +4344,7 @@ impl<'a> FnCx<'a> {
                         ExprKind::Call(n, _) | ExprKind::New(n, _) if n == "Error" =>
                             (self.guest_error_handle(init, "construct", *pos)?, None),
                         ExprKind::Ownership(OwnershipOp::Take, false, inner) => {
+                            self.check_owner_change(init.pos)?;
                             // First affine slice: only sequential, same-function
                             // top-level locals. No moves through handlers,
                             // conditional joins, loops or cleanup callbacks.
@@ -4381,6 +4382,7 @@ impl<'a> FnCx<'a> {
                     return Ok(TStmt::Set(slot, operand.0));
                 }
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
+                    if *mutable { self.check_owner_change(*pos)?; }
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
                 }
                 if let ExprKind::Ownership(OwnershipOp::Share, false, inner) = &init.kind {
@@ -4389,6 +4391,7 @@ impl<'a> FnCx<'a> {
                     // live owner or an existing tracked frozen handle.
                     if let ExprKind::Var(source) = &inner.kind {
                         if matches!(self.lookup(source).map(|l| l.ty), Some(Type::Class(_))) {
+                            self.check_owner_change(*pos)?;
                             return self.share_leaf_class_binding(*kind, name, *ty, inner, *pos);
                         }
                     }
@@ -4624,6 +4627,7 @@ impl<'a> FnCx<'a> {
             }
             Stmt::Expr(e) => {
                 if let ExprKind::Ownership(OwnershipOp::Drop, _, inner) = &e.kind {
+                    self.check_owner_change(e.pos)?;
                     // drop! is a consuming, standalone statement. No stored
                     // owner/borrow may remain usable afterward. The browser
                     // backend does not yet implement deterministic heap object
@@ -6020,6 +6024,16 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Set(slot, value))
     }
 
+    // These operations can become simple local reads in typed IR. Check
+    // ownership changes before that information is erased, even on dead edges.
+    fn check_owner_change(&self, pos: Pos) -> R<()> {
+        if self.value_region || self.declared_pure {
+            let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
+            return Err(Diagnostic::new(pos, code, "ownership change in pure context"));
+        }
+        Ok(())
+    }
+
     fn explicit_ownership(&mut self, action: OwnershipOp, mutable: bool, inner: &Expr, pos: Pos) -> R<TE> {
         if mutable && action != OwnershipOp::Borrow {
             return Err(Diagnostic::new(pos, "E_SYNTAX", "mut is only valid after borrow!"));
@@ -6167,6 +6181,7 @@ impl<'a> FnCx<'a> {
                 Ok(value)
             }
             OwnershipOp::Take => {
+                self.check_owner_change(pos)?;
                 let ExprKind::Var(name) = &inner.kind else {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP", "take! requires a named owned local"));
                 };
@@ -6200,6 +6215,7 @@ impl<'a> FnCx<'a> {
         let v = self.value(e)?;
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
+            self.check_owner_change(e.pos)?;
             if self.shared_handles.contains(&slot) {
                 return Err(Diagnostic::new(e.pos, "E_SHARE",
                     format!("frozen shared handle '{name}' cannot be moved, returned, or passed as an owned class; use a verified shared formal")));

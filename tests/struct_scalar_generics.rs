@@ -59,3 +59,15 @@ fn reject_invalid_parameters_and_bound_expansion() {
         .collect::<String>();
     reject(&(owners + "fnc main():int{return 0;}"), "E_SOURCE_LIMIT");
 }
+
+#[test]
+fn scalar_box_requires_an_explicit_generic_value_declaration() {
+    for declaration in [
+        "define struct A { Box<int> value; }",
+        "define struct Box { int value; }",
+        "define struct Arc<T> { T value; }",
+        "define struct Mutex<T> { T value; }",
+    ] {
+        reject(&format!("{declaration} fnc main():int {{ return 0; }}"), "E_UNSUPPORTED_TYPE");
+    }
+}

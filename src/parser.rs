@@ -1080,7 +1080,10 @@ impl Parser {
             _ => return Err(self.expected("a type")),
         };
         self.advance();
-        reject_intrinsic_type_name(&name, pos)?;
+        // A locally declared scalar Box<T> has a value layout and no ownership operations.
+        if name != "Box" || !self.scalar_owners.contains(&name) {
+            reject_intrinsic_type_name(&name, pos)?;
+        }
         let ty = match name.as_str() {
             n if self.scalar_vars.iter().any(|v| v.0 == n) => {
                 let v = self.scalar_vars.iter_mut().find(|v| v.0 == n).unwrap();
@@ -1364,6 +1367,7 @@ impl Parser {
         Self::check_named_stage_profile(&self.toks)?;
         crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
+        self.lower_closed_receiver()?;
         let mut prog = Program::default();
         let mut globals = std::collections::BTreeSet::new();
         let mut decls = 0usize;
@@ -1858,7 +1862,9 @@ impl Parser {
         let direct = self.eat_word("define");
         if direct { self.expect_word("struct")?; } else { self.expect_word("type")?; }
         let (name, pos) = self.ident("a struct name")?;
-        reject_intrinsic_type_name(&name, pos)?;
+        if name != "Box" || variant.is_none() {
+            reject_intrinsic_type_name(&name, pos)?;
+        }
         if UNSUPPORTED_TYPES.contains(&name.as_str()) ||
             matches!(name.as_str(), "int" | "bool" | "boolean" | "float" | "f64" | "string" | "String" | "void") {
             return Err(Diagnostic::new(pos, "E_RESERVED_TYPE", "struct name is an intrinsic type"));
@@ -10228,3 +10234,5 @@ mod inherited_class_headers {
         }
     }
 }
+
+mod closed_receiver;

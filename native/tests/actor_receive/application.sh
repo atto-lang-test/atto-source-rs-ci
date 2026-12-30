@@ -115,3 +115,41 @@ for source in tests/fixtures/siblings-lifecycle.atto "$work/pair.atto" "$work/ei
     test "$(grep -c '^done$' "$work/events")" = "$limit"
 done
 echo 'PASS compiled quota boundaries and malformed host policy'
+
+# The checked counter retains one reservation while reusing the frame slot.
+counter=tests/fixtures/counter-lifecycle.atto
+run_counter() {
+    "$compiler" --check "$1"
+    "$compiler" "$1" "$work/counter.o"
+    cc -Wl,-z,text "$work/counter.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/counter"
+    ATTO_WORKERS_MAX_CHILDREN=1 ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >"$work/out" 2>"$work/events"
+    printf '%s' "$2" | cmp - "$work/out"
+    {
+        echo 'ready Serial'
+        for ((i=0;i<$3;i++)); do echo sent; echo output; done
+        echo done
+    } | cmp - "$work/events"
+}
+run_counter "$counter" 742 2
+if [[ -c /dev/full ]]; then
+    status=0
+    ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >/dev/full 2>"$work/events" || status=$?
+    test "$status" = 1
+    printf 'ready Serial\nsent\n' | cmp - "$work/events"
+fi
+counter_source() {
+    sed '/worker.send(4)/,$d;s/under workers/with { supervisor = workers; }/' "$counter"
+    for ((i=1;i<=$1;i++)); do
+        echo "worker.send(1); val r$i = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r$i.value);"
+    done
+    echo 'stop worker; await worker.get_done(); return; }'
+}
+counter_source 64 >"$work/64.atto"
+run_counter "$work/64.atto" "$(seq 4 67 | tr -d '\n')" 64
+counter_source 65 >"$work/65.atto"
+status=0
+"$compiler" "$work/65.atto" "$work/no.o" 2>"$work/error" || status=$?
+test "$status" = 1
+grep -q E_TURN_LIMIT "$work/error"
+test ! -e "$work/no.o"
+echo 'PASS serial counter, sink failure, 64 turns and 65-turn rejection'

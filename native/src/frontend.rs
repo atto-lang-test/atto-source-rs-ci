@@ -51,7 +51,7 @@ pub enum Expr {
     Multiply(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
 }
-// Internal guarded-i32 profile: one forward terminal branch, no public AST
+// Internal guarded-i32 profile: bounded forward terminal branches, no public AST
 // change or implicit conversion into the ordinary scalar compiler.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Compare {
@@ -70,8 +70,7 @@ pub(crate) enum Condition {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
-    pub condition: Condition,
-    pub yes: Expr,
+    pub arms: Vec<(Condition, Expr)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -537,8 +536,10 @@ fn parse_scalar(
         match kind {
             // Only a contiguous '<-' following the scalar type can pass
             // the ordinary lexer gate. Parser declaration context rechecks it.
-            Kind::Lt if !guarded && prepared.as_bytes().get(range.end) == Some(&b'-')
-                && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
+            Kind::Lt
+                if !guarded
+                    && prepared.as_bytes().get(range.end) == Some(&b'-')
+                    && tokens.last().is_some_and(|t: &Token| t.kind == Kind::Int) => {}
             Kind::Lt | Kind::Le | Kind::Gt | Kind::Ge | Kind::And | Kind::Or if !guarded => {
                 // These were formerly lexer errors. Preserve the earlier typed
                 // HTTP actor header denial before the scalar token rejection.
@@ -792,8 +793,11 @@ impl Parser {
         };
         let return_first = if self.peek() == Some(Kind::Int) {
             if self.unsigned || self.narrow_i32 || self.guarded || self.explicit_ssa {
-                return Err(ParseError {offset:self.pos(),class:"syntax_error",
-                    message:"return-first header requires signed scalar profile".into()});
+                return Err(ParseError {
+                    offset: self.pos(),
+                    class: "syntax_error",
+                    message: "return-first header requires signed scalar profile".into(),
+                });
             }
             self.expect(Kind::Int)?;
             match self.peek() {
@@ -808,12 +812,16 @@ impl Parser {
                         });
                     }
                 }
-                Some(Kind::ReturnFirstBullet) => { self.expect(Kind::ReturnFirstBullet)?; }
-                _ => return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "return-first scalar fnc requires <- or •".into(),
-                }),
+                Some(Kind::ReturnFirstBullet) => {
+                    self.expect(Kind::ReturnFirstBullet)?;
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "return-first scalar fnc requires <- or •".into(),
+                    })
+                }
             };
             true
         } else {
@@ -852,7 +860,10 @@ impl Parser {
         let uses_end = if return_first {
             let begin = self.expect(Kind::Begin)?;
             let gap = &self.source[header_end.start + header_end.text.len()..begin.start];
-            if !gap.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+            if !gap
+                .chars()
+                .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+            {
                 return Err(ParseError {
                     offset: begin.start,
                     class: "syntax_error",
@@ -861,7 +872,10 @@ impl Parser {
             }
             if let Some(next) = self.tokens.get(self.cursor) {
                 let after = &self.source[begin.start + begin.text.len()..next.start];
-                if !after.chars().any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')) {
+                if !after
+                    .chars()
+                    .any(|ch| matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+                {
                     return Err(ParseError {
                         offset: next.start,
                         class: "syntax_error",
@@ -872,29 +886,49 @@ impl Parser {
             true
         } else {
             match self.peek() {
-            Some(Kind::Arrow) | Some(Kind::Colon) => {
-                if self.peek() == Some(Kind::Arrow) {
-                    self.expect(Kind::Arrow)?;
-                } else {
-                    self.expect(Kind::Colon)?;
+                Some(Kind::Arrow) | Some(Kind::Colon) => {
+                    if self.peek() == Some(Kind::Arrow) {
+                        self.expect(Kind::Arrow)?;
+                    } else {
+                        self.expect(Kind::Colon)?;
+                    }
+                    self.scalar_type()?;
+                    self.expect(Kind::LBrace)?;
+                    false
                 }
-                self.scalar_type()?;
-                self.expect(Kind::LBrace)?;
-                false
+                Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
+                    self.expect(Kind::As)?;
+                    true
+                }
+                _ => {
+                    return Err(ParseError {
+                        offset: self.pos(),
+                        class: "syntax_error",
+                        message: "expected ': int {', '-> int {' or 'as'".into(),
+                    })
+                }
             }
-            Some(Kind::As) if !self.unsigned && !self.narrow_i32 => {
-                self.expect(Kind::As)?;
-                true
-            }
-            _ => {
-                return Err(ParseError {
-                    offset: self.pos(),
-                    class: "syntax_error",
-                    message: "expected ': int {', '-> int {' or 'as'".into(),
-                })
-            }
-        }};
-        if self.explicit_ssa {
+        };
+        // Use the versioned-local path for ordinary signed scalar bodies
+        // with a mutable declaration. Do not scan across function boundaries.
+        let mutable_body = !return_first
+            && !self.unsigned
+            && !self.narrow_i32
+            && !self.guarded
+            && self.tokens[self.cursor..]
+                .iter()
+                .take_while(|t| !matches!(t.kind, Kind::Return | Kind::RBrace | Kind::End))
+                .enumerate()
+                .any(|(i, t)| {
+                    (i == 0 || self.tokens[self.cursor + i - 1].kind == Kind::Semicolon)
+                        && t.kind == Kind::Identifier
+                        && matches!(t.text.as_str(), "let" | "mut")
+                        && matches!(
+                            self.tokens.get(self.cursor + i + 1).map(|v| v.kind),
+                            Some(Kind::Int | Kind::Identifier)
+                        )
+                });
+        if self.explicit_ssa || mutable_body {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
             return Ok(Function {
@@ -935,7 +969,7 @@ impl Parser {
             });
         }
         // A source-level immutable binding must never silently turn into a
-        // write; the Rust scalar compiler does not yet lower let/mut.
+        // write; mutable declarations take the separate SSA path.
         if let (Some(name), Some(op)) = (
             self.tokens.get(self.cursor),
             self.tokens.get(self.cursor + 1),
@@ -951,33 +985,27 @@ impl Parser {
                 return Err(ParseError {
                     offset: name.start,
                     class: "immutable_binding",
-                    message: "immutable binding cannot be reassigned; let/mut unsupported".into(),
+                    message: "immutable binding cannot be reassigned".into(),
                 });
             }
         }
-        let expression = if self.guarded && self.word("do") {
-            self.require_word("do")?;
-            self.require_word("if")?;
-            let condition = self.condition_or()?;
-            self.require_word("then")?;
-            let yes = self.terminal_return()?;
-            let no = if self.word("else") {
-                self.require_word("else")?;
-                let no = self.terminal_return()?;
-                self.require_word("fi")?;
-                no
-            } else {
-                self.require_word("fi")?;
-                self.terminal_return()?
-            };
-            self.guard = Some(Guard { condition, yes });
-            no
+        let expression = if self.guarded && (self.word("do") || self.word("if")) {
+            self.guarded_chain(false)?
+        } else if self.guarded && self.peek() == Some(Kind::Return)
+            && self.tokens.get(self.cursor + 1).is_some_and(|t| t.text == "if")
+        {
+            self.expect(Kind::Return)?;
+            let value = self.guarded_chain(true)?;
+            self.expect(Kind::Semicolon)?;
+            value
         } else {
             self.terminal_return()?
         };
         if uses_end {
             self.expect(Kind::End)?;
-            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) { self.cursor += 1; }
+            if return_first && matches!(self.peek(), Some(Kind::Dot | Kind::Semicolon)) {
+                self.cursor += 1;
+            }
         } else {
             self.expect(Kind::RBrace)?;
         }
@@ -990,7 +1018,7 @@ impl Parser {
         })
     }
     // This profile is deliberately straight-line: no shadowing, mutable
-    // parameters, implicit assignments, branches, or loop joins.
+    // parameters, branches, or loop joins. The opt-in profile requires set.
     fn explicit_ssa_body(&mut self, params: &[String]) -> Result<(Vec<Local>, Expr), ParseError> {
         let mut current: HashMap<String, (bool, String)> = HashMap::new();
         for name in params {
@@ -1015,8 +1043,20 @@ impl Parser {
         let mut next_version = 0usize;
         let mut locals = Vec::new();
         while self.peek() != Some(Kind::Return) {
-            if self.word("set") {
-                self.require_word("set")?;
+            let assignment = !self.explicit_ssa
+                && self.peek() == Some(Kind::Identifier)
+                && match self.tokens.get(self.cursor + 1).map(|t| t.kind) {
+                    Some(Kind::Equals) => true,
+                    Some(Kind::Plus | Kind::Minus) => self
+                        .tokens
+                        .get(self.cursor + 2)
+                        .is_some_and(|t| t.kind == Kind::Equals),
+                    _ => false,
+                };
+            if self.word("set") || assignment {
+                if !assignment {
+                    self.require_word("set")?;
+                }
                 let target = self.expect(Kind::Identifier)?;
                 let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
                     self.ssa_error("unknown_name", "set requires an existing scalar")
@@ -1059,10 +1099,14 @@ impl Parser {
                 });
                 current.insert(target.text, (true, version));
             } else {
-                let mutable = self.word("mut");
+                let mutable = self.word("mut") || (!self.explicit_ssa && self.word("let"));
+                let mut typed_mutable = false;
                 if mutable {
-                    self.require_word("mut")?;
-                    self.scalar_type()?;
+                    self.cursor += 1;
+                    typed_mutable = self.explicit_ssa || self.scalar_type_ahead();
+                    if typed_mutable {
+                        self.scalar_type()?;
+                    }
                 } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
                     self.cursor += 1;
                     if self.scalar_type_ahead() {
@@ -1073,17 +1117,19 @@ impl Parser {
                 } else {
                     return Err(self.ssa_error(
                         "syntax_error",
-                        "expected scalar declaration, explicit set, or return",
+                        "expected scalar declaration, assignment, or return",
                     ));
                 }
                 let name = self.expect(Kind::Identifier)?;
-                if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
+                if matches!(name.text.as_str(), "mut" | "set" | "let")
+                    || current.contains_key(&name.text)
+                {
                     return Err(self.ssa_error(
                         "duplicate_declaration",
                         "scalar shadowing is outside this profile",
                     ));
                 }
-                if !mutable && self.peek() == Some(Kind::Colon) {
+                if !typed_mutable && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
                     self.scalar_type()?;
                 }
@@ -1157,6 +1203,50 @@ impl Parser {
         self.expect(Kind::Identifier)?;
         Ok(())
     }
+    // Only terminal values use the return edge. No continuation or local
+    // initializer can be skipped by lowering a value this way.
+    fn guarded_chain(&mut self, value: bool) -> Result<Expr, ParseError> {
+        let prefix = !value && self.word("do");
+        if prefix {
+            self.require_word("do")?;
+        }
+        self.require_word("if")?;
+        let mut arms = Vec::new();
+        loop {
+            if arms.len() == 17 {
+                return Err(self.ssa_error("guarded_i32_profile", "at most 16 elif arms"));
+            }
+            let condition = self.condition_or()?;
+            self.require_word(if prefix || value { "then" } else { "do" })?;
+            let yes = if value { self.expression()? } else { self.terminal_return()? };
+            arms.push((condition, yes));
+            if !self.word("elif") {
+                break;
+            }
+            self.require_word("elif")?;
+        }
+        let fallback = if value {
+            self.require_word("else")?;
+            let result = self.expression()?;
+            self.require_word("fi")?;
+            result
+        } else if self.word("else") {
+            let end = self.pos() + "else".len();
+            self.require_word("else")?;
+            if self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
+                self.require_word("do")?;
+            }
+            let result = self.terminal_return()?;
+            self.require_word("fi")?;
+            result
+        } else {
+            self.require_word("fi")?;
+            self.terminal_return()?
+        };
+        self.guard = Some(Guard { arms });
+        Ok(fallback)
+    }
+
     fn terminal_return(&mut self) -> Result<Expr, ParseError> {
         self.expect(Kind::Return)?;
         let value = self.expression()?;
@@ -1243,6 +1333,11 @@ impl Parser {
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
+        // Consume a run of identity prefixes iteratively. The existing
+        // token budget bounds work without introducing recursive stack use.
+        while self.peek() == Some(Kind::Plus) {
+            self.expect(Kind::Plus)?;
+        }
         if self.primary_depth >= MAX_PRIMARY_DEPTH {
             return Err(ParseError {
                 offset: self.pos(),
@@ -1464,3 +1559,7 @@ mod tests {
         assert_eq!(parsed.functions[0].expression, Expr::Integer(42));
     }
 }
+
+pub mod actor_receive;
+pub mod actor_application;
+pub mod checkpoint;

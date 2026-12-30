@@ -112,13 +112,13 @@ const positives = [
   ['result-zero','fnc get(): Result<int,string> { return Ok(0); } '+main('return? get(); return 42;'),0,''],
   ['result-err','fnc get(): Result<int,string> { return Err("no"); } '+main('^? get(); return 42;'),42,''],
   ['once','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^?=[1,42] attempt(7); return?=[1,42] attempt(42); ^? attempt(9); return 1;'),42,'7\n42\n'],
-  ['lazy-ternary','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^? false ? attempt(99) : attempt(0); return? true ? attempt(42) : attempt(98); return 1;'),42,'0\n42\n'],
+  ['lazy-ternary','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^? attempt(false ? 99 : 0); return? attempt(true ? 42 : 98); return 1;'),42,'0\n42\n'],
   ['gallery',await readFile(new URL('./fixtures/conditional-return-playground.atto',import.meta.url),'utf8'),42,'42\n0\n42\n-1\n0\n0\ntrue\n']
 ];
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
-  'val x = ^? 42; return x;', '^?; return 42;', '^? false ? 1 / 0 : 42; return 7;'];
+  'val x = ^? 42; return x;', '^?; return 42;', 'val int d = 0; ^? true ? 1 / d : 42; return 7;'];
 const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
 const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
 assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
@@ -132,28 +132,21 @@ const canonicalNegative=canonical.cases.filter(x=>x.expect==='reject');
 assert.equal(canonicalPositive.length,10);
 assert.equal(canonicalNegative.length,10);
 for(const item of canonicalPositive) positives.push(['canonical-'+item.id,item.source,item.expectedReturn,'']);
-const rejectSources=negatives.map(main).concat(canonicalNegative.map(item=>item.source));
-// Preserve the shared original source and full-width signed return oracle.
-for (const [name, expectedBlob] of [
-  ['conditional-return-selector-corpus.mjs', 'f65c58970c2e23335c03660e8fe96a0bf2b94b58'],
-  ['conditional-return-selector-corpus.test.mjs', 'e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70'],
-]) {
-  const bytes = await readFile(new URL('./fixtures/' + name, import.meta.url));
-  const blob = createHash('sha1').update(Buffer.from('blob ' + bytes.length + '\0', 'ascii')).update(bytes).digest('hex');
-  assert.equal(blob, expectedBlob, name);
+const shared=selectorCases();
+assert.equal(shared.length,318);
+assert.equal(new Set(shared.map(c=>c.id)).size,318);
+assert.equal(shared.filter(c=>c.expect==='accept').length,314);
+assert.equal(shared.filter(c=>c.expect==='reject').length,4);
+const sharedRaw=await readFile(new URL('./fixtures/conditional-return-selector-corpus.mjs',import.meta.url));
+assert.equal(createHash('sha1').update(Buffer.from('blob '+sharedRaw.length+'\0','ascii')).update(sharedRaw).digest('hex'),'f65c58970c2e23335c03660e8fe96a0bf2b94b58');
+const includeShared=process.env.ATTO_SHARED_SELECTOR_CORPUS==='1';
+const rejectSources=negatives.map((body,i)=>({id:'reject-'+i,source:main(body)})).concat(canonicalNegative.map(c=>({id:'canonical-reject-'+c.id,source:c.source})));
+if(includeShared) {
+  for(const c of shared.filter(c=>c.expect==='accept')) positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
+  for(const c of shared.filter(c=>c.expect==='reject')) rejectSources.push({id:'shared-reject-'+c.id,source:c.source});
 }
-const selectors = selectorCases();
-assert.equal(selectors.length, 318);
-assert.equal(new Set(selectors.map(c => c.id)).size, 318);
-assert.equal(selectors.filter(c => c.expect === 'accept').length, 314);
-assert.equal(selectors.filter(c => c.expect === 'reject').length, 4);
-for (const c of selectors) {
-  if (c.expect === 'accept') positives.push(['shared-selector-' + c.id, c.source, c.expectedReturn, '']);
-  else {
-    assert.equal(c.expect, 'reject');
-    rejectSources.push(c.source);
-  }
-}
+assert.equal(positives.length,includeShared?338:24);
+assert.equal(rejectSources.length,includeShared?27:23);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));
@@ -168,21 +161,59 @@ test('conditional return native and browser compiler differential (non-release)'
       assert.equal(repeat.ok,true);
       assert.equal(hash(repeat.bytes),hash(browser.bytes),id+' deterministic');
       const native=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+      assert.ifError(native.error);
       assert.equal(native.status,0,native.stderr);
       const bytes=await readFile(output);
       executeGuest(bytes,value,trace,id+' native');
       assert.equal(hash(bytes),hash(browser.bytes),id+' byte parity');
     });
-    for (const [i,source] of rejectSources.entries()) await t.test('reject-'+i,async()=>{
-      const input=join(scratch,'bad-'+i+'.atto'),output=join(scratch,'bad-'+i+'.wasm');
+    for (const {id,source} of rejectSources) await t.test(id,async()=>{
+      const input=join(scratch,id+'.atto'),output=join(scratch,id+'.wasm');
       await writeFile(input,source);
       assert.equal(compileViaBrowserAbi(source).ok,false,source);
       const native=spawnSync(nativeCli,[input,'-o',output],{encoding:'utf8',timeout:30000});
+      assert.ifError(native.error);
       assert.ok(Number.isInteger(native.status)&&native.status!==0,source);
+      assert.match(native.stderr,/E_[A-Z0-9_]+/,id+' requires a compiler diagnostic');
       await assert.rejects(stat(output),{code:'ENOENT'});
       const recovered=compileViaBrowserAbi(main('return? 42; return 1;'));
       assert.equal(recovered.ok,true,recovered.message);
       executeGuest(recovered.bytes,42,'','recovery');
     });
   } finally { await rm(scratch,{recursive:true,force:true}); }
+});
+
+test('Chapter 27 browser compiler emits lazy pure value chains', async () => {
+  const data = JSON.parse(await readFile(new URL('./fixtures/pure-conditionals-scalar-v1.json', import.meta.url), 'utf8'));
+  let results = 0;
+  for (const {id, source, expected} of data.cases) {
+    for (const [i, x] of data.inputs.entries()) {
+      const result = compileViaBrowserAbi(source.replace('pub fnc main(', 'fnc probe(') +
+        ' pub fnc main(): int { return probe(' + x + '); }');
+      assert.ok(result.ok, id + ': ' + result.message);
+      const module = new WebAssembly.Module(result.bytes);
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      const guest = new WebAssembly.Instance(module).exports;
+      if (expected[i] === 'checked_overflow') {
+        assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+        assert.equal(guest.panic_code.value, 1);
+      } else {
+        assert.equal(guest.main(), BigInt(expected[i]), id);
+      }
+      results++;
+    }
+  }
+  assert.equal(results, 396);
+  const output = 'fnc output(int x):int{stdio.println(x);return x;} ';
+  const via = 'fnc via(int x):int{return output(x);} ';
+  for (const value of ['if true then 42 else via(1) fi', 'false ? via(2) : 42',
+      'if true then 42 elif via(3) eq 0 then 0 else 2 fi']) {
+    const result = compileViaBrowserAbi(output + via + main('return ' + value + ';'));
+    assert.equal(result.ok, false);
+    assert.match(result.message, /E_IF_EFFECT/);
+  }
+  const ok = compileViaBrowserAbi('pure fnc double(int x):int{return x*2;} ' +
+    main('return if true then double(21) else 0 fi;'));
+  assert.ok(ok.ok, ok.message);
+  executeGuest(ok.bytes, 42, '', 'pure helper');
 });

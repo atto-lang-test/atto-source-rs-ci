@@ -858,7 +858,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let source_tokens = lexer::lex(&hdr.body)?;
+        let _source_tokens = lexer::lex(&hdr.body)?;
         let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
@@ -1328,7 +1328,9 @@ fn compile_linked_impl(
             let internal = identities.get(imp.path.as_str()).ok_or_else(|| {
                 err(imp.pos, "E_INTERNAL", "validated import has no linked provider identity")
             })?;
-            map.insert(imp.local.clone(), internal.clone());
+            if map.insert(imp.local.clone(), internal.clone()).is_some() {
+                return Err(err(imp.pos, "E_DUPLICATE", "module binding collides with an owned or imported identity"));
+            }
         }
         Ok(map)
     };

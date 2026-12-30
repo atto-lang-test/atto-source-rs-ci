@@ -120,9 +120,9 @@ test('the legacy actor and Boolean examples do not claim cross-backend parity', 
   assert.match(actor, /not canonical sealed actor-state syntax/);
   assert.doesNotMatch(actor, /each spawned actor runs in its own Web Worker/);
   const conditions = await read('examples/conditions.atto');
-  assert.match(conditions, /Atto currently reserves \^\^/);
+  assert.match(conditions, /\^\^ for integer XOR/);
   const booleanPreview = await read('examples/preview/boolean-operators.atto');
-  assert.match(booleanPreview, /The \^\^ token remains reserved by Atto/);
+  assert.match(booleanPreview, /Integer \^\^ is bitwise XOR/);
   assert.match(booleanPreview, /Other backend\/compiler parity and public-pinned Wasm deployment are separate/);
-  assert.doesNotMatch(booleanPreview, /stdio\.println\(a \^\^ b\);/, 'reserved ^^ cannot be executable source');
+  assert.doesNotMatch(booleanPreview, /stdio\.println\(a \^\^ b\);/, '^^ cannot be applied to bool');
 });

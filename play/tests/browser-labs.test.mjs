@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createCompiler } from '../src/compiler.js';
+import { guestImports } from '../src/guest.js';
+import { ASSETS } from '../../.github/scripts/package-playground.mjs';
+
+const root = new URL('../', import.meta.url);
+const read = path => readFile(new URL(path, root), 'utf8');
+const labs = JSON.parse(await read('tests/lab-cases.json'));
+const catalog = JSON.parse(await read('pattern-catalog.json'));
+const repairs = catalog.browser_repairs.map(id => 'patterns/' + id);
+const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
+
+test('picker, deployment and browser cases agree', async () => {
+  const app = await read('src/app.js');
+  const html = await read('index.html');
+  assert.deepEqual((await readdir(new URL('examples/labs/', root))).sort(),
+    Object.keys(labs).map(key => key.slice(5) + '.atto').sort());
+  assert.equal(new Set(repairs).size, 17);
+  assert.equal(Object.keys(labs).length, 18);
+  for (const key of catalog.browser_repairs) assert.ok(catalog.requalification.structured_rejections.includes(key));
+  assert.deepEqual(JSON.parse(app.match(/const LABS = new Set\((.*)\);/)[1]), Object.keys(labs));
+  assert.deepEqual(JSON.parse(app.match(/const REPAIRED_PATTERNS = new Set\((.*)\);/)[1]), repairs);
+  for (const key of [...Object.keys(labs), ...repairs]) {
+    assert.equal(html.split('value="' + key + '"').length, 2, key);
+    assert.ok(ASSETS.includes('examples/' + key + '.atto'), key);
+  }
+});
+
+async function execute(bytes, expected) {
+  const module = await WebAssembly.compile(bytes);
+  const output = { text: '', truncated: false };
+  const { imports, bind } = guestImports(module, output);
+  const instance = await WebAssembly.instantiate(module, imports);
+  bind(instance);
+  assert.equal(instance.exports.main(), BigInt(expected));
+  assert.deepEqual(output, { text: '', truncated: false });
+}
+
+for (const key of [...Object.keys(labs), ...repairs]) {
+  test(key + ' executes as a file and a project', async t => {
+    const path = 'examples/' + key + '.atto';
+    const source = await read(path);
+    const expected = labs[key] ?? 42;
+    for (const compile of [s => compiler.compile(s), s => compiler.compileProject([['main.atto', s]], 0)]) {
+      const invalid = compile(source.replace('fnc main()', 'fnc main(???'));
+      assert.equal(invalid.ok, false);
+      assert.equal(Object.hasOwn(invalid, 'wasm'), false);
+      const result = compile(source);
+      assert.ok(result.ok, JSON.stringify(result.diagnostics));
+      await execute(result.wasm, expected);
+    }
+    // Optional parity check with attoc built from the public receipt's source_head.
+    if (process.env.ATTO_LAB_ATTOC) {
+      const dir = await mkdtemp(join(tmpdir(), 'atto-lab-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const output = join(dir, 'guest.wasm');
+      execFileSync(process.env.ATTO_LAB_ATTOC, [fileURLToPath(new URL(path, root)), '-o', output]);
+      await execute(await readFile(output), expected);
+    }
+  });
+}

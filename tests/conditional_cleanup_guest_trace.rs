@@ -156,8 +156,8 @@ fn user_methods_cannot_inherit_generated_query_purity() {
     let prefix = r#"
 define class Counter as
     mut int n = 41;
-    fnc bump(): int { self.n = self.n + 1; return self.n; }
-    pub len(): int { return self.bump(); }
+    fnc observed(): int { stdio.println(self.n); return self.n + 1; }
+    pub len(): int { return self.observed(); }
 end
 pub fnc main(): int { val c = new Counter();
 "#;
@@ -171,5 +171,5 @@ pub fnc main(): int { val c = new Counter();
         let src = format!("{prefix} return {expr}; }}");
         assert_eq!(compile(&src).expect_err(expr).code, "E_IF_EFFECT", "{src}");
     }
-    execute(&format!("{prefix} if true do return c.len(); else do return 0; fi }}"), 42, &[]);
+    execute(&format!("{prefix} if true do return c.len(); else do return 0; fi }}"), 42, &[41]);
 }

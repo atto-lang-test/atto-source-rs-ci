@@ -31,6 +31,8 @@ try {
   const q=questions.find(q=>q.prompt.startsWith(prefix));
   check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
  }
+ const rootQuestion=questions.find(q=>q.prompt.includes('first top-level supervisor'));
+ check(rootQuestion?.correct.some(answer=>answer.includes('runtime creates the root') && answer.includes('request to register Orders')),'lazy root creation trigger');
  for(const q of questions){
   const choices=[...q.correct,...q.alternatives];
   check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);

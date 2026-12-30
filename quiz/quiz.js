@@ -1809,13 +1809,18 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Who creates the parentless root supervisor for a new domain?",
-    correct: ["The trusted runtime during initialization"],
-    alternatives: ["The first application actor admitted to the domain", "A supervisor elected by application actors after launch"],
-    hint: "What must exist before application actors can be admitted?",
-    explanation: "The runtime establishes the root of authority before application supervision policy is installed.",
-    diagram: `- **Domain startup** → _runtime initialization_ → root supervisor
-- **Root** → _authorized assignment_ → managed subtree`
+    prompt: "In Atto’s proposed lazy supervision model, a new tenant starts with no actors or supervisors. The application then asks to register Orders as its first top-level supervisor. Who creates the tenant’s root supervisor, and when?",
+    correct: ["The Atto runtime creates the root when it handles the request to register Orders, before attaching Orders to the root"],
+    alternatives: [
+      "The runtime creates the root as soon as the tenant starts, even if the tenant never uses supervision",
+      "Orders creates its own parent after it starts supervising actors",
+      "The runtime waits until an actor fails for the first time"
+    ],
+    hint: "Orders needs a parent as soon as it joins the supervision tree. Which event first creates that need?",
+    explanation: "Lazy creation means the runtime waits until it needs the root. Here, the first request to register a top-level supervisor triggers creation. The runtime creates one parentless root, attaches Orders beneath it, and reuses that root for later top-level supervisors in the same domain.",
+    diagram: `- **Tenant starts** → _no supervision requests yet_ → no root created
+- **Register Orders** → _runtime creates the root_ → Orders becomes its child
+- **Register Billing** → _runtime reuses the root_ → Billing joins Orders under the same root`
   },
   {
     level: "Easy",

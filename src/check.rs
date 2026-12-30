@@ -4929,9 +4929,11 @@ impl<'a> FnCx<'a> {
             }
             Stmt::Assign { name, value, pos } => {
                 // A write and a fresh local share TStmt::Set after lowering.
-                if self.value_region || self.declared_pure {
+                // A value conditional rejects even a local write. A pure fnc
+                // may update its own locals, which no caller can observe.
+                if self.value_region {
                     let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
-                    return Err(Diagnostic::new(*pos, code, "assignment in pure context"));
+                    return Err(Diagnostic::new(*pos, code, "assignment in a value conditional"));
                 }
                 if name == "_" {
                     return Err(Diagnostic::new(*pos, "E_WILDCARD_ASSIGNMENT",
@@ -6866,7 +6868,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
-            ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
+            ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos, e.is_short_circuit()),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
                 // A contextual constructor (Some/Ok/Err/None) needs the
@@ -7237,15 +7239,18 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline(never)]
-    fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
+    fn ternary(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos, short_circuit: bool) -> R<TE> {
+        // Short-circuit operands are not value arms, so they add no purity
+        // rule; inside a value conditional or pure fnc the outer rule applies.
+        if short_circuit { return self.check_value_region(c, a, b, pos, false); }
         let previous = std::mem::replace(&mut self.value_region, true);
-        let result = self.check_value_region(c, a, b, pos);
+        let result = self.check_value_region(c, a, b, pos, true);
         self.value_region = previous;
         result
     }
 
     #[inline(never)]
-    fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos) -> R<TE> {
+    fn check_value_region(&mut self, c: &Expr, a: &Expr, b: &Expr, pos: Pos, pure: bool) -> R<TE> {
         Ok({
             let c = self.cond(c, "ternary")?;
             let a = self.ternary_arm(a, matches!(&c.e, TExpr::Bool(false)))?;
@@ -7253,7 +7258,7 @@ impl<'a> FnCx<'a> {
             let b = self.ternary_arm(b, matches!(&c.e, TExpr::Bool(true)))?;
             // Check resolved operands before folding. Compiler-generated joins
             // for unrelated control flow do not enter this source checker.
-            if ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
+            if pure && ![&c, &a, &b].into_iter().all(|e| pure_expr(e, &self.g.pure_indices)) {
                 let code = if self.declared_pure { "E_PURE" } else { "E_IF_EFFECT" };
                 return Err(Diagnostic::new(pos, code,
                     "value conditions and branches require verified pure expressions"));

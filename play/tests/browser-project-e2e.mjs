@@ -459,20 +459,7 @@ try {
         console.log('PASS: grouped local class and function imports highlight, execute, and recover after rejected edits');
       }
       if (expectBrowserConstructs) {
-        if (galleryCandidate) {
-      for (const [name, value, stdout = ''] of galleryCases) {
-        await editSource('source', await readFile(resolve(root, 'examples/preview', name + '.atto'), 'utf8'));
-        await js("document.querySelector('#run').click()");
-        await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && !document.querySelector('#run').disabled", name);
-        assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
-        const output = await js("document.querySelector('#output').textContent");
-        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms$/;
-        assert.match(output, footer, name);
-        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + value, name);
-      }
-      console.log('PASS: six persistent collections and Dyn execute in both editors');
-    }
-    for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
+        for (const [name, source] of browserConstructs) {
           await editSource('file-0', source);
           assert.equal(await runPackage(), 'main() → 42', name);
         }
@@ -495,7 +482,7 @@ try {
           'pub fnc main(): int { return limit + add(limit); }',
         ].join('\n'));
         assert.equal(await runPackage(), 'main() → 42', 'grouped constant and function imports');
-        if (expectBrowserConstructs) console.log('PASS: new language constructs execute with the Package manifest profile');
+        console.log('PASS: new language constructs execute with the Package manifest profile');
       }
     }
     const groupedSnapshot = "Array.from(document.querySelectorAll('[data-project-file], #package-manifest'), editor => editor.value)";

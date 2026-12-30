@@ -948,6 +948,9 @@ impl Declarations {
         for (unit, module) in result.units.iter().enumerate() {
             for class in &module.classes {
                 let id = result.classes.len();
+                if id == MAX_CLASSES {
+                    return Err(error("nominal class graph limit"));
+                }
                 if result
                     .class_names
                     .insert((unit, class.name.clone()), id)

@@ -28,6 +28,7 @@ pub(crate) struct SourceModule<'a> {
 pub(crate) struct Actor {
     pub(crate) name: String,
     pub(crate) isolated: bool,
+    pub(crate) unary: bool,
     pub(crate) terminal: bool,
     pub(crate) fields: Vec<i64>,
     pub(crate) actions: Vec<Action>,
@@ -103,6 +104,8 @@ impl<'a> HttpParser<'a> {
             "Future",
             "ActorMail",
             "HttpExchange",
+            "HttpRequest",
+            "HttpResponse",
             "http",
         ];
         if RESERVED.contains(&name.as_str())
@@ -169,6 +172,28 @@ impl<'a> HttpParser<'a> {
         }
         Err(format!("{PROFILE}: unknown String binding {name}"))
     }
+    fn unary_text(&mut self, mail: &str, body: Option<&str>) -> Result<Text, String> {
+        if matches!(self.0.current, Token::Quoted(_)) {
+            return Ok(Text::Literal(self.literal()?));
+        }
+        let name = self.name()?;
+        if Some(name.as_str()) == body {
+            return Ok(Text::Body);
+        }
+        if name != mail {
+            return Err(format!("{PROFILE}: unknown typed request binding"));
+        }
+        self.punct(b'.')?;
+        self.word("value")?;
+        self.punct(b'.')?;
+        match self.name()?.as_str() {
+            "method" => Ok(Text::Method),
+            "target" => Ok(Text::Target),
+            _ => Err(format!(
+                "{PROFILE}: unsupported unary request text property"
+            )),
+        }
+    }
 }
 
 /// The linked helper must be a real public, call-scoped mutable response
@@ -234,6 +259,80 @@ fn forwarder(unit: &SourceModule<'_>) -> Result<(String, String), String> {
     Ok((name, content_type))
 }
 
+fn parse_unary(mut p: HttpParser<'_>) -> Result<Actor, String> {
+    p.word("http")?;
+    p.word("actor")?;
+    let name = p.name()?;
+    p.word("receives")?;
+    p.word("HttpRequest")?;
+    p.word("sends")?;
+    p.word("HttpResponse")?;
+    p.word("as")?;
+    p.word("suspends")?;
+    p.word("receive")?;
+    p.punct(b'(')?;
+    p.word("ActorMail")?;
+    p.punct(b'<')?;
+    p.word("HttpRequest")?;
+    p.punct(b'>')?;
+    let mail = p.name()?;
+    p.punct(b')')?;
+    if !p.take_punct(b':')? {
+        p.word("->")?;
+    }
+    p.word("HttpResponse")?;
+    p.punct(b'{')?;
+    let mut actions = Vec::new();
+    let body_binding = if p.take_word("val")? {
+        let body = p.name()?;
+        if body == mail {
+            return Err(format!("{PROFILE}: unary body binding shadows the request"));
+        }
+        p.punct(b'=')?;
+        p.word("await")?;
+        p.binding(&mail)?;
+        p.punct(b'.')?;
+        p.word("value")?;
+        p.punct(b'.')?;
+        p.word("body_text")?;
+        p.zero_args()?;
+        p.punct(b';')?;
+        actions.push(Action::Body);
+        Some(body)
+    } else {
+        None
+    };
+    p.word("return")?;
+    p.word("http")?;
+    p.punct(b'.')?;
+    p.word("response")?;
+    p.punct(b'(')?;
+    let status = p.number()?;
+    if !(200..=599).contains(&status) {
+        return Err(format!("{PROFILE}: invalid HTTP status"));
+    }
+    p.punct(b',')?;
+    let content_type = p.literal()?;
+    p.punct(b',')?;
+    let body = p.unary_text(&mail, body_binding.as_deref())?;
+    p.punct(b')')?;
+    p.punct(b';')?;
+    p.punct(b'}')?;
+    p.word("end")?;
+    p.end()?;
+    Ok(Actor {
+        name,
+        isolated: false,
+        unary: true,
+        terminal: false,
+        fields: Vec::new(),
+        actions,
+        status,
+        content_type,
+        body,
+    })
+}
+
 pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, String> {
     let mut helpers = HashMap::new();
     for unit in units {
@@ -244,6 +343,14 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
     }
     let mut p = HttpParser::new(source)?;
     p.word("define")?;
+    if p.take_word("unary")? {
+        if !helpers.is_empty() {
+            return Err(format!(
+                "{PROFILE}: unary response must return one typed HttpResponse"
+            ));
+        }
+        return parse_unary(p);
+    }
     let isolated = p.take_word("isolated")?;
     if !isolated {
         p.take_word("shared")?;
@@ -432,6 +539,7 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
     Ok(Actor {
         name,
         isolated,
+        unary: false,
         terminal,
         fields,
         actions,
@@ -472,6 +580,40 @@ mod tests {
             local_name: "wire",
             expected_namespace: None,
             source,
+        }
+    }
+    const UNARY: &str = r#"
+        define unary http actor UnaryEcho receives HttpRequest sends HttpResponse as
+          susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+            val body = await mail.value.body_text();
+            return http.response(200, "text/plain; charset=utf-8", body);
+          }
+        end
+    "#;
+    #[test]
+    fn unary_receive_owns_one_typed_return() {
+        let actor = parse(UNARY, &[]).unwrap();
+        assert!(actor.unary && !actor.terminal && !actor.isolated);
+        assert!(matches!(actor.body, Text::Body));
+        assert!(matches!(actor.actions.as_slice(), [Action::Body]));
+        for (before, after) in [
+            (" sends HttpResponse", ""),
+            ("ActorMail<HttpRequest>", "ActorMail<String>"),
+            (": HttpResponse", ": void"),
+            ("return http.response", "await http.response"),
+            ("return http.response", "return http.respond"),
+            ("mail.value.body_text()", "http.claim(mail.value)"),
+            ("val body", "val mail"),
+            ("return http.response", "self.end(); return http.response"),
+            (
+                "return http.response",
+                "val other = http.claim(mail.value); return http.response",
+            ),
+        ] {
+            assert!(
+                parse(&UNARY.replace(before, after), &[]).is_err(),
+                "admitted {after}"
+            );
         }
     }
     #[test]

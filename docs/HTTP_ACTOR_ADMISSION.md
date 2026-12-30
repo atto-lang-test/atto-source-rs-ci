@@ -42,3 +42,13 @@ checks require one authenticated exchange and one awaited response. General
 actor/module bodies, additional actor concurrency profiles, application
 supervisor assembly and arbitrary HTTP response construction require further
 compiler support. The scalar entry points retain their admission tests above.
+
+The typed unary role is admitted using `define unary http actor Name
+receives HttpRequest sends HttpResponse`. Its `receive(ActorMail<HttpRequest>
+mail)` returns exactly one `HttpResponse` through `http.response(...)`. The
+compiler emits the runtime's authenticated unary claim and return calls and
+`http_unary=1` metadata. Ordinary actors advertise `http_unary=0` and
+retain their existing exchange claim and respond ABI. The transport stages
+the unary response until the native receive frame successfully completes.
+The initial typed unary profile supports a literal response or an awaited
+request body, and exposes only immutable request method and target text.

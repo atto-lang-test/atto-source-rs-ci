@@ -62,15 +62,17 @@ struct Imports {
     load: FuncId,
     pop: FuncId,
     claim: FuncId,
+    unary_claim: Option<FuncId>,
     body: FuncId,
     header: FuncId,
     respond: FuncId,
+    unary_return: Option<FuncId>,
     terminal: FuncId,
     literal: FuncId,
     healthy: FuncId,
 }
 impl Imports {
-    fn new(m: &mut ObjectModule) -> Result<Self, String> {
+    fn new(m: &mut ObjectModule, unary: bool) -> Result<Self, String> {
         let mut import =
             |name: &str, p: &[cranelift_codegen::ir::Type], r: &[cranelift_codegen::ir::Type]| {
                 declare(m, name, Linkage::Import, p, r)
@@ -89,6 +91,15 @@ impl Imports {
             load: import("oreslang_source_actor_frame_load_string", &[I64], &[I32])?,
             pop: import("oreslang_source_actor_frame_pop", &[], &[I32])?,
             claim: import("oreslang_source_actor_frame_http_claim", &[I64; 3], &[I32])?,
+            unary_claim: if unary {
+                Some(import(
+                    "oreslang_source_actor_frame_http_claim_unary",
+                    &[I64; 2],
+                    &[I32],
+                )?)
+            } else {
+                None
+            },
             body: import("oreslang_source_actor_frame_http_body_text", &[I64], &[I32])?,
             header: import(
                 "oreslang_source_actor_frame_http_set_header",
@@ -100,6 +111,15 @@ impl Imports {
                 &[I64; 3],
                 &[I32],
             )?,
+            unary_return: if unary {
+                Some(import(
+                    "oreslang_source_actor_frame_http_return",
+                    &[I64; 3],
+                    &[I32],
+                )?)
+            } else {
+                None
+            },
             terminal: import(
                 "oreslang_source_actor_frame_http_end_after_response",
                 &[],
@@ -240,9 +260,11 @@ fn emit_receive(
     let store = reference(imports.store);
     let load_mail = reference(imports.load);
     let claim = reference(imports.claim);
+    let unary_claim = imports.unary_claim.map(&mut reference);
     let read_body = reference(imports.body);
     let header = reference(imports.header);
     let respond = reference(imports.respond);
+    let unary_return = imports.unary_return.map(&mut reference);
     let terminal = reference(imports.terminal);
     let healthy = reference(imports.healthy);
     let pop = reference(imports.pop);
@@ -267,7 +289,15 @@ fn emit_receive(
     let token = load(&mut b, mail_slot);
     let method_slot = slot(&mut b);
     let target_slot = slot(&mut b);
-    let ok = call(&mut b, claim, &[token, method_slot, target_slot]);
+    let ok = if actor.unary {
+        call(
+            &mut b,
+            unary_claim.ok_or("missing typed unary claim ABI")?,
+            &[method_slot, target_slot],
+        )
+    } else {
+        call(&mut b, claim, &[token, method_slot, target_slot])
+    };
     guard(&mut b, ok, failed);
     let method = load(&mut b, method_slot);
     let target = load(&mut b, target_slot);
@@ -314,7 +344,12 @@ fn emit_receive(
     let status = value(&mut b, actor.status);
     let content_type = text.text(&mut b, &Text::Literal(actor.content_type.clone()))?;
     let body = text.text(&mut b, &actor.body)?;
-    let ok = call(&mut b, respond, &[status, content_type, body]);
+    let reply = if actor.unary {
+        unary_return.ok_or("missing typed unary response ABI")?
+    } else {
+        respond
+    };
+    let ok = call(&mut b, reply, &[status, content_type, body]);
     guard(&mut b, ok, failed);
     if actor.terminal {
         let ok = call(&mut b, terminal, &[]);
@@ -387,10 +422,16 @@ pub(crate) fn emit(actor: &Actor) -> Result<Vec<u8>, String> {
     if module.target_config().pointer_type() != I64 {
         return Err("native hosted HTTP requires a 64-bit target".into());
     }
-    let imports = Imports::new(&mut module)?;
+    let imports = Imports::new(&mut module, actor.unary)?;
     let prefix = format!("oreslang_actor_{}_", actor.name);
     emit_init(&mut module, &imports, actor, &prefix)?;
     emit_receive(&mut module, &imports, actor, &prefix)?;
+    emit_metadata(
+        &mut module,
+        &format!("{prefix}http_unary"),
+        I32,
+        i64::from(actor.unary),
+    )?;
     emit_metadata(
         &mut module,
         &format!("{prefix}http_terminal"),

@@ -1208,6 +1208,7 @@ impl Parser {
         Self::check_named_stage_profile(&self.toks)?;
         crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
+        self.lower_closed_receiver()?;
         let mut prog = Program::default();
         let mut globals = std::collections::BTreeSet::new();
         let mut decls = 0usize;
@@ -9878,3 +9879,5 @@ mod inherited_class_headers {
         }
     }
 }
+
+mod closed_receiver;

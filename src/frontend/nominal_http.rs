@@ -14,6 +14,10 @@ pub(crate) enum HttpOp {
     Listen,
     ServerPort,
     ServerActive,
+    ServerAccepted,
+    ServerRejected,
+    ServerCompleted,
+    ServerPeakActive,
     Accept,
     Shutdown,
     MailValue,
@@ -26,6 +30,7 @@ pub(crate) enum HttpOp {
     StateWriteText,
     UniqueId,
     Sleep,
+    Cooperate,
     FutureDiscard,
     Method,
     Target,
@@ -189,6 +194,10 @@ impl Checker<'_> {
             (Ty::HttpHandler, "reused") => (HttpOp::HandlerReused, Ty::Int),
             (Ty::HttpServer, "port") => (HttpOp::ServerPort, Ty::Int),
             (Ty::HttpServer, "active") => (HttpOp::ServerActive, Ty::Int),
+            (Ty::HttpServer, "accepted") => (HttpOp::ServerAccepted, Ty::Int),
+            (Ty::HttpServer, "rejected") => (HttpOp::ServerRejected, Ty::Int),
+            (Ty::HttpServer, "completed") => (HttpOp::ServerCompleted, Ty::Int),
+            (Ty::HttpServer, "peak_active") => (HttpOp::ServerPeakActive, Ty::Int),
             (Ty::HttpExchange | Ty::HttpRequest, "method") => (HttpOp::Method, Ty::Text),
             (Ty::HttpExchange | Ty::HttpRequest, "target") => (HttpOp::Target, Ty::Text),
             (Ty::HttpExchange, "operation_id") => (HttpOp::OperationId, Ty::Text),
@@ -309,7 +318,7 @@ impl Checker<'_> {
         scope: &mut Scope,
         expression: &Expr,
     ) -> Result<TypedValue, String> {
-        if !self.signature.suspends {
+        if !self.can_suspend() {
             return Err(error("await in nonsuspending callable"));
         }
         let value = if let Expr::Name(name) = expression {

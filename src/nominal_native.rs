@@ -891,6 +891,9 @@ impl Lower<'_, '_> {
                 self.allocate_record(*schema, 0, &[tag, payload])?
             }
             Guest::Http(op, args) => self.http_operation(*op, args)?,
+            Guest::ActorInline(_, _) => {
+                return Err("E_HTTP_ACTOR_INLINE_REQUIRES_CONTINUATION".into());
+            }
             Guest::StateGuard(body, result) => {
                 if self.actor_heap.is_none() || self.statements(body)? {
                     return Err("E_HTTP_ACTOR_STATE_GUARD".into());
@@ -1189,7 +1192,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
             collect_expr(yes, texts, calls);
             collect_expr(no, texts, calls);
         }
-        Guest::StateGuard(body, value) => {
+        Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
             collect_code(body, texts, calls);
             collect_expr(value, texts, calls);
         }

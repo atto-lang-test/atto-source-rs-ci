@@ -171,6 +171,7 @@ struct RawActor {
     fields: Vec<RawField>,
     receive_effects: (bool, bool),
     init: Option<(RawFunction, (bool, bool))>,
+    members: Vec<(RawFunction, (bool, bool))>,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +215,7 @@ enum Stmt {
     Loop(Vec<Stmt>),
     Break,
     Panic(Expr),
+    Cooperate,
     Try(Vec<Stmt>, String, Vec<Stmt>),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -731,6 +733,10 @@ impl Parser {
                 let catch = self.statements(&["}"], depth + 1)?;
                 self.need("}")?;
                 Stmt::Try(body, failure, catch)
+            } else if self.eat("rt") {
+                self.need("cooperate")?;
+                self.need(";")?;
+                Stmt::Cooperate
             } else if self.eat("panic") {
                 let failure = self.expr(0, 0)?;
                 self.need(";")?;
@@ -998,8 +1004,43 @@ impl Parser {
         } else {
             None
         };
-        let suspends = self.eat("susp");
-        self.need("receive")?;
+        let mut members = Vec::new();
+        let suspends = loop {
+            let suspends = self.eat("susp") || self.eat("suspends");
+            if self.eat("receive") {
+                break suspends;
+            }
+            self.eat("fnc");
+            let name = self.name()?;
+            let (params, _) = self.parameters(false)?;
+            if !self.eat(":") {
+                self.need("->")?;
+            }
+            let result = self.ty(0)?;
+            let effects = self.actor_effects()?;
+            self.need("{")?;
+            let body = self.statements(&["}"], 0)?;
+            self.need("}")?;
+            if members.iter().any(|(member, _): &(RawFunction, _)| {
+                member.name == name && member.params.len() == params.len()
+            }) {
+                return Err(error("duplicate actor member"));
+            }
+            members.push((
+                RawFunction {
+                    name,
+                    public: false,
+                    receiver_mut: false,
+                    routine: false,
+                    suspends,
+                    static_method: false,
+                    params,
+                    result,
+                    body,
+                },
+                effects,
+            ));
+        };
         let (params, _) = self.parameters(false)?;
         if !self.eat(":") {
             self.need("->")?;
@@ -1030,6 +1071,7 @@ impl Parser {
             fields,
             receive_effects,
             init,
+            members,
         })
     }
     fn actor_effects(&mut self) -> Result<(bool, bool), String> {
@@ -1284,6 +1326,7 @@ pub(crate) enum Value {
     Http(HttpOp, Vec<Value>),
     Await(Ty, Box<Value>),
     StateGuard(Vec<Instruction>, Box<Value>),
+    ActorInline(Vec<Instruction>, Box<Value>),
     ArrayPop(i64, Box<Value>),
 }
 pub(crate) enum Instruction {
@@ -1433,6 +1476,7 @@ pub(crate) struct ActorSignature {
     pub(crate) init: Option<usize>,
     receive_effects: (bool, bool),
     init_effects: (bool, bool),
+    members: Vec<(RawFunction, (bool, bool))>,
 }
 struct Declarations {
     units: Vec<RawUnit>,
@@ -2020,6 +2064,7 @@ impl Declarations {
                     init,
                     receive_effects: actor.receive_effects,
                     init_effects,
+                    members: actor.members,
                 });
             }
         }
@@ -2098,11 +2143,17 @@ struct Checker<'a> {
     uses_pop: bool,
     claimed_http: bool,
     state_guard: Option<(String, bool)>,
+    actor_member_stack: Vec<String>,
+    member_effects: Option<(bool, bool)>,
+    member_suspends: Option<bool>,
     loop_depth: usize,
     temporary_loans: HashSet<usize>,
     temporary_exclusive: HashSet<usize>,
 }
 impl Checker<'_> {
+    fn can_suspend(&self) -> bool {
+        self.member_suspends.unwrap_or(self.signature.suspends)
+    }
     fn coerce(&self, value: TypedValue, expected: Ty) -> Result<TypedValue, String> {
         if value.ty == expected {
             return Ok(value);
@@ -2432,6 +2483,7 @@ impl Checker<'_> {
                 matches!(receiver.as_ref(), Expr::Name(binding) if binding == name)
                     && Self::guard_expression_allowed(rhs)
             }
+            Stmt::Let(_, _, value, _) => Self::guard_expression_allowed(value),
             Stmt::If(condition, yes, no) => {
                 Self::guard_expression_allowed(condition)
                     && Self::guard_statements_allowed(name, yes)
@@ -2462,22 +2514,25 @@ impl Checker<'_> {
             .actor
             .ok_or_else(|| error("state guard outside actor"))?;
         let declared = &self.declarations.actors[actor];
-        let effects = if self.signature.name.starts_with("$actor_init_") {
-            declared.init_effects
-        } else {
-            declared.receive_effects
-        };
+        let effects = self.member_effects.unwrap_or_else(|| {
+            if self.signature.name.starts_with("$actor_init_") {
+                declared.init_effects
+            } else {
+                declared.receive_effects
+            }
+        });
         if (write && !effects.1) || (!write && !effects.0) {
             return Err(error("critical state loan lacks the declared effect"));
         }
         self.state_guard = Some((name.to_owned(), write));
         let lowered = (|| {
-            let (instructions, returned) = self.statements(scope, body)?;
+            let mut guard_scope = scope.clone();
+            let (instructions, returned) = self.statements(&mut guard_scope, body)?;
             if returned {
                 return Err(error("critical state arm cannot return from receive"));
             }
             let output = match result {
-                Some(value) => self.expression(scope, value)?,
+                Some(value) => self.expression(&mut guard_scope, value)?,
                 None => TypedValue::plain(Ty::Void, Value::Int(0)),
             };
             if !matches!(output.ty, Ty::Void | Ty::Int | Ty::Bool | Ty::Text) {
@@ -2794,7 +2849,7 @@ impl Checker<'_> {
             }
             Expr::Sleep(duration) => {
                 if self.signature.actor.is_none()
-                    || !self.signature.suspends
+                    || !self.can_suspend()
                     || self.state_guard.is_some()
                 {
                     return Err(error(
@@ -2856,6 +2911,97 @@ impl Checker<'_> {
             _ => Ok(None),
         }
     }
+    fn actor_member_call(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<TypedValue, String> {
+        let actor = self
+            .signature
+            .actor
+            .ok_or_else(|| error("actor member outside actor"))?;
+        let (member, effects) = self.declarations.actors[actor]
+            .members
+            .iter()
+            .find(|(member, _)| member.name == name && member.params.len() == args.len())
+            .cloned()
+            .ok_or_else(|| error(format!("unknown actor member {name}")))?;
+        if self.state_guard.is_some()
+            || (member.suspends && !self.can_suspend())
+            || self.actor_member_stack.iter().any(|entry| entry == name)
+        {
+            return Err(error(
+                "actor member suspension or recursive call is not admitted",
+            ));
+        }
+        let result_ty = self
+            .declarations
+            .resolve_type(self.signature.unit, &member.result)?;
+        if !matches!(result_ty, Ty::Void | Ty::Bool | Ty::Int | Ty::Text) {
+            return Err(error(
+                "native actor member currently requires scalar result",
+            ));
+        }
+        let mut member_scope = Scope::new();
+        let mut prefix = Vec::new();
+        for (param, arg) in member.params.iter().zip(args) {
+            let ty = self
+                .declarations
+                .resolve_type(self.signature.unit, &param.ty)?;
+            if ty.owner() || param.loan != Loan::Default {
+                return Err(error(
+                    "native actor member currently requires scalar parameters",
+                ));
+            }
+            let value = self.expression(scope, arg)?.expect(ty, false)?;
+            let slot = self.bind(
+                &mut member_scope,
+                param.name.clone(),
+                ty,
+                Access::Copy,
+                BindingFlavor::Read,
+                None,
+            )?;
+            prefix.push(Instruction::Let(slot, value));
+        }
+        self.actor_member_stack.push(name.to_owned());
+        let previous_effects = self.member_effects.replace(effects);
+        let previous_suspend = self.member_suspends.replace(member.suspends);
+        let lowered = (|| {
+            let mut body = member.body;
+            let result = match body.last() {
+                Some(Stmt::Return(_)) => match body.pop().unwrap() {
+                    Stmt::Return(value) => value,
+                    _ => unreachable!(),
+                },
+                _ => None,
+            };
+            let (mut instructions, returned) = self.statements(&mut member_scope, &body)?;
+            if returned {
+                return Err(error(
+                    "actor member native profile requires terminal local return",
+                ));
+            }
+            prefix.append(&mut instructions);
+            let value = match result {
+                Some(value) => self
+                    .expression_expected(&mut member_scope, &value, Some(result_ty))?
+                    .expect(result_ty, false)?,
+                None if result_ty == Ty::Void => Value::Int(0),
+                None => return Err(error("actor member missing return")),
+            };
+            Ok(TypedValue::plain(
+                result_ty,
+                Value::ActorInline(prefix, Box::new(value)),
+            ))
+        })();
+        self.member_effects = previous_effects;
+        self.member_suspends = previous_suspend;
+        self.actor_member_stack.pop();
+        lowered
+    }
+
     fn call(
         &mut self,
         scope: &mut Scope,
@@ -2909,6 +3055,11 @@ impl Checker<'_> {
                     && self.signature.actor.is_some()
                 {
                     return self.actor_end(args);
+                }
+                if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "self")
+                    && self.signature.actor.is_some()
+                {
+                    return self.actor_member_call(scope, name, args);
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "stdio")
                     && name == "println"
@@ -3439,6 +3590,19 @@ impl Checker<'_> {
                     returned = body_returns && catch_returns;
                     result.push(Instruction::Try(body, failure_slot, catch));
                 }
+                Stmt::Cooperate => {
+                    if self.signature.actor.is_none()
+                        || !self.can_suspend()
+                        || self.state_guard.is_some()
+                    {
+                        return Err(error("rt cooperate requires a suspendable actor frame"));
+                    }
+                    self.uses_http = true;
+                    result.push(Instruction::Eval(Value::Await(
+                        Ty::Void,
+                        Box::new(Value::Http(HttpOp::Cooperate, Vec::new())),
+                    )));
+                }
                 Stmt::Panic(expression) => {
                     let Expr::New(ty, args) = expression else {
                         return Err(error("panic requires an Error"));
@@ -3641,6 +3805,9 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
             uses_pop: false,
             claimed_http: false,
             state_guard: None,
+            actor_member_stack: Vec::new(),
+            member_effects: None,
+            member_suspends: None,
             loop_depth: 0,
             temporary_loans: HashSet::new(),
             temporary_exclusive: HashSet::new(),

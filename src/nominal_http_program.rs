@@ -706,9 +706,9 @@ fn emit_root_retire(
 
 fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
     match expression {
-        Guest::StateGuard(body, value) => {
-            statement_reads(body, reads);
+        Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
             local_reads(value, reads);
+            statement_reads(body, reads);
         }
         Guest::Local(index) => {
             reads.insert(*index);
@@ -914,11 +914,16 @@ impl ActorLower<'_, '_, '_> {
         expression: &Guest,
         live_after: &BTreeSet<usize>,
     ) -> Result<Value, String> {
-        if let Guest::Http(HttpOp::Sleep, args) = expression {
-            if ty != Ty::Void || args.len() != 1 {
+        if let Guest::Http(op @ (HttpOp::Sleep | HttpOp::Cooperate), args) = expression {
+            let cooperative = *op == HttpOp::Cooperate;
+            if ty != Ty::Void || args.len() != usize::from(!cooperative) {
                 return Err("E_HTTP_TIMER_TYPE".into());
             }
-            let delay = self.lower.expression(&args[0])?;
+            let delay = if cooperative {
+                None
+            } else {
+                Some(self.lower.expression(&args[0])?)
+            };
             let mut live = Vec::new();
             for index in live_after {
                 if !self.initialized.contains(index) {
@@ -933,14 +938,17 @@ impl ActorLower<'_, '_, '_> {
             }
             let (pc, resume) = self.resumes.add(self.lower.builder)?;
             let pc = constant(self.lower.builder, pc);
-            let function = self
+            let runtime = self
                 .lower
                 .imports
                 .http
                 .as_ref()
-                .ok_or("E_HTTP_ACTOR_RUNTIME")?
-                .timer_suspend;
-            let status = call(self.lower.builder, function, &[delay, pc]);
+                .ok_or("E_HTTP_ACTOR_RUNTIME")?;
+            let status = if let Some(delay) = delay {
+                call(self.lower.builder, runtime.timer_suspend, &[delay, pc])
+            } else {
+                call(self.lower.builder, runtime.cooperate_suspend, &[pc])
+            };
             self.lower.http_status(status);
             self.cleanup()?;
             self.lower.builder.switch_to_block(resume);
@@ -1050,6 +1058,23 @@ impl ActorLower<'_, '_, '_> {
             _ => Err(format!("E_HTTP_ACTOR_AWAIT_TYPE {ty:?}")),
         }
     }
+    fn inline_actor_member(
+        &mut self,
+        body: &[Instruction],
+        value: &Guest,
+        after: &BTreeSet<usize>,
+    ) -> Result<Value, String> {
+        let mut live = after.clone();
+        local_reads(value, &mut live);
+        if self.statements(body, &live)? {
+            return Err("E_HTTP_ACTOR_INLINE_TERMINATOR".into());
+        }
+        match value {
+            Guest::ActorInline(body, value) => self.inline_actor_member(body, value, after),
+            Guest::Await(ty, value) => self.await_value(*ty, value, after),
+            _ => self.lower.expression(value),
+        }
+    }
     fn statements(
         &mut self,
         code: &[Instruction],
@@ -1071,6 +1096,16 @@ impl ActorLower<'_, '_, '_> {
                 }
                 Instruction::Eval(Guest::Await(ty, future)) => {
                     self.await_value(*ty, future, &live)?;
+                }
+                Instruction::Let(index, Guest::ActorInline(body, value))
+                | Instruction::Set(index, Guest::ActorInline(body, value)) => {
+                    live.remove(index);
+                    let result = self.inline_actor_member(body, value, &live)?;
+                    self.lower.store_local(*index, result)?;
+                    self.initialized.insert(*index);
+                }
+                Instruction::Eval(Guest::ActorInline(body, value)) => {
+                    self.inline_actor_member(body, value, &live)?;
                 }
                 Instruction::Let(index, value) | Instruction::Set(index, value) => {
                     let value = self.lower.expression(value)?;
@@ -1540,7 +1575,7 @@ fn emit_actor<'a>(
 
 fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
     match value {
-        Guest::StateGuard(body, value) => {
+        Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
             http_statement_ops(body, ops);
             http_expression_ops(value, ops);
         }
@@ -1733,4 +1768,26 @@ mod tests {
             assert!(nominal_frontend::parse(&source, &[]).is_err(), "{source}");
         }
     }
+    #[test]
+    fn suspension_capable_actor_member_uses_current_receive_continuation() {
+        let valid = "
+            define actor Probe as
+              suspends checkpoint(int value): int {
+                rt cooperate;
+                return value + 1;
+              }
+              suspends receive(ActorMail<String> mail): void {
+                val request = http.claim(mail.value);
+                val result = self.checkpoint(41);
+                await request.respond(200, "text/plain", to_string(result));
+                return;
+              }
+            end
+            pub susp fnc main(): void { return; }";
+        let program = nominal_frontend::parse(valid, &[]).expect("suspends actor member");
+        assert!(super::super::emit(&program).expect("compiled member continuation").len() > 1000);
+        let invalid = valid.replace("suspends checkpoint", "checkpoint");
+        assert!(nominal_frontend::parse(&invalid, &[]).is_err());
+    }
+
 }

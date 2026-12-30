@@ -33,6 +33,7 @@ pub(super) struct HttpImports<T> {
     pub(super) actor_store: T,
     pub(super) actor_load: T,
     pub(super) timer_suspend: T,
+    pub(super) cooperate_suspend: T,
     pub(super) state_init_scalar: T,
     pub(super) state_init_text: T,
 }
@@ -49,6 +50,10 @@ fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
         Listen => ("ores_source_http_listen", 5, true),
         ServerPort => ("ores_source_http_server_port", 1, true),
         ServerActive => ("ores_source_http_server_active", 1, true),
+        ServerAccepted => ("ores_source_http_server_accepted", 1, true),
+        ServerRejected => ("ores_source_http_server_rejected", 1, true),
+        ServerCompleted => ("ores_source_http_server_completed", 1, true),
+        ServerPeakActive => ("ores_source_http_server_peak_active", 1, true),
         Claim => ("ores_source_http_actor_claim", 1, true),
         UnaryResponse => ("ores_source_http_unary_response", 3, true),
         ActorEnd => ("ores_source_http_actor_end", 0, false),
@@ -89,7 +94,7 @@ fn operation_spec(op: HttpOp) -> Option<(&'static str, usize, bool)> {
         WriteText => ("ores_source_http_exchange_write_text", 2, true),
         Finish => ("ores_source_http_exchange_finish", 1, true),
         Abort => ("ores_source_http_exchange_abort", 1, false),
-        MailValue | Accept | Shutdown | Sleep => return None,
+        MailValue | Accept | Shutdown | Sleep | Cooperate => return None,
     })
 }
 impl HttpImports<FuncId> {
@@ -154,6 +159,7 @@ impl HttpImports<FuncId> {
             actor_store: import("oreslang_source_actor_frame_http_store_local", 2)?,
             actor_load: import("oreslang_source_actor_frame_http_load_local", 2)?,
             timer_suspend: import("oreslang_source_actor_frame_http_suspend_timer", 2)?,
+            cooperate_suspend: import("oreslang_source_actor_frame_http_suspend_cooperate", 1)?,
             state_init_scalar,
             state_init_text,
         })
@@ -201,6 +207,7 @@ impl HttpImports<FuncId> {
             actor_store: reference(self.actor_store),
             actor_load: reference(self.actor_load),
             timer_suspend: reference(self.timer_suspend),
+            cooperate_suspend: reference(self.cooperate_suspend),
             state_init_scalar: reference(self.state_init_scalar),
             state_init_text: reference(self.state_init_text),
         }

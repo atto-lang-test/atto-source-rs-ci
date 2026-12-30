@@ -59,7 +59,9 @@ entry authenticates the hidden mailbox envelope through its logical frame
 before exposing source-visible exchange/request capabilities. Sealed state guards validate declared read/write effects and lower checked
 actor-owned scalar and copied UTF-8 fields under the current carrier
 turn. Timer awaits preserve invocation-local state across authenticated
-scheduler wakes. Source HTTP binary streaming maps bounded native chunks
+scheduler wakes. Private scalar actor member calls lower within the current
+receive's continuation, including an explicit cooperative handoff through
+the shared scheduler. Source HTTP binary streaming maps bounded native chunks
 to checked Array<int> values, with exact byte conversion and live-owner
 analysis across physical response waits. Current chunk scratch is bounded
 to 64 KiB; the HTTP transport owns the full configured body limit.

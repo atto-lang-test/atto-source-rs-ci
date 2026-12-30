@@ -214,3 +214,7 @@ The independent options `ATTO_EXPECT_NEGATED_CONDITIONALS=1` and
 `ATTO_EXPECT_GENERIC_DEFAULTS=1` add the negated conditional and generic
 default examples respectively. Each runs the same checked-in source in both
 editors and requires an empty stdout and a return value of 42.
+
+Set `ATTO_EXPECT_OPTIONAL_STRING=1` to check the three exact greetings for
+an omitted argument, an explicit None and a supplied Some. The caller wraps
+the string explicitly as required by the [optional argument contract](https://github.com/atto-lang/atto-spec/blob/9e2c61d81bfcd3edde39a6b1d971da6adb609a2d/spec/27-optional-and-named-arguments.md).

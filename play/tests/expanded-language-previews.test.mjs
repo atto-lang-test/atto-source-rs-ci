@@ -12,7 +12,7 @@ const required = {
   'unary-actor-replies': ['unary http actor', 'respond_with(response)', 'send_back(response)', 'INVALID:'],
   'channel-operators': ['<< writes', '>> reads', 'c << 42', '(c >>)'],
   'caret-return': ['guard x > 0', '^ Err(', '^ Ok(', 'INVALID:'],
-  'optional-omittable': ['string? name?', 'greet()', 'greet("Atto")', 'INVALID:'],
+  'optional-omittable': ['string? name?', 'name is omitted', 'greet()', 'greet(None)', 'greet(Some("Atto"))', 'INVALID:'],
   'susp-shorthand': ['susp fnc', 'suspends fnc', 'susp |x|', 'INVALID:'],
   'timers-sleep': ['await sleeper(100ms)', 'sleep_blocking(100ms)', 'INVALID:'],
   symbols: ['#ready', '#running', 'Symbol state', 'INVALID:'],

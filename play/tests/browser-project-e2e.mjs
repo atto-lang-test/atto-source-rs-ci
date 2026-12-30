@@ -41,6 +41,9 @@ const galleryCases = process.env.ATTO_EXPECT_COLLECTION_GALLERY === '1' ? [
 ] : [];
 if (process.env.ATTO_EXPECT_GENERIC_DEFAULTS === '1') galleryCases.push(['generic-defaults', 42]);
 if (process.env.ATTO_EXPECT_NEGATED_CONDITIONALS === '1') galleryCases.push(['ifnot-unless-guard', 42]);
+if (process.env.ATTO_EXPECT_OPTIONAL_STRING === '1') {
+  galleryCases.push(['optional-omittable', 0, 'Hello, guest\nHello, stranger\nHello, Atto\n']);
+}
 const galleryCandidate = galleryCases.length > 0;
 if (galleryCandidate) assert.ok(candidate && expectProject, 'gallery checks require a project candidate');
 const browserConstructs = [

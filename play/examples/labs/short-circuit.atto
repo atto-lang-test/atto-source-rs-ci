@@ -4,7 +4,7 @@ fnc admits(int size): bool {
 }
 
 pub fnc main(): int {
-  if admits(-9223372036854775807) then return -1; fi
-  if admits(4) then return 1; fi
+  if admits(-9223372036854775807) do return -1; fi
+  if admits(4) do return 1; fi
   return 0;
 }

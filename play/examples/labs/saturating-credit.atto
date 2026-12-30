@@ -1,7 +1,7 @@
 // Checked arithmetic • cap before adding
 fnc credit(int balance, int amount, int limit): int {
   // Inputs satisfy 0 <= balance <= limit and amount >= 0.
-  if amount > limit - balance then return limit; fi
+  if amount > limit - balance do return limit; fi
   return balance + amount;
 }
 

@@ -1,9 +1,9 @@
 // atto-common-source@18dfa911 stdlib/alloc/stats.atto
-// Scalar helper using the browser conditional spelling.
+// Reject inconsistent free-space measurements before subtracting.
 pub fnc fragmented_free_bytes(int free_bytes,
                               int largest_free_extent): int {
   if free_bytes < 0 || largest_free_extent < 0 ||
-     largest_free_extent > free_bytes then
+     largest_free_extent > free_bytes do
     return -1;
   fi
   return free_bytes - largest_free_extent;

@@ -3,13 +3,13 @@
 // Replace old file content under a tenant-wide size limit. No mutation occurs.
 // Host must prove old_bytes and used_bytes are for the SAME tenant/file snapshot.
 pub fnc fs_text_replacement_admissible(int old_bytes, int new_bytes, int used_bytes, int total_limit): bool {
-  if old_bytes < 0 then return false; fi
-  if new_bytes < 0 then return false; fi
-  if used_bytes < 0 then return false; fi
-  if total_limit < 0 then return false; fi
-  if old_bytes > used_bytes then return false; fi
-  if used_bytes > total_limit then return false; fi
-  if new_bytes > total_limit then return false; fi
+  if old_bytes < 0 do return false; fi
+  if new_bytes < 0 do return false; fi
+  if used_bytes < 0 do return false; fi
+  if total_limit < 0 do return false; fi
+  if old_bytes > used_bytes do return false; fi
+  if used_bytes > total_limit do return false; fi
+  if new_bytes > total_limit do return false; fi
   return new_bytes <= total_limit - (used_bytes - old_bytes);
 }
 

@@ -1,6 +1,6 @@
 // Result • reject an invalid port
 fnc port(int n): Result<int, string> {
-  if n < 1 || n > 65535 then return Err("out of range"); fi
+  if n < 1 || n > 65535 do return Err("out of range"); fi
   return Ok(n);
 }
 

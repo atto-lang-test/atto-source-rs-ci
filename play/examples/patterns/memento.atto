@@ -13,7 +13,7 @@ pub fnc main(): int {
     val writer = borrow! mut editor;
     writer.value = 99;
   }
-  if editor.save() eq 99 then
+  if editor.save() eq 99 do
     val restore = borrow! mut editor;
     restore.value = snapshot;
   fi

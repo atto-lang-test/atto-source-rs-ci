@@ -1,6 +1,6 @@
 // Caret return • skip invalid quantities
 fnc cost(int quantity): int {
-  if quantity < 1 then ^ 0; fi
+  if quantity < 1 do ^ 0; fi
   ^ quantity * 7;
 }
 

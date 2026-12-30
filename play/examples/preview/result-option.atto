@@ -6,14 +6,14 @@
 // See the trap preview for `trap checked_id(5)` and its outer Option layer.
 
 fnc validate_port(int port): Result<int, string> {
-  if port <= 0 then
+  if port <= 0 do
     return Err("port must be positive");
   fi
   return Ok(port);
 }
 
 fnc optional_port(bool present): Option<int> {
-  if !present then
+  if !present do
     return None;
   fi
   return Some(8080);

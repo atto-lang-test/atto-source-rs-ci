@@ -10,6 +10,6 @@ fnc increment(Counter counter): Counter { return new Counter(counter.value + 2);
 pub fnc main(): int {
   const old = new Counter(40);
   const updated = increment(copy!! old);
-  if old.value eq 40 then return updated.value; fi
+  if old.value eq 40 do return updated.value; fi
   return -1;
 }

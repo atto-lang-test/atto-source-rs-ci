@@ -8,7 +8,7 @@ pub fnc main(): int {
   let mut stock = new Stock();
   block {
     val reader = borrow! stock;
-    if reader.count() < 3 then return -1; fi
+    if reader.count() < 3 do return -1; fi
   }
   block {
     val writer = borrow! mut stock;

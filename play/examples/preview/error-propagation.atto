@@ -3,7 +3,7 @@
 // Validate both digits before constructing a two-digit identifier.
 // The first Err exits read_id immediately, before multiplication.
 fnc digit(int n): Result<int,string> {
-  if n < 0 || n > 9 then return Err("invalid digit"); fi
+  if n < 0 || n > 9 do return Err("invalid digit"); fi
   return Ok(n);
 }
 

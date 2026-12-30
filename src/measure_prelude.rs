@@ -13,7 +13,8 @@ pub(crate) fn requested(source: &str, tokens: &[Token]) -> bool {
     let ident = |t: &Token, expected: &str| matches!(&t.tok, Tok::Ident(n) if n == expected);
     // Do not seize general modules, user declarations, imports, methods or
     // ordinary comparisons. Only the file-leading public scalar main pilot.
-    if !matches!(tokens.get(..4), Some([a,b,c,d]) if ident(a,"pub") && ident(b,"fnc") && ident(c,"main") && d.tok==Tok::LParen) {
+    if !matches!(tokens.get(..7), Some([a,b,c,d,e,f,g]) if ident(a,"pub") && ident(b,"fnc") && ident(c,"main") && d.tok==Tok::LParen
+        && e.tok==Tok::RParen && f.tok==Tok::Arrow && ident(g,"int")) {
         return false;
     }
     let lines: Vec<_> = source.lines().collect();

@@ -273,3 +273,32 @@ Use current trusted bindings. The compiler does not discover keys, check
 online revocation or establish the freshness of offline metadata. The
 registry source and Atto identity mapping are local policy outside the
 signed payload. Test coverage uses a simulated registry transport.
+
+### Comparing a dependency upgrade
+
+```sh
+oresc --describe-header before/library.atto.h
+oresc --compare-headers before/library.atto.h after/library.atto.h
+```
+
+Both commands decode canonical headers for the current target. They need
+neither source nor object bytes. The declaration report projects the checked
+scalar ABI into explicit per-export parameter and result passing, execution,
+blocking, heap, trap, borrow and callback information. Unknown profiles fail
+decoding. This describes the interface's promises and does not prove the
+behavior of native code.
+
+The semantic digest covers provider, package, declared module, member and
+the scalar contract. The linkage digest covers target, ABI and actual linker
+symbol. Compare only matching provider, package, module and target identities.
+Results are sorted by export name.
+
+* Check references to removed or semantically changed exports.
+* Regenerate affected relocations for linkage changes, even if the source
+  contract is unchanged. A legacy v1 to v2 upgrade is one example.
+* Consider added exports when rechecking wildcard resolution or conflicts.
+* Refresh dependency selection when requires_changed is true.
+
+An empty diff can still mean a changed implementation. Verify the new
+artifact pin and relink when object bytes change. The reports provide
+inputs for an incremental driver and do not skip compilation by themselves.

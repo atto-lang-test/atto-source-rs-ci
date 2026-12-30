@@ -270,6 +270,26 @@ fn separate(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
+        match &raw_args[1..] {
+            [mode, path] if mode == "--describe-header" => {
+                println!(
+                    "{}",
+                    oreslang_source_rs::separate::describe_header(&bounded_read(path)?)?
+                );
+                return Ok(());
+            }
+            [mode, old, new] if mode == "--compare-headers" => {
+                println!(
+                    "{}",
+                    oreslang_source_rs::separate::compare_headers(
+                        &bounded_read(old)?,
+                        &bounded_read(new)?
+                    )?
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Some(mode @ ("--use-zed-lock" | "--use-zed-signed" | "--use-zed-registry")) =
             raw_args.get(1).map(String::as_str)
         {

@@ -922,14 +922,26 @@ impl Parser {
                 }
             }
         };
-        // The legacy signed rebind fixtures use an initial let/mut and
-        // direct writes. Keep the opt-in explicit-set profile independent.
-        if self.explicit_ssa
-            || (!self.unsigned
-                && !self.narrow_i32
-                && !self.guarded
-                && (self.word("let") || self.word("mut")))
-        {
+        // Use the versioned-local path for ordinary signed scalar bodies
+        // with a mutable declaration. Do not scan across function boundaries.
+        let mutable_body = !return_first
+            && !self.unsigned
+            && !self.narrow_i32
+            && !self.guarded
+            && self.tokens[self.cursor..]
+                .iter()
+                .take_while(|t| !matches!(t.kind, Kind::Return | Kind::RBrace | Kind::End))
+                .enumerate()
+                .any(|(i, t)| {
+                    (i == 0 || self.tokens[self.cursor + i - 1].kind == Kind::Semicolon)
+                        && t.kind == Kind::Identifier
+                        && matches!(t.text.as_str(), "let" | "mut")
+                        && matches!(
+                            self.tokens.get(self.cursor + i + 1).map(|v| v.kind),
+                            Some(Kind::Int | Kind::Identifier)
+                        )
+                });
+        if self.explicit_ssa || mutable_body {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
             return Ok(Function {
@@ -970,7 +982,7 @@ impl Parser {
             });
         }
         // A source-level immutable binding must never silently turn into a
-        // write; the Rust scalar compiler does not yet lower let/mut.
+        // write; mutable declarations take the separate SSA path.
         if let (Some(name), Some(op)) = (
             self.tokens.get(self.cursor),
             self.tokens.get(self.cursor + 1),
@@ -986,7 +998,7 @@ impl Parser {
                 return Err(ParseError {
                     offset: name.start,
                     class: "immutable_binding",
-                    message: "immutable binding cannot be reassigned; let/mut unsupported".into(),
+                    message: "immutable binding cannot be reassigned".into(),
                 });
             }
         }
@@ -1027,7 +1039,7 @@ impl Parser {
         })
     }
     // This profile is deliberately straight-line: no shadowing, mutable
-    // parameters, implicit assignments, branches, or loop joins.
+    // parameters, branches, or loop joins. The opt-in profile requires set.
     fn explicit_ssa_body(&mut self, params: &[String]) -> Result<(Vec<Local>, Expr), ParseError> {
         let mut current: HashMap<String, (bool, String)> = HashMap::new();
         for name in params {
@@ -1052,14 +1064,18 @@ impl Parser {
         let mut next_version = 0usize;
         let mut locals = Vec::new();
         while self.peek() != Some(Kind::Return) {
-            let direct = !self.explicit_ssa
+            let assignment = !self.explicit_ssa
                 && self.peek() == Some(Kind::Identifier)
-                && !self.word("let")
-                && !self.word("mut")
-                && !self.word("set")
-                && !self.scalar_type_ahead();
-            if direct || (self.explicit_ssa && self.word("set")) {
-                if !direct {
+                && match self.tokens.get(self.cursor + 1).map(|t| t.kind) {
+                    Some(Kind::Equals) => true,
+                    Some(Kind::Plus | Kind::Minus) => self
+                        .tokens
+                        .get(self.cursor + 2)
+                        .is_some_and(|t| t.kind == Kind::Equals),
+                    _ => false,
+                };
+            if (self.explicit_ssa && self.word("set")) || assignment {
+                if !assignment {
                     self.require_word("set")?;
                 }
                 let target = self.expect(Kind::Identifier)?;
@@ -1105,11 +1121,11 @@ impl Parser {
                 current.insert(target.text, (true, version));
             } else {
                 let mutable = self.word("mut") || (!self.explicit_ssa && self.word("let"));
-                let mut typed_mut = false;
+                let mut typed_mutable = false;
                 if mutable {
                     self.cursor += 1;
-                    typed_mut = self.explicit_ssa || self.scalar_type_ahead();
-                    if typed_mut {
+                    typed_mutable = self.explicit_ssa || self.scalar_type_ahead();
+                    if typed_mutable {
                         self.scalar_type()?;
                     }
                 } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
@@ -1122,17 +1138,19 @@ impl Parser {
                 } else {
                     return Err(self.ssa_error(
                         "syntax_error",
-                        "expected scalar declaration, explicit set, or return",
+                        "expected scalar declaration, assignment, or return",
                     ));
                 }
                 let name = self.expect(Kind::Identifier)?;
-                if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
+                if matches!(name.text.as_str(), "mut" | "set" | "let")
+                    || current.contains_key(&name.text)
+                {
                     return Err(self.ssa_error(
                         "duplicate_declaration",
                         "scalar shadowing is outside this profile",
                     ));
                 }
-                if !typed_mut && self.peek() == Some(Kind::Colon) {
+                if !typed_mutable && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
                     self.scalar_type()?;
                 }
@@ -1147,6 +1165,8 @@ impl Parser {
                 current.insert(name.text.clone(), (mutable, name.text));
             }
         }
+        // Ordinary scalar mode only admits the rebind subset. Explicit set
+        // belongs to the separately selected SSA profile.
         if !self.explicit_ssa && next_version == 0 {
             return Err(self.ssa_error("syntax_error", "expected a scalar rebind"));
         }

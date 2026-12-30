@@ -281,3 +281,34 @@ deny_zed 'package mismatch'
 cp bindings.toml test.toml
 for file in cache/*.tar.gz; do printf 'X' | dd of="$file" conv=notrunc status=none; done
 deny_zed 'archive integrity'
+
+# Main's mutable-local lowering must preserve imported calls and SSA reads.
+sed 's/return other.twice(math.bump(20));/const start = 19; let x = start; x += 1; return other.twice(math.bump(x));/' modules.atto >mutable.atto
+"$CC_ATTO" --use-packages mutable.atto mutable "${first[@]}" "${second[@]}"
+cc -Wl,-z,text mutable/*.o -o mutable-app
+result=0
+./mutable-app || result=$?
+test "$result" = 42
+
+"$CC_ATTO" --describe-header v1/library.atto.h >description
+grep -Fq '"parameters":["checked-i64-by-value"]' description
+grep -Fq '"execution":"synchronous"' description
+compare() { "$CC_ATTO" --compare-headers "$1" "$2" >diff.json; }
+compare v1/library.atto.h v2/library.atto.h
+grep -Fq '"semantic_changes":[]' diff.json
+grep -Fq '"linkage_changes":[]' diff.json
+compare v1/library.atto.h extra/library.atto.h
+grep -Fq '"added":["other"]' diff.json
+grep -Fq '"linkage_changes":[]' diff.json
+compare extra/library.atto.h bad/library.atto.h
+grep -Fq '"removed":["other"]' diff.json
+grep -Fq '"semantic_changes":["bump"]' diff.json
+grep -Fq '"linkage_changes":["bump"]' diff.json
+compare legacy.h v1/library.atto.h
+grep -Fq '"semantic_changes":[]' diff.json
+grep -Fq '"linkage_changes":["bump"]' diff.json
+if compare lexer/library.atto.h parser/library.atto.h 2>err; then exit 1; fi
+grep -q 'different scalar module identities' err
+sed 's/:sync:/:suspends:/' v1/library.atto.h >unsupported.h
+if "$CC_ATTO" --describe-header unsupported.h >report 2>err; then exit 1; fi
+test ! -s report

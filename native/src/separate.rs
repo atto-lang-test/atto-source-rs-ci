@@ -503,3 +503,118 @@ fn parse_importing(src: &str, imports: &Imports) -> Result<frontend::Program, St
     };
     Ok(ast)
 }
+
+// This is a projection of the admitted ABI. Unknown contracts fail in decode
+// before any default ownership or execution information can be assigned.
+#[derive(Serialize)]
+struct ScalarContract {
+    parameters: Vec<&'static str>,
+    result: &'static str,
+    execution: &'static str,
+    blocking: bool,
+    heap: bool,
+    may_trap: bool,
+    borrows: bool,
+    callbacks: bool,
+}
+
+#[derive(Serialize)]
+struct Declaration {
+    semantic_sha256: String,
+    abi_sha256: String,
+    contract: ScalarContract,
+    symbol: String,
+}
+
+fn declarations(
+    h: &Header,
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, Declaration>, String> {
+    let base = prefix(h, text);
+    h.exports
+        .iter()
+        .map(|(name, arity)| {
+            let contract = ScalarContract {
+                parameters: vec!["checked-i64-by-value"; *arity],
+                result: "checked-i64-by-value",
+                execution: "synchronous",
+                blocking: false,
+                heap: false,
+                may_trap: true,
+                borrows: false,
+                callbacks: false,
+            };
+            let semantic = serde_json::to_vec(&(
+                "atto-scalar-semantic-v1",
+                &h.provider,
+                &h.package,
+                &h.module,
+                name,
+                &contract,
+            ))
+            .map_err(|e| e.to_string())?;
+            let symbol = symbol(&base, name, *arity);
+            let abi = serde_json::to_vec(&("atto-scalar-link-v1", &h.target, &h.abi, &symbol))
+                .map_err(|e| e.to_string())?;
+            Ok((
+                name.clone(),
+                Declaration {
+                    semantic_sha256: sha256_hex(&semantic),
+                    abi_sha256: sha256_hex(&abi),
+                    contract,
+                    symbol,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Tooling only. Header reports do not authorize loading an artifact.
+pub fn describe_header(text: &str) -> Result<String, String> {
+    let h = decode(text)?;
+    let exports = declarations(&h, text)?;
+    serde_json::to_string(&serde_json::json!({
+        "schema":"atto-scalar-declarations-v1","provider":h.provider,"package":h.package,
+        "module":h.module,"target":h.target,"exports":exports
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Compare matching module identities. Keep link changes separate from
+/// source-level changes, especially for legacy whole-header symbols.
+pub fn compare_headers(old: &str, new: &str) -> Result<String, String> {
+    let a = decode(old)?;
+    let b = decode(new)?;
+    if a.provider != b.provider
+        || a.package != b.package
+        || a.module != b.module
+        || a.target != b.target
+    {
+        return Err("cannot compare different scalar module identities".into());
+    }
+    let before = declarations(&a, old)?;
+    let after = declarations(&b, new)?;
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    let mut linkage = Vec::new();
+    for (name, prior) in &before {
+        if let Some(next) = after.get(name) {
+            if prior.semantic_sha256 != next.semantic_sha256 {
+                changed.push(name);
+            }
+            if prior.abi_sha256 != next.abi_sha256 {
+                linkage.push(name);
+            }
+        } else {
+            removed.push(name);
+        }
+    }
+    let added: Vec<_> = after
+        .keys()
+        .filter(|name| !before.contains_key(*name))
+        .collect();
+    serde_json::to_string(&serde_json::json!({
+        "schema":"atto-scalar-diff-v1","added":added,"removed":removed,
+        "semantic_changes":changed,"linkage_changes":linkage,"requires_changed":a.requires!=b.requires
+    })).map_err(|e|e.to_string())
+}

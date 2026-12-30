@@ -1770,7 +1770,7 @@ mod tests {
     }
     #[test]
     fn suspension_capable_actor_member_uses_current_receive_continuation() {
-        let valid = "
+        let valid = r#"
             define actor Probe as
               suspends checkpoint(int value): int {
                 rt cooperate;
@@ -1783,11 +1783,15 @@ mod tests {
                 return;
               }
             end
-            pub susp fnc main(): void { return; }";
+            pub susp fnc main(): void { return; }"#;
         let program = nominal_frontend::parse(valid, &[]).expect("suspends actor member");
-        assert!(super::super::emit(&program).expect("compiled member continuation").len() > 1000);
+        assert!(
+            super::super::emit(&program)
+                .expect("compiled member continuation")
+                .len()
+                > 1000
+        );
         let invalid = valid.replace("suspends checkpoint", "checkpoint");
         assert!(nominal_frontend::parse(&invalid, &[]).is_err());
     }
-
 }

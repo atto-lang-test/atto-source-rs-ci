@@ -10,8 +10,8 @@ end
 
 pub fnc main(): int {
   let original = new Parcel();
-  let left = copy!! original;
-  let right = copy!! original;
+  let mut left = copy!! original;
+  let mut right = copy!! original;
   block {
     val writer = borrow! mut left;
     writer.value = 99;

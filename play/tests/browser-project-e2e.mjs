@@ -44,6 +44,7 @@ if (process.env.ATTO_EXPECT_NEGATED_CONDITIONALS === '1') galleryCases.push(['if
 if (process.env.ATTO_EXPECT_OPTIONAL_STRING === '1') {
   galleryCases.push(['optional-omittable', 0, 'Hello, guest\nHello, stranger\nHello, Atto\n']);
 }
+if (process.env.ATTO_EXPECT_OWNER_PERMISSIONS === '1') galleryCases.push(['local-mutability', 2]);
 const galleryCandidate = galleryCases.length > 0;
 if (galleryCandidate) assert.ok(candidate && expectProject, 'gallery checks require a project candidate');
 const browserConstructs = [

@@ -7,6 +7,7 @@ use crate::nominal_frontend::{ActorSignature, CliOp, HttpOp, NioOp, SELECT_RESUL
 const ROOT_FAILED: i64 = 0;
 const ROOT_SUSPENDED: i64 = 1;
 const ROOT_COMPLETED: i64 = 2;
+const ROOT_THROWN: i64 = 3;
 const AWAIT_READY: i64 = 1;
 const AWAIT_PARKED: i64 = 2;
 const AWAIT_THROW: i64 = 3;
@@ -4162,6 +4163,7 @@ pub(super) fn emit_pipe_receive(
     let dispatch = b.create_block();
     let start = b.create_block();
     let fail = b.create_block();
+    let exception = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     b.seal_block(entry);
@@ -4203,7 +4205,7 @@ pub(super) fn emit_pipe_receive(
         breaks: vec![],
         continues: vec![],
         fail,
-        exception: fail,
+        exception,
     };
     let zero = constant(lower.builder, 0);
     let record = lower.allocate_record(
@@ -4237,6 +4239,12 @@ pub(super) fn emit_pipe_receive(
     b.seal_block(fail);
     let failed = constant(&mut b, ROOT_FAILED);
     b.ins().return_(&[failed]);
+    // A normal source exception from a stage is handled by its graph.
+    // A panic or invariant failure reaches the distinct fail block.
+    b.switch_to_block(exception);
+    b.seal_block(exception);
+    let thrown = constant(&mut b, ROOT_THROWN);
+    b.ins().return_(&[thrown]);
     b.finalize(module.target_config());
     module
         .define_function(step, &mut ctx)

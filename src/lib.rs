@@ -1517,12 +1517,16 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
                 kind,
                 DefineKind::Trait | DefineKind::Interface | DefineKind::Actor
             ) && structural.trim_end().ends_with(" as end");
-            // A compact class containing one literal field is already
-            // closed. Never consume the end of a nested initializer here.
+            // Only accept a complete one-field class with a literal or
+            // a matching zero-argument constructor as its initializer.
             let compact_field = matches!(kind, DefineKind::Class)
-                && matches!(structural.split_whitespace().collect::<Vec<_>>().as_slice(),
-                    ["define", "class", _, "as", "pub", "let", "int", _, "=", value, "end"]
-                    if value.strip_suffix(';').is_some_and(|v| v.parse::<i64>().is_ok()));
+                && match structural.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["define", "class", _, "as", "pub", "let", "int", _, "=", value, "end"] =>
+                        value.strip_suffix(';').is_some_and(|v| v.parse::<i64>().is_ok()),
+                    ["define", "class", _, "as", "pub", "let", ty, _, "=", "new", ctor, "end"] =>
+                        ctor.strip_suffix("();") == Some(*ty),
+                    _ => false,
+                };
             if !structural.contains('{') && !ends_statement(structural) && !compact_empty_type && !compact_field {
                 next_order += 1;
                 define_stack.push(DefineFrame {

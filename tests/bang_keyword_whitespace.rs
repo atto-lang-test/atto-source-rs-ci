@@ -82,3 +82,14 @@ fnc get<T, lifetime! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> {
     assert!(out.contains("\"get<T, lifetime! a>\""));
     assert_eq!(format_source(&out).unwrap(), out);
 }
+
+#[test]
+fn compact_nested_owner_closes_before_borrowed_return() {
+    let src = "define class Child as pub let int value = 21; end\n\
+               define class Parent as pub let Child child = new Child(); end\n\
+               fnc view(Parent p): Borrow<Child> { return p.child; }\n";
+    let formatted = format_source(src).unwrap();
+    assert_eq!(format_source(&formatted).unwrap(), formatted);
+    assert!(formatted.contains("new Child(); end"));
+    assert!(format_source(&src.replace("Parent as pub let Child child = new Child(); end", "Parent as\n  pub let Child child = new Child();")).is_err());
+}

@@ -893,7 +893,8 @@ impl<'a> Parser<'a> {
     ) -> Result<Raw, String> {
         // Typed val belongs to the checked binding path below. Untyped
         // legacy val retains its existing local representation.
-        while self.peek() == "val" && self.tokens.get(self.at + 1).is_some_and(|t| t != "int") {
+        while self.peek() == "val" && self.tokens.get(self.at + 1).is_some_and(|t| t != "int")
+                && self.tokens.get(self.at + 2).is_some_and(|t| t != ":") {
             self.need("val")?;
             let typed_text = self.linked_text() && self.eat("String");
             let n = self.binding_name()?;
@@ -1017,18 +1018,23 @@ impl<'a> Parser<'a> {
                     return Err("E_PIPE_LOCAL_LIMIT".into());
                 }
                 let mutable = self.eat("let");
-                if mutable {
-                    self.need("int")?;
+                let typed_prefix = if mutable {
+                    self.eat("int")
                 } else if self.eat("const") {
                     // This restricted binding IR infers only int; its typed
                     // checker rejects any non-int initializer.
-                    self.eat("int");
+                    self.eat("int")
                 } else if self.eat("val") {
-                    self.eat("int");
+                    self.eat("int")
                 } else {
                     self.need("int")?;
-                }
+                    true
+                };
                 let name = self.binding_name()?;
+                if !typed_prefix && (mutable || self.peek() == ":") {
+                    self.need(":")?;
+                    self.need("int")?;
+                }
                 // A let introduces a new lexical binding, while an immutable
                 // declaration cannot duplicate an existing binding in this scope.
                 if !mutable && visible.iter().any(|(n, _)| n == &name) {
@@ -1390,6 +1396,7 @@ pub(crate) struct LinkedUnit {
     pub(crate) exported_name: String,
     pub(crate) local_name: String,
     pub(crate) expected_namespace: Option<String>,
+    pub(crate) compiler_owned: bool,
     pub(crate) source: String,
 }
 
@@ -1416,6 +1423,7 @@ pub(crate) fn parse_linked_native(entry: &str, units: &[LinkedUnit]) -> Result<V
             exported_name: requested,
             local_name: local,
             expected_namespace,
+            compiler_owned,
             source: text,
         } = unit;
         if reserved_sum_name(requested) || reserved_sum_name(local) {
@@ -1443,7 +1451,7 @@ pub(crate) fn parse_linked_native(entry: &str, units: &[LinkedUnit]) -> Result<V
                 }
             }
             parser.need("define")?;
-            if !parser.eat("pub") {
+            if !parser.eat("pub") && !compiler_owned {
                 return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());
             }
             parser.need("module")?;

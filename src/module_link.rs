@@ -23,6 +23,22 @@ struct NamedImport {
     local_name: String,
     specifier: String,
     package: bool,
+    library_source: Option<&'static str>,
+}
+
+/// Exact compiler-owned policy sources from the shared stdlib lock. The two
+/// historical layer aliases resolve to the same embedded pure core source.
+fn library_source(specifier: &str) -> Option<&'static str> {
+    let selector = specifier.strip_prefix("atto.").unwrap_or(specifier);
+    let selector = selector.strip_suffix(".atto").unwrap_or(selector);
+    match selector {
+        "core/budget_growth_v2" | "alloc/budget_growth_v2" =>
+            Some(include_str!("../stdlib/core/budget_growth_v2.atto")),
+        "core/html_text_width_v1" | "std/html_text_width_v1" =>
+            Some(include_str!("../stdlib/core/html_text_width_v1.atto")),
+        "core/utf8_width_v1" => Some(include_str!("../stdlib/core/utf8_width_v1.atto")),
+        _ => None,
+    }
 }
 
 fn valid_identifier(text: &str) -> bool {
@@ -37,8 +53,11 @@ fn valid_identifier(text: &str) -> bool {
 fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     let line = line.trim();
     let remainder = line.strip_prefix("import ").ok_or("E_LINK_IMPORT_SYNTAX")?;
+    let namespace = remainder.starts_with("namespace ");
+    let remainder = remainder.strip_prefix("namespace ").unwrap_or(remainder);
     let (kind, remainder) = match remainder.strip_prefix("module ") {
         Some(selector) => (LinkedImportKind::Module, selector),
+        None if namespace => (LinkedImportKind::Module, remainder),
         None => (
             LinkedImportKind::Function,
             remainder.strip_prefix("fnc ").unwrap_or(remainder),
@@ -60,6 +79,9 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
         Some(selector) => (true, selector),
         None => (false, path),
     };
+    if namespace && package {
+        return Err("E_LINK_PACKAGE_SELECTOR_UNSUPPORTED".into());
+    }
     if package && kind != LinkedImportKind::Module {
         return Err("E_LINK_PACKAGE_SELECTOR_UNSUPPORTED".into());
     }
@@ -68,7 +90,7 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
         .strip_prefix('"')
         .and_then(|p| p.strip_suffix('"'))
         .or_else(|| {
-            if package {
+            if package || namespace {
                 literal
                     .strip_prefix('\'')
                     .and_then(|p| p.strip_suffix('\''))
@@ -76,23 +98,35 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
                 None
             }
         })
+        .or_else(|| namespace.then_some(literal))
         .ok_or("E_LINK_IMPORT_SYNTAX")?;
+    let canonical;
+    let raw = if namespace {
+        let (layer, unit) = raw.split_once('.').ok_or("E_LIBRARY_PROFILE_UNSUPPORTED")?;
+        if !matches!(layer, "core" | "alloc" | "std") || unit != exported_name {
+            return Err("E_LIBRARY_PROFILE_UNSUPPORTED: namespace must match its compiler-owned library unit".into());
+        }
+        canonical = format!("atto.{layer}/{unit}");
+        &canonical
+    } else {
+        raw
+    };
     if raw.contains(['"', '\'']) || raw.len() > MAX_SPECIFIER_BYTES {
         return Err("E_LINK_PATH_SYNTAX".into());
     }
-    if kind == LinkedImportKind::Module && !package {
-        let local = raw.trim_start_matches("./").trim_start_matches("../");
-        let local = local
-            .strip_prefix("+/")
-            .unwrap_or_else(|| local.trim_start_matches('+'));
-        if ["core", "alloc", "std", "atto", "ores"].iter().any(|root| {
-            local == *root
-                || local
+    let library_source = if !package && kind == LinkedImportKind::Module {
+        library_source(raw)
+    } else {
+        None
+    };
+    if !package && library_source.is_none() &&
+        ["core", "alloc", "std", "atto", "ores"].iter().any(|root| {
+            raw == *root
+                || raw
                     .strip_prefix(root)
                     .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('/'))
         }) {
-            return Err("E_LIBRARY_PROFILE_UNSUPPORTED: compiler-owned modules require verified profile lowering".into());
-        }
+        return Err("E_LIBRARY_PROFILE_UNSUPPORTED: compiler-owned modules require verified profile lowering".into());
     }
     Ok(NamedImport {
         kind,
@@ -100,6 +134,7 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
         local_name: local_name.to_owned(),
         specifier: raw.to_owned(),
         package,
+        library_source,
     })
 }
 
@@ -749,17 +784,35 @@ pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn
     }
     let (body, imports) = split_entry(source)?;
     let entry = absolute_entry(entry_path)?;
-    let root = package_root(&entry)?;
-    root.admit_source(&entry)?;
+    let root = match package_root(&entry) {
+        Ok(root) => Some(root),
+        Err(error) if error == "E_LINK_PACKAGE_ROOT_REQUIRED" && imports.iter().all(|import| import.library_source.is_some()) => None,
+        Err(error) => return Err(error),
+    };
     let mut packages = HashMap::new();
-    collect_path_dependencies(&root, &mut packages, &mut HashSet::new(), 0)?;
+    if let Some(root) = &root {
+        root.admit_source(&entry)?;
+        collect_path_dependencies(root, &mut packages, &mut HashSet::new(), 0)?;
+    }
     let mut units = Vec::with_capacity(imports.len());
     for import in imports {
+        if let Some(text) = import.library_source {
+            units.push(LinkedUnit {
+                kind: import.kind,
+                exported_name: import.exported_name,
+                local_name: import.local_name,
+                expected_namespace: None,
+                compiler_owned: true,
+                source: text.to_owned(),
+            });
+            continue;
+        }
+        let root = root.as_ref().ok_or("E_LINK_PACKAGE_ROOT_REQUIRED")?;
         let (path, namespace) = if import.package {
-            let (path, namespace) = resolve_package_export(&root, &packages, &import.specifier)?;
+            let (path, namespace) = resolve_package_export(root, &packages, &import.specifier)?;
             (path, Some(namespace))
         } else {
-            (resolve_import(&entry, &root, &import.specifier)?, None)
+            (resolve_import(&entry, root, &import.specifier)?, None)
         };
         let text = load_bounded(&path, MAX_MODULE_BYTES)?;
         units.push(LinkedUnit {
@@ -767,6 +820,7 @@ pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn
             exported_name: import.exported_name,
             local_name: import.local_name,
             expected_namespace: namespace,
+            compiler_owned: false,
             source: text,
         });
     }

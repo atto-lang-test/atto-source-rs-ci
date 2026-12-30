@@ -155,6 +155,7 @@ mod tests {
             exported_name: "twice".into(),
             local_name: "twice".into(),
             expected_namespace: None,
+            compiler_owned: false,
             source: helper.into(),
         }])
             .expect("parse declared helper graph")
@@ -283,6 +284,7 @@ mod tests {
                 exported_name: "twice".into(),
                 local_name: "twice".into(),
                 expected_namespace: None,
+                compiler_owned: false,
                 source: module.into(),
             }],
         )

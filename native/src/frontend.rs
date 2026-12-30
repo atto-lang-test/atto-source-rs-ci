@@ -1526,3 +1526,4 @@ mod tests {
 }
 
 pub mod actor_receive;
+pub mod checkpoint;

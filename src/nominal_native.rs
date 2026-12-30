@@ -18,6 +18,9 @@ mod http;
 #[path = "nominal_http_program.rs"]
 mod http_program;
 use http::HttpImports;
+#[path = "nominal_cli_native.rs"]
+mod cli;
+use cli::CliImports;
 
 const I64: cranelift_codegen::ir::Type = types::I64;
 const I32: cranelift_codegen::ir::Type = types::I32;
@@ -143,6 +146,7 @@ struct Imports<T> {
     stdout: Option<PrintImports<T>>,
     process: Option<ProcessImports<T>>,
     http: Option<HttpImports<T>>,
+    cli: Option<CliImports<T>>,
 }
 impl Imports<FuncId> {
     fn declare(
@@ -154,6 +158,7 @@ impl Imports<FuncId> {
         uses_pop: bool,
         uses_codepoints: bool,
         uses_array_set: bool,
+        uses_cli: bool,
         http_ops: Option<&BTreeSet<HttpOp>>,
     ) -> Result<Self, String> {
         let http = http_ops
@@ -198,6 +203,7 @@ impl Imports<FuncId> {
         } else {
             None
         };
+        let cli = uses_cli.then(|| CliImports::declare(module)).transpose()?;
         let mut import = |name, count, ty| declare(module, name, Linkage::Import, count, &[ty]);
         let text = if uses_text {
             Some(TextImports {
@@ -278,6 +284,7 @@ impl Imports<FuncId> {
             stdout,
             process,
             http,
+            cli,
         })
     }
     fn references(
@@ -286,9 +293,11 @@ impl Imports<FuncId> {
         ctx: &mut cranelift_codegen::Context,
     ) -> Imports<FuncRef> {
         let http = self.http.as_ref().map(|http| http.references(module, ctx));
+        let cli = self.cli.as_ref().map(|cli| cli.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
             http,
+            cli,
             begin: reference(self.begin),
             end: reference(self.end),
             new: reference(self.new),
@@ -1108,6 +1117,10 @@ impl Lower<'_, '_> {
                 self.allocate_record(*schema, 0, &[tag, payload])?
             }
             Guest::Http(op, args) => self.http_operation(*op, args)?,
+            Guest::Cli(op, args) => self.cli_operation(*op, args)?,
+            Guest::CliStaticSelect(..) => {
+                return Err("E_CLI_STATIC_SELECT_REQUIRES_CONTINUATION".into());
+            }
             Guest::HttpServe(index, server, receiver, lanes) => {
                 let server = self.expression(server)?;
                 let receiver = self.expression(receiver)?;
@@ -1549,7 +1562,15 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
             collect_code(body, texts, calls);
             collect_expr(value, texts, calls);
         }
-        Guest::Http(_, args) => {
+        Guest::CliStaticSelect(_, _, streams, arms) => {
+            for stream in streams {
+                collect_expr(stream, texts, calls);
+            }
+            for (_, arm) in arms {
+                collect_expr(arm, texts, calls);
+            }
+        }
+        Guest::Cli(_, args) | Guest::Http(_, args) => {
             for arg in args {
                 collect_expr(arg, texts, calls);
             }
@@ -1965,13 +1986,14 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
         }
     }
     let hosted = program.root_suspends
+        || program.uses_cli
         || (program.uses_http
             && (!http_program::operations(program, &reachable).is_empty()
                 || program
                     .serve_callbacks
                     .iter()
                     .any(|index| reachable[*index])));
-    if hosted && program.actors.is_empty() {
+    if hosted && !program.uses_cli && program.actors.is_empty() {
         return Err("E_HTTP_SOURCE_GRAPH: native HTTP actor descriptors required".into());
     }
     if hosted {
@@ -2037,7 +2059,11 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     if program.uses_stdout {
         literals.insert("\n".into(), ());
     }
-    let operations = hosted.then(|| http_program::operations(program, &reachable));
+    if program.uses_cli && program.uses_http {
+        return Err("E_CLI_HTTP_CAPABILITY_PROFILE".into());
+    }
+    let operations =
+        (hosted && !program.uses_cli).then(|| http_program::operations(program, &reachable));
     let imports = Imports::declare(
         &mut module,
         program.uses_text,
@@ -2047,6 +2073,7 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
         program.uses_pop,
         program.uses_codepoints,
         program.uses_array_set,
+        program.uses_cli,
         operations.as_ref(),
     )?;
     let mut texts = BTreeMap::new();

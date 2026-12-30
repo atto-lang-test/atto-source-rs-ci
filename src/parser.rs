@@ -851,16 +851,20 @@ impl Parser {
     }
 
     fn parse_type_until(&mut self, pipe_terminator: bool) -> R<Type> {
+        self.parse_type_in_context(pipe_terminator, false)
+    }
+
+    fn parse_type_in_context(&mut self, pipe_terminator: bool, formal: bool) -> R<Type> {
         if self.type_depth >= 32 {
             return Err(Diagnostic::new(self.pos(), "E_NESTING", "type nesting limit"));
         }
         self.type_depth += 1;
-        let result = self.parse_type_inner(pipe_terminator);
+        let result = self.parse_type_inner(pipe_terminator, formal);
         self.type_depth -= 1;
         result
     }
 
-    fn parse_type_inner(&mut self, pipe_terminator: bool) -> R<Type> {
+    fn parse_type_inner(&mut self, pipe_terminator: bool, formal: bool) -> R<Type> {
         let pos = self.pos();
         if self.eat(&Tok::Pipe) {
             return self.parse_callable_delimited(Tok::Pipe, pos, false);
@@ -916,9 +920,10 @@ impl Parser {
                 self.expect(Tok::Gt, "'>' after Option payload")?;
                 match inner {
                     Type::Int => Type::OptionInt,
+                    Type::Str => Type::OptionStr,
                     Type::ResultIntStr => Type::OptionResultIntStr,
                     _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
-                        "browser ADT admits only Option<int> and Option<Result<int,string>>")),
+                        "browser ADT admits Option<int>, Option<string> and Option<Result<int,string>>")),
                 }
             }
             "Future" => {
@@ -1012,9 +1017,10 @@ impl Parser {
         };
         // Type-position '?' is Option sugar, never formal omission or
         // expression propagation. Reuse the existing executable ADT ABI only.
-        let ty = if !self.default_pair() && self.eat(&Tok::Question) {
+        let ty = if !(self.default_pair() || (formal && self.none_fallback())) && self.eat(&Tok::Question) {
             match ty {
                 Type::Int => Type::OptionInt,
+                Type::Str => Type::OptionStr,
                 Type::ResultIntStr => Type::OptionResultIntStr,
                 _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
                     "type suffix '?' requires a supported Option payload in this backend")),
@@ -1022,7 +1028,7 @@ impl Parser {
         } else { ty };
         if matches!(self.peek(), Tok::Lt | Tok::LBracket)
             || (!pipe_terminator && *self.peek() == Tok::Pipe)
-            || (*self.peek() == Tok::Question && !self.default_pair()) {
+            || (*self.peek() == Tok::Question && !(self.default_pair() || (formal && self.none_fallback()))) {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
@@ -3508,23 +3514,26 @@ impl Parser {
                 || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
         if name_first {
             let (name, pos) = self.ident("a parameter name")?;
-            let omittable = !self.default_pair() && self.eat(&Tok::Question);
+            let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
-            let ty = self.parse_type()?;
+            let ty = self.parse_type_in_context(false, true)?;
             let mutable = self.eat_word("mut");
             return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
         }
-        let ty = self.parse_type()?;
+        let ty = self.parse_type_in_context(false, true)?;
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
-        let omittable = !self.default_pair() && self.eat(&Tok::Question);
+        let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
         self.finish_param(name, ty, mutable, omittable, allow_omittable, pos)
     }
 
     // Keep '?' tokens separate from propagation and ternary. Only adjacent
     // pairs in formal-default position are coalescing delimiters.
-    fn default_pair(&self) -> bool {
-        if *self.peek() != Tok::Question || *self.peek_at(1) != Tok::Question { return false; }
+    fn default_pair(&self) -> bool { self.adjacent_question(Tok::Question) }
+    fn none_fallback(&self) -> bool { self.adjacent_question(Tok::Assign) }
+
+    fn adjacent_question(&self, next: Tok) -> bool {
+        if *self.peek() != Tok::Question || *self.peek_at(1) != next { return false; }
         let a = &self.toks[self.i].pos;
         let b = &self.toks[self.i + 1].pos;
         a.line == b.line && a.col.checked_add(1) == Some(b.col)
@@ -3532,11 +3541,19 @@ impl Parser {
 
     fn default_literal(&mut self, ty: Type) -> R<DefaultLiteral> {
         let pos = self.pos();
-        if ty == Type::OptionInt && self.eat_word("None") {
+        if matches!(ty, Type::OptionInt | Type::OptionStr) && self.eat_word("None") {
             return Ok(DefaultLiteral::None);
         }
-        let wrapped = ty == Type::OptionInt && self.eat_word("Some");
+        let wrapped = matches!(ty, Type::OptionInt | Type::OptionStr) && self.eat_word("Some");
         if wrapped { self.expect(Tok::LParen, "'(' after Some")?; }
+        if ty == Type::OptionStr {
+            let Tok::Str(text) = self.peek().clone() else {
+                return Err(Diagnostic::new(pos, "E_DEFAULT_LITERAL", "expected a string literal default"));
+            };
+            self.advance();
+            if wrapped { self.expect(Tok::RParen, "')' after Some payload")?; }
+            return Ok(DefaultLiteral::Str(text));
+        }
         let negative = self.eat(&Tok::Minus);
         let n = match self.peek() {
             Tok::Int(Some(n)) if *n <= i64::MAX as u64 => {
@@ -3563,23 +3580,24 @@ impl Parser {
         }
         let mut none_default = None;
         let mut omission_default = None;
-        while self.default_pair() {
+        while self.default_pair() || self.none_fallback() {
+            let pair = self.default_pair();
             let p = self.pos();
             self.advance();
             let question_pos = self.pos();
             self.advance();
             let equal_pos = self.pos();
-            let omission = *self.peek() == Tok::Assign && question_pos.line == equal_pos.line
+            let omission = pair && *self.peek() == Tok::Assign && question_pos.line == equal_pos.line
                 && question_pos.col.checked_add(1) == Some(equal_pos.col);
             if omission { self.advance(); }
             if !allow_omittable || mutable || (omission && (!omittable || omission_default.is_some()))
-                || (!omission && (ty != Type::OptionInt || none_default.is_some() || omission_default.is_some())) {
+                || (!omission && (!matches!(ty, Type::OptionInt | Type::OptionStr) || none_default.is_some() || omission_default.is_some())) {
                 return Err(Diagnostic::new(p, "E_DEFAULT_CLAUSE", "invalid, duplicate or out-of-order default clause"));
             }
             let value = self.default_literal(ty)?;
             if omission { omission_default = Some(value); } else { none_default = Some(value); }
         }
-        if omittable && (!allow_omittable || mutable || !(matches!(ty, Type::OptionInt | Type::OptionResultIntStr)
+        if omittable && (!allow_omittable || mutable || !(matches!(ty, Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr)
             || (ty == Type::Int && omission_default.is_some()))) {
             return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
                 "omittable scalar requires a supported explicit default"));

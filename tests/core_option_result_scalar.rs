@@ -296,3 +296,39 @@ fn immutable_positive_divisor_guard_does_not_leak() {
         assert!(err.to_string().contains("checked integer division"), "{src}: {err}");
     }
 }
+
+#[test]
+fn supplied_none_omitted_and_utf8_payloads_take_distinct_paths() {
+    let source = r#"
+fnc score(x?: string? ?= "fallback" ??= "absent"): int {
+  val text = x.expect("expected a default or supplied string");
+  if x is omitted do
+    if text eq "absent" do return 10; fi
+    return -1;
+  fi
+  if text eq "fallback" do return 2; fi
+  if text eq "café" do return 10; fi
+  return -2;
+}
+pub fnc main(): int {
+  return score() + score(None) + score(Some("café")) + score(_) + score(omit);
+}
+"#;
+    execute_guest(&compile(source).unwrap(), 42);
+    execute_guest(&compile(&source.replace("?= \"fallback\"", "?? \"fallback\"")).unwrap(), 42);
+}
+
+#[test]
+fn omitted_none_never_triggers_the_supplied_none_default() {
+    let src = r#"
+fnc check(string? x? ?= Some("provided") ??= None): int {
+  if x is omitted do
+    if x.is_none() do return 20; fi
+    return -1;
+  fi
+  return match<int> x over on Some(s) -> 22, on None -> -2 end;
+}
+pub fnc main(): int { return check() + check(None); }
+"#;
+    execute_guest(&compile(src).unwrap(), 42);
+}

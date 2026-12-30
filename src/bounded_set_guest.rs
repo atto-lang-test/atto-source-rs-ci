@@ -254,7 +254,7 @@ pub(crate) fn lower_map(p: &mut Program) {
                 let Some(flat) = map_args(args, &locals) else { return; };
                 factory = Some((index, flat, *pos));
                 owners.insert(name.clone());
-                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
+                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -278,7 +278,7 @@ pub(crate) fn lower_map(p: &mut Program) {
             if *kind != BindKind::Const && ty.is_none() && owners.len() < MAX_MAP_OWNERS
                 && matches!(&source.kind, ExprKind::Var(n) if owners.contains(n)) {
                 owners.insert(name.clone());
-                if *kind == BindKind::Let { mutable_owners.insert(name.clone()); }
+                if crate::check::local_owner_writable(*kind) { mutable_owners.insert(name.clone()); }
                 continue;
             }
         }
@@ -374,23 +374,23 @@ mod map_copy_guest_tests {
     #[test]
     fn map_copy_guest_existing_key_mutation_isolated() {
         for op in ["copy!","copy!!"] {
-            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20),Entry.of(2,7)); let c={op} m; c.insert(1,22); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
-            execute(&format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,20)); let c={op} m; m.insert(1,9); c.insert(1,33); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,20),Entry.of(2,7)); let mut c={op} m; c.insert(1,22); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
+            execute(&format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,20)); let mut c={op} m; m.insert(1,9); c.insert(1,33); return m.get_or(1,0)+c.get_or(1,0); }}"),42);
         }
-        execute("pub fnc main(): int { let m=Map.of(Entry.of(-1,10)); let a=copy! m; let b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
+        execute("pub fnc main(): int { let mut m=Map.of(Entry.of(-1,10)); let mut a=copy! m; let mut b=copy!! a; a.insert(-1,12); b.insert(-1,20); return m.get_or(-1,0)+a.get_or(-1,0)+b.get_or(-1,0); }",42);
     }
     #[test]
     fn map_copy_guest_mutation_fail_closed() {
         for body in [
             "val c=copy! m; c.insert(1,22); return c.get_or(1,0);",
-            "let c=copy! m; c.insert(2,22); return c.get_or(1,0);",
-            "let c=copy! m; val k=1; c.insert(k,22); return c.get_or(1,0);",
-            "let c=copy! m; c.v1=22; return c.get_or(1,0);",
-            "let c=copy! m; val old=c.insert(1,22); return old;",
-            "let c=copy! m; c.remove(1); return c.get_or(1,0);",
-            "let c=copy! m; c.insert(1,true); return c.get_or(1,0);",
+            "let mut c=copy! m; c.insert(2,22); return c.get_or(1,0);",
+            "let mut c=copy! m; val k=1; c.insert(k,22); return c.get_or(1,0);",
+            "let mut c=copy! m; c.v1=22; return c.get_or(1,0);",
+            "let mut c=copy! m; val old=c.insert(1,22); return old;",
+            "let mut c=copy! m; c.remove(1); return c.get_or(1,0);",
+            "let mut c=copy! m; c.insert(1,true); return c.get_or(1,0);",
         ] {
-            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            let src=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,42)); {body} }}");
             assert!(compile(&src).is_err(),"unexpected mutation admission: {src}");
         }
     }
@@ -405,7 +405,7 @@ mod map_copy_guest_tests {
                     let found=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v;true}else{false};
                     let second=if let Some(pair)=copied.iter_mut().find(|p|p.0==k){pair.1=v+1;true}else{false};
                     let expected=1000*(found as i64)+100*(second as i64)+copied[0].1*3+copied[1].1*5+original[0].1*7+original[1].1*11;
-                    let source=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(-7,11),Entry.of(7,23)); let c={op} m; val k={k}; val v={v}; val a=c.update_existing(k,v); val b=c.update_existing(k,v+1); return (a ? 1000 : 0)+(b ? 100 : 0)+c.get_or(-7,0)*3+c.get_or(7,0)*5+m.get_or(-7,0)*7+m.get_or(7,0)*11; }}");
+                    let source=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(-7,11),Entry.of(7,23)); let mut c={op} m; val k={k}; val v={v}; val a=c.update_existing(k,v); val b=c.update_existing(k,v+1); return (a ? 1000 : 0)+(b ? 100 : 0)+c.get_or(-7,0)*3+c.get_or(7,0)*5+m.get_or(-7,0)*7+m.get_or(7,0)*11; }}");
                     execute(&source,expected);
                 }
             }
@@ -415,13 +415,13 @@ mod map_copy_guest_tests {
     fn map_copy_guest_update_existing_denies_invalid_authority_and_types() {
         for body in [
             "val c=copy! m; val ok=c.update_existing(1,9); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(true,9); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(1,false); return c.get_or(1,0);",
-            "let c=copy! m; val ok=c.update_existing(1); return c.get_or(1,0);",
-            "let c=copy! m; c.update_existing(1,9); return c.get_or(1,0);",
-            "let c=copy! m; const ok=c.update_existing(1,9); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(true,9); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(1,false); return c.get_or(1,0);",
+            "let mut c=copy! m; val ok=c.update_existing(1); return c.get_or(1,0);",
+            "let mut c=copy! m; c.update_existing(1,9); return c.get_or(1,0);",
+            "let mut c=copy! m; const ok=c.update_existing(1,9); return c.get_or(1,0);",
         ] {
-            let src=format!("pub fnc main(): int {{ let m=Map.of(Entry.of(1,42)); {body} }}");
+            let src=format!("pub fnc main(): int {{ let mut m=Map.of(Entry.of(1,42)); {body} }}");
             assert!(compile(&src).is_err(),"unexpected admission: {src}");
         }
     }

@@ -373,6 +373,9 @@ pub struct Param {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
+    /// Explicit writable referent on a direct owner initializer.
+    ValMutOwner,
+    LetMutOwner,
     /// `val`
     Val,
     /// `const`: initializer must be a compile-time constant

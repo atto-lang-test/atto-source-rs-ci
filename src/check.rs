@@ -21,6 +21,10 @@ use crate::checked_const_i64::{self, Scalar as ConstScalar};
 mod generator_lower;
 mod binding_permissions;
 use binding_permissions::BindingPermissions;
+
+pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
+    BindingPermissions::local(kind, true).can_write_referent()
+}
 mod loan_liveness;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
@@ -3906,11 +3910,12 @@ impl<'a> FnCx<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos) -> R<u32> {
-        self.declare_local(name, ty, mutable, pos, false)
+        self.declare_local(name, ty, BindingPermissions::legacy(mutable), pos, false)
     }
 
-    fn declare_local(&mut self, name: &str, ty: Type, mutable: bool, pos: Pos,
+    fn declare_local(&mut self, name: &str, ty: Type, permissions: BindingPermissions, pos: Pos,
                      allow_scalar_let_shadow: bool) -> R<u32> {
+        let mutable = permissions.can_rebind();
         if self.catch_views.iter().any(|(binder, _)| binder == name) {
             return Err(Diagnostic::new(pos, "E_RESERVED", "caught Error view cannot be shadowed"));
         }
@@ -3950,7 +3955,7 @@ impl<'a> FnCx<'a> {
             name: name.to_string(),
             slot,
             ty,
-            permissions: BindingPermissions::legacy(mutable),
+            permissions,
             mail: None,
         });
         if self.ix.is_some() {
@@ -4340,7 +4345,7 @@ impl<'a> FnCx<'a> {
                         _ => return Err(Diagnostic::new(*pos, "E_ERROR_LOCAL_PROFILE",
                             "Error local requires a fresh constructor or explicit take! of a local owner")),
                     };
-                    let slot = self.declare_local(name, Type::Error, false, *pos, false)?;
+                    let slot = self.declare_local(name, Type::Error, BindingPermissions::legacy(false), *pos, false)?;
                     // Commit the move only after destination admission succeeds.
                     // The old physical local is unreachable by source operations;
                     // reclamation and exception pin accounting are not yet implemented.
@@ -4398,7 +4403,8 @@ impl<'a> FnCx<'a> {
                 } else {
                     None
                 };
-                let slot = self.declare_local(name, v.ty, *kind == BindKind::Let, *pos, true)?;
+                let permissions = BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_)));
+                let slot = self.declare_local(name, v.ty, permissions, *pos, true)?;
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
                 }
@@ -4458,6 +4464,15 @@ impl<'a> FnCx<'a> {
                 if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
                 }
+                // A fresh constructor has no source binding to retire. Retain
+                // the normal class, loan and mutability checks for replacement.
+                let value = match &value.kind {
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
+                        if cfg!(feature = "local-owner-permissions")
+                            && matches!(ty, Type::Class(_))
+                            && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
+                    _ => value,
+                };
                 let v = self.consume_expected(value, ty)?;
                 if v.ty != ty {
                     return Err(type_err(
@@ -4465,8 +4480,11 @@ impl<'a> FnCx<'a> {
                         format!("cannot assign {} to '{name}' of type {}", self.tn(v.ty), self.tn(ty)),
                     ));
                 }
-                // Never restore freshness after reassignment; monotone across joins.
-                self.fresh_class_roots.remove(&slot);
+                // Replacing one fresh root with another preserves uniqueness.
+                // Never insert here: a prior join may already have lost it.
+                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                    self.fresh_class_roots.remove(&slot);
+                }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -5539,6 +5557,10 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
+                if cfg!(feature = "local-owner-permissions") && !writable_referent {
+                    return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                        "direct class field writes require an explicit mut binding"));
+                }
                 if !writable_referent || !self.fresh_class_roots.contains(&slot) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         "direct class writes require a mutable binding of a proven-unique direct-new class owner"));
@@ -5844,8 +5866,8 @@ impl<'a> FnCx<'a> {
                     "borrow! requires a named owner or checked scalar field"));
             }
         };
-        let (owner, owner_ty) = match self.lookup(owner_name) {
-            Some(l) => (l.slot, l.ty),
+        let (owner, owner_ty, writable) = match self.lookup(owner_name) {
+            Some(l) => (l.slot, l.ty, l.permissions.can_write_referent()),
             None => return Err(Diagnostic::new(inner.pos, "E_UNBOUND", format!("unknown name '{owner_name}'"))),
         };
         if self.shared_handles.contains(&owner) {
@@ -5869,6 +5891,12 @@ impl<'a> FnCx<'a> {
         }
         if self.borrowed_slots.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
+        }
+        if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
+            && matches!(owner_ty, Type::Class(_)) && !writable
+        {
+            return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                "a mutable class loan requires a writable owner"));
         }
         // A field offset is a declaration-checked projection, not an index
         // or caller-supplied alias root. For now, only direct-new class roots

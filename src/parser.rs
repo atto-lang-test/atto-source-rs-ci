@@ -5056,13 +5056,13 @@ impl Parser {
         };
         let explicit_mut = self.is_word("mut");
         if explicit_mut {
-            if kind == BindKind::Val {
+            if kind == BindKind::Val && !cfg!(feature = "local-owner-permissions") {
                 self.warnings.push(Diagnostic::new(
                     self.pos(), "redundant_mut", "'val' already implies mutable contents",
                 ));
             }
             self.advance();
-            if kind == BindKind::Const {
+            if kind == BindKind::Const && !cfg!(feature = "local-owner-permissions") {
                 kind = BindKind::Val;
             }
         }
@@ -5172,6 +5172,20 @@ impl Parser {
                 bindings.push(pos);
             }
         }
+        // Preserve the qualifier only for initializers eligible for a fresh
+        // class root. This grants no authority to aliases or borrowed handles.
+        let kind = if cfg!(feature = "local-owner-permissions") && explicit_mut
+            && (matches!(init.kind, ExprKind::New(..) |
+                ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, false, _))
+                || matches!(&init.kind, ExprKind::MethodCall(base, method, _)
+                    if method == "of" && matches!(&base.kind, ExprKind::Var(n) if n == "Map")))
+        {
+            match kind {
+                BindKind::Val => BindKind::ValMutOwner,
+                BindKind::Let => BindKind::LetMutOwner,
+                other => other,
+            }
+        } else { kind };
         Stmt::Bind { kind, name, ty, init, pos }
     }
 

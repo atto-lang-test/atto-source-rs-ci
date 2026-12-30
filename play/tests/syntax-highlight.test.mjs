@@ -324,7 +324,7 @@ test('immutable Vector, List, Map and Set examples retain exact source and neste
 });
 
 test('negated conditional keywords and guard highlight without coloring literals or comments', () => {
-  const source = 'do ifnot ready then return 1; fi\nunless ready { return 2; }\nguard ready { return 3; }';
+  const source = 'ifnot ready do return 1; fi\nunless ready { return 2; }\nguard ready { return 3; }';
   const tokens = tokenizeAtto(source);
   assert.equal(tokens.map(token => token.text).join(''), source);
   for (const word of ['ifnot', 'unless', 'guard']) {

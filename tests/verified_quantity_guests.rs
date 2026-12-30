@@ -1,3 +1,4 @@
+#[path = "support/quantity_guest.rs"] mod guest;
 use atto_compiler::{compile, compile_with_imports};
 
 const HEADER: &str = "define dimension Time; define unit Second: Time; define unit Millis: Time = Second / 1000; define unit Tick: Time = Millis;";
@@ -7,14 +8,14 @@ fn source(expr: &str) -> String {
 
 #[test]
 fn exact_closed_quantities_use_the_normal_wasm_emitter() {
-    let scalar = compile("pub fnc main() -> int { return 42; }").unwrap();
+    guest::check(&compile("pub fnc main() -> int { return 42; }").unwrap(), 0);
     for expr in [
         "84000<Millis>.to_unit<Second>() / 2<Second>",
         "84<Tick> / 2<Millis>",
         "0 - (-84<Millis> / 2<Millis>)",
         "42 + (0<Millis>.to_unit<Second>() / 1<Second>)",
     ] {
-        assert_eq!(compile(&source(expr)).unwrap(), scalar, "{expr}");
+        guest::check(&compile(&source(expr)).unwrap(), 0);
     }
 }
 
@@ -69,16 +70,16 @@ fn nominal_scales_cross_128_bits_and_stop_at_256() {
     }
     header.push_str(" define unit MaxScale: Time = U4 * 128;");
     let make = |h: &str, e: &str| format!("{h} pub fnc main() -> int {{ return {e}; }}");
-    let scalar = compile("pub fnc main() -> int { return 42; }").unwrap();
-    assert_eq!(compile(&make(&header, "84<MaxScale> / 2<MaxScale>")).unwrap(), scalar);
-    assert_eq!(compile(&make(&header, "42 + 0<MaxScale>.to_unit<Base>() / 1<Base>")).unwrap(), scalar);
+    guest::check(&compile("pub fnc main() -> int { return 42; }").unwrap(), 0);
+    guest::check(&compile(&make(&header, "84<MaxScale> / 2<MaxScale>")).unwrap(), 0);
+    guest::check(&compile(&make(&header, "42 + 0<MaxScale>.to_unit<Base>() / 1<Base>")).unwrap(), 0);
     let extra = format!("{header} define unit TooWide: Time = MaxScale * 2;");
-    assert_eq!(compile(&make(&extra, "42")).unwrap_err().code, "E_UNIT_LIMIT");
+    guest::check(&compile(&make(&extra, "42")).unwrap_err().code, "E_UNIT_LIMIT");
 }
 
 #[test]
 fn generated_exact_conversions_and_inexact_neighbors() {
-    let scalar = compile("pub fnc main() -> int { return 42; }").unwrap();
+    guest::check(&compile("pub fnc main() -> int { return 42; }").unwrap(), 0);
     for factor in [2i64,3,5,7,8,10,100,1000,1000000] {
         let h = format!("define dimension Time; define unit Base: Time; define unit Small: Time = Base / {factor};");
         for expr in [
@@ -87,7 +88,7 @@ fn generated_exact_conversions_and_inexact_neighbors() {
             format!("42<Base>.to_unit<Small>() / {factor}<Small>"),
         ] {
             let src = format!("{h} pub fnc main() -> int {{ return {expr}; }}");
-            assert_eq!(compile(&src).unwrap(), scalar, "{expr}");
+            guest::check(&compile(&src).unwrap(), 0);
         }
         let bad = format!("{h} pub fnc main() -> int {{ return {}<Small>.to_unit<Base>() / 1<Base>; }}", 42*factor+1);
         assert_eq!(compile(&bad).unwrap_err().code, "E_UNIT_INEXACT");
@@ -110,9 +111,11 @@ fn arithmetic_failure_is_emitted_only_after_whole_source_type_check() {
     let zero = compile(&source("1<Second> / 0<Second>")).unwrap();
     let overflow = compile(&source("-9223372036854775808<Second> / -1<Second>")).unwrap();
     let add = compile(&source("(9223372036854775807<Second> + 1<Second>) / 1<Second>")).unwrap();
-    assert_eq!(overflow, add);
+    guest::check(&overflow, 1);
+    guest::check(&add, 1);
+    guest::check(&zero, 2);
     assert_ne!(zero, overflow);
-    assert_eq!(compile(&source("(1<Second> / 0<Second>) + (9223372036854775807<Second> + 1<Second>) / 1<Second>")).unwrap(), zero);
+    guest::check(&compile(&source("(1<Second> / 0<Second>) + (9223372036854775807<Second> + 1<Second>) / 1<Second>")).unwrap(), 2);
     assert_eq!(compile(&source("(1<Second> / 0<Second>) + 1<Millis>")).unwrap_err().code, "E_UNIT_DIMENSION");
     assert_eq!(compile(&source("(1<Second> / 0<Second>) + 1500<Millis>.to_unit<Second>()")).unwrap_err().code, "E_UNIT_INEXACT");
     assert_eq!(compile(&source("(1<Second> / 0<Second>) + (1<Second> / 1<Millis>)")).unwrap_err().code, "E_UNIT_SCALE");

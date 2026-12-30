@@ -9,6 +9,10 @@ mod ordered_scalar_helpers;
 mod quantity_scalar;
 #[path = "quoted_source.rs"]
 mod quoted_source;
+// Generated subset of atto-common-source diagnostics.rs
+const E_BANG_KEYWORD_WHITESPACE: &str = "E_BANG_KEYWORD_WHITESPACE";
+const E_REMOVED_RT_FAIL: &str = "E_REMOVED_RT_FAIL";
+
 // Use the same line boundaries as the Java/Rust source lexer and the
 // quoted-template scanner. Keep byte offsets stable for all diagnostics.
 fn line_break_width(bytes: &[u8], at: usize) -> usize {
@@ -555,6 +559,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn next(&mut self) -> Result<(), String> {
+        self.advance_token(false)
+    }
+
+    // Only the exact initializer of a closed grouped class getter may consume
+    // one "new" token. No receiver allocation is emitted or otherwise enabled.
+    fn advance_token(&mut self, grouped_initializer: bool) -> Result<(), String> {
         let previous_end = self.pos;
         let b = self.input.as_bytes();
         let preceded_by_sync = self.current == Token::Word("sync");
@@ -714,7 +724,7 @@ impl<'a> Parser<'a> {
             // can consume or reject the reserved rt token on its own.
             if self.current == Token::Word("rt") && self.next_significant_word_is("fail") {
                 return Err(format!(
-                    "E_REMOVED_RT_FAIL: use typed throw! or raise! at byte {start}"
+                    "{E_REMOVED_RT_FAIL}: use typed throw! or raise! at byte {start}"
                 ));
             }
             // Scalar stage-0 has no compiler-owned library linker.
@@ -746,10 +756,9 @@ impl<'a> Parser<'a> {
                         .get(self.pos + 1)
                         .is_some_and(|c| b" \t\r\n\x0b\x0c".contains(c))
                     {
-                        return Err(
-                            "E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword"
-                                .into(),
-                        );
+                        return Err(format!(
+                            "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
+                        ));
                     }
                     self.pos += 1;
                     self.current = Token::Word(op);
@@ -785,15 +794,18 @@ impl<'a> Parser<'a> {
                 && !comparison
             {
                 let after = self.pos
-                    + if self.current == Token::Word("copy") && b.get(self.pos + 1) == Some(&b'!') {
+                    + if matches!(
+                        (self.current, b.get(self.pos + 1)),
+                        (Token::Word("copy"), Some(b'!')) | (Token::Word("trap"), Some(b'?'))
+                    ) {
                         2
                     } else {
                         1
                     };
                 if !b.get(after).is_some_and(|c| b" \t\r\n\x0b\x0c".contains(c)) {
-                    return Err(
-                        "E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword".into(),
-                    );
+                    return Err(format!(
+                        "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
+                    ));
                 }
             }
             if matches!(
@@ -846,15 +858,15 @@ impl<'a> Parser<'a> {
                         .get(at + 7)
                         .is_some_and(|c| b" \t\r\n\x0b\x0c".contains(c))
                     {
-                        return Err(
-                            "E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword"
-                                .into(),
-                        );
+                        return Err(format!(
+                            "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
+                        ));
                     }
                     return Err("OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and native JIT lowering required".into());
                 }
             }
             if self.current == Token::Word("new")
+                && !grouped_initializer
                 && !self.mutex_scan
                 && !self.point_placement_profile
                 && !self.closed_growing_array_profile
@@ -3066,6 +3078,146 @@ impl<'a> Parser<'a> {
         };
         self.ordinary_bool_profile = false;
         Ok(result)
+    }
+
+    // Only a fresh local with one read and no observable identity can be
+    // replaced by its scalar. Never admit an arbitrary receiver body.
+    fn grouped_getter(mut self, value: bool) -> Result<Program, String> {
+        use Token::{End, Number, Punct, Word};
+        fn member(p: &mut Parser<'_>) -> Result<String, String> {
+            let id = p.name()?;
+            if is_java_v1_reserved_parameter_name(&id)
+                || matches!(
+                    id.as_str(),
+                    "impl" | "mtd" | "constructor" | "init" | "_" | "main"
+                )
+            {
+                return Err("E_IMPL_NAME: reserved member".into());
+            }
+            Ok(id)
+        }
+        fn scalar(p: &mut Parser<'_>) -> Result<i64, String> {
+            let Number(raw) = p.current else {
+                return Err("expected integer".into());
+            };
+            let n = integer_digits(raw)?
+                .parse::<i64>()
+                .map_err(|_| "integer overflow")?;
+            p.next()?;
+            Ok(n)
+        }
+        self.next()?;
+        self.require_impl_token(Word(if value { "struct" } else { "class" }))?;
+        let owner = self.name()?;
+        if !owner.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+            || matches!(
+                owner.as_str(),
+                "String" | "Int" | "Bool" | "ActorRef" | "Array" | "Option" | "Result"
+            )
+        {
+            return Err("E_IMPL_OWNER: expected local nominal owner".into());
+        }
+        let mut field = String::new();
+        if value {
+            self.require_impl_token(Word("as"))?;
+            self.require_impl_token(Word("pub"))?;
+            field = member(&mut self)?;
+            self.require_impl_token(Punct(b':'))?;
+            self.require_impl_token(Word("int"))?;
+            self.require_impl_token(Punct(b';'))?;
+            self.require_impl_token(Word("end"))?;
+        } else {
+            self.require_impl_token(Punct(b';'))?;
+        }
+        for t in [
+            Word("impl"),
+            Word(&owner),
+            Word("as"),
+            Word("pub"),
+            Word("mtd"),
+        ] {
+            self.require_impl_token(t)?;
+        }
+        let method = member(&mut self)?;
+        if method == field {
+            return Err("duplicate member".into());
+        }
+        for t in [
+            Punct(b'('),
+            Punct(b')'),
+            Punct(b':'),
+            Word("int"),
+            Punct(b'{'),
+            Word("return"),
+        ] {
+            self.require_impl_token(t)?;
+        }
+        let mut result = 0;
+        if value {
+            self.require_impl_token(Word("self"))?;
+            self.require_impl_token(Punct(b'.'))?;
+            self.require_impl_token(Word(&field))?;
+        } else {
+            result = scalar(&mut self)?;
+        }
+        for t in [
+            Punct(b';'),
+            Punct(b'}'),
+            Word("end"),
+            Word("pub"),
+            Word("fnc"),
+            Word("main"),
+            Punct(b'('),
+            Punct(b')'),
+            Punct(b':'),
+            Word("int"),
+            Punct(b'{'),
+            Word("val"),
+        ] {
+            self.require_impl_token(t)?;
+        }
+        let local = member(&mut self)?;
+        if self.current != Punct(b'=') {
+            return Err("expected grouped initializer".into());
+        }
+        self.advance_token(!value)?;
+        if value {
+            self.require_impl_token(Word(&owner))?;
+            self.require_impl_token(Punct(b'{'))?;
+            self.require_impl_token(Word(&field))?;
+            self.require_impl_token(Punct(b':'))?;
+            result = scalar(&mut self)?;
+            self.require_impl_token(Punct(b'}'))?;
+        } else {
+            self.require_impl_token(Word("new"))?;
+            self.require_impl_token(Word(&owner))?;
+            self.require_impl_token(Punct(b'('))?;
+            self.require_impl_token(Punct(b')'))?;
+        }
+        for t in [
+            Punct(b';'),
+            Word("return"),
+            Word(&local),
+            Punct(b'.'),
+            Word(&method),
+            Punct(b'('),
+            Punct(b')'),
+            Punct(b';'),
+            Punct(b'}'),
+        ] {
+            self.require_impl_token(t)?;
+        }
+        if self.current != End {
+            return Err("trailing impl declarations".into());
+        }
+        Parser::new(&format!("pub fnc main(): int {{ return {result}; }}"))?.program()
+    }
+
+    fn require_impl_token(&mut self, token: Token<'_>) -> Result<(), String> {
+        if self.current != token {
+            return Err(format!("unexpected impl token at byte {}", self.pos));
+        }
+        self.next()
     }
 
     fn program(mut self) -> Result<Program, String> {
@@ -5806,6 +5958,19 @@ mod scalar_denotation;
 pub fn parse(text: &str) -> Result<Program, String> {
     validate_source_envelope(text)?;
     preflight_execution_domains(text)?;
+    if text.contains("impl") {
+        let p = Parser::new(text)?;
+        if p.current == Token::Word("declare") && p.next_significant_word_is("class") {
+            return p.grouped_getter(false);
+        }
+        if p.current == Token::Word("define") && p.next_significant_word_is("struct") {
+            // An unrelated identifier or comment containing "impl" must
+            // not take over ordinary struct diagnostics.
+            if let Ok(program) = p.grouped_getter(true) {
+                return Ok(program);
+            }
+        }
+    }
     if let Ok(parser) = Parser::new(text)
         && parser.current == Token::Word("denote")
         && parser.next_significant_word_is("type")
@@ -8109,4 +8274,38 @@ mod removed_rt_fail_v1_tests {
             assert!(parse(source).is_ok(), "{source}");
         }
     }
+}
+
+#[test]
+fn grouped_getter_admission() {
+    assert!(
+        parse("pub fnc main(): int { val c = new Counter(); return 0; }")
+            .unwrap_err()
+            .contains("E_ACTOR_MEMORY_GUEST_UNSUPPORTED")
+    );
+    for src in [
+        include_str!("../fixtures/grouped-impl-v1/class-local.atto"),
+        include_str!("../fixtures/grouped-impl-v1/struct-grouped.atto"),
+    ] {
+        for n in [0, 42, 73, i64::MAX] {
+            let program = parse(&src.replace("42", &n.to_string())).unwrap();
+            assert_eq!(program.result, Expr::Literal(n));
+            assert!(program.locals.is_empty() && program.parameters.is_empty());
+        }
+        assert!(parse(&src.replace("reading();", "missing();")).is_err());
+        assert!(parse(&src.replace("42", "9223372036854775808")).is_err());
+        assert!(parse(&src.replace("pub mtd", "private mtd")).is_err());
+    }
+    assert!(
+        parse(include_str!(
+            "../fixtures/grouped-impl-v1/missing-owner.atto"
+        ))
+        .is_err()
+    );
+    assert!(
+        parse(include_str!(
+            "../fixtures/grouped-impl-v1/duplicate-block.atto"
+        ))
+        .is_err()
+    );
 }

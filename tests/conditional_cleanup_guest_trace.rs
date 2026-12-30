@@ -125,3 +125,28 @@ fn repeated_selected_calls_retire_each_activation_before_the_next() {
         );
     }
 }
+
+#[test]
+fn ownership_effects_are_checked_before_scalar_erasure() {
+    for expression in [
+        "if true then take! x else 0 fi",
+        "if false then take! x else 0 fi",
+        "if true then 0 elif take! flag then 1 else 2 fi",
+        "if false then 0 else const int y = take! x; y fi",
+        "if true then 42 else drop! x; 0 fi",
+        "if true then 42 else if false then take! x else 0 fi fi",
+        "true ? 42 : take! x",
+    ] {
+        let source = format!("pub fnc main(): int {{ val int x = 42; val bool flag = true; return {expression}; }}");
+        let err = compile(&source).expect_err(expression);
+        assert_eq!(err.code, "E_IF_EFFECT", "{source}: {err}");
+    }
+    let source = "pure fnc hidden(int x): int { return take! x; } pub fnc main(): int { return if false then hidden(1) else 42 fi; }";
+    assert_eq!(compile(source).expect_err(source).code, "E_PURE");
+}
+
+#[test]
+fn pure_copy_preserves_owner_and_callable_cleanup() {
+    execute("pub fnc main(): int { val int x = 21; defer { stdio.println(5); }; val int y = if false then 1 elif true then const int v = copy! x; v else 0 fi; return x + y; }", 42, &[5]);
+    execute("pub fnc main(): int { val int x = 42; if true do return take! x; else do return 0; fi }", 42, &[]);
+}

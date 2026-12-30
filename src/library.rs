@@ -515,6 +515,10 @@ fn visit(
         return Err(err(imp.pos, "E_IMPORT", format!(
             "module binding '{}' must match library unit '{}'", imp.binding, unit.name)));
     }
+    let file_root = layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds");
+    if file_root && !imp.v2 {
+        return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
+    }
     if done.iter().any(|(l, n, _)| *l == layer && *n == unit.name) {
         return Ok(());
     }
@@ -534,10 +538,7 @@ fn visit(
     let text = blank(unit.source, &spans);
     // Canonical file-root exports have a namespace view only. The module
     // container is internal to the existing linker, never a source export.
-    let text = if layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds") {
-        if !imp.v2 {
-            return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
-        }
+    let text = if file_root {
         format!("define module {} as\n{}\nend\n", unit.name, text)
     } else { text };
     done.push((layer, unit.name, text));

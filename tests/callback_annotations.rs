@@ -22,12 +22,12 @@ fn contextual_const() {
     for at in ["@once", "@ once", "@optional", "@ after", "@exactly_one_of"] {
         let name = at.trim_start_matches('@').trim();
         run(
-            &format!("pub fnc main(): int {{ {at} = 42; return {name}; }}"),
+            &format!("pub fnc main(): int {{ int {at} = 42; return {name}; }}"),
             42,
         );
     }
     run(
-        &single("@once", "@ once = 1; return callback(x) + once;"),
+        &single("@once", "int @once = 1; return callback(x) + once;"),
         43,
     );
 }
@@ -198,7 +198,7 @@ fn zero_arg_statement() {
 fn documentation_examples() {
     run(
         "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {
-        @ once = 1;
+        int @once = 1;
         return callback(x) + once;
     }
     fnc double_value(int n): int { return n * 2; }
@@ -225,4 +225,569 @@ fn documentation_examples() {
     pub fnc main(): int {return choose(first,second,21);}",
         42,
     );
+}
+
+fn local(capture: &str, body: &str, caller: &str) -> String {
+    format!(
+        "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {{ {body} }}
+    pub fnc main(): int {{ {capture} val adjust = |n| : int -> n + offset; {caller} }}"
+    )
+}
+
+#[test]
+fn immutable_local_callback_snapshot() {
+    for binding in ["@offset = 1;", "@ offset = 1;"] {
+        reject(
+            &local(binding, "return callback(x);", "return apply(adjust,41);"),
+            "E_CONST_SIGIL_TYPE",
+        );
+    }
+    for binding in [
+        "val offset = 1;",
+        "const offset = 1;",
+        "int @offset = 1;",
+        "int @ offset = 1;",
+    ] {
+        run(
+            &local(
+                binding,
+                "return callback(x);",
+                "return apply(adjust::ref,41);",
+            ),
+            42,
+        );
+    }
+    run(
+        &local(
+            "val offset = 1;",
+            "return callback(x);",
+            "return apply(adjust,19) + apply(adjust,21);",
+        ),
+        42,
+    );
+    run(
+        "fnc invoke(@once Fnc action): int { return action!; }
+        pub fnc main(): int { int @once = 42; val answer = || -> once; return invoke(answer); }",
+        42,
+    );
+}
+
+#[test]
+fn local_outcome_and_order() {
+    let src = "fnc process(@once Fnc a, @once @after(a) Fnc b, int x): int { return b(a(x)); }
+        pub fnc main(): int { val offset = 1; val first = |n| -> n + offset;
+        val second = |int v| -> v * 2; return process(first,second,20); }";
+    run(src, 42);
+    reject(&src.replace("b(a(x))", "a(b(x))"), "E_CALLBACK_ORDER");
+    reject(
+        &src.replace("first,second", "first,first"),
+        "E_CALLBACK_PROFILE",
+    );
+    run(
+        "@exactly_one_of(a,b) fnc choose(@optional Fnc a, @optional Fnc b, int x): int {
+        if x < 1 {return a(x);} else {return b(x);} }
+        pub fnc main(): int { val left_side = |v| -> v + 2; val right_side = |v| -> v * 2;
+        return choose(left_side,right_side,21); }",
+        42,
+    );
+}
+
+#[test]
+fn local_rejections() {
+    let good = local(
+        "val offset = 1;",
+        "return callback(x);",
+        "return apply(adjust,41);",
+    );
+    reject(
+        &good.replace("return callback(x);", "return callback(x) + callback(x);"),
+        "E_CALLBACK_MAX",
+    );
+    for s in [
+        good.replace("val offset", "let offset"),
+        good.replace("val offset = 1;", ""),
+        good.replace("return apply", "val leak = adjust; return apply"),
+        good.replace("return apply", "val adjust = 42; return apply"),
+        good.replace("n + offset", "n + apply(adjust,1)"),
+        good.replace("|n| : int -> n + offset", "|| -> 1"),
+        good.replace("return apply", "val other = adjust(1); return apply"),
+    ] {
+        assert!(compile(&s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn ordinary_local_lambdas_remain_independent() {
+    let s = single("@once", "return callback(x);").replace(
+        "return apply(twice,21);",
+        "val extra = |n| -> n + 1; return apply(twice,20) + extra(1);",
+    );
+    run(&s, 42);
+}
+
+#[test]
+fn immutable_sigil_requires_type_but_keyword_infers() {
+    for binding in [
+        "@offset = 1;",
+        "@ offset = 1;",
+        "@once = 1;",
+        "@ offset = 1 as int;",
+    ] {
+        reject(
+            &format!("pub fnc main(): int {{ {binding} return 1; }}"),
+            "E_CONST_SIGIL_TYPE",
+        );
+    }
+    for binding in [
+        "int @offset = 1;",
+        "int @ offset = 1;",
+        "const offset = 1;",
+        "@offset: int = 1;",
+    ] {
+        run(
+            &format!("pub fnc main(): int {{ {binding} return offset; }}"),
+            1,
+        );
+    }
+}
+#[test]
+fn local_callback_scope_and_neighbor() {
+    run("fnc unrelated(int adjust): int {return adjust;}
+    fnc apply(@once Fnc<int,int> callback, int x): int {return callback(x);}
+    pub fnc main(): int { val extra = |x| -> x+1; val adjust = |x| -> x+2; return apply(adjust,39)+extra(0); }",42);
+}
+
+#[test]
+fn fixed_aliases_share_start_success_and_order() {
+    let source = |a: &str, b: &str| {
+        single(
+            a,
+            &format!("val forward = callback::ref; val again = forward::ref; {b}"),
+        )
+    };
+    let direct = compile(&single("@once", "return callback(x);")).unwrap();
+    let via = source("@once @noescape", "return again(x);");
+    assert_eq!(compile(&via).unwrap(), direct);
+    run(&via, 42);
+    for attr in ["@once", "@optional"] {
+        reject(
+            &source(attr, "return forward(callback(x));"),
+            "E_CALLBACK_MAX",
+        );
+        reject(
+            &source(attr, "if x < 10 { val y = again(x); } return forward(x);"),
+            "E_CALLBACK_MAX",
+        );
+    }
+    reject(&source("@never", "return again(x);"), "E_CALLBACK_MAX");
+    reject(
+        &source("@once", "if x < 10 { return x; } return forward(x);"),
+        "E_CALLBACK_MIN",
+    );
+    run(
+        &source(
+            "@once",
+            "if x < 10 { return callback(x); } return again(x);",
+        ),
+        42,
+    );
+    let attrs = "@once @before(b) Fnc a, @once @after(a) Fnc b";
+    let chain = |body: &str| {
+        pair(
+            "",
+            attrs,
+            &format!("val first = a::ref; val second = b::ref; {body}"),
+        )
+    };
+    run(&chain("return second(first(x));"), 42);
+    reject(&chain("return first(second(x));"), "E_CALLBACK_ORDER");
+    let alt = |body: &str| {
+        pair(
+            "@exactly_one_of(a,b)",
+            "@optional Fnc a, @optional Fnc b",
+            &format!("val yes = a::ref; val no = b::ref; {body}"),
+        )
+    };
+    run(&alt("if x < 10 { return yes(x); } return no(x);"), 40);
+    reject(&alt("return no(yes(x));"), "E_CALLBACK_GROUP");
+    run(
+        "fnc invoke(@once Fnc callback): int { val forward = callback::ref; return forward!; }
+        fnc answer(): int {return 42;} pub fnc main(): int {return invoke(answer);}",
+        42,
+    );
+}
+
+#[test]
+fn fixed_aliases_reject_shadowing_escape_and_rebinding() {
+    for body in [
+        "val x = callback::ref; return x(1);",
+        "val callback = callback::ref; return callback(x);",
+        "val forward = future::ref; val future = callback::ref; return forward(x);",
+        "val forward = callback::ref; val forward = callback::ref; return forward(x);",
+        "val forward = callback::ref; val leaked = forward; return callback(x);",
+        "val forward = callback::ref; return forward;",
+        "val forward = callback::ref; let forward = 1; return callback(x);",
+        "val forward = callback::ref; if x < 2 {val forward = 2;} return forward(x);",
+        "let forward = callback::ref; return forward(x);",
+    ] {
+        assert!(compile(&single("@once", body)).is_err(), "{body}");
+    }
+}
+
+// Compare the compiler against concrete traces, independently of interval joins.
+// Each arm can fall through to a common call or return before it.
+#[test]
+fn concrete_paths_match_alias_budget() {
+    let arm = |count: usize, early: bool| {
+        let mut body = String::new();
+        if count > 0 {
+            body.push_str("val y = forward(x); ");
+        }
+        if count > 1 {
+            body.push_str("val z = callback(y); ");
+        }
+        if early {
+            body.push_str("return x; ");
+        }
+        body
+    };
+    for (attr, min, max) in [
+        ("@once", 1, 1),
+        ("@never", 0, 0),
+        ("@optional", 0, 1),
+        ("@between(1,2)", 1, 2),
+    ] {
+        for a in 0..=2 {
+            for b in 0..=2 {
+                for early in [false, true] {
+                    for tail in [false, true] {
+                        let end = if tail {
+                            "return forward(x);"
+                        } else {
+                            "return x;"
+                        };
+                        let body = format!(
+                            "val forward = callback::ref; if x < 10 {{ {} }} else {{ {} }} {end}",
+                            arm(a, early),
+                            arm(b, false)
+                        );
+                        let paths = [a + usize::from(tail && !early), b + usize::from(tail)];
+                        let expected = paths.iter().all(|n| (min..=max).contains(n));
+                        let result = compile(&single(attr, &body));
+                        assert_eq!(
+                            result.is_ok(),
+                            expected,
+                            "{attr} {body} {paths:?} {:?}",
+                            result.as_ref().err()
+                        );
+                        if let Err(e) = result {
+                            assert!(
+                                matches!(e.code, "E_CALLBACK_MIN" | "E_CALLBACK_MAX"),
+                                "{e} {body}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn counted_loop_budget_matrix() {
+    for n in [0, 1, 2, 3, 64] {
+        let body = format!("val forward = callback::ref; for (let i = 2; i < {}; i++) {{ val y = forward(i); }} return x;", n+2);
+        for (annotation, min, max) in [
+            ("@never", 0, 0),
+            ("@once", 1, 1),
+            ("@optional", 0, 1),
+            ("@exactly(2)", 2, 2),
+            ("@between(1,3)", 1, 3),
+            ("@some", 1, 64),
+            ("@many", 0, 64),
+        ] {
+            let src = single(annotation, &body);
+            if n < min {
+                reject(&src, "E_CALLBACK_MIN");
+            } else if n > max {
+                reject(&src, "E_CALLBACK_MAX");
+            } else {
+                compile(&src).unwrap_or_else(|e| panic!("{e} {src}"));
+            }
+        }
+    }
+    run(
+        &single(
+            "@exactly(3)",
+            "for (let i = 0; i < 3; i++) { val y = callback(i); } return x;",
+        ),
+        21,
+    );
+    run(
+        &single(
+            "@once",
+            "for (let i = 0; i < 3; i++) { if i < 1 { return callback(x); } } return callback(x);",
+        ),
+        42,
+    );
+    reject(
+        &single(
+            "@once",
+            "for (let i = 0; i < 2; i++) { if i < 1 {return x;} } return callback(x);",
+        ),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn counted_loop_order_and_outcomes() {
+    let attrs = "@once Fnc a, @once @after(a) Fnc b";
+    let body = |n| format!("for (let i = 0; i < {n}; i++) {{ val y = a(i); }} return b(x);");
+    run(&pair("", attrs, &body(1)), 40);
+    reject(&pair("", attrs, &body(0)), "E_CALLBACK_ORDER");
+    reject(&pair("", attrs, &body(2)), "E_CALLBACK_MAX");
+    reject(
+        &pair(
+            "@exactly_one_of(a,b)",
+            "@optional Fnc a, @optional Fnc b",
+            &body(1),
+        ),
+        "E_CALLBACK_GROUP",
+    );
+    reject(
+        &pair(
+            "",
+            "@many Fnc a, @after(a) Fnc b",
+            "for (let i = 0; i < 2; i++) { if x < 10 {val y = a(i);} } return b(x);",
+        ),
+        "E_CALLBACK_ORDER",
+    );
+}
+
+#[test]
+fn unsupported_loop_paths_and_recursion_fail_closed() {
+    for control in [
+        "let i = 0; i < x+1; i++",
+        "let i = 0; i < 65; i++",
+        "let i = 0; i < 3; i--",
+        "let i = 0; i < 3; i = i + 2",
+        "let i = 0; x < 2; i++",
+        "let i = 0; i < 3; x++",
+    ] {
+        reject(
+            &single(
+                "@many",
+                &format!("for ({control}) {{ val y = callback(x); }} return x;"),
+            ),
+            "E_CALLBACK_PROFILE",
+        );
+    }
+    for stmt in [
+        "i = 0;",
+        "break;",
+        "continue;",
+        "for (let j = 0; j < 2; j++) {continue;}",
+        "val y = apply(callback,x);",
+    ] {
+        for end in [0, 2] {
+            assert!(
+                compile(&single(
+                    "@many",
+                    &format!("for (let i = 0; i < {end}; i++) {{ {stmt} }} return x;")
+                ))
+                .is_err(),
+                "{stmt}"
+            );
+        }
+    }
+    reject(
+        &single("@once", "return callback(x);").replace("n * 2", "twice(n)"),
+        "E_CALLBACK_PROFILE",
+    );
+}
+
+#[test]
+fn callback_call_preserves_caller_loan_checks() {
+    let program = |body: &str| {
+        format!(
+            "fnc apply(@once @noescape Fnc<int,int> callback, int x): int {{return callback(x);}}
+        fnc twice(int n): int {{return n * 2;}}
+        define class Cell as pub let int value = 21; end
+        pub fnc main(): int {{ let c = new Cell(); val loan = borrow! c; {body} }}"
+        )
+    };
+    run(&program("return apply(twice,loan.value);"), 42);
+    reject(
+        &program("c.value = 1; return apply(twice,loan.value);"),
+        "E_BORROW",
+    );
+    reject(
+        &program("val capture = |n| -> n + loan.value; return apply(capture,21);"),
+        "E_BORROW",
+    );
+    run(
+        &program("val double = |n| -> n*2; return apply(double::ref,loan.value);"),
+        42,
+    );
+    reject(
+        &program("val double = |n| -> n*2; c.value = 1; return apply(double,loan.value);"),
+        "E_BORROW",
+    );
+    run(
+        &program("val double = |loan| -> loan*2; return apply(double,loan.value);"),
+        42,
+    );
+}
+
+// If code generation drops the last invocation or executes an extra one,
+// the checked integer overflow occurs on the wrong side of this boundary.
+#[test]
+fn counted_loop_preserves_trapping_callback_execution() {
+    let guest = |n| {
+        single(
+            &format!("@exactly({n})"),
+            &format!("for (let i = 0; i < {n}; i++) {{ val y = callback(i); }} return x;"),
+        )
+        .replace("n * 2", "n + 9223372036854775806")
+    };
+    run(&guest(2), 21);
+    let bytes = compile(&guest(3)).unwrap();
+    let script = r#"
+        const assert = require('node:assert/strict');
+        const bytes = require('node:fs').readFileSync(0);
+        const guest = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+        assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+        assert.equal(guest.panic_code.value, 1);
+    "#;
+    let mut child = Command::new("node")
+        .args(["-e", script])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn dynamic_loop_separates_repeatable_and_returning_paths() {
+    let repeat =
+        "val forward = callback::ref; for (let i = 0; i < x; i++) {val y = forward(i);} return x;";
+    for tag in [
+        "@once",
+        "@optional",
+        "@exactly(3)",
+        "@at_most(4294967295)",
+        "@never",
+    ] {
+        reject(&single(tag, repeat), "E_CALLBACK_MAX");
+    }
+    reject(&single("@some", repeat), "E_CALLBACK_MIN");
+    run(&single("@many", repeat), 21);
+    run(
+        &single("@some", &repeat.replace("return x;", "return callback(x);")),
+        42,
+    );
+    let early = single("@once","val forward = callback::ref; for (let i = 0; i < x; i++) {if i < 1 {return forward(x);}} return callback(1);");
+    for (x, want) in [(-1, 2), (0, 2), (21, 42)] {
+        run(&early.replace("twice,21", &format!("twice,{x}")), want);
+    }
+    reject(
+        &single(
+            "@once",
+            "for (let i = 0; i < x; i++) {return callback(i);} return x;",
+        ),
+        "E_CALLBACK_MIN",
+    );
+}
+
+#[test]
+fn dynamic_order_and_joint_outcomes_use_all_entries() {
+    let ordered = "@many @before(b) Fnc a, @once Fnc b";
+    let body = "for (let i = 0; i < x; i++) {val t = a(i);} return b(x);";
+    reject(&pair("", ordered, body), "E_CALLBACK_ORDER");
+    run(
+        &pair("", ordered, &format!("val done_first = a(x); {body}")),
+        40,
+    );
+    let role = "@many Fnc a, @many Fnc b";
+    let group = "@exactly_one_of(a,b)";
+    reject(&pair(group, role, body), "E_CALLBACK_GROUP");
+    run(
+        &pair(
+            group,
+            role,
+            "for (let i = 0; i < x; i++) {if i < 1 {return a(x);}} return b(x);",
+        ),
+        21,
+    );
+    reject(&pair("","@many Fnc a, @optional Fnc b",
+        "for (let i = 0; i < x; i++) {if i < 2 {val y = b(i);} else {return b(i);} } return a(x);"),"E_CALLBACK_MAX");
+}
+
+#[test]
+fn nested_iterations_multiply_counts_without_resetting_aliases() {
+    for outer in [0, 1, 2, 4] {
+        for inner in [0, 1, 3] {
+            let n = outer * inner;
+            let body = format!("val f = callback::ref; for (let i = 0; i < {outer}; i++) {{for (let j = 0; j < {inner}; j++) {{val y = f(j);}}}} return x;");
+            let tag = if n == 0 {
+                "@never".to_string()
+            } else {
+                format!("@exactly({n})")
+            };
+            let src = single(&tag, &body);
+            compile(&src).unwrap_or_else(|e| panic!("{e} {src}"));
+            reject(
+                &single(&format!("@exactly({})", n + 1), &body),
+                "E_CALLBACK_MIN",
+            );
+            if n > 0 {
+                reject(
+                    &single(&format!("@at_most({})", n - 1), &body),
+                    "E_CALLBACK_MAX",
+                );
+            }
+        }
+    }
+    let dynamic = "for (let i = 0; i < x; i++) { for (let j = 0; j < i; j++) {val y = callback(j);} } return x;";
+    reject(&single("@optional", dynamic), "E_CALLBACK_MAX");
+    run(&single("@many", dynamic), 21);
+    let huge = single("@many", "for (let i = 0; i < 64; i++) {for (let j = 0; j < 64; j++) {for (let k = 0; k < 64; k++) {val y = callback(k);}}} return x;");
+    let e = compile(&huge).unwrap_err();
+    assert_eq!(e.code, "E_CALLBACK_PROFILE");
+    assert!(e.to_string().contains("work limit"), "{e}");
+}
+
+#[test]
+fn transitive_order_requires_completed_predecessors() {
+    let src = |body: &str| {
+        format!("fnc chain(@once Fnc start, @many @after(start) Fnc middle, @once @after(middle) Fnc finish, int x): int {{
+        val step = middle::ref; {body}
+    }}
+    fnc begin_value(int n): int {{return n+1;}}
+    fnc double_value(int n): int {{return n*2;}}
+    fnc end_value(int n): int {{return n;}}
+    pub fnc main(): int {{return chain(begin_value::ref,double_value,end_value::ref,20);}}")
+    };
+    run(&src("return finish(step(start(x)));"), 42);
+    reject(&src("return start(finish(step(x)));"), "E_CALLBACK_ORDER");
+    reject(
+        &src("val y = start(x); for (let i = 0; i < x; i++) {val z = step(i);} return finish(y);"),
+        "E_CALLBACK_ORDER",
+    );
+    run(&src("val y = step(start(x)); for (let i = 0; i < x; i++) {val z = step(i);} return finish(y);"),42);
+}
+
+#[test]
+fn indirect_recursion_and_alias_escape_in_dynamic_body_are_rejected() {
+    let src = single("@once", "return callback(x);").replace("n * 2", "other(n)");
+    reject(
+        &format!("{} fnc other(int n): int {{return twice(n);}}", src),
+        "E_CALLBACK_PROFILE",
+    );
+    let src = single(
+        "@many",
+        "val f = callback::ref; for (let i = 0; i < x; i++) {val escaped = f;} return x;",
+    );
+    reject(&src, "E_CALLBACK_PROFILE");
 }

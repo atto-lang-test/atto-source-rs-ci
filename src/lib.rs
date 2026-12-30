@@ -28,6 +28,7 @@ pub mod index_facts;
 pub mod browser_http_abi_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
+pub mod durable_counter_actor;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 mod slab_owned_bytes;
@@ -160,8 +161,10 @@ pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
 mod verified_quantities;
+mod measure_prelude;
 mod allocation_guarantees;
 pub mod verified_bounds;
+pub mod units;
 mod quantity_scale;
 /// Lock-pinned registry namespaces and bounded offline direct-function guest linking.
 pub mod registry_namespace;
@@ -686,7 +689,8 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // same closed typed lane as the ordinary browser entry. Its complete
     // source grammar rejects imports before any loader can be invoked.
     // Do not restore the retired closed-expression evaluator.
-    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
+    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical)
+        || measure_prelude::requested(source, &lexical) {
         return compile_inner(source, Some(logical_path));
     }
     let capture_borrow = borrow_export::enabled();
@@ -862,6 +866,26 @@ fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> 
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>)
     -> Result<Vec<u8>, Diagnostic> {
+    compile_collecting_warnings(source, logical_path, javascript, output, capture, direct, policy, None, parser::LanguageVersion::Legacy)
+}
+
+pub fn compile_with_version(source: &str, version: parser::LanguageVersion) -> Result<Vec<u8>, Diagnostic> {
+    compile_with_diagnostics(source, version).map(|(wasm, _)| wasm)
+}
+
+pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
+    -> Result<(Vec<u8>, Vec<Diagnostic>), Diagnostic> {
+    let mut warnings = Vec::new();
+    let source = library::expand(source)?;
+    let wasm = compile_collecting_warnings(&source, None, false, WasmOutput::Plain,
+        None, None, None, Some(&mut warnings), version)?;
+    Ok((wasm, warnings))
+}
+
+fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
+    capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
+    warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
+    -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },
@@ -873,16 +897,17 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    let measurement = measure_prelude::requested(source, &tokens);
     // A specialized entry must never bypass the callback contract.
-    if policy.is_some() && (pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
+    if policy.is_some() && (measurement || pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
         return Err(Diagnostic::new(Pos::default(), "E_CALLBACK_PROFILE",
             "callback verification requires a closed scalar source"));
     }
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
+        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings, version);
     }
-    if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
+    if output != WasmOutput::Plain && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
@@ -900,6 +925,10 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     if allocation_guarantees::present(&tokens) {
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
+    }
+    if measurement {
+        if javascript { return Err(js_scalar::unsupported()); }
+        return measure_prelude::compile(source);
     }
     // Admit bounded typed quantity/refinement sources and explicitly
     // contracted private scalar headers. The typed lowerer checks the entire
@@ -942,7 +971,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
         None if local => CompilerInput::Local(tokens),
         None => CompilerInput::Linked(tokens),
     };
-    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)))
+    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),warnings,version)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1082,6 +1111,37 @@ fn source_local_nominals(tokens: &[lexer::Token]) -> bool {
         if matches!(w.as_str(), "use" | "import" | "module" | "namespace")))
 }
 
+/// Compile a closed scalar module with a checked durable transition export.
+pub fn compile_durable_scalar(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    if source.len() > SOURCE_CAP {
+        return Err(Diagnostic::new(Pos::default(), "E_SOURCE_LIMIT", "durable scalar source exceeds source cap"));
+    }
+    let mut captured = None;
+    compile_inner_mode(source, None, false, false, Some(&mut captured))?;
+    let typed = captured.ok_or_else(|| Diagnostic::new(Pos::default(), "E_DURABLE_SCALAR_ABI",
+        "expected a checked scalar program"))?;
+    use ast::Type;
+    let bad = || Diagnostic::new(Pos { line: 1, col: 1 }, "E_DURABLE_SCALAR_ABI",
+        "requires a stateless, import-free scalar module with durable_transition(int,int,int)->int");
+    if typed.task_main || !typed.tasks.is_empty() || !typed.imports.is_empty() || !typed.globals.is_empty() ||
+        !typed.actors.is_empty() || !typed.generators.is_empty() ||
+        !typed.data.is_empty() || typed.heap || typed.strings || typed.guest_eh ||
+        typed.raise_tag || typed.catch_depth ||
+        typed.funcs.iter().any(|f| !matches!(f.ret, Type::Int | Type::Bool | Type::Void) ||
+            f.params.iter().chain(f.locals.iter()).any(|t| !matches!(t, Type::Int | Type::Bool))) {
+        return Err(bad());
+    }
+    let mut candidates = typed.funcs.iter().enumerate().filter(|(_, f)| f.name == "durable_transition");
+    let (idx, entry) = candidates.next().ok_or_else(bad)?;
+    if candidates.next().is_some() || entry.params.as_slice() != [Type::Int; 3] ||
+        entry.ret != Type::Int {
+        return Err(bad());
+    }
+    let bytes = wasm::emit_durable_scalar(&typed, idx as u32);
+    if bytes.len() > wasm::MAX_OUTPUT { return Err(bad()); }
+    Ok(bytes)
+}
+
 fn compile_prelexed(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>)
     -> Result<Vec<u8>, Diagnostic> {
     compile_prelexed_target(tokens, logical_path, false)
@@ -1096,7 +1156,7 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None)
+    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,None,parser::LanguageVersion::Legacy)
 }
 // Only an unlinked local source can introduce private nominal identities.
 enum CompilerInput<'a> {
@@ -1106,7 +1166,8 @@ enum CompilerInput<'a> {
 }
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
-    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)> )
+    direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
+    mut warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
     -> Result<Vec<u8>,Diagnostic>{
     let (mut tokens, allow_source_local_nominals, policy) = match input {
         CompilerInput::Contract(tokens, contract) => (tokens, false, Some(contract)),
@@ -1328,7 +1389,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         // In particular, let (a: Array<int>, b) must fail as an unsupported
         // tuple-element type, not a misleading generic E_SYNTAX.
         let _ = tuple_binding_admission::inspect(&source_tokens)?;
-        let mut parser = parser::Parser::new(source_tokens.clone());
+        let mut parser = parser::Parser::with_version(source_tokens.clone(), version);
         let parsed = parser.parse_program()?;
         if parsed.array_types.is_empty() {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1391,7 +1452,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 (lexer::Tok::Ident(c), lexer::Tok::LParen, lexer::Tok::Ident(_),
                     lexer::Tok::RParen, lexer::Tok::LParen) if c == "constructor"));
     let source_tokens = if has_proposal {
-        let headers = target_syntax::parse_target_declarations(&source_tokens)?;
+        let headers = target_syntax::parse_target_declarations_versioned(&source_tokens, version)?;
         target_syntax::lower_class_receivers(&source_tokens, &headers)?
     } else {
         source_tokens
@@ -1496,31 +1557,37 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     // Only ambiguous mtd tokens may use the ordinary parser first.
     // Explicit target declarations retain every existing admission gate.
-    let parse_selected = |tokens| {
-        let mut parser = parser::Parser::new(tokens);
-        let result = parser.parse_program();
-        for warning in parser.warnings() {
-            eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
-                warning.code, warning.message);
-        }
-        result
-    };
-    let ordinary = if target && !explicit_target {
-        let mut candidate = parser::Parser::new(toks.clone());
-        let result = candidate.parse_program().ok();
-        // Do not publish diagnostics from a rejected speculative parse.
-        if result.is_some() {
-            for warning in candidate.warnings() {
+    // Only selected parses publish warnings. Keep the overflow sentinel
+    // so the v3 reporter can reject oversized batches without truncation.
+    let mut publish = |items: &[Diagnostic]| {
+        if let Some(out) = warnings.as_deref_mut() {
+            out.extend(items.iter().take(129usize.saturating_sub(out.len())).cloned());
+        } else {
+            for warning in items {
                 eprintln!("{}:{}: warning[{}]: {}", warning.pos.line, warning.pos.col,
                     warning.code, warning.message);
             }
         }
+    };
+    let ordinary = if target && !explicit_target {
+        let mut candidate = parser::Parser::with_version(toks.clone(), version);
+        let result = candidate.parse_program().ok();
+        // Do not publish diagnostics from a rejected speculative parse.
+        if result.is_some() {
+            publish(candidate.warnings());
+        }
         result
     } else { None };
+    let mut parse_selected = |tokens| {
+        let mut parser = parser::Parser::with_version(tokens, version);
+        let result = parser.parse_program();
+        publish(parser.warnings());
+        result
+    };
     let mut program = if let Some(program) = ordinary {
         program
     } else if target {
-        let headers = target_syntax::parse_target_declarations(&toks)?;
+        let headers = target_syntax::parse_target_declarations_versioned(&toks, version)?;
         if !headers.classes.is_empty() {
             // Out-of-line *immutable class* mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
@@ -1611,6 +1678,7 @@ mod abi {
     const ERROR_CAP: usize = 512;
 
     struct State {
+        warnings: Vec<Diagnostic>,
         bytes: Vec<u8>,
         error: [u8; ERROR_CAP],
         line: u32,
@@ -1619,7 +1687,7 @@ mod abi {
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), warnings: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -1657,9 +1725,34 @@ mod abi {
     }
 
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
+    // Additive ABI v2 warning accessors: code 1 = W_REDUNDANT_RETURN,
+    // code/position 0 = out of range. Valid until the next compile.
+    #[no_mangle]
+    pub extern "C" fn warning_count() -> u32 {
+        STATE.with(|s| s.borrow().warnings.len() as u32)
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_code(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize)
+            .map_or(0, |w| if w.code == "W_REDUNDANT_RETURN" { 1 } else { 0 }))
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_line_number(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize).map_or(0, |w| w.pos.line))
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_column_number(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize).map_or(0, |w| w.pos.col))
+    }
+
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
         compile_mode(length, 0, 0)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_v2(length: i32) -> i32 {
+        compile_mode(length, 8, 0)
     }
 
     #[no_mangle]
@@ -1743,6 +1836,7 @@ mod abi {
     fn compile_mode(length: i32, mode: u8, unit_length: i32) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
+            st.warnings.clear();
             st.bytes = Vec::new();
             st.error = [0; ERROR_CAP];
             st.line = 0;
@@ -1807,6 +1901,14 @@ mod abi {
                 }
             } else { "" };
             let result = match mode {
+                0 | 8 => {
+                    let version = if mode == 8 { parser::LanguageVersion::Explicit }
+                        else { parser::LanguageVersion::Legacy };
+                    super::compile_with_diagnostics(source, version).map(|(bytes, warnings)| {
+                        st.warnings = warnings;
+                        bytes
+                    })
+                },
                 7 => super::typed_overflow_wasm_v1::compile_browser(source),
                 3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),
@@ -1864,6 +1966,7 @@ pub mod actor_spawn_reservation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod callable_effect_spelling_v1;
 pub mod hosted_stdin_match_v1;
+pub mod regex_pattern_v1;
 /// Owner-lane bounded byte framing; not guest lowering.
 pub mod stdin_byte_framer;
 /// Owner-lane stdin descriptor lease; not guest lowering.

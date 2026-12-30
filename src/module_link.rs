@@ -12,6 +12,8 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_IMPORTS: usize = 8;
 const MAX_MODULE_BYTES: u64 = 16 * 1024;
+const MAX_SOURCE_GRAPH_EDGES: usize = 32;
+const MAX_SOURCE_GRAPH_DEPTH: usize = 16;
 const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SPECIFIER_BYTES: usize = 256;
 const MAX_PACKAGES: usize = 128;
@@ -214,6 +216,7 @@ fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), S
     let mut stripped = String::with_capacity(source.len());
     let mut imports = Vec::new();
     let mut declarations_started = false;
+    let mut namespace_seen = false;
     let mut unique = HashSet::new();
     let mut start = 0;
     while start < source.len() {
@@ -237,13 +240,31 @@ fn split_entry(header: ImportHeader<'_>) -> Result<(String, Vec<NamedImport>), S
             let line = &source[start..next];
             let trimmed = line.trim();
             if !trimmed.is_empty() && !trimmed.starts_with("//") {
-                declarations_started = true;
+                if !declarations_started
+                    && !namespace_seen
+                    && imports.is_empty()
+                    && namespace_header(trimmed)
+                {
+                    namespace_seen = true;
+                } else {
+                    declarations_started = true;
+                }
             }
             stripped.push_str(line);
         }
         start = next;
     }
     Ok((stripped, imports))
+}
+
+// A file may declare its namespace before the static import header. Leave
+// the namespace tokens intact for the declaration and export checkers.
+fn namespace_header(line: &str) -> bool {
+    let code = line.split_once("//").map_or(line, |(code, _)| code).trim();
+    code.strip_prefix("namespace ")
+        .or_else(|| code.strip_prefix("use namespace "))
+        .and_then(|name| name.strip_suffix(';'))
+        .is_some_and(|name| name.trim().split('.').all(valid_identifier))
 }
 
 fn checked_relative_path(text: &str) -> Result<&str, String> {
@@ -800,37 +821,87 @@ pub(crate) fn load_linked_units(entry_path: &Path, source: ImportHeader<'_>) -> 
         root.admit_source(&entry)?;
         collect_path_dependencies(root, &mut packages, &mut HashSet::new(), 0)?;
     }
-    let mut units = Vec::with_capacity(imports.len());
-    for import in imports {
-        if let Some(text) = import.library_source {
+    let mut graph = SourceGraph {
+        packages: &packages,
+        visiting: HashSet::from([entry.clone()]),
+        edges: 0,
+    };
+    let units = graph.resolve(&entry, root.as_ref(), imports, 0)?;
+    Ok((body, units))
+}
+
+struct SourceGraph<'a> {
+    packages: &'a HashMap<String, PackageRoot>,
+    visiting: HashSet<PathBuf>,
+    edges: usize,
+}
+
+impl SourceGraph<'_> {
+    fn resolve(
+        &mut self,
+        entry: &Path,
+        root: Option<&PackageRoot>,
+        imports: Vec<NamedImport>,
+        depth: usize,
+    ) -> Result<Vec<LinkedUnit>, String> {
+        if depth > MAX_SOURCE_GRAPH_DEPTH {
+            return Err("E_LINK_SOURCE_GRAPH_DEPTH".into());
+        }
+        let mut units = Vec::with_capacity(imports.len());
+        for import in imports {
+            self.edges += 1;
+            if self.edges > MAX_SOURCE_GRAPH_EDGES {
+                return Err("E_LINK_SOURCE_GRAPH_LIMIT".into());
+            }
+            if let Some(text) = import.library_source {
+                units.push(LinkedUnit {
+                    kind: import.kind,
+                    exported_name: import.exported_name,
+                    local_name: import.local_name,
+                    expected_namespace: None,
+                    compiler_owned: true,
+                    source: text.to_owned(),
+                    imports: Vec::new(),
+                });
+                continue;
+            }
+            let root = root.ok_or("E_LINK_PACKAGE_ROOT_REQUIRED")?;
+            let (path, namespace, owner) = if import.package {
+                let (path, namespace) =
+                    resolve_package_export(root, self.packages, &import.specifier)?;
+                let (name, _) = import
+                    .specifier
+                    .split_once('/')
+                    .ok_or("E_PACKAGE_NAMESPACE")?;
+                let owner = self.packages.get(name).ok_or("E_PACKAGE_MISSING")?;
+                (path, Some(namespace), owner)
+            } else {
+                (resolve_import(entry, root, &import.specifier)?, None, root)
+            };
+            // The scalar graph has no staged initializer SCC lowering. Detect
+            // cycles using the resolved file identity, before reading a peer.
+            if !self.visiting.insert(path.clone()) {
+                return Err("E_LINK_CYCLIC_IMPORT_UNSUPPORTED".into());
+            }
+            let source = load_bounded(&path, MAX_MODULE_BYTES)?;
+            let (source, imports) = match source_with_import_header(&source)? {
+                Some(header) => split_entry(header)?,
+                None => (source, Vec::new()),
+            };
+            let imports = self.resolve(&path, Some(owner), imports, depth + 1)?;
+            self.visiting.remove(&path);
             units.push(LinkedUnit {
                 kind: import.kind,
                 exported_name: import.exported_name,
                 local_name: import.local_name,
-                expected_namespace: None,
-                compiler_owned: true,
-                source: text.to_owned(),
+                expected_namespace: namespace,
+                compiler_owned: false,
+                source,
+                imports,
             });
-            continue;
         }
-        let root = root.as_ref().ok_or("E_LINK_PACKAGE_ROOT_REQUIRED")?;
-        let (path, namespace) = if import.package {
-            let (path, namespace) = resolve_package_export(root, &packages, &import.specifier)?;
-            (path, Some(namespace))
-        } else {
-            (resolve_import(&entry, root, &import.specifier)?, None)
-        };
-        let text = load_bounded(&path, MAX_MODULE_BYTES)?;
-        units.push(LinkedUnit {
-            kind: import.kind,
-            exported_name: import.exported_name,
-            local_name: import.local_name,
-            expected_namespace: namespace,
-            compiler_owned: false,
-            source: text,
-        });
+        Ok(units)
     }
-    Ok((body, units))
 }
 
 #[cfg(test)]

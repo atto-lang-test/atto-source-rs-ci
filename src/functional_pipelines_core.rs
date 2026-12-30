@@ -304,12 +304,19 @@ fn lower_return_flow<'a>(
 }
 enum LinkScope<'a> {
     Standalone,
+    #[allow(dead_code)] // Standalone linked-text parser is CLI-owned.
     File,
     Entry {
         aliases: &'a HashSet<String>,
         exports: &'a HashMap<String, String>,
+        direct: &'a HashMap<String, String>,
     },
-    Module(&'a str),
+    Module {
+        prefix: &'a str,
+        aliases: &'a HashSet<String>,
+        exports: &'a HashMap<String, String>,
+        direct: &'a HashMap<String, String>,
+    },
 }
 
 struct Parser<'a> {
@@ -445,8 +452,13 @@ impl<'a> Parser<'a> {
     }
     fn binding_name(&mut self) -> Result<String, String> {
         let name = self.name()?;
-        if let LinkScope::Entry { aliases, .. } = &self.link_scope
-            && aliases.contains(&name)
+        if let LinkScope::Entry {
+            aliases, direct, ..
+        }
+        | LinkScope::Module {
+            aliases, direct, ..
+        } = &self.link_scope
+            && (aliases.contains(&name) || direct.contains_key(&name))
         {
             return Err("E_LINK_MODULE_ALIAS_SHADOW".into());
         }
@@ -457,7 +469,11 @@ impl<'a> Parser<'a> {
     }
     fn unqualified_call(&self, name: String) -> String {
         match self.link_scope {
-            LinkScope::Module(prefix) => format!("{prefix}.{name}"),
+            LinkScope::Module { prefix, direct, .. } => direct
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| format!("{prefix}.{name}")),
+            LinkScope::Entry { direct, .. } => direct.get(&name).cloned().unwrap_or(name),
             _ => name,
         }
     }
@@ -466,7 +482,9 @@ impl<'a> Parser<'a> {
             return Ok(self.unqualified_call(name));
         }
         let member = self.name()?;
-        let LinkScope::Entry { exports, .. } = &self.link_scope else {
+        let (LinkScope::Entry { exports, .. } | LinkScope::Module { exports, .. }) =
+            &self.link_scope
+        else {
             return Err("E_LINK_MODULE_QUALIFICATION".into());
         };
         exports
@@ -664,7 +682,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.name()?;
             let qualified = matches!(&self.link_scope,
-                LinkScope::Entry { aliases, .. } if aliases.contains(&name));
+                LinkScope::Entry { aliases, .. } | LinkScope::Module { aliases, .. } if aliases.contains(&name));
             if self.peek() == "(" || (self.peek() == "." && qualified) {
                 Raw::Call(self.call_target(name)?, self.args(depth)?)
             } else if (name == "Integer" || !self.linked_text()) && self.eat(".") {
@@ -1398,6 +1416,7 @@ pub(crate) struct LinkedUnit {
     pub(crate) expected_namespace: Option<String>,
     pub(crate) compiler_owned: bool,
     pub(crate) source: String,
+    pub(crate) imports: Vec<LinkedUnit>,
 }
 
 /// Preserve the separately parsed function graph and symbolic calls for
@@ -1414,105 +1433,163 @@ pub(crate) fn parse_linked_native(entry: &str, units: &[LinkedUnit]) -> Result<V
         }
         return Ok(selected);
     }
-    let mut imported = Vec::new();
-    let mut module_aliases = HashSet::new();
-    let mut module_exports = HashMap::new();
-    for (index, unit) in units.iter().enumerate() {
-        let LinkedUnit {
-            kind,
-            exported_name: requested,
-            local_name: local,
-            expected_namespace,
-            compiler_owned,
-            source: text,
-        } = unit;
-        if reserved_sum_name(requested) || reserved_sum_name(local) {
-            return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
-        }
-        if local == "main" {
-            return Err("E_LINK_IMPORTED_ENTRY".into());
-        }
-        validate_source_envelope(text)?;
-        if *kind == LinkedImportKind::Module {
-            module_aliases.insert(local.clone());
-            let prefix = format!("$module_{index}");
-            let mut parser = Parser::with_scope(text, LINKED_MAX_ARITY, LinkScope::Module(&prefix))?;
-            if let Some(namespace) = expected_namespace {
-                parser.eat("use");
-                parser.need("namespace").map_err(|_| "E_PACKAGE_NAMESPACE: exported file must declare its namespace")?;
-                let mut actual = parser.name()?;
-                while parser.eat(".") {
-                    actual.push('.');
-                    actual.push_str(&parser.name()?);
-                }
-                parser.need(";")?;
-                if actual != *namespace {
-                    return Err("E_PACKAGE_NAMESPACE: exported file declares a different namespace".into());
-                }
-            }
-            parser.need("define")?;
-            if !parser.eat("pub") && !compiler_owned {
-                return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());
-            }
-            parser.need("module")?;
-            if parser.name()? != *requested {
-                return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());
-            }
-            parser.need("as")?;
-            let (functions, _, _) = parser.parse_functions("end")?;
-            if requires_overflow_recovery(&functions) {
-                return Err("E_LINK_OVERFLOW_IMPORT_UNSUPPORTED".into());
-            }
-            for mut function in functions {
-                let symbol = format!("{prefix}.{}", function.name);
-                if function.public
-                    && module_exports
-                        .insert(format!("{local}.{}", function.name), symbol.clone())
-                        .is_some()
-                {
-                    return Err("E_LINK_AMBIGUOUS_EXPORT".into());
-                }
-                function.name = symbol;
-                function.public = false;
-                imported.push(function);
-            }
-            continue;
-        }
-        let candidates = Parser::with_scope(text, LINKED_MAX_ARITY, LinkScope::File)?.parse()?;
-        if requires_overflow_recovery(&candidates) {
-            return Err("E_LINK_OVERFLOW_IMPORT_UNSUPPORTED".into());
-        }
-        let mut exported = candidates
-            .into_iter()
-            .filter(|f| f.name == *requested && f.public);
-        let mut func = exported
-            .next()
-            .ok_or("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING")?;
-        if exported.next().is_some() {
-            return Err("E_LINK_AMBIGUOUS_EXPORT".into());
-        }
-        if func.name == "main" {
-            return Err("E_LINK_IMPORTED_ENTRY".into());
-        }
-        // Rename the selected symbol in this closed-world linked scope only.
-        // Private and unimported declarations stay unreachable.
-        func.name = local.clone();
-        imported.push(func);
-    }
-    let mut selected = Parser::with_scope(
+    let mut graph = ScalarGraph::default();
+    let scope = graph.link_imports(units, None)?;
+    let mut parser = Parser::with_scope(
         entry,
         LINKED_MAX_ARITY,
         LinkScope::Entry {
-            aliases: &module_aliases,
-            exports: &module_exports,
+            aliases: &scope.aliases,
+            exports: &scope.exports,
+            direct: &scope.direct,
         },
-    )?
-    .parse()?;
+    )?;
+    read_namespace(&mut parser, None)?;
+    let mut selected = parser.parse()?;
     if requires_overflow_recovery(&selected) {
         return Err("E_LINK_OVERFLOW_IMPORT_UNSUPPORTED".into());
     }
-    selected.extend(imported);
+    selected.extend(graph.imported);
     Ok(selected)
+}
+
+#[derive(Default)]
+struct ImportScope {
+    aliases: HashSet<String>,
+    exports: HashMap<String, String>,
+    direct: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct ScalarGraph {
+    next_id: usize,
+    imported: Vec<Fn>,
+}
+
+fn read_namespace(parser: &mut Parser<'_>, expected: Option<&str>) -> Result<(), String> {
+    let explicit_use = parser.eat("use");
+    if !parser.eat("namespace") {
+        if explicit_use || expected.is_some() {
+            return Err("E_PACKAGE_NAMESPACE: exported file must declare its namespace".into());
+        }
+        return Ok(());
+    }
+    let mut actual = parser.name()?;
+    while parser.eat(".") {
+        actual.push('.');
+        actual.push_str(&parser.name()?);
+    }
+    parser.need(";")?;
+    if expected.is_some_and(|namespace| actual != namespace) {
+        return Err("E_PACKAGE_NAMESPACE: exported file declares a different namespace".into());
+    }
+    Ok(())
+}
+
+impl ScalarGraph {
+    fn link_imports(
+        &mut self,
+        units: &[LinkedUnit],
+        parent: Option<&str>,
+    ) -> Result<ImportScope, String> {
+        let mut scope = ImportScope::default();
+        for unit in units {
+            let LinkedUnit {
+                kind,
+                exported_name: requested,
+                local_name: local,
+                expected_namespace,
+                compiler_owned,
+                source: text,
+                imports,
+            } = unit;
+            if reserved_sum_name(requested) || reserved_sum_name(local) {
+                return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
+            }
+            if local == "main" {
+                return Err("E_LINK_IMPORTED_ENTRY".into());
+            }
+            validate_source_envelope(text)?;
+            let prefix = format!("$module_{}", self.next_id);
+            self.next_id += 1;
+            let nested = self.link_imports(imports, Some(&prefix))?;
+            if *kind == LinkedImportKind::Module {
+                scope.aliases.insert(local.clone());
+                let mut parser = Parser::with_scope(
+                    text,
+                    LINKED_MAX_ARITY,
+                    LinkScope::Module {
+                        prefix: &prefix,
+                        aliases: &nested.aliases,
+                        exports: &nested.exports,
+                        direct: &nested.direct,
+                    },
+                )?;
+                read_namespace(&mut parser, expected_namespace.as_deref())?;
+                parser.need("define")?;
+                if !parser.eat("pub") && !compiler_owned {
+                    return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());
+                }
+                parser.need("module")?;
+                if parser.name()? != *requested {
+                    return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());
+                }
+                parser.need("as")?;
+                let (functions, _, _) = parser.parse_functions("end")?;
+                if requires_overflow_recovery(&functions) {
+                    return Err("E_LINK_OVERFLOW_IMPORT_UNSUPPORTED".into());
+                }
+                for mut function in functions {
+                    let symbol = format!("{prefix}.{}", function.name);
+                    if function.public
+                        && scope
+                            .exports
+                            .insert(format!("{local}.{}", function.name), symbol.clone())
+                            .is_some()
+                    {
+                        return Err("E_LINK_AMBIGUOUS_EXPORT".into());
+                    }
+                    function.name = symbol;
+                    function.public = false;
+                    self.imported.push(function);
+                }
+                continue;
+            }
+            // Preserve the scalar direct-function selection contract. The
+            // selected function may call its explicitly imported dependencies.
+            let mut parser = Parser::with_scope(
+                text,
+                LINKED_MAX_ARITY,
+                LinkScope::Entry {
+                    aliases: &nested.aliases,
+                    exports: &nested.exports,
+                    direct: &nested.direct,
+                },
+            )?;
+            read_namespace(&mut parser, expected_namespace.as_deref())?;
+            let candidates = parser.parse()?;
+            if requires_overflow_recovery(&candidates) {
+                return Err("E_LINK_OVERFLOW_IMPORT_UNSUPPORTED".into());
+            }
+            let mut candidates = candidates
+                .into_iter()
+                .filter(|f| f.name == *requested && f.public);
+            let mut func = candidates
+                .next()
+                .ok_or("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING")?;
+            if candidates.next().is_some() {
+                return Err("E_LINK_AMBIGUOUS_EXPORT".into());
+            }
+            if func.name == "main" {
+                return Err("E_LINK_IMPORTED_ENTRY".into());
+            }
+            let symbol = parent.map_or_else(|| local.clone(), |parent| format!("{parent}.{local}"));
+            scope.direct.insert(local.clone(), symbol.clone());
+            func.name = symbol;
+            self.imported.push(func);
+        }
+        Ok(scope)
+    }
 }
 
 #[cfg(test)]

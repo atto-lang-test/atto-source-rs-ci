@@ -25,14 +25,19 @@ module's public scalar functions as `arithmetic.add(20, 22)`. Module
 functions may call private helpers in the same module. Those calls
 resolve within the selected module even when the entry or another module
 defines a helper with the same name. The imported binding has no runtime
-value. This profile rejects an entry declaration that shadows the alias
-and a module body that requires imports of its own.
+value. Import bindings must have distinct names within their lexical scope.
+A module can import explicitly named helpers and modules of its own, with
+resolution relative to that module's package and declared dependencies.
+Transitive dependency exports remain local to the importing module. A file
+namespace may precede its imports. This source profile rejects cyclic
+imports until staged linking and initializer SCC semantics are implemented.
 
 The entry parser rejects embedded path traversal, absolute or ambient
 imports, illegal suffixes, symlink sources, missing or private exports, late
 imports, duplicate local aliases and malformed manifests before code
 allocation. An invalid canonical manifest also prevents legacy fallback.
-There are eight import edges, 16 KiB per imported unit, 4 KiB marker,
+There are eight imports per file, 32 import edges per graph, 16 source graph
+levels, 16 KiB per imported unit and a 4 KiB marker,
 16 total functions, 8 parameters and 4 locals per function, 32 lexical
 expression levels, 4096 total AST expression nodes, and 16 call-graph
 levels. All source graph processing is Unix-only until equivalent

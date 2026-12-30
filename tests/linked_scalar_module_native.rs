@@ -1356,3 +1356,117 @@ version = "1.0.0"
     let path = project.write("app/main.atto", "import module router from pkg \"@acme.demo.provider/public/router\";\npub fnc main(): int { return 42; }\n");
     reject_all(&path, "E_PACKAGE_CYCLE");
 }
+
+#[test]
+fn transitive_modules_resolve_in_the_importing_package_and_emit_native_calls() {
+    let project = Project::new();
+    project.write(
+        "app/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.app"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.spin" = { path = "../spin" }
+"#,
+    );
+    project.write(
+        "spin/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.spin"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.router" = { path = "../router" }
+[namespaces]
+spin = "src/spin.atto"
+[exports]
+spin = "spin"
+"#,
+    );
+    project.write(
+        "router/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.router"
+version = "1.0.0"
+[namespaces]
+routing = "src/routing.atto"
+[exports]
+routing = "routing"
+"#,
+    );
+    project.write(
+        "router/src/routing.atto",
+        "namespace routing;\n\
+        define pub module routing as\n\
+          pub fnc double(int n): int { return n * 2; }\n\
+        end\n",
+    );
+    project.write(
+        "spin/src/step.atto",
+        "pub fnc increase(int n): int { return n + 1; }\n",
+    );
+    project.write(
+        "spin/src/spin.atto",
+        "namespace spin;\n\
+        import module routing as route from pkg \"@acme.demo.router/routing\";\n\
+        import increase as inc from \"./step.atto\";\n\
+        define pub module spin as\n\
+          pub fnc compute(int n): int { return route.double(inc(n)); }\n\
+        end\n",
+    );
+    let entry = project.write(
+        "app/main.atto",
+        "namespace demo;\n\
+        import module spin as web from pkg \"@acme.demo.spin/spin\";\n\
+        pub fnc main(): int { return web.compute(20); }\n",
+    );
+    let outcome = invoke("run", &entry);
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert_eq!(outcome.stdout, b"42\n");
+    let object = invoke("emit-object", &entry);
+    assert!(
+        object.status.success(),
+        "{}",
+        String::from_utf8_lossy(&object.stderr)
+    );
+    let object_path = project.base.join("transitive.o");
+    fs::write(&object_path, object.stdout).unwrap();
+    let host = project.write("host-transitive.c", "#include <stdint.h>\nextern int32_t oreslang_scalar_entry(int64_t,int64_t,int64_t,int64_t,int64_t*);\nint main(void) { int64_t value = -1; return oreslang_scalar_entry(0,0,0,0,&value) != 0 || value != 42; }\n");
+    let executable = project.base.join("transitive");
+    let link = Command::new("cc")
+        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(host)
+        .arg(object_path)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    assert!(Command::new(executable).status().unwrap().success());
+
+    let undeclared = project.write(
+        "app/undeclared.atto",
+        "import module routing from pkg \"@acme.demo.router/routing\";\n\
+        pub fnc main(): int { return routing.double(21); }\n",
+    );
+    reject_all(&undeclared, "E_PACKAGE_UNDECLARED");
+    let private = project.write(
+        "app/private.atto",
+        "import module spin from pkg \"@acme.demo.spin/spin\";\n\
+        pub fnc main(): int { return route.double(21); }\n",
+    );
+    reject_all(&private, "E_PIPE_PARSE");
+    fs::write(
+        project.base.join("spin/src/step.atto"),
+        "import module spin from \"./spin.atto\";\n\
+        pub fnc increase(int n): int { return n + 1; }\n",
+    ).unwrap();
+    reject_all(&entry, "E_LINK_CYCLIC_IMPORT_UNSUPPORTED");
+}

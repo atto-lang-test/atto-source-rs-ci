@@ -43,6 +43,7 @@ fn emit_consumer_impl(source:&str,bindings:&[String],portable:bool)->Result<Vec<
         local_name: alias.clone(),
         expected_namespace: None,
         compiler_owned: false,
+        imports: Vec::new(),
         source: format!("pub fnc {alias}(): int {{ return 0; }}"),
     }).collect();
     let program=crate::functional_pipelines::parse_linked_native(source,&units)?;

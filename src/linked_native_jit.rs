@@ -156,6 +156,7 @@ mod tests {
             local_name: "twice".into(),
             expected_namespace: None,
             compiler_owned: false,
+            imports: Vec::new(),
             source: helper.into(),
         }])
             .expect("parse declared helper graph")
@@ -285,6 +286,7 @@ mod tests {
                 local_name: "twice".into(),
                 expected_namespace: None,
                 compiler_owned: false,
+                imports: Vec::new(),
                 source: module.into(),
             }],
         )

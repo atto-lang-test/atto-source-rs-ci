@@ -783,6 +783,7 @@ pub(crate) fn parse_cli_file_modules(source: &str) -> Result<Option<Vec<Fn>>, St
     let mut aliases = HashSet::new();
     let mut exports = HashMap::new();
     let mut imported = Vec::new();
+    let empty = ImportScope::default();
     while is_module(at) {
         let mut header = Parser::from_tokens(tokens[at..].to_vec(), LINKED_MAX_ARITY);
         header.need("define")?;
@@ -802,7 +803,12 @@ pub(crate) fn parse_cli_file_modules(source: &str) -> Result<Option<Vec<Fn>>, St
         body.push("<eof>".into());
         let prefix = format!("$file_module_{}", aliases.len() - 1);
         let mut parser = Parser::from_tokens(body, LINKED_MAX_ARITY);
-        parser.link_scope = LinkScope::Module(&prefix);
+        parser.link_scope = LinkScope::Module {
+            prefix: &prefix,
+            aliases: &empty.aliases,
+            exports: &empty.exports,
+            direct: &empty.direct,
+        };
         let functions = parser.parse()?;
         if functions.is_empty() || requires_overflow_recovery(&functions) {
             return Err("E_LINK_FILE_MODULE_PROFILE".into());
@@ -825,7 +831,11 @@ pub(crate) fn parse_cli_file_modules(source: &str) -> Result<Option<Vec<Fn>>, St
         at = end + 1;
     }
     let mut parser = Parser::from_tokens(tokens[at..].to_vec(), LINKED_MAX_ARITY);
-    parser.link_scope = LinkScope::Entry { aliases: &aliases, exports: &exports };
+    parser.link_scope = LinkScope::Entry {
+        aliases: &aliases,
+        exports: &exports,
+        direct: &empty.direct,
+    };
     let mut root = parser.parse()?;
     if root.iter().filter(|f| f.name == "main" && f.public).count() != 1
         || requires_overflow_recovery(&root)

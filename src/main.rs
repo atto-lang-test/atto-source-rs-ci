@@ -471,8 +471,13 @@ fn run() -> Result<(), String> {
         let modules = units
             .iter()
             .map(|unit| {
-                if unit.kind != functional_pipelines::LinkedImportKind::Module || unit.compiler_owned {
-                    return Err("E_HTTP_ACTOR_PROFILE: expected a declared response module".to_owned());
+                if unit.kind != functional_pipelines::LinkedImportKind::Module
+                    || unit.compiler_owned
+                    || !unit.imports.is_empty()
+                {
+                    return Err(
+                        "E_HTTP_ACTOR_PROFILE: expected a declared response module".to_owned()
+                    );
                 }
                 Ok(frontend::http_actor::SourceModule {
                     exported_name: &unit.exported_name,

@@ -81,8 +81,11 @@ pub mod borrow_export;
 pub mod index_export;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+/// Bounded single-root partial AttoIndex interchange.
+pub mod error_root_wire;
 mod gradual_scalar_audit;
 pub mod allocation_census;
+/// Partial diagnostic graph of checked IR, never a proof receipt.
 pub mod error_path_census;
 pub mod error_census_wire_v1;
 pub mod loan_binding_census;
@@ -159,6 +162,9 @@ pub mod host_cooperation_gate;
 /// Native host-only ownership transfer; not guest or actor lowering.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod supervisor_handoff_v1;
+/// Native host-only retained error anchor; no guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod supervisor_anchor_v1;
 pub mod actor_placement;
 /// Bounded host-only select policy and advisory deadlines; no guest support.
 pub mod ready_policy_state_v1;
@@ -467,6 +473,16 @@ fn capture_error_census(source:&str)->Result<(Vec<u8>,check::TProgram),Diagnosti
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let program=typed.ok_or_else(||deny("specialized lowering has no checked IR capture"))?;
     Ok((bytes,program))
+}
+
+/// Emit four partial AttoIndex wires only for the narrow original-source
+/// main identity that can be reconciled to the actual checked guest IR.
+/// This does not establish error accountability or change admission.
+pub fn compile_with_error_root_wire(source:&str,unit:&str)->Result<(Vec<u8>,error_root_wire::Bundle),Diagnostic>{
+    let origin=error_root_wire::source_root(source)?;
+    let (bytes,program)=capture_error_census(source)?;
+    let bundle=error_root_wire::from_checked(&program,source,&bytes,unit,origin)?;
+    Ok((bytes,bundle))
 }
 
 
@@ -2016,6 +2032,15 @@ pub mod virtual_timer_host;
 
 /// Synchronous host-side owner lease runtime adapter; not guest Wasm lowering.
 pub mod owner_lease_runtime_v1;
+
+/// Structural nominal matching only; no compiler proof or discharge authority.
+pub mod nominal_snapshot_reference;
+
+/// Bounded structural claim/discharge reference; no proof authority.
+pub mod nominal_claim_ledger;
+
+/// Bounded host-only occurrence reference; not production lifetime evidence.
+pub mod nominal_occurrence_ledger;
 
 /// Advisory carrier locality ranking; not guest placement.
 pub mod carrier_topology;

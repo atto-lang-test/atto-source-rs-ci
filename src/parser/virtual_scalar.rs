@@ -146,13 +146,16 @@ impl Plan {
         }
         Ok(())
     }
-    fn emit(self, mut args: Vec<Expr>, pos: Pos) -> R<Expr> {
+    fn emit(self, mut args: Vec<Expr>, pos: Pos, steps: &mut Vec<Stmt>) -> R<Expr> {
         if self.curried || self.arity()!=args.len() {
             return Err(err(pos))
         }
         let actual=args.iter().map(literal_type).collect::<R<Vec<_>>>()?;
         self.signature.check_arguments(&actual,pos)?;
-        for stage in self.stages {
+        // Keep compiler stack use independent of chain length. Each result
+        // is evaluated exactly once and never escapes the owning function.
+        let count = self.stages.len();
+        for (index, stage) in self.stages.into_iter().enumerate() {
             let mut inputs=args.into_iter();
             let slots=stage.slots.into_iter().map(|x| x.or_else(||inputs.next()).ok_or_else(||err(pos)))
                 .collect::<R<Vec<_>>>()?;
@@ -161,9 +164,20 @@ impl Plan {
                 Some(name)=>ExprKind::MethodCall(Box::new(Expr{kind:ExprKind::Var(name),pos}),stage.target,slots),
                 None=>ExprKind::Call(stage.target,slots)
             };
-            args=vec![Expr{kind,pos}];
+            let result = Expr { kind, pos };
+            if index + 1 == count { return Ok(result); }
+            // Keep short chains byte-identical to their direct nested calls.
+            if (index + 1) % 4 != 0 {
+                args = vec![result];
+                continue;
+            }
+            let name = format!("$atto_stage_{index}");
+            steps.push(Stmt::Bind {
+                kind: BindKind::Val, name: name.clone(), ty: None, init: result, pos,
+            });
+            args = vec![Expr { kind: ExprKind::Var(name), pos }];
         }
-        args.pop().ok_or_else(||err(pos))
+        Err(err(pos))
     }
 }
 fn var(e:&Expr)->R<&str>{if let ExprKind::Var(s)=&e.kind{Ok(s)}else{Err(err(e.pos))}}
@@ -388,6 +402,7 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             } else {return Err(err(init.pos))};
             plans.insert(name.clone(),plan);
         }
+        let mut steps = Vec::new();
         let body=if let Some((r,op @ ("arity"|"signature"),[]))=selection(result) {
             let name=var(r)?;
             let kind=match plans.get(name){
@@ -396,12 +411,13 @@ pub(super) fn lower(p:&mut Program)->R<()>{
             };
             Expr{kind,pos:result.pos}
         } else if let ExprKind::Call(id,args)=&result.kind {
-            if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos)? }
+            if let Some(plan)=plans.remove(id) { plan.emit(args.clone(),result.pos,&mut steps)? }
             else if arity(id)?==args.len() && args.iter().all(|a|closed_argument(a,&sig,0)) { result.clone() }
             else { return Err(err(result.pos)) }
         } else {return Err(err(result.pos))};
         let at=result.pos;
         f.body.truncate(prefix);
+        f.body.extend(steps);
         f.body.push(Stmt::Return(Some(body),at));
     }
     Ok(())

@@ -408,11 +408,22 @@ fn main() -> ExitCode {
     let mut explicit_linkage = false;
     let mut dependency_evidence = false;
     let mut mobile_step = false;
+    let mut language_version = None;
     let mut single_source = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--language-version" {
+            if language_version.is_some() { return usage(); }
+            language_version = match it.next().as_deref() {
+                Some("1") => Some(atto_compiler::parser::LanguageVersion::Legacy),
+                Some("2") => Some(atto_compiler::parser::LanguageVersion::Explicit),
+                _ => return usage(),
+            };
+            single_source = true;
+            continue;
+        }
         if a == "--mobile-step-v1" {
             if mobile_step { return usage(); }
             mobile_step = true;
@@ -615,6 +626,8 @@ fn main() -> ExitCode {
                 (path, atto_compiler::compile_js(&source).map(String::into_bytes))
             } else if strict {
                 (path, atto_compiler::compile_verified_strict(&source))
+            } else if let Some(version) = language_version {
+                (path, atto_compiler::compile_with_version(&source, version))
             } else if single_source {
                 // Same closed-source entry as the browser compiler. No filesystem
                 // import resolver, no downgrade after linked-source denial.

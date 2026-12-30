@@ -866,12 +866,25 @@ fn reject_unlowered_protocol(tokens: &[lexer::Token]) -> Result<(), Diagnostic> 
 fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_collecting_warnings(source, logical_path, javascript, output, capture, direct, policy, None)
+    compile_collecting_warnings(source, logical_path, javascript, output, capture, direct, policy, None, parser::LanguageVersion::Legacy)
+}
+
+pub fn compile_with_version(source: &str, version: parser::LanguageVersion) -> Result<Vec<u8>, Diagnostic> {
+    compile_with_diagnostics(source, version).map(|(wasm, _)| wasm)
+}
+
+pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
+    -> Result<(Vec<u8>, Vec<Diagnostic>), Diagnostic> {
+    let mut warnings = Vec::new();
+    let source = library::expand(source)?;
+    let wasm = compile_collecting_warnings(&source, None, false, WasmOutput::Plain,
+        None, None, None, Some(&mut warnings), version)?;
+    Ok((wasm, warnings))
 }
 
 fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
-    warnings: Option<&mut Vec<Diagnostic>>)
+    warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
     -> Result<Vec<u8>, Diagnostic> {
     if source.len() > SOURCE_CAP {
         return Err(Diagnostic::new(
@@ -892,7 +905,7 @@ fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Pa
     }
     // Bounded local Pair sources take the ordinary checked lane (#1011).
     if pair_local_lower::present(&tokens) {
-        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings);
+        return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings, version);
     }
     if output != WasmOutput::Plain && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
@@ -958,7 +971,7 @@ fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Pa
         None if local => CompilerInput::Local(tokens),
         None => CompilerInput::Linked(tokens),
     };
-    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),warnings)
+    compile_prelexed_mode_with_direct(input,logical_path,javascript,output,capture,None,direct.map(|slot|(source,slot)),warnings,version)
 }
 
 /// Never use the recovered v2 backend as a fallback for arbitrary errors.
@@ -1143,7 +1156,7 @@ type ReturnOrigin<'a> = (&'a project_body_origin::Bodies, &'a mut Option<(String
 
 fn compile_prelexed_mode(tokens: Vec<lexer::Token>, logical_path: Option<&std::path::Path>, javascript: bool, coverage: bool, capture: Option<&mut Option<check::TProgram>>, return_origin: Option<ReturnOrigin<'_>>)
     -> Result<Vec<u8>, Diagnostic> {
-    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,None)
+    compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens),logical_path,javascript,WasmOutput::from_coverage(coverage),capture,return_origin,None,None,parser::LanguageVersion::Legacy)
 }
 // Only an unlinked local source can introduce private nominal identities.
 enum CompilerInput<'a> {
@@ -1154,7 +1167,7 @@ enum CompilerInput<'a> {
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
-    mut warnings: Option<&mut Vec<Diagnostic>>)
+    mut warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
     -> Result<Vec<u8>,Diagnostic>{
     let (mut tokens, allow_source_local_nominals, policy) = match input {
         CompilerInput::Contract(tokens, contract) => (tokens, false, Some(contract)),
@@ -1376,7 +1389,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         // In particular, let (a: Array<int>, b) must fail as an unsupported
         // tuple-element type, not a misleading generic E_SYNTAX.
         let _ = tuple_binding_admission::inspect(&source_tokens)?;
-        let mut parser = parser::Parser::new(source_tokens.clone());
+        let mut parser = parser::Parser::with_version(source_tokens.clone(), version);
         let parsed = parser.parse_program()?;
         if parsed.array_types.is_empty() {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1439,7 +1452,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 (lexer::Tok::Ident(c), lexer::Tok::LParen, lexer::Tok::Ident(_),
                     lexer::Tok::RParen, lexer::Tok::LParen) if c == "constructor"));
     let source_tokens = if has_proposal {
-        let headers = target_syntax::parse_target_declarations(&source_tokens)?;
+        let headers = target_syntax::parse_target_declarations_versioned(&source_tokens, version)?;
         target_syntax::lower_class_receivers(&source_tokens, &headers)?
     } else {
         source_tokens
@@ -1557,7 +1570,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         }
     };
     let ordinary = if target && !explicit_target {
-        let mut candidate = parser::Parser::new(toks.clone());
+        let mut candidate = parser::Parser::with_version(toks.clone(), version);
         let result = candidate.parse_program().ok();
         // Do not publish diagnostics from a rejected speculative parse.
         if result.is_some() {
@@ -1566,7 +1579,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         result
     } else { None };
     let mut parse_selected = |tokens| {
-        let mut parser = parser::Parser::new(tokens);
+        let mut parser = parser::Parser::with_version(tokens, version);
         let result = parser.parse_program();
         publish(parser.warnings());
         result
@@ -1574,7 +1587,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut program = if let Some(program) = ordinary {
         program
     } else if target {
-        let headers = target_syntax::parse_target_declarations(&toks)?;
+        let headers = target_syntax::parse_target_declarations_versioned(&toks, version)?;
         if !headers.classes.is_empty() {
             // Out-of-line *immutable class* mtd is executable: translate the
             // receiver headers into equivalent in-class method tokens, then
@@ -1665,6 +1678,7 @@ mod abi {
     const ERROR_CAP: usize = 512;
 
     struct State {
+        warnings: Vec<Diagnostic>,
         bytes: Vec<u8>,
         error: [u8; ERROR_CAP],
         line: u32,
@@ -1673,7 +1687,7 @@ mod abi {
     }
 
     thread_local! {
-        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
+        static STATE: RefCell<State> = const { RefCell::new(State { bytes: Vec::new(), warnings: Vec::new(), error: [0; ERROR_CAP], line: 0, col: 0, project_error_file: 0 }) };
     }
     static mut INPUT: [u8; SOURCE_CAP] = [0; SOURCE_CAP];
 
@@ -1711,9 +1725,34 @@ mod abi {
     }
 
     /// Returns 0 on success, 1 on a diagnostic. On error `result_length` is 0.
+    // Additive ABI v2 warning accessors: code 1 = W_REDUNDANT_RETURN,
+    // code/position 0 = out of range. Valid until the next compile.
+    #[no_mangle]
+    pub extern "C" fn warning_count() -> u32 {
+        STATE.with(|s| s.borrow().warnings.len() as u32)
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_code(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize)
+            .map_or(0, |w| if w.code == "W_REDUNDANT_RETURN" { 1 } else { 0 }))
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_line_number(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize).map_or(0, |w| w.pos.line))
+    }
+    #[no_mangle]
+    pub extern "C" fn warning_column_number(index: u32) -> u32 {
+        STATE.with(|s| s.borrow().warnings.get(index as usize).map_or(0, |w| w.pos.col))
+    }
+
     #[no_mangle]
     pub extern "C" fn compile(length: i32) -> i32 {
         compile_mode(length, 0, 0)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn compile_v2(length: i32) -> i32 {
+        compile_mode(length, 8, 0)
     }
 
     #[no_mangle]
@@ -1797,6 +1836,7 @@ mod abi {
     fn compile_mode(length: i32, mode: u8, unit_length: i32) -> i32 {
         STATE.with(|s| {
             let mut st = s.borrow_mut();
+            st.warnings.clear();
             st.bytes = Vec::new();
             st.error = [0; ERROR_CAP];
             st.line = 0;
@@ -1861,6 +1901,14 @@ mod abi {
                 }
             } else { "" };
             let result = match mode {
+                0 | 8 => {
+                    let version = if mode == 8 { parser::LanguageVersion::Explicit }
+                        else { parser::LanguageVersion::Legacy };
+                    super::compile_with_diagnostics(source, version).map(|(bytes, warnings)| {
+                        st.warnings = warnings;
+                        bytes
+                    })
+                },
                 7 => super::typed_overflow_wasm_v1::compile_browser(source),
                 3 => index_facts(source, unit),
                 1 => super::compile_verified_strict(source),

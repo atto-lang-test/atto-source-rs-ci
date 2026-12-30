@@ -115,7 +115,7 @@ fn report(source: &str, unit: &str, git: &str, version: u8) -> Result<(bool, Str
             let unchanged = expanded == source;
             let result = if version == 3 {
                 crate::compile_collecting_warnings(&expanded, None, false, crate::WasmOutput::Plain,
-                    None, None, None, Some(&mut warnings))
+                    None, None, None, Some(&mut warnings), crate::parser::LanguageVersion::Legacy)
             } else {
                 crate::compile_inner(&expanded, None)
             };

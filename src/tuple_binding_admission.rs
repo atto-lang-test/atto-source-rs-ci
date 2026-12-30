@@ -228,7 +228,8 @@ pub fn inspect(toks: &[Token]) -> R<Vec<TupleBinding>> {
         let loop_header = i > 0 && (word(tok(toks, i - 1), "for") || word(tok(toks, i - 1), "loop"));
         let explicit_tuple = tok(toks, i) == Some(&Tok::LParen)
             && mode(tok(toks, i + 1)).is_some()
-            && !scalar_initializer && !loop_header;
+            && !scalar_initializer && !loop_header
+            && !(i > 0 && word(tok(toks, i - 1), "seq!"));
         // A callable annotation can start with a grouped signature or a
         // parameter list followed by =>. Leave its validation to parse_type.
         if outer.is_some() && tok(toks, i + 1) == Some(&Tok::LParen) {

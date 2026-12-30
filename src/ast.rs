@@ -614,6 +614,7 @@ pub enum ExprKind {
     /// Syntax does not confer runtime rights: unproven operations fail closed.
     Ownership(OwnershipOp, bool, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    Sequence(Vec<Stmt>, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Expression-level `: T` (static ascription) or `as T` (checked explicit cast).
     /// The expected type is propagated into contextual ADT constructors;

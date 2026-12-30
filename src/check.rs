@@ -233,6 +233,7 @@ pub enum TExpr {
     Not(Box<TE>),
     /// Same-type binary operation, or exact mixed int/float comparison.
     Bin(BinOp, Box<TE>, Box<TE>),
+    Sequence(Vec<TStmt>, Box<TE>),
     Ternary(Box<TE>, Box<TE>, Box<TE>),
     Call(u32, Vec<TE>),
     Builtin(Builtin, Box<TE>, Box<TE>),
@@ -2539,6 +2540,9 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b)
         | TExpr::Send { target: a, value: b } =>
             combine([a.as_ref(), b.as_ref()], effects),
+        TExpr::Sequence(steps, tail) =>
+            stmts_escape_effects(steps, effects)
+                .union(expr_escape_effects(tail, effects)),
         TExpr::Ternary(cond, yes, no) =>
             combine([cond.as_ref(), yes.as_ref(), no.as_ref()], effects),
         TExpr::Str(_, receiver, arg) =>
@@ -2850,6 +2854,8 @@ mod constructor_flow_join_tests {
 
 fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) -> R<()> {
     match &e.kind {
+        ExprKind::Sequence(..) => Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
+            "sequence expressions in constructors require initialization flow analysis")),
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } =>
             Err(Diagnostic::new(e.pos, "E_SUSPEND", "constructors cannot suspend or start tasks")),
         ExprKind::Duration(_) => Ok(()),
@@ -3098,6 +3104,8 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
     let denied = || Diagnostic::new(e.pos, "E_OWNERSHIP",
         "under-construction self cannot escape, be captured or dispatch methods");
     match &e.kind {
+        ExprKind::Sequence(..) => Err(Diagnostic::new(e.pos, "E_UNSUPPORTED",
+            "sequence expressions in constructors require initialization flow analysis")),
         ExprKind::Await(_) | ExprKind::Task { .. } | ExprKind::SpawnTask { .. } | ExprKind::SuspLambda { .. } => Err(denied()),
         ExprKind::Duration(_) => Ok(()),
         ExprKind::SelfRef => Err(denied()),
@@ -3371,7 +3379,9 @@ fn returns(body: &[TStmt]) -> bool {
             finally.as_ref().is_some_and(|f| returns(f))
                 || (returns(body) && catch.as_ref().is_none_or(|c| returns(c))),
         TStmt::If(arms, Some(other)) => arms.iter().all(|(_, b)| returns(b)) && returns(other),
-        TStmt::Loop { cond: None, body, .. } => !breaks(body),
+        TStmt::Loop { cond, body, .. } =>
+            (cond.is_none() || cond.as_ref().is_some_and(|c|
+                matches!(&c.e, TExpr::Bool(true)) && returns(body))) && !breaks(body),
         TStmt::Block(b) | TStmt::StateCriticalWrite(b) => returns(b),
         _ => false,
     })
@@ -3477,6 +3487,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
+        TExpr::Sequence(steps, tail) =>
+            pure_stmts(steps, pure_indices) && pure_expr(tail, pure_indices),
         TExpr::Ternary(c, a, b) =>
             pure_expr(c, pure_indices) &&
             pure_expr(a, pure_indices) && pure_expr(b, pure_indices),
@@ -3580,6 +3592,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::Trap { value, .. } | TExpr::ErrorNew { message: value, .. } => any_in(value, f),
         TExpr::RefinementCheck(a, _, _, _) | TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
+        TExpr::Sequence(s, e) => any_in_stmts(s, f) || any_in(e, f),
         TExpr::Ternary(c, a, b) => any_in(c, f) || any_in(a, f) || any_in(b, f),
         TExpr::Str(_, a, b) => any_in(a, f) || b.as_ref().is_some_and(|b| any_in(b, f)),
         TExpr::Call(_, args) => args.iter().any(|a| any_in(a, f)),
@@ -6162,6 +6175,39 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Throw(self.guest_error_handle(error, "throw", pos)?))
     }
 
+
+
+    /// Check a comma sequence as a proper lexical scope. Discarded expression
+    /// steps still run all effect, generator and ownership admission checks.
+    /// The tail is consumed before the temporary bindings leave scope.
+    #[inline(never)]
+    fn sequence(&mut self, steps: &[Stmt], tail: &Expr, pos: Pos) -> R<TE> {
+        self.scopes.push(Vec::new());
+        let result = (|| -> R<TE> {
+            let mut checked = Vec::with_capacity(steps.len());
+            let mut locals = BTreeSet::new();
+            for step in steps {
+                match step {
+                    Stmt::Bind { name, pos, .. } if !locals.insert(name) =>
+                        return Err(Diagnostic::new(*pos, "E_DUPLICATE", "duplicate sequence local")),
+                    Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::Expr(_) => {}
+                    _ => return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid sequence prefix")),
+                }
+                checked.push(self.stmt(step)?);
+            }
+            let value = self.consume(tail)?;
+            // Initial browser admission is scalar and immutable-string only.
+            // Object/actor/resource tails need owned cleanup and escape proofs.
+            if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                    "sequence result needs owned, escape-safe lowering for this type"));
+            }
+            Ok(TE { ty: value.ty, e: TExpr::Sequence(checked, Box::new(value)) })
+        })();
+        self.pop_scope();
+        result
+    }
+
     fn expr(&mut self, e: &Expr) -> R<TE> {
         if self.ix.is_none() { return self.expr_checked(e); }
         self.ix_expr(e)
@@ -6251,6 +6297,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(..) => self.binary_tree(e),
+            ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
             ExprKind::Ternary(c, a, b) => self.ternary(c, a, b, e.pos),
             ExprKind::Ascribe(inner, target, explicit_cast) => {
                 let want = self.resolve(*target, e.pos)?;
@@ -6674,6 +6721,8 @@ impl<'a> FnCx<'a> {
             }
         }
         Ok(match &e.kind {
+            ExprKind::Sequence(..) => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "sequence requires a checked scalar value")),
             ExprKind::Await(_) => return Err(Diagnostic::new(pos, "E_SUSPEND",
                 "await is only valid inside a susp/suspends callable, as a statement-level operand")),
             ExprKind::SuspLambda { .. } => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",

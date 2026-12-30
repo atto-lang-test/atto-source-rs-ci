@@ -5,6 +5,7 @@
 //! subset are recognised and rejected with `E_UNSUPPORTED` rather than being
 //! mis-parsed or silently approximated.
 
+mod sequence;
 mod virtual_scalar;
 mod callable_alias;
 use crate::ast::*;
@@ -24,6 +25,24 @@ pub enum PlacementField {
 pub enum PlacementSyntax {
     Fields(Vec<(PlacementField, Expr)>),
     Policy(Expr),
+}
+
+/// Callable-body grammar compatibility mode. Legacy is the default for
+/// existing source; the strict :: selector is *opt-in* via compiler APIs/CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanguageVersion {
+    Legacy = 1,
+    Explicit = 2,
+}
+
+impl LanguageVersion {
+    pub fn from_number(number: u32) -> Option<Self> {
+        match number {
+            1 => Some(Self::Legacy),
+            2 => Some(Self::Explicit),
+            _ => None,
+        }
+    }
 }
 
 pub const MAX_DEPTH: u32 = 128;
@@ -420,6 +439,7 @@ pub struct ActorMachineInspection {
 
 #[derive(Clone)]
 pub struct Parser {
+    language_version: LanguageVersion,
     toks: Vec<Token>,
     i: usize,
     depth: u32,
@@ -436,6 +456,7 @@ pub struct Parser {
     /// Explicit lambda nesting is independently bounded to avoid stack
     /// exhaustion before generic parser recursion counters can fire.
     lambda_nesting: u32,
+    sequence_depth: u32,
     type_depth: u32,
     callable_aliases: std::collections::BTreeMap<String, Type>,
     /// Spellings of user type references, see `Type::Named`.
@@ -615,7 +636,12 @@ fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
+        Self::with_version(toks, LanguageVersion::Legacy)
+    }
+
+    pub fn with_version(toks: Vec<Token>, language_version: LanguageVersion) -> Self {
         Parser {
+            language_version,
             toks,
             i: 0,
             depth: 0,
@@ -624,6 +650,7 @@ impl Parser {
             delimited_match_end: None,
             ascription_colon: true,
             lambda_nesting: 0,
+            sequence_depth: 0,
             type_depth: 0,
             callable_aliases: Default::default(),
             type_names: Vec::new(),
@@ -1009,8 +1036,19 @@ impl Parser {
     // Parse exactly one declaration at an existing token offset. This reuses
     // production nesting rules rather than scanning to the first stray 'end';
     // essential for Erlang-style methods inside a class or actor definition.
+    pub(crate) fn target_arrow_end(toks: &[Token], offset: usize, version: LanguageVersion) -> R<usize> {
+        let mut p = Self::with_version(toks.to_vec(), version);
+        p.i = offset;
+        p.parse_callable_body(true, false, false, Type::Int)?;
+        Ok(p.i)
+    }
+
     pub(crate) fn parse_target_class_at(toks: &[Token], offset: usize) -> R<(ClassDecl, usize)> {
-        let mut p = Self::new(toks.to_vec());
+        Self::parse_target_class_at_versioned(toks, offset, LanguageVersion::Legacy)
+    }
+
+    pub(crate) fn parse_target_class_at_versioned(toks: &[Token], offset: usize, version: LanguageVersion) -> R<(ClassDecl, usize)> {
+        let mut p = Self::with_version(toks.to_vec(), version);
         p.i = offset;
         p.expect_word("define")?;
         p.expect_word("class")?;
@@ -1018,8 +1056,8 @@ impl Parser {
         Ok((decl, p.i))
     }
 
-    pub(crate) fn parse_target_actor_at(toks: &[Token], offset: usize) -> R<(ActorDecl, usize)> {
-        let mut p = Self::new(toks.to_vec());
+    pub(crate) fn parse_target_actor_at_versioned(toks: &[Token], offset: usize, version: LanguageVersion) -> R<(ActorDecl, usize)> {
+        let mut p = Self::with_version(toks.to_vec(), version);
         p.i = offset;
         p.expect_word("define")?;
         p.expect_word("actor")?;
@@ -3584,6 +3622,20 @@ impl Parser {
                 return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
                     "'::' requires a comma/end body, not a brace block"));
             }
+            if !explicit_comma && self.language_version == LanguageVersion::Explicit {
+                let mut trial = self.clone();
+                let parsed = trial.parse_explicit_end_body();
+                if parsed.is_ok() {
+                    *self = trial;
+                    return parsed;
+                }
+                // Only diagnose a migration if the outer body is a valid legacy tail.
+                if self.clone().parse_erlang_body(ret).is_ok() {
+                    return Err(Diagnostic::new(self.pos(), "E_BODY_VERSION",
+                        "language version 2 requires '::' for an implicit tail, or ';' statements with explicit return/^"));
+                }
+                return parsed;
+            }
             // The pinned website also uses '::' as an optional header
             // separator before explicit semicolon/return statements. Until
             // the versioned header migration (#185), preserve both spellings
@@ -3607,6 +3659,7 @@ impl Parser {
                 // Non-void callables still require an explicit top-level exit
                 // here, preserving legacy comma/end implicit-tail behavior.
                 if ret == Type::Void
+                    || (!explicit_comma && trial.i >= 2 && trial.toks[trial.i - 2].tok == Tok::Semi)
                     || body.iter().any(|stmt| matches!(stmt, Stmt::Return(..) | Stmt::Throw(..))) {
                     *self = trial;
                     return Ok(body);
@@ -4093,6 +4146,9 @@ impl Parser {
     /// Shared by `return value;` and the spec statement-leading `^ value;`
     /// (atto-spec #151): identical semantics, cleanup and restrictions.
     fn parse_return_tail(&mut self, pos: Pos) -> R<Stmt> {
+        if self.is_word("return") || *self.peek() == Tok::Caret {
+            return Err(Diagnostic::new(self.pos(), "E_RETURN_MARKER_ORDER", "invalid return marker order"));
+        }
         if self.is_word("loop") && *self.peek_at(1) == Tok::LParen {
             return self.parse_scalar_state_loop(pos, None, false, &mut None);
         }
@@ -4109,7 +4165,18 @@ impl Parser {
         let explicit_void = self.eat_word("void");
         let at_end = matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma)
             || matches!(self.word_at(0), Some("fi" | "end" | "done" | "elif" | "elseif" | "else"));
-        let value = if explicit_void || at_end { None } else { Some(self.parse_bare_root(false)?) };
+        let value = if explicit_void || at_end {
+            None
+        } else if self.unbounded_sequence() {
+            self.advance();
+            if self.is_word("match") { return self.parse_return_match(pos, true); }
+            Some(self.parse_comma_sequence(Tok::Semi, pos)?)
+        } else {
+            let first = self.parse_bare_root(false)?;
+            Some(if !self.erlang_body && *self.peek() == Tok::Comma {
+                self.parse_return_comma_sequence(first, pos)?
+            } else { first })
+        };
         if self.in_generator && value.is_some() {
             return Err(Diagnostic::new(pos, "E_RETURN",
                 "generators may terminate with 'return;' but cannot return a value"));
@@ -4141,7 +4208,7 @@ impl Parser {
         }
         // atto-spec #151: a statement-leading single `^` is `return`.
         // `^^` is integer XOR and never starts a statement; `^?` is handled above.
-        if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
+        if *self.peek() == Tok::Caret && (*self.peek_at(1) != Tok::Caret || !self.joined_at(0)) {
             self.advance();
             return self.parse_return_tail(pos);
         }
@@ -4168,7 +4235,7 @@ impl Parser {
             return Ok(Stmt::YieldFrom(source, pos));
         }
         // In statement position a lone caret is a checked return marker.
-        let word = if *self.peek() == Tok::Caret && *self.peek_at(1) != Tok::Caret {
+        let word = if *self.peek() == Tok::Caret && (*self.peek_at(1) != Tok::Caret || !self.joined_at(0)) {
             Some("return".to_owned())
         } else {
             self.word_at(0).map(str::to_owned)
@@ -4373,7 +4440,17 @@ impl Parser {
             }
             Some("return") => {
                 self.advance();
+                if *self.peek() == Tok::Caret {
+                    self.warnings.push(Diagnostic::new(self.pos(), "W_REDUNDANT_RETURN", "redundant caret after return"));
+                    self.advance();
+                }
                 self.parse_return_tail(pos)
+            }
+            Some("seq" | "seq!") if self.unbounded_sequence() => {
+                self.advance();
+                let value = self.parse_comma_sequence(Tok::Semi, pos)?;
+                self.terminator()?;
+                Ok(Stmt::Expr(value))
             }
             Some("throw" | "throw!") => {
                 self.advance();
@@ -8199,6 +8276,15 @@ impl Parser {
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
+                if self.unbounded_sequence() {
+                    let pos = self.pos();
+                    self.advance();
+                    if args.len() >= MAX_PARAMS {
+                        return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many call arguments"));
+                    }
+                    args.push(self.parse_comma_sequence(Tok::RParen, pos)?);
+                    break;
+                }
                 // Both explicit call-label spellings belong to the same
                 // unsupported lowering slice. Do not mistake == for a label,
                 // or let equals labels fall through as positional expressions.
@@ -8778,16 +8864,27 @@ impl Parser {
         }
         let body = if *self.peek() == Tok::LBrace {
             LambdaBody::Block(self.parse_block()?)
-        } else if self.is_word("return") {
+        } else if self.is_word("return") || *self.peek() == Tok::Caret {
             // Unlike ordinary statements, a braceless lambda's return must
             // have a literal semicolon. A newline before the closing ')' does
             // not terminate this lambda body.
             let pos = self.pos();
+            let keyword = self.is_word("return");
             self.advance();
+            if keyword && *self.peek() == Tok::Caret {
+                self.warnings.push(Diagnostic::new(self.pos(), "W_REDUNDANT_RETURN", "redundant caret after return"));
+                self.advance();
+            }
             let value = if *self.peek() == Tok::Semi {
                 None
+            } else if self.unbounded_sequence() {
+                self.advance();
+                Some(self.parse_comma_sequence(Tok::Semi, pos)?)
             } else {
-                Some(self.parse_expr()?)
+                let first = self.parse_expr()?;
+                Some(if *self.peek() == Tok::Comma {
+                    self.parse_return_comma_sequence(first, pos)?
+                } else { first })
             };
             if !self.eat(&Tok::Semi) {
                 return Err(Diagnostic::new(self.pos(), "E_SEMICOLON",
@@ -8795,7 +8892,21 @@ impl Parser {
             }
             LambdaBody::Statement(Box::new(Stmt::Return(value, pos)))
         } else {
-            LambdaBody::Expression(Box::new(self.parse_expr_with_result_boundary(true)?))
+            let first = self.parse_expr_with_result_boundary(true)?;
+            let value = if *self.peek() == Tok::Comma && !self.erlang_body {
+                // Only a semicolon-terminated binding owns these commas.
+                // A lambda in an argument list must leave sibling arguments intact.
+                let mut trial = self.clone();
+                let at = first.pos;
+                match trial.parse_return_comma_sequence(first.clone(), at) {
+                    Ok(value) if *trial.peek() == Tok::Semi => {
+                        *self = trial;
+                        value
+                    }
+                    _ => first,
+                }
+            } else { first };
+            LambdaBody::Expression(Box::new(value))
         };
         if !matches!(&body, LambdaBody::Statement(_))
             && self.is_word("as") && *self.peek_at(1) == Tok::Lt
@@ -8877,6 +8988,21 @@ impl Parser {
 
     fn parse_primary(&mut self) -> R<Expr> {
         let pos = self.pos();
+        let close = if *self.peek() == Tok::LParen && *self.peek_at(1) == Tok::Gt && self.joined_at(0) {
+            self.advance();
+            self.advance();
+            Some(Tok::RParen)
+        } else if self.eat_word("begin") {
+            Some(Tok::Ident("end".to_owned()))
+        } else if self.eat_word("seq!") {
+            self.expect(Tok::LParen, "'(' after seq!")?;
+            Some(Tok::RParen)
+        } else { None };
+        if let Some(end) = close {
+            let result = self.parse_comma_sequence(end.clone(), pos)?;
+            self.expect(end, "sequence terminator")?;
+            return Ok(result);
+        }
         let t = self.peek().clone();
         let kind = match t {
             Tok::Int(v) => {

@@ -1018,6 +1018,10 @@ impl Emit<'_> {
                 self.op(0x41); sleb(&mut self.code, i64::from(*failure));
                 self.call(self.l.helper(self.l.refinement_check.expect("refinement requires verified profile")));
             }
+            TExpr::Sequence(steps, tail) => {
+                self.stmts(steps);
+                self.expr(tail);
+            }
             TExpr::Ternary(c, a, b) => {
                 self.expr(c);
                 self.open(0x04, vt(v.ty).expect("ternary value type"), Frame::Other);

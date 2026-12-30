@@ -304,7 +304,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
             // Exception-control bangs are contiguous contextual spellings.
             // Keep !eq and != intact; do not consume whitespace or alter
             // unrelated ownership-bang / boolean-not syntax.
-            if ((regex_guest && s == "regex") || matches!(s.as_str(), "trap" | "throw" | "raise" | "panic"))
+            if ((regex_guest && s == "regex") || matches!(s.as_str(), "trap" | "throw" | "raise" | "panic" | "seq"))
                 && chars.get(i) == Some(&'!')
                 && chars.get(i + 1) != Some(&'=')
                 && chars.get(i + 1) != Some(&'?')

@@ -1106,7 +1106,13 @@ mod machine_v1;
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--machine-v1") {
-        std::process::exit(if machine_v1::run(&args) == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        std::process::exit(
+            if machine_v1::run(&args) == std::process::ExitCode::SUCCESS {
+                0
+            } else {
+                1
+            },
+        );
     }
 
     #[cfg(feature = "native-session-v1")]

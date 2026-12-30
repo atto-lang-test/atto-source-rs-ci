@@ -138,10 +138,10 @@ mod tests {
 }
 
 fn emit(plan: Plan) -> Result<Vec<u8>, String> {
-    use cranelift_codegen::ir::{condcodes::IntCC, types, AbiParam, InstBuilder};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, condcodes::IntCC, types};
     use cranelift_codegen::settings::{self, Configurable};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-    use cranelift_module::{default_libcall_names, Linkage, Module};
+    use cranelift_module::{Linkage, Module, default_libcall_names};
     use cranelift_object::{ObjectBuilder, ObjectModule};
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
@@ -176,7 +176,7 @@ fn emit(plan: Plan) -> Result<Vec<u8>, String> {
             Op::Zero(i) => {
                 let other = stack.pop().ok_or(BAD)?;
                 let zero = stack.pop().ok_or(BAD)?;
-                let test = b.ins().icmp_imm(IntCC::Equal, args[i], 0);
+                let test = b.ins().icmp_imm_s(IntCC::Equal, args[i], 0);
                 stack.push(b.ins().select(test, zero, other));
             }
         }

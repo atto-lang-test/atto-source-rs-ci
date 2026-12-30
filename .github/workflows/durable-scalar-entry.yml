@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/lib.rs'
+      - 'tests/actor_persistence_frontend.rs'
+      - 'src/actor_persistence.rs'
       - 'src/durable_counter_actor.rs'
       - 'tests/durable-counter-actor-guest.mjs'
       - 'src/wasm.rs'
@@ -28,7 +30,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test -z "$(git status --porcelain)"
           git rev-parse HEAD^{tree}
-          rustup toolchain install 1.85.1 --profile minimal
-          cargo +1.85.1 build --locked --release --bin attoc
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo +1.90.0 build --locked --release --bin attoc
+          cargo +1.90.0 test --locked --test actor_persistence_frontend
           ATTOC="$PWD/target/release/attoc" node tests/durable-scalar-entry-guest.mjs
           ATTOC="$PWD/target/release/attoc" node tests/durable-counter-actor-guest.mjs

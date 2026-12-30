@@ -77,6 +77,13 @@ function compile(text,mode,positive,field='count') {
 }
 try {
     const first=compile(source,true,true);
+    // The opt-in mode must use the same safe publication path as ordinary Wasm.
+    const input=join(dir,'preserve.atto');
+    writeFileSync(input,source);
+    const overwrite=spawnSync(cli,['--durable-counter-actor-v1',input,'-o',input],
+        {cwd:dir,encoding:'utf8',timeout:30000});
+    assert.equal(overwrite.status,2,overwrite.stderr);
+    assert.equal(readFileSync(input,'utf8'),source);
     const guest=first.guest;
     const repeat=compile(source,true,true);
     assert.deepEqual(first.bytes,repeat.bytes,'deterministic durable artifact');

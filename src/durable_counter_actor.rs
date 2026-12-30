@@ -64,13 +64,15 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let tokens = crate::lexer::lex(source)?;
     let mut program = crate::parser::Parser::new(tokens).parse_program()?;
     if program.actors.len() != 1 || !program.funcs.is_empty() ||
-       !program.classes.is_empty() || !program.enums.is_empty() ||
+       !program.contracts.is_empty() || !program.newtypes.is_empty() ||
+       !program.generic_results.is_empty() || !program.classes.is_empty() || !program.enums.is_empty() ||
        program.actor_interface.is_some() || !program.type_names.is_empty() ||
        !program.array_types.is_empty() {
         return Err(denied(Pos::default()));
     }
     let actor = &program.actors[0];
-    if actor.name != "Counter" || actor.persistence != ActorPersistenceMode::Durable ||
+    if actor.kind != crate::ast::ActorKind::Default || actor.receives.is_some() || actor.sends.is_some() ||
+       actor.name != "Counter" || actor.persistence != ActorPersistenceMode::Durable ||
        !actor.persistence_hooks.is_empty() || !actor.methods.is_empty() ||
        actor.fields.len() != 1 {
         return Err(denied(actor.pos));
@@ -85,7 +87,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     let schema = crate::actor_persistence::ActorStateSchema::for_actor(actor)?;
     let initial = schema.encode(&[crate::actor_persistence::StateScalar::Int(0)])?;
     let receive = actor.receive.as_ref().ok_or_else(|| denied(actor.pos))?;
-    if receive.payload != Type::Int {
+    if !receive.envelope || receive.payload != Type::Int {
         return Err(denied(receive.pos));
     }
     let [Stmt::FieldAssign { target, field: assigned, value, .. }] = receive.body.as_slice() else {

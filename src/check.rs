@@ -6088,6 +6088,10 @@ impl<'a> FnCx<'a> {
                 // ordinary flat class whose full stored field layout was
                 // independently checked before this expression was lowered.
                 let value = self.value(inner)?;
+                if action == OwnershipOp::Share && value.ty == Type::Str {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "share! requires a distinct Shared<String> handle; it cannot yield plain String"));
+                }
                 if matches!(action, OwnershipOp::Copy | OwnershipOp::DeepCopy) {
                     if let Type::Class(ci) = value.ty {
                         let shallow = action == OwnershipOp::Copy;
@@ -6211,8 +6215,40 @@ impl<'a> FnCx<'a> {
 
     /// A value in an ownership-transferring position (binding initializer,
     /// assignment, argument, return): naming an object local moves it.
+    // Inspect the source after typing, before scalar lowering erases the
+    // difference between an observation and a detached string snapshot.
+    // No operand is re-evaluated. Comparisons and explicit copies stop the walk.
+    fn borrowed_string_place(&self, expr: &Expr) -> Option<Pos> {
+        match &expr.kind {
+            ExprKind::Member(base, _) => {
+                let mut root = base.as_ref();
+                while let ExprKind::Member(parent, _) | ExprKind::Ascribe(parent, _, _) = &root.kind {
+                    root = parent;
+                }
+                match &root.kind {
+                    ExprKind::SelfRef => Some(expr.pos),
+                    ExprKind::Var(name) if self.lookup(name).is_some_and(|local|
+                        self.borrowed_slots.contains(&local.slot)) => Some(expr.pos),
+                    _ => None,
+                }
+            }
+            ExprKind::Ascribe(inner, _, _) | ExprKind::Sequence(_, inner)
+            | ExprKind::Ownership(OwnershipOp::Borrow | OwnershipOp::Freeze, _, inner) =>
+                self.borrowed_string_place(inner),
+            ExprKind::Ternary(_, yes, no) => self.borrowed_string_place(yes)
+                .or_else(|| self.borrowed_string_place(no)),
+            _ => None,
+        }
+    }
+
     fn consume(&mut self, e: &Expr) -> R<TE> {
         let v = self.value(e)?;
+        if v.ty == Type::Str {
+            if let Some(pos) = self.borrowed_string_place(e) {
+                return Err(Diagnostic::new(pos, "E_MOVE_FROM_BORROWED_FIELD",
+                    "owned string extraction from a borrowed field requires copy! on the field"));
+            }
+        }
         if let (ExprKind::Var(name), TExpr::Local(slot), Type::Class(_)) = (&e.kind, &v.e, v.ty) {
             let slot = *slot;
             self.check_owner_change(e.pos)?;

@@ -560,6 +560,7 @@ struct FieldInfo {
 
 #[derive(Clone)]
 struct MethodInfo {
+    exclusive_receiver: bool,
     name: String,
     public: bool,
     is_static: bool,
@@ -1510,7 +1511,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     format!("'{owner}' already declares a member named '{}'", m.name),
                 ));
             }
+            if m.exclusive_receiver && (!instance_overloads || m.is_static || !m.params.is_empty()
+                || m.override_member || !matches!(m.ret, Type::Int | Type::Bool | Type::Str | Type::Float)) {
+                return Err(Diagnostic::new(m.pos, "E_UNSUPPORTED",
+                    "exclusive receiver requires a non-overriding scalar class method without arguments"));
+            }
             out.push(MethodInfo {
+                exclusive_receiver: m.exclusive_receiver,
                 name: m.name.clone(),
                 public: m.public,
                 is_static: m.is_static,
@@ -7871,6 +7878,23 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 format!("private method '{cname}.{name}' is accessible only from code declared in class {cname}"),
             ));
+        }
+        if m.exclusive_receiver {
+            // No arguments or callbacks may intervene between admission and dispatch.
+            // Do not infer write permission from the Wasm handle representation.
+            let authorized = match &recv.e {
+                TExpr::Local(slot) if *slot >= self.nparams =>
+                    !self.moved.contains_key(slot) && !self.shared_handles.contains(slot)
+                    && !self.borrowed_slots.contains(slot)
+                    && !self.loans.values().any(|loan| loan.owner == *slot)
+                    && self.scopes.iter().flatten().any(|l| l.slot == *slot
+                        && l.ty == recv.ty && l.permissions.can_write_referent()),
+                _ => false,
+            };
+            if !authorized {
+                return Err(Diagnostic::new(pos, "E_BORROW",
+                    "exclusive method requires a writable owned local with no live loans"));
+            }
         }
         let label = format!("{cname}.{name}");
         self.arity(&label, m.params.len(), args.len(), pos)?;

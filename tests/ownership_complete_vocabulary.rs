@@ -211,3 +211,28 @@ pub fnc main(): int {
     error(src, "E_MOVE_FROM_BORROWED_FIELD");
     wasm_ok(&src.replace("= view.name", "= copy! view.name"));
 }
+
+#[test]
+fn exclusive_getter_checks_authority_even_for_read_only_body() {
+    let guest = |setup: &str, call: &str| format!(r#"
+define class Profile as
+  pub let String name = "Ada";
+  pub label(mut self)(): String {{ return copy! self.name; }}
+end
+pub fnc main(): int {{
+  {setup}
+  val text = {call}.label();
+  if text == "Ada"; then return 42; fi
+  return 0;
+}}
+"#);
+    wasm_ok(&guest("let mut Profile p = new Profile();", "p"));
+    error(&guest("const Profile p = new Profile();", "p"), "E_BORROW");
+    error(&guest("let mut Profile p = new Profile(); val view = borrow! p;", "view"), "E_BORROW");
+    error(&guest("let mut Profile p = new Profile(); val view = borrow! p;", "p")
+        .replace("if text", "val after = copy! view.name; if text"), "E_BORROW");
+    for op in ["rt share", "share!"] {
+        error(&guest("let mut Profile p = new Profile();", "p")
+            .replace("copy!", op), "E_SHARE");
+    }
+}

@@ -173,6 +173,31 @@ define pub class StringBuilder implements Utf8Source as
   pub append_source(mut self)(borrow Utf8Source src): void throws Error {
     val int count = src.byte_len();
     self.reserve(count);
+    self.stage_source(borrow! src, self.used, count);
+    self.used = self.used + count;
+  }
+
+  // Each input must be independently valid UTF-8. Reserve once, then
+  // publish both together. A failed read can leave extra capacity.
+  pub append_pair(mut self)(borrow Utf8Source left, borrow Utf8Source right): void throws Error {
+    val int a = left.byte_len();
+    val int b = right.byte_len();
+    if a < 0 || b < 0 then
+      throw BufferValueError("negative source length");
+    fi
+    if a > self.remaining() then
+      throw BufferAllocationError("builder limit exceeded");
+    fi
+    if b > self.remaining() - a then
+      throw BufferAllocationError("builder limit exceeded");
+    fi
+    self.reserve(a + b);
+    self.stage_source(borrow! left, self.used, a);
+    self.stage_source(borrow! right, self.used + a, b);
+    self.used = self.used + (a + b);
+  }
+
+  private stage_source(mut self)(borrow Utf8Source src, int start, int count): void throws Error {
     let mut int state = 0;
     let mut int i = 0;
     while i < count do
@@ -181,13 +206,12 @@ define pub class StringBuilder implements Utf8Source as
       if state < 0 then
         throw BufferValueError("malformed UTF-8");
       fi
-      self.storage.write_byte(self.used + i, octet);
+      self.storage.write_byte(start + i, octet);
       i = i + 1;
     done
     if state != 0 then
       throw BufferValueError("incomplete UTF-8");
     fi
-    self.used = self.used + count;
   }
 
   // The shared loan must remain stable across validation and copying.

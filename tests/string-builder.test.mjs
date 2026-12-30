@@ -185,3 +185,42 @@ test('borrowed source is read once and untrusted bytes cannot corrupt the prefix
   b.append_source({byte_len:()=>1,read_u8:()=>33});
   assert.equal(b.to_string(codec), '😀!');
 });
+
+test('pair reserves once, publishes once and rejects split or failed scalars', () => {
+  const b = new Builder(1, 12);
+  b.append(text('!'));
+  const view = data => ({byte_len: () => data.length, read_u8: i => data[i]});
+  const left = view([195, 169]);
+  const right = view([240, 159, 152, 128]);
+  const allocate = ByteRegion.allocate_zeroed;
+  const sizes = [];
+  try {
+    ByteRegion.allocate_zeroed = n => { sizes.push(n); return allocate(n); };
+    b.append_pair(left, right);
+    assert.deepEqual(sizes, [7]);
+    assert.equal(b.to_string(codec), '!é😀');
+    b.append_pair(view([]), view([]));
+    assert.deepEqual(sizes, [7]);
+    assert.throws(() => b.append_pair(view([195]), view([169])), /incomplete/);
+    assert.throws(() => b.append_pair(left, view([255])), /malformed/);
+    assert.throws(() => b.append_pair(left, {
+      byte_len: () => 1, read_u8: () => { throw new Error('read failed'); }
+    }), /read failed/);
+    assert.equal(b.to_string(codec), '!é😀');
+    assert.throws(() => b.read_u8(7));
+    b.append_pair(left, left);
+    assert.equal(b.to_string(codec), '!é😀éé');
+  } finally {
+    ByteRegion.allocate_zeroed = allocate;
+  }
+});
+
+test('pair checks both sizes before reading or allocating', () => {
+  const b = new Builder(0, 5);
+  const src = n => ({byte_len: () => n, read_u8: () => assert.fail('premature read')});
+  for (const [a, c] of [[-1, 1], [1, -1], [6, 0], [3, 3], [1, Number.MAX_SAFE_INTEGER]]) {
+    assert.throws(() => b.append_pair(src(a), src(c)), /limit|negative/);
+    assert.equal(b.byte_len(), 0);
+    assert.equal(b.capacity(), 0);
+  }
+});

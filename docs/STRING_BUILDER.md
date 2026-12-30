@@ -32,6 +32,9 @@ input storage, codec allocations or total actor memory.
   append_source validates bytes as it writes them into unpublished storage.
   It accepts another builder under a shared loan, never the mutable receiver
   itself. Neither loan may escape. No suspension is permitted during a write.
+- append_pair(borrow! left, borrow! right) checks both source lengths before
+  reserving once. Each source must end on a UTF-8 boundary. The combined
+  length becomes visible only after both reads and validations succeed.
 - append_int writes decimal digits directly, including signed i64 minimum.
 - Failed appends preserve committed text. Capacity may change and hidden
   tail bytes may remain. read_u8 checks committed length on every access.

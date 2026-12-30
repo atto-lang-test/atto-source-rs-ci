@@ -4433,6 +4433,15 @@ impl<'a> FnCx<'a> {
                 if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
                 }
+                // A fresh constructor has no source binding to retire. Retain
+                // the normal class, loan and mutability checks for replacement.
+                let value = match &value.kind {
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
+                        if cfg!(feature = "local-owner-permissions")
+                            && matches!(ty, Type::Class(_))
+                            && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
+                    _ => value,
+                };
                 let v = self.consume_expected(value, ty)?;
                 if v.ty != ty {
                     return Err(type_err(

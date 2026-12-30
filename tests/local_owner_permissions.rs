@@ -18,7 +18,7 @@ fn name_and_field_permissions_are_independent() {
         ("let mut", true, true),
     ] {
         for form in ["Cell x", "x: Cell", "x as Cell", "x"] {
-            for (stmt, allowed) in [("x = new Cell();", rebind), ("x.value = 42;", write)] {
+            for (stmt, allowed) in [("set x <- new Cell();", rebind), ("x.value = 42;", write)] {
                 let src = format!("{binding} {form} = new Cell(); {stmt} return x.value;");
                 let result = check(&src);
                 if allowed {
@@ -48,8 +48,8 @@ fn explicit_mut_preserves_owner_guards() {
 
 #[test]
 fn direct_replacement_preserves_but_never_recreates_freshness() {
-    check("let mut x = new Cell(); x.value = 3; x = new Cell(); x.value = 7; return x.value;").unwrap();
-    let alias = "let mut x = new Cell(); val y = new Cell(); x = y; x = new Cell(); x.value = 4; return x.value;";
+    check("let mut x = new Cell(); x.value = 3; set x <- new Cell(); x.value = 7; return x.value;").unwrap();
+    let alias = "let mut x = new Cell(); val y = new Cell(); x = y; set x <- new Cell(); x.value = 4; return x.value;";
     assert_eq!(check(alias).unwrap_err().code, "E_OWNERSHIP");
 }
 
@@ -63,4 +63,10 @@ fn a_loan_cannot_upgrade_its_owner() {
             assert_eq!(check(&src).unwrap_err().code, "E_IMMUTABLE");
         }
     }
+}
+
+#[test]
+fn arrow_does_not_acquire_an_existing_owner() {
+    let src = "let x = new Cell(); val y = new Cell(); set x <- y; return x.value;";
+    assert_eq!(check(src).unwrap_err().code, "E_OWNERSHIP");
 }

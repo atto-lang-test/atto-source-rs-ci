@@ -13,6 +13,7 @@ const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const labs = JSON.parse(await read('tests/lab-cases.json'));
 const catalog = JSON.parse(await read('pattern-catalog.json'));
+const patterns = new Map(catalog.groups.flatMap(group => group.patterns.map(p => ['patterns/' + p.id, p])));
 const repairs = catalog.browser_repairs.map(id => 'patterns/' + id);
 const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
 
@@ -26,34 +27,36 @@ test('picker, deployment and browser cases agree', async () => {
   for (const key of catalog.browser_repairs) assert.ok(catalog.requalification.structured_rejections.includes(key));
   assert.deepEqual(JSON.parse(app.match(/const LABS = new Set\((.*)\);/)[1]), Object.keys(labs));
   assert.ok(app.includes('LABS.has(selector.value) || PATTERN_EXAMPLES.has(selector.value)'));
-  for (const key of [...Object.keys(labs), ...repairs]) {
+  for (const key of [...Object.keys(labs), ...patterns.keys()]) {
     assert.equal(html.split('value="' + key + '"').length, 2, key);
     assert.ok(ASSETS.includes('examples/' + key + '.atto'), key);
   }
 });
 
-async function execute(bytes, expected) {
+async function execute(bytes, expected, stdout = '') {
   const module = await WebAssembly.compile(bytes);
   const output = { text: '', truncated: false };
   const { imports, bind } = guestImports(module, output);
   const instance = await WebAssembly.instantiate(module, imports);
   bind(instance);
   assert.equal(instance.exports.main(), BigInt(expected));
-  assert.deepEqual(output, { text: '', truncated: false });
+  assert.equal(output.text, stdout);
+  assert.equal(output.truncated, false);
 }
 
-for (const key of [...Object.keys(labs), ...repairs]) {
+for (const key of [...Object.keys(labs), ...patterns.keys()]) {
   test(key + ' executes as a file and a project', async t => {
     const path = 'examples/' + key + '.atto';
     const source = await read(path);
-    const expected = labs[key] ?? 42;
+    const expected = labs[key] ?? patterns.get(key).expected;
+    const stdout = patterns.get(key)?.stdout ?? '';
     for (const compile of [s => compiler.compile(s), s => compiler.compileProject([['main.atto', s]], 0)]) {
       const invalid = compile(source.replace('fnc main()', 'fnc main(???'));
       assert.equal(invalid.ok, false);
       assert.equal(Object.hasOwn(invalid, 'wasm'), false);
       const result = compile(source);
       assert.ok(result.ok, JSON.stringify(result.diagnostics));
-      await execute(result.wasm, expected);
+      await execute(result.wasm, expected, stdout);
     }
     // Optional parity check with attoc built from the public receipt's source_head.
     if (process.env.ATTO_LAB_ATTOC) {
@@ -61,7 +64,7 @@ for (const key of [...Object.keys(labs), ...repairs]) {
       t.after(() => rm(dir, { recursive: true, force: true }));
       const output = join(dir, 'guest.wasm');
       execFileSync(process.env.ATTO_LAB_ATTOC, [fileURLToPath(new URL(path, root)), '-o', output]);
-      await execute(await readFile(output), expected);
+      await execute(await readFile(output), expected, stdout);
     }
   });
 }

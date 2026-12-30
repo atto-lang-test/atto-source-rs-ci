@@ -3,9 +3,9 @@
   "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "dfe3c6e30140723eff8307423aa40c05f1b15c5d",
-    "tree": "c5679c7afafdc1de5ee77c52475376b4a8f4ca8a",
-    "profile_blob": "5883b9cbd4d34ef283bf3ab9e4d804edccd84424"
+    "commit": "03a848b92cfbbf4c73f3e5fc246d2cc38a78ed6a",
+    "tree": "fd6f40f7e2400c634d54c7bd009e37a36a55b772",
+    "profile_blob": "14b19b8975ef66a262d3aeca81fee845e03f22fb"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -144,11 +144,25 @@
       "stdout": ""
     },
     {
+      "name": "actor-isolation",
+      "path": "play/examples/preview/actor-isolation.atto",
+      "blob": "c28ad5ae29fad8fbbb39cf68daadd48b1d19a4e2",
+      "return": "0",
+      "stdout": "1\n10\n3\n30\n"
+    },
+    {
       "name": "ownership",
       "path": "play/examples/preview/ownership.atto",
       "blob": "15d9dda8538079981c42b09f4e5bf85d5fbf3b53",
       "return": "3",
       "stdout": ""
+    },
+    {
+      "name": "typed-messages",
+      "path": "play/examples/preview/typed-messages.atto",
+      "blob": "8acbf5e6a4317cdbed999dec938530b87538be35",
+      "return": "0",
+      "stdout": "on\noff\n"
     },
     {
       "name": "error-propagation",

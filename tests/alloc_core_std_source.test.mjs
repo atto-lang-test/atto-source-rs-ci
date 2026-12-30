@@ -224,7 +224,7 @@ function checkEncoding(source){
   const rows=[...body.matchAll(/bytes\.add\(([^;\n]+)\);/g)].map(m=>m[1]);
   const expected=['scalar','192 + (scalar >>> 6)','128 + (scalar & 63)','224 + (scalar >>> 12)','128 + ((scalar >>> 6) & 63)','128 + (scalar & 63)','240 + (scalar >>> 18)','128 + ((scalar >>> 12) & 63)','128 + ((scalar >>> 6) & 63)','128 + (scalar & 63)'];
   must(rows.length===expected.length&&rows.every((x,i)=>x===expected[i]),"encoding expression drift");
-  must(body.includes("if !valid_scalar(scalar); do")&&body.includes("if scalar <= 127; do")&&body.includes("if scalar <= 2047; do")&&body.includes("if scalar <= 65535; do"),"encoding guard drift");
+  must(body.includes("if !valid_scalar(scalar) do")&&body.includes("if scalar <= 127 do")&&body.includes("if scalar <= 2047 do")&&body.includes("if scalar <= 65535 do"),"encoding guard drift");
   let count=0;
   // Independent arithmetic reference: division and remainder, no bit shifts.
   for(let s=0;s<=1114111;s++){

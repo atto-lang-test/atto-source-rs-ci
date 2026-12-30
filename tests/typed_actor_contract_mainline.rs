@@ -65,3 +65,59 @@ fn ordinary_helpers_are_checked_transitively() {
     let unused = format!("{helpers}{BASE}");
     assert!(compile(&unused).unwrap().starts_with(b"\0asm"));
 }
+
+#[test]
+fn nominal_actor_inbox_does_not_fall_back_to_scalar_mail() {
+    // Same closed local nominal receiver shape as the JS compiler profile.
+    // This frontend is still scalar-only; neither known tags nor a host
+    // codec qualify nominal transport. No artifact may be emitted.
+    let source = "define enum Work as Ready = 1 Run: int = 2 end\n\
+define actor Worker receives Work sends never as\n\
+receive(ActorMail<Work> mail): void {\n\
+match mail.value over\n\
+on Work.Ready -> { stdio.println(-7); }\n\
+on Work.Run(number) -> { stdio.println(number); }\n\
+end return; } end\n\
+pub fnc main(): int { val worker = spawn Worker(); return 0; }";
+    for candidate in [
+        source.to_owned(),
+        source.replace("receives Work", "receives int"),
+        source.replace("ActorMail<Work>", "ActorMail<int>"),
+        source.replace("Run: int = 2", "Run: int = 1"),
+        source.replace("on Work.Run(number)", "on Other.Run(number)"),
+        source.replace("on Work.Run(number) -> { stdio.println(number); }", ""),
+    ] {
+        assert!(compile(&candidate).is_err(), "unlowered nominal mailbox emitted Wasm");
+    }
+    let positive = "define actor Worker receives int sends never as receive(ActorMail<int> mail): void { return; } end\npub fnc main(): int { val worker = spawn Worker(); worker.send(42); return 0; }";
+    assert!(compile(positive).unwrap().starts_with(b"\0asm"), "scalar positive control");
+}
+
+#[test]
+fn explicit_contract_scalar_profile_and_ordinary_helper_controls() {
+    for source in [
+        BASE.replace("receives int sends never", "sends never"),
+        BASE.replace("sends never", "sends int"),
+        format!("fnc helper(): int {{ return 42; }}\n{}",
+            BASE.replace("return 0; }", "return helper(); }")),
+    ] {
+        assert!(compile(&source).unwrap().starts_with(b"\0asm"), "{source}");
+    }
+    // Explicit outbound effects do not grant ambient access to file-level
+    // functions. Preserve current actor isolation, including pure helpers.
+    let ambient = format!("fnc helper(): int {{ return 42; }}\n{}",
+        BASE.replace("mail): void { return; }", "mail): void { val value = helper(); return; }"));
+    assert_eq!(compile(&ambient).unwrap_err().code, "E_ISOLATION");
+    let legacy_missing = BASE.replace(" receives int sends never", "")
+        .replace("receive(ActorMail<int> mail): void { return; }", "");
+    assert_eq!(compile(&legacy_missing).unwrap_err().code, "E_TYPE");
+    for (source, code) in [
+        (BASE.replace("receives int", "receives void"), "E_ACTOR_RECEIVES"),
+        // The contract code covers void and bound violations; a payload type
+        // outside the verified mailbox profile is an unsupported type.
+        (BASE.replace("sends never", "sends void"), "E_ACTOR_SEND_CONTRACT"),
+        (BASE.replace("sends never", "sends string"), "E_UNSUPPORTED_TYPE"),
+    ] {
+        assert_eq!(compile(&source).unwrap_err().code, code, "{source}");
+    }
+}

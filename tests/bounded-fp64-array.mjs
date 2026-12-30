@@ -36,5 +36,5 @@ try{
  run(fixture(['0.0'],step.repeat(1023)+'if w[0] neq 1023.0 then return 7; fi'),42);
  run(fixture(['0.0'],step.repeat(1025)),null,'E_SOURCE_LIMIT');
  assert.equal(positives,41);assert.equal(negatives,14);
- console.log('ATTO_FP64_ARRAY_'+backend+'_PASS executions='+positives+' rejections='+negatives+' four_steps=1 neighbor_unchanged=1 ascent=1 wrong_oracle=1');
+ if(backend!=='EXPORT')console.log('ATTO_FP64_ARRAY_'+backend+'_PASS executions='+positives+' rejections='+negatives+' four_steps=1 neighbor_unchanged=1 ascent=1 wrong_oracle=1');
 }finally{rmSync(dir,{recursive:true,force:true});}

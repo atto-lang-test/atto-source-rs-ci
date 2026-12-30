@@ -115,8 +115,9 @@ impl Parser {
                 grouped
             };
         let parens=!marker&&!bang&&!grouped_operand&&self.eat(&Tok::LParen);
+        let invoke=matches!(op.as_str(),"do"|"call");
         let mut args=Vec::new();
-        if *self.peek()==end&&!parens{
+        if (*self.peek()==end || invoke && *self.peek()==Tok::PipeGt) && !parens{
             if !bang{return Err(err(pos))}
         }else{
             if !parens&&(bang&&!marker||self.pos().line!=pos.line||
@@ -127,15 +128,19 @@ impl Parser {
                 if (matches!(op.as_str(),"partial"|"curry")&&self.eat(&Tok::Dollar)) ||
                     (op=="partial"&&self.eat(&Tok::ColonColon)){
                     args.push(Expr{kind:ExprKind::Var(HOLE.into()),pos:at});
-                }else{args.push(self.parse_expr()?);}
+                }else{args.push(self.parse_bounded_expr(false,invoke && !parens)?);}
                 if !self.eat(&Tok::Comma){break}
             }
             if parens{self.expect(Tok::RParen,"')'")?;}
-            if *self.peek()!=end{return Err(err(self.pos()))}
         }
-        let kind=if matches!(op.as_str(),"do"|"call"){ExprKind::Call(name.into(),args)}
+        let kind=if invoke{ExprKind::Call(name.into(),args)}
         else{op.insert_str(0,PREFIX);ExprKind::MethodCall(Box::new(Expr{kind:ExprKind::Var(name.into()),pos}),op,args)};
-        Ok(Some(Expr{kind,pos}))
+        let mut value=Expr{kind,pos};
+        if invoke && *self.peek()==Tok::PipeGt {
+            value=self.parse_forward_pipeline(value)?.0;
+        }
+        if *self.peek()!=end{return Err(err(self.pos()))}
+        Ok(Some(value))
     }
 }
 
@@ -244,8 +249,20 @@ fn snapshot(
     if let Ok(actual) = literal_type(value) {
         return if actual == expected { Ok(value.clone()) } else { Err(err(value.pos)) };
     }
-    if !safe_argument(value, arities, copies, 0) { return Err(err(value.pos)); }
-    let actual = operand_type(value, signatures, copies)?;
+    // An explicit transfer is a whole operand of a plan, never an
+    // arbitrary subtree. Keep the ownership node on the generated binding:
+    // the ordinary checker must see the move even for an unused plan.
+    // Reuse reads the scalar snapshot, never the original owner.
+    let actual = match &value.kind {
+        ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::Take, false, source) => {
+            let name = var(source)?;
+            copies.get(name).copied().ok_or_else(||err(source.pos))?
+        }
+        _ => {
+            if !safe_argument(value, arities, copies, 0) { return Err(err(value.pos)); }
+            operand_type(value, signatures, copies)?
+        }
+    };
     if actual != expected { return Err(err(value.pos)); }
     let name = format!("$atto_capture_{}", steps.len());
     steps.push(Stmt::Bind {

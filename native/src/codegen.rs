@@ -162,13 +162,17 @@ fn emit_object_with_arithmetic_mode(
                 let value = compile_expr(&mut builder, expression, &values, &calls, mode)?;
                 values.insert(name.clone(), value);
             }
-            if let Some(g) = guard {
+            let mut invert = guard.is_some_and(|g| g.invert_first);
+            for (condition, yes_value) in guard.iter().flat_map(|g| &g.arms) {
                 let yes = builder.create_block();
                 let no = builder.create_block();
-                compile_condition(&mut builder, &g.condition, &values, &calls, yes, no)?;
+                // Invert only the first pair of destinations. Preserve short-circuit order.
+                let (taken, skipped) = if invert { (no, yes) } else { (yes, no) };
+                invert = false;
+                compile_condition(&mut builder, condition, &values, &calls, taken, skipped)?;
                 builder.switch_to_block(yes);
                 builder.seal_block(yes);
-                let result = compile_expr(&mut builder, &g.yes, &values, &calls, mode)?;
+                let result = compile_expr(&mut builder, yes_value, &values, &calls, mode)?;
                 builder.ins().return_(&[result]);
                 builder.switch_to_block(no);
                 builder.seal_block(no);

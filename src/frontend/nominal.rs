@@ -3734,9 +3734,26 @@ impl Checker<'_> {
         scope: &mut Scope,
         arg: &Expr,
         formal: &Formal,
+        synchronous: bool,
     ) -> Result<Value, String> {
         let previous_reads = self.temporary_loans.clone();
         let exclusive = formal.loan == Loan::BorrowMut;
+        let mut supplied = arg;
+        while let Expr::Prefix(op, inner) = supplied {
+            if matches!(op.as_str(), "borrow!" | "borrow! mut" | "mut") {
+                supplied = inner;
+            } else {
+                break;
+            }
+        }
+        if formal.ty.owner()
+            && matches!(formal.loan, Loan::Borrow | Loan::BorrowMut)
+            && matches!(supplied, Expr::Prefix(op, _) if op == "take!")
+        {
+            return Err(error(
+                "E_BORROW: take! requires a consuming formal, not a read or write loan",
+            ));
+        }
         let mut value = self.argument_value(scope, arg, formal.ty, exclusive)?;
         if exclusive && value.access != Access::Write {
             // An incoming writable loan may be forwarded without inventing
@@ -3766,12 +3783,33 @@ impl Checker<'_> {
         {
             audit.unsupported("fresh transferred call operand outside observed local-move profile");
         }
+        // A checked nominal owned construction or ordinary owned-return
+        // callable allocates in the active record region, rather than the
+        // callee's stack. A synchronous nonescaping loan of that fresh
+        // temporary has an independent logical origin even without a
+        // named caller binding.
+        let fresh_temporary = synchronous
+            && value.root.is_none()
+            && matches!(value.ty, Ty::Class(_))
+            && match &value.value {
+                Value::New(..) => true,
+                Value::Call(index, _) => {
+                    let called = &self.declarations.functions[*index];
+                    called.result == value.ty
+                        && called.named_lifetime.is_none()
+                        && !called.suspends
+                        && !called.routine
+                }
+                _ => false,
+            };
         if let Some(audit) = &mut self.audit
             && matches!(formal.loan, Loan::Borrow | Loan::BorrowMut)
             && formal.ty.owner()
         {
             if let Some(root) = value.root {
                 audit.call_borrow(root, exclusive);
+            } else if fresh_temporary {
+                audit.call_temporary_borrow(exclusive);
             } else {
                 audit.unsupported("unrooted borrowed call operand");
             }
@@ -3785,12 +3823,13 @@ impl Checker<'_> {
         formals: &[Formal],
         mut prior_loan: bool,
         projection: Option<&[bool]>,
+        synchronous: bool,
     ) -> Result<Vec<Value>, String> {
         let mark = self.audit.as_ref().map(Audit::call_begin);
         let mut values = Vec::with_capacity(args.len());
         for (arg, formal) in args.iter().zip(formals) {
             let before = self.suspension_count;
-            let value = self.call_argument(scope, arg, formal)?;
+            let value = self.call_argument(scope, arg, formal, synchronous)?;
             if prior_loan && before != self.suspension_count {
                 return Err(error(
                     "E_BORROW_ACROSS_SUSPENSION: earlier call argument loan crosses a later argument suspension",
@@ -4427,6 +4466,7 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>(),
             ),
+            true,
         )?;
         Ok(Some(TypedValue::plain(
             Ty::Int,
@@ -4695,7 +4735,9 @@ impl Checker<'_> {
                     return Err(error("private field"));
                 }
                 if receiver.access == Access::Own && field.ty.owner() {
-                    return Err(error("loan from temporary record"));
+                    return Err(error(
+                        "E_BORROW_AMBIGUOUS: loan from temporary record projection",
+                    ));
                 }
                 let mut value = TypedValue::borrowed(
                     field.ty,
@@ -4762,8 +4804,14 @@ impl Checker<'_> {
                     if arguments.len() != signature.params.len() {
                         return Err(error("explicit constructor arity"));
                     }
-                    let values =
-                        self.call_arguments(scope, arguments, &signature.params, false, None)?;
+                    let values = self.call_arguments(
+                        scope,
+                        arguments,
+                        &signature.params,
+                        false,
+                        None,
+                        true,
+                    )?;
                     return Ok(TypedValue::owned(ty, Value::Call(constructor, values)));
                 }
                 let fields = self.declarations.classes[class].fields.clone();
@@ -5492,7 +5540,7 @@ impl Checker<'_> {
                             receiver = self.acquire_write(scope, receiver, &previous_reads)?;
                         }
                         let arguments =
-                            self.call_arguments(scope, args, &contract.params, true, None)?;
+                            self.call_arguments(scope, args, &contract.params, true, None, true)?;
                         let mut targets = self
                             .declarations
                             .implements
@@ -5836,6 +5884,7 @@ impl Checker<'_> {
             &signature.params[actuals.len()..],
             prior_loan,
             None,
+            !signature.suspends && !signature.routine,
         )?);
         let ty = signature.result;
         if signature.suspends {
@@ -6055,7 +6104,7 @@ impl Checker<'_> {
             ));
         }
         let root = binding.index;
-        let actuals = self.call_arguments(scope, args, &signature.params, false, None)?;
+        let actuals = self.call_arguments(scope, args, &signature.params, false, None, true)?;
         let mut value = TypedValue::borrowed(signature.result, Value::Call(index, actuals));
         value.root = Some(root);
         value.place = Some(root);
@@ -7300,6 +7349,36 @@ mod library_checks {
                 < rejected.find(r#""op":"ReadThrough""#).unwrap()
         );
         assert!(!rejected.contains(r#""op":"EndBorrow""#));
+    }
+
+    #[test]
+    fn fresh_temporary_call_loan_does_not_implicitly_consume_or_project_an_owner() {
+        let declarations = r#"
+          define class Item as pub let int value = 42; end
+          define class Holder as pub val Item item; end
+          fnc make(): Item { return new Item(); }
+          fnc make_holder(): Holder { return new Holder(new Item()); }
+          fnc read(Item item): int { return item.value; }
+        "#;
+        let source = |body: &str| format!("{declarations} pub fnc main(): int {{ {body} }}");
+        for body in [
+            "return read(make());",
+            "return read(borrow! make());",
+            "return read(new Item());",
+        ] {
+            assert!(parse(&source(body), &[]).is_ok(), "{body}");
+        }
+        let projected = check(&source("return read(make_holder().item);"), &[]).unwrap_err();
+        assert!(projected.contains("E_BORROW_AMBIGUOUS"), "{projected}");
+        for body in [
+            "val owner = make(); return read(take! owner);",
+            "val owner = make(); return read(borrow! take! owner);",
+        ] {
+            assert!(
+                check(&source(body), &[]).unwrap_err().contains("E_BORROW"),
+                "{body}"
+            );
+        }
     }
 
     #[test]

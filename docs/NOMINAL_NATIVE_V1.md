@@ -42,8 +42,23 @@ recursion has a checked native call-depth bound; routine recursion rejects.
 Synchronous routine stdout writes use checked String region views and direct OS
 writes on the current thread. The String region has console capability disabled,
 and no secondary output worker is started.
-Explicit constructors, interface dispatch, general suspension and actor transfer
-require additional lowering.
+Explicit constructors use complete ordered field initialization before
+publishing the record. Static methods resolve through their nominal class
+and visibility. Interface declarations and concrete implementation signatures
+are checked before lowering owned upcasts; native dynamic calls branch on
+an authenticated nominal implementation tag and invoke the compiled method.
+Source HTTP mode (check-source-http-graph-v1 and
+emit-hosted-nominal-object-v1 with a suspending HTTP main) resolves the
+same authenticated package graph and compiles actual supervisor, router,
+interface methods, handler registrations, receive bodies, and a frozen
+source actor inventory. Runtime-owned root storage preserves checked
+persistent nominal allocations across the accept continuation. Actor
+awaits save typed live locals in invocation-owned logical slots; response
+and body Futures use the checked source HTTP provider. Native actor
+entry authenticates the hidden mailbox envelope through its logical frame
+before exposing source-visible exchange/request capabilities. Stateful actor
+guards, general timers, and streaming byte operations remain separate
+backend capabilities.
 
 Native execution verification uses the actual shared runtime source:
 `python3 tests/native_nominal_identity.py --compiler target/debug/orescranelift --runtime <pinned-native-runtime-path> --sanitize`.

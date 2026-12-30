@@ -1,7 +1,9 @@
 //! Independent native code generation for the synchronous nominal graph.
 //! Checked record/String ABI operations are shared with native runtimes; the
 //! application control flow, typed calls and constructor values are CLIF.
-use crate::nominal_frontend::{Binary, Function, Instruction, Program, Ty, Unary, Value as Guest};
+use crate::nominal_frontend::{
+    Binary, Function, HttpOp, Instruction, Program, Ty, Unary, Value as Guest,
+};
 use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
     Value, condcodes::IntCC, types,
@@ -10,7 +12,12 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+#[path = "nominal_http_native.rs"]
+mod http;
+#[path = "nominal_http_program.rs"]
+mod http_program;
+use http::HttpImports;
 
 const I64: cranelift_codegen::ir::Type = types::I64;
 const I32: cranelift_codegen::ir::Type = types::I32;
@@ -22,8 +29,14 @@ const MAX_NATIVE_CALL_DEPTH: i64 = 512;
 const ROOT_ARRAY_LIMIT: i64 = ARRAYS_PER_REGION * ROOT_REGION_LIMIT;
 const ARRAY_COUNT: i32 = 0;
 const REGION_COUNT: i32 = 8;
-const ARRAY_REGIONS: i32 = 16;
+const ARRAY_GENERATION: i32 = 16;
+const ARRAY_MARK_COUNT: i32 = 24;
+const ARRAY_MARK_REGIONS: i32 = 32;
+const ARRAY_SCRATCH_ACTIVE: i32 = 40;
+const ARRAY_REGIONS: i32 = 48;
 const ARRAY_TOKENS: i32 = ARRAY_REGIONS + ROOT_REGION_LIMIT as i32 * 8;
+const ARRAY_GENERATIONS: i32 = ARRAY_TOKENS + ROOT_ARRAY_LIMIT as i32 * 8;
+const ARRAY_CONTEXT_BYTES: i32 = ARRAY_GENERATIONS + ROOT_ARRAY_LIMIT as i32 * 8;
 fn declare(
     module: &mut ObjectModule,
     name: &str,
@@ -89,12 +102,14 @@ struct TextImports<T> {
     scalar_length: T,
     replace: T,
 }
+#[derive(Clone, Copy)]
 struct ArrayImports<T> {
     begin: T,
     new: T,
     add: T,
     size: T,
     get: T,
+    pop: Option<T>,
     drop: T,
     end: T,
 }
@@ -116,6 +131,7 @@ struct Imports<T> {
     text: Option<TextImports<T>>,
     arrays: Option<ArrayImports<T>>,
     stdout: Option<PrintImports<T>>,
+    http: Option<HttpImports<T>>,
 }
 impl Imports<FuncId> {
     fn declare(
@@ -123,7 +139,12 @@ impl Imports<FuncId> {
         uses_text: bool,
         uses_arrays: bool,
         uses_stdout: bool,
+        uses_pop: bool,
+        http_ops: Option<&BTreeSet<HttpOp>>,
     ) -> Result<Self, String> {
+        let http = http_ops
+            .map(|used| HttpImports::declare(module, used))
+            .transpose()?;
         let stdout_write = if uses_stdout {
             let mut signature = module.make_signature();
             signature
@@ -185,6 +206,11 @@ impl Imports<FuncId> {
                 add: import("oreslang_int_array_try_add", 3, I32)?,
                 size: import("oreslang_int_array_length", 2, I64)?,
                 get: import("oreslang_int_array_try_get_copy", 4, I32)?,
+                pop: if uses_pop {
+                    Some(import("oreslang_int_array_try_pop_owned", 5, I32)?)
+                } else {
+                    None
+                },
                 drop,
                 end,
             })
@@ -203,6 +229,7 @@ impl Imports<FuncId> {
             text,
             arrays,
             stdout,
+            http,
         })
     }
     fn references(
@@ -210,8 +237,10 @@ impl Imports<FuncId> {
         module: &mut ObjectModule,
         ctx: &mut cranelift_codegen::Context,
     ) -> Imports<FuncRef> {
+        let http = self.http.as_ref().map(|http| http.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
+            http,
             begin: reference(self.begin),
             end: reference(self.end),
             new: reference(self.new),
@@ -232,6 +261,7 @@ impl Imports<FuncId> {
                 add: reference(arrays.add),
                 size: reference(arrays.size),
                 get: reference(arrays.get),
+                pop: arrays.pop.map(&mut reference),
                 drop: reference(arrays.drop),
                 end: reference(arrays.end),
             }),
@@ -250,17 +280,55 @@ impl Imports<FuncId> {
     }
 }
 
+enum LocalStorage {
+    Ssa(Vec<Variable>),
+    Root(Value),
+}
 struct Lower<'a, 'b> {
     builder: &'a mut FunctionBuilder<'b>,
     imports: Imports<FuncRef>,
-    functions: Vec<FuncRef>,
+    functions: Vec<Option<FuncRef>>,
     texts: BTreeMap<String, cranelift_codegen::ir::GlobalValue>,
-    locals: Vec<Variable>,
+    locals: LocalStorage,
     array_context: Option<Value>,
     depth: Value,
+    breaks: Vec<Block>,
     fail: Block,
+    exception: Block,
 }
 impl Lower<'_, '_> {
+    fn load_local(&mut self, index: usize) -> Result<Value, String> {
+        match &self.locals {
+            LocalStorage::Ssa(locals) => Ok(self.builder.use_var(locals[index])),
+            LocalStorage::Root(base) => {
+                Ok(self
+                    .builder
+                    .ins()
+                    .load(I64, MemFlagsData::new(), *base, (index * 8) as i32))
+            }
+        }
+    }
+    fn store_local(&mut self, index: usize, value: Value) -> Result<(), String> {
+        match &self.locals {
+            LocalStorage::Ssa(locals) => self.builder.def_var(locals[index], value),
+            LocalStorage::Root(base) => {
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::new(), value, *base, (index * 8) as i32);
+            }
+        }
+        Ok(())
+    }
+    fn checked_call_status(&mut self, status: Value) {
+        let thrown = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
+        let normal = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(thrown, self.exception, &[], normal, &[]);
+        self.builder.switch_to_block(normal);
+        self.builder.seal_block(normal);
+        zero_guard(self.builder, status, self.fail);
+    }
     fn healthy_text(&mut self) -> Result<(), String> {
         let text = self.imports.text.as_ref().ok_or("E_NOMINAL_TEXT_ABI")?;
         let good = call(self.builder, text.healthy, &[]);
@@ -269,7 +337,9 @@ impl Lower<'_, '_> {
     }
     fn array_handle(&mut self, array: Value) -> Result<(Value, Value), String> {
         let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
-        one_guard(self.builder, array, self.fail);
+        let generation = self.builder.ins().ushr_imm_s(array, 32);
+        let slot_one = self.builder.ins().band_imm_s(array, 0xffff_ffff);
+        one_guard(self.builder, slot_one, self.fail);
         let count = self
             .builder
             .ins()
@@ -277,9 +347,16 @@ impl Lower<'_, '_> {
         let admitted = self
             .builder
             .ins()
-            .icmp(IntCC::UnsignedLessThanOrEqual, array, count);
+            .icmp(IntCC::UnsignedLessThanOrEqual, slot_one, count);
         guard(self.builder, admitted, self.fail);
-        let slot = self.builder.ins().iadd_imm_s(array, -1);
+        let slot = self.builder.ins().iadd_imm_s(slot_one, -1);
+        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, slot);
+        let expected = self
+            .builder
+            .ins()
+            .load(I64, MemFlagsData::new(), generation_slot, 0);
+        let matches = self.builder.ins().icmp(IntCC::Equal, generation, expected);
+        guard(self.builder, matches, self.fail);
         let address = region_address(self.builder, context, slot);
         let region = self
             .builder
@@ -290,6 +367,24 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), address, 0);
+        Ok((region, token))
+    }
+    fn writable_array(&mut self, array: Value) -> Result<(Value, Value), String> {
+        let (region, token) = self.array_handle(array)?;
+        let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
+        let scratch =
+            self.builder
+                .ins()
+                .load(I64, MemFlagsData::new(), context, ARRAY_SCRATCH_ACTIVE);
+        let no_scratch = self.builder.ins().icmp_imm_s(IntCC::Equal, scratch, 0);
+        let generation = self.builder.ins().ushr_imm_s(array, 32);
+        let current = self
+            .builder
+            .ins()
+            .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
+        let in_scratch = self.builder.ins().icmp(IntCC::Equal, generation, current);
+        let writable = self.builder.ins().bor(no_scratch, in_scratch);
+        guard(self.builder, writable, self.fail);
         Ok((region, token))
     }
     fn array_allocate(&mut self, values: &[Value]) -> Result<Value, String> {
@@ -335,6 +430,14 @@ impl Lower<'_, '_> {
             .builder
             .ins()
             .load(I64, MemFlagsData::new(), address, 0);
+        let generation =
+            self.builder
+                .ins()
+                .load(I64, MemFlagsData::new(), context, ARRAY_GENERATION);
+        let generation_slot = indexed_address(self.builder, context, ARRAY_GENERATIONS, count);
+        self.builder
+            .ins()
+            .store(MemFlagsData::new(), generation, generation_slot, 0);
         let next = self.builder.ins().iadd_imm_s(count, 1);
         self.builder
             .ins()
@@ -343,9 +446,11 @@ impl Lower<'_, '_> {
             let status = call(self.builder, arrays.add, &[region, token, *value]);
             zero_guard(self.builder, status, self.fail);
         }
-        // The guest's typed handle is the nonrecycled invocation-array
-        // index. Runtime region pointers and process tokens never escape.
-        Ok(next)
+        // The generation and slot are private compiler handle identity.
+        // A new request generation can reuse retired physical array slots
+        // without reviving any prior request's logical handle.
+        let generation = self.builder.ins().ishl_imm_s(generation, 32);
+        Ok(self.builder.ins().bor(generation, next))
     }
     fn array_read(&mut self, array: Value, index: Value) -> Result<Value, String> {
         let (region, token) = self.array_handle(array)?;
@@ -516,7 +621,7 @@ impl Lower<'_, '_> {
                 self.healthy_text()?;
                 handle
             }
-            Guest::Local(index) => self.builder.use_var(self.locals[*index]),
+            Guest::Local(index) => self.load_local(*index)?,
             Guest::Unary(op, operand) => {
                 let value = self.expression(operand)?;
                 match op {
@@ -625,6 +730,80 @@ impl Lower<'_, '_> {
                 let field = constant(self.builder, 1);
                 call(self.builder, self.imports.get, &[sum, schema, field])
             }
+            Guest::InterfaceCast(interface, class, object) => {
+                let object = self.expression(object)?;
+                let class = constant(self.builder, *class as i64);
+                self.allocate_record((1 << 22) + *interface as i64, 0, &[class, object])?
+            }
+            Guest::InterfaceCall(interface, targets, receiver, arguments) => {
+                let receiver = self.expression(receiver)?;
+                let mut args = Vec::new();
+                for argument in arguments {
+                    args.push(self.expression(argument)?);
+                }
+                let schema = constant(self.builder, (1 << 22) + *interface as i64);
+                let fields = constant(self.builder, 2);
+                let status = call(
+                    self.builder,
+                    self.imports.check_shape,
+                    &[receiver, schema, fields],
+                );
+                zero_guard(self.builder, status, self.fail);
+                let class_index = constant(self.builder, 0);
+                let object_index = constant(self.builder, 1);
+                let class_id = call(
+                    self.builder,
+                    self.imports.get,
+                    &[receiver, schema, class_index],
+                );
+                let object = call(
+                    self.builder,
+                    self.imports.get,
+                    &[receiver, schema, object_index],
+                );
+                if targets.is_empty() {
+                    // No concrete class in this closed graph can produce an
+                    // interface owner. Any attempted call fails closed.
+                    let rejected = self.builder.ins().iconst(I32, 0);
+                    guard(self.builder, rejected, self.fail);
+                    constant(self.builder, 0)
+                } else {
+                    let join = self.builder.create_block();
+                    self.builder.append_block_param(join, I64);
+                    for (class, function) in targets {
+                        let selected =
+                            self.builder
+                                .ins()
+                                .icmp_imm_s(IntCC::Equal, class_id, *class as i64);
+                        let target = self.builder.create_block();
+                        let next = self.builder.create_block();
+                        self.builder.ins().brif(selected, target, &[], next, &[]);
+                        self.builder.switch_to_block(target);
+                        self.builder.seal_block(target);
+                        let schema = constant(self.builder, *class as i64 + 1);
+                        let status = call(self.builder, self.imports.check, &[object, schema]);
+                        zero_guard(self.builder, status, self.fail);
+                        let depth = self.builder.ins().iadd_imm_s(self.depth, 1);
+                        let mut actuals = vec![depth];
+                        actuals.extend(self.array_context);
+                        actuals.push(object);
+                        actuals.extend(args.iter().copied());
+                        let function =
+                            self.functions[*function].ok_or("E_NOMINAL_DYNAMIC_CALL_TARGET")?;
+                        let emitted = self.builder.ins().call(function, &actuals);
+                        let value = self.builder.inst_results(emitted)[0];
+                        let status = self.builder.inst_results(emitted)[1];
+                        self.checked_call_status(status);
+                        self.builder.ins().jump(join, &[BlockArg::Value(value)]);
+                        self.builder.switch_to_block(next);
+                        self.builder.seal_block(next);
+                    }
+                    self.builder.ins().jump(self.fail, &[]);
+                    self.builder.switch_to_block(join);
+                    self.builder.seal_block(join);
+                    self.builder.block_params(join)[0]
+                }
+            }
             Guest::Field(class, field, record) => {
                 let record = self.expression(record)?;
                 let schema = constant(self.builder, *class as i64 + 1);
@@ -642,10 +821,11 @@ impl Lower<'_, '_> {
                 for argument in arguments {
                     args.push(self.expression(argument)?);
                 }
-                let emitted = self.builder.ins().call(self.functions[*function], &args);
+                let function = self.functions[*function].ok_or("E_NOMINAL_CALL_TARGET")?;
+                let emitted = self.builder.ins().call(function, &args);
                 let value = self.builder.inst_results(emitted)[0];
                 let status = self.builder.inst_results(emitted)[1];
-                zero_guard(self.builder, status, self.fail);
+                self.checked_call_status(status);
                 value
             }
             Guest::ArrayNew(elements) => {
@@ -667,11 +847,47 @@ impl Lower<'_, '_> {
             Guest::ArrayAdd(array, element) => {
                 let token = self.expression(array)?;
                 let value = self.expression(element)?;
-                let (region, token) = self.array_handle(token)?;
+                let (region, token) = self.writable_array(token)?;
                 let arrays = self.imports.arrays.as_ref().ok_or("E_NOMINAL_ARRAY_ABI")?;
                 let status = call(self.builder, arrays.add, &[region, token, value]);
                 zero_guard(self.builder, status, self.fail);
                 constant(self.builder, 0)
+            }
+            Guest::ArrayPop(schema, array) => {
+                let array = self.expression(array)?;
+                let (region, token) = self.writable_array(array)?;
+                let pop = self
+                    .imports
+                    .arrays
+                    .as_ref()
+                    .and_then(|arrays| arrays.pop)
+                    .ok_or("E_NOMINAL_POP_ABI")?;
+                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let address = self.builder.ins().stack_addr(I64, slot, 0);
+                let zero = constant(self.builder, 0);
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::new(), zero, address, 0);
+                // This root-owned array table stores typed logical handles as
+                // elements. Its physical allocations remain rooted at the
+                // invocation; pop moves the logical element with no copy.
+                let state = call(self.builder, pop, &[region, token, zero, address, zero]);
+                let tag = self.builder.ins().uextend(I64, state);
+                let payload = self
+                    .builder
+                    .ins()
+                    .load(I64, MemFlagsData::new(), address, 0);
+                self.allocate_record(*schema, 0, &[tag, payload])?
+            }
+            Guest::Http(op, args) => self.http_operation(*op, args)?,
+            Guest::Await(ty, _) => {
+                return Err(format!(
+                    "E_HTTP_SOURCE_CONTINUATION_UNIMPLEMENTED await {ty:?}"
+                ));
             }
             Guest::Print(ty, value) => {
                 let value = self.expression(value)?;
@@ -747,7 +963,7 @@ impl Lower<'_, '_> {
             match instr {
                 Instruction::Let(index, expr) | Instruction::Set(index, expr) => {
                     let value = self.expression(expr)?;
-                    self.builder.def_var(self.locals[*index], value);
+                    self.store_local(*index, value)?;
                 }
                 Instruction::For(init, condition, step, body) => {
                     self.statements(init)?;
@@ -762,7 +978,10 @@ impl Lower<'_, '_> {
                         .brif(condition, loop_body, &[], exit, &[]);
                     self.builder.switch_to_block(loop_body);
                     self.builder.seal_block(loop_body);
-                    if !self.statements(body)? {
+                    self.breaks.push(exit);
+                    let terminated = self.statements(body)?;
+                    self.breaks.pop();
+                    if !terminated {
                         self.statements(step)?;
                         self.builder.ins().jump(header, &[]);
                     }
@@ -773,15 +992,15 @@ impl Lower<'_, '_> {
                 Instruction::ForEach(array_index, counter_index, element_index, array, body) => {
                     let token = self.expression(array)?;
                     let length = self.array_size(token)?;
-                    self.builder.def_var(self.locals[*array_index], token);
+                    self.store_local(*array_index, token)?;
                     let zero = constant(self.builder, 0);
-                    self.builder.def_var(self.locals[*counter_index], zero);
+                    self.store_local(*counter_index, zero)?;
                     let header = self.builder.create_block();
                     let loop_body = self.builder.create_block();
                     let exit = self.builder.create_block();
                     self.builder.ins().jump(header, &[]);
                     self.builder.switch_to_block(header);
-                    let counter = self.builder.use_var(self.locals[*counter_index]);
+                    let counter = self.load_local(*counter_index)?;
                     let condition =
                         self.builder
                             .ins()
@@ -792,15 +1011,68 @@ impl Lower<'_, '_> {
                     self.builder.switch_to_block(loop_body);
                     self.builder.seal_block(loop_body);
                     let value = self.array_read(token, counter)?;
-                    self.builder.def_var(self.locals[*element_index], value);
-                    if !self.statements(body)? {
+                    self.store_local(*element_index, value)?;
+                    self.breaks.push(exit);
+                    let terminated = self.statements(body)?;
+                    self.breaks.pop();
+                    if !terminated {
                         let next = self.builder.ins().iadd_imm_s(counter, 1);
-                        self.builder.def_var(self.locals[*counter_index], next);
+                        self.store_local(*counter_index, next)?;
                         self.builder.ins().jump(header, &[]);
                     }
                     self.builder.seal_block(header);
                     self.builder.switch_to_block(exit);
                     self.builder.seal_block(exit);
+                }
+                Instruction::Loop(body) => {
+                    let header = self.builder.create_block();
+                    let exit = self.builder.create_block();
+                    self.builder.ins().jump(header, &[]);
+                    self.builder.switch_to_block(header);
+                    self.breaks.push(exit);
+                    let terminated = self.statements(body)?;
+                    self.breaks.pop();
+                    if !terminated {
+                        self.builder.ins().jump(header, &[]);
+                    }
+                    self.builder.seal_block(header);
+                    self.builder.switch_to_block(exit);
+                    self.builder.seal_block(exit);
+                }
+                Instruction::Break => {
+                    let exit = self
+                        .breaks
+                        .last()
+                        .copied()
+                        .ok_or("E_NOMINAL_BREAK_TARGET")?;
+                    self.builder.ins().jump(exit, &[]);
+                    return Ok(true);
+                }
+                Instruction::Try(body, failure_slot, catch) => {
+                    let handler = self.builder.create_block();
+                    let join = self.builder.create_block();
+                    let outer = self.exception;
+                    self.exception = handler;
+                    let body_returns = self.statements(body)?;
+                    self.exception = outer;
+                    if !body_returns {
+                        self.builder.ins().jump(join, &[]);
+                    }
+                    self.builder.switch_to_block(handler);
+                    self.builder.seal_block(handler);
+                    // The currently admitted catch binding is an opaque
+                    // failure identity. Source cannot inspect an unlowered Error.
+                    let failure = constant(self.builder, 0);
+                    self.store_local(*failure_slot, failure)?;
+                    let catch_returns = self.statements(catch)?;
+                    if !catch_returns {
+                        self.builder.ins().jump(join, &[]);
+                    }
+                    if body_returns && catch_returns {
+                        return Ok(true);
+                    }
+                    self.builder.switch_to_block(join);
+                    self.builder.seal_block(join);
                 }
                 Instruction::SetField(class, field, receiver, rhs) => {
                     let record = self.expression(receiver)?;
@@ -869,7 +1141,10 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         | Guest::TextLength(value)
         | Guest::SumTest(_, _, value)
         | Guest::SumUnwrap(_, _, value)
-        | Guest::Print(_, value) => collect_expr(value, texts, calls),
+        | Guest::Print(_, value)
+        | Guest::InterfaceCast(_, _, value)
+        | Guest::Await(_, value)
+        | Guest::ArrayPop(_, value) => collect_expr(value, texts, calls),
         Guest::Binary(_, left, right)
         | Guest::ArrayGet(left, right)
         | Guest::ArrayAdd(left, right)
@@ -881,6 +1156,18 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
             collect_expr(condition, texts, calls);
             collect_expr(yes, texts, calls);
             collect_expr(no, texts, calls);
+        }
+        Guest::Http(_, args) => {
+            for arg in args {
+                collect_expr(arg, texts, calls);
+            }
+        }
+        Guest::InterfaceCall(_, targets, receiver, args) => {
+            calls.extend(targets.iter().map(|(_, function)| *function));
+            collect_expr(receiver, texts, calls);
+            for arg in args {
+                collect_expr(arg, texts, calls);
+            }
         }
         Guest::Call(function, args) => {
             calls.push(*function);
@@ -912,6 +1199,12 @@ fn collect_code(code: &[Instruction], texts: &mut BTreeMap<String, ()>, calls: &
                 collect_expr(condition, texts, calls);
                 collect_code(yes, texts, calls);
                 collect_code(no, texts, calls);
+            }
+            Instruction::Loop(body) => collect_code(body, texts, calls),
+            Instruction::Break => {}
+            Instruction::Try(body, _failure_slot, catch) => {
+                collect_code(body, texts, calls);
+                collect_code(catch, texts, calls);
             }
             Instruction::ForEach(_, _, _, array, body) => {
                 collect_expr(array, texts, calls);
@@ -955,21 +1248,22 @@ fn validate_calls(edges: &[Vec<usize>], functions: &[Function]) -> Result<(), St
 fn emit_function(
     module: &mut ObjectModule,
     imports: &Imports<FuncId>,
-    ids: &[FuncId],
+    ids: &[Option<FuncId>],
     index: usize,
     function: &Function,
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<(), String> {
+    let function_id = ids[index].ok_or("E_NOMINAL_MISSING_FUNCTION")?;
     let mut ctx = module.make_context();
     ctx.func.signature = module
         .declarations()
-        .get_function_decl(ids[index])
+        .get_function_decl(function_id)
         .signature
         .clone();
     let imports = imports.references(module, &mut ctx);
     let refs = ids
         .iter()
-        .map(|id| module.declare_func_in_func(*id, &mut ctx.func))
+        .map(|id| id.map(|id| module.declare_func_in_func(id, &mut ctx.func)))
         .collect();
     let texts = texts
         .iter()
@@ -984,6 +1278,7 @@ fn emit_function(
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fbctx);
     let entry = builder.create_block();
     let fail = builder.create_block();
+    let exception = builder.create_block();
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     builder.seal_block(entry);
@@ -1011,10 +1306,12 @@ fn emit_function(
         imports,
         functions: refs,
         texts,
-        locals,
+        locals: LocalStorage::Ssa(locals),
         array_context,
         depth,
+        breaks: Vec::new(),
         fail,
+        exception,
     };
     if !lower.statements(&function.body)? {
         return Err("E_NOMINAL_MISSING_NATIVE_RETURN".into());
@@ -1024,13 +1321,24 @@ fn emit_function(
     let zero = constant(&mut builder, 0);
     let failure = builder.ins().iconst(I32, 1);
     builder.ins().return_(&[zero, failure]);
+    builder.switch_to_block(exception);
+    builder.seal_block(exception);
+    let zero = constant(&mut builder, 0);
+    let thrown = builder.ins().iconst(I32, 2);
+    builder.ins().return_(&[zero, thrown]);
     builder.finalize(module.target_config());
     module
-        .define_function(ids[index], &mut ctx)
+        .define_function(function_id, &mut ctx)
         .map_err(|e| e.to_string())
 }
 
-fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef>, context: Value) {
+fn retire_arrays_to(
+    builder: &mut FunctionBuilder<'_>,
+    arrays: &ArrayImports<FuncRef>,
+    context: Value,
+    array_mark: Value,
+    region_mark: Value,
+) {
     let header = builder.create_block();
     let drop_block = builder.create_block();
     let regions = builder.create_block();
@@ -1039,7 +1347,10 @@ fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef
     let count = builder
         .ins()
         .load(I64, MemFlagsData::new(), context, ARRAY_COUNT);
-    builder.ins().brif(count, drop_block, &[], regions, &[]);
+    let pending = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThan, count, array_mark);
+    builder.ins().brif(pending, drop_block, &[], regions, &[]);
     builder.switch_to_block(drop_block);
     builder.seal_block(drop_block);
     let next = builder.ins().iadd_imm_s(count, -1);
@@ -1061,7 +1372,10 @@ fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef
     let opened = builder
         .ins()
         .load(I64, MemFlagsData::new(), context, REGION_COUNT);
-    builder.ins().brif(opened, close, &[], end, &[]);
+    let pending = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThan, opened, region_mark);
+    builder.ins().brif(pending, close, &[], end, &[]);
     builder.switch_to_block(close);
     builder.seal_block(close);
     let next = builder.ins().iadd_imm_s(opened, -1);
@@ -1075,6 +1389,29 @@ fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef
     builder.seal_block(regions);
     builder.switch_to_block(end);
     builder.seal_block(end);
+}
+
+fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef>, context: Value) {
+    let zero = constant(builder, 0);
+    retire_arrays_to(builder, arrays, context, zero, zero);
+}
+fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
+    let zero = constant(builder, 0);
+    let first = constant(builder, 1);
+    for offset in [
+        ARRAY_COUNT,
+        REGION_COUNT,
+        ARRAY_MARK_COUNT,
+        ARRAY_MARK_REGIONS,
+        ARRAY_SCRATCH_ACTIVE,
+    ] {
+        builder
+            .ins()
+            .store(MemFlagsData::new(), zero, context, offset);
+    }
+    builder
+        .ins()
+        .store(MemFlagsData::new(), first, context, ARRAY_GENERATION);
 }
 
 fn emit_wrapper(
@@ -1115,20 +1452,13 @@ fn emit_wrapper(
         zero_guard(&mut builder, status, record_fail);
     }
     let array_context = if refs.arrays.is_some() {
-        let size = (i64::from(ARRAY_TOKENS) + ROOT_ARRAY_LIMIT * 8) as u32;
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            size,
+            ARRAY_CONTEXT_BYTES as u32,
             3,
         ));
         let context = builder.ins().stack_addr(I64, slot, 0);
-        let zero = constant(&mut builder, 0);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), zero, context, ARRAY_COUNT);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), zero, context, REGION_COUNT);
+        init_array_context(&mut builder, context);
         Some(context)
     } else {
         None
@@ -1169,6 +1499,12 @@ fn emit_wrapper(
 }
 
 pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+    let hosted = program.root_suspends || program.uses_http || !program.actors.is_empty();
+    if hosted && (!program.root_suspends || program.actors.is_empty()) {
+        return Err(
+            "E_HTTP_SOURCE_GRAPH: source supervisor and actor declarations are required".into(),
+        );
+    }
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     let isa = cranelift_native::builder()
@@ -1193,11 +1529,14 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     if program.uses_stdout {
         literals.insert("\n".into(), ());
     }
+    let operations = hosted.then(|| http_program::operations(program));
     let imports = Imports::declare(
         &mut module,
         program.uses_text,
         program.uses_arrays,
         program.uses_stdout,
+        program.uses_pop,
+        operations.as_ref(),
     )?;
     let mut texts = BTreeMap::new();
     for (index, (text, ())) in literals.into_iter().enumerate() {
@@ -1220,17 +1559,34 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     }
     let mut ids = Vec::new();
     for (index, function) in program.functions.iter().enumerate() {
-        ids.push(declare(
+        if hosted && (index == program.entry || function.actor.is_some()) {
+            ids.push(None);
+            continue;
+        }
+        if function.suspends {
+            return Err("E_HTTP_SUSPENDING_HELPER_CONTINUATION_UNIMPLEMENTED".into());
+        }
+        ids.push(Some(declare(
             &mut module,
             &format!("atto_nominal_function_{index}"),
             Linkage::Local,
             1 + function.parameters + usize::from(program.uses_arrays),
             &[I64, I32],
-        )?);
+        )?));
     }
     for (index, function) in program.functions.iter().enumerate() {
-        emit_function(&mut module, &imports, &ids, index, function, &texts)?;
+        if ids[index].is_some() {
+            emit_function(&mut module, &imports, &ids, index, function, &texts)?;
+        }
     }
-    emit_wrapper(&mut module, &imports, ids[program.entry])?;
+    if hosted {
+        http_program::emit_entries(&mut module, &imports, &ids, program, &texts)?;
+    } else {
+        emit_wrapper(
+            &mut module,
+            &imports,
+            ids[program.entry].ok_or("E_NOMINAL_ENTRY")?,
+        )?;
+    }
     module.finish().emit().map_err(|e| e.to_string())
 }

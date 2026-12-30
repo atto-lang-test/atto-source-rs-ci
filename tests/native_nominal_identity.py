@@ -141,6 +141,29 @@ POSITIVES["bounded-recursive-method"] = """
     pub fnc main():int { val counter = new Counter(); return counter.triangular(8) + 6; }
 """
 
+POSITIVES["explicit-constructor-static"] = """
+    define class Product as
+        val int amount;
+        pub constructor(int amount) { self.amount = amount; }
+        static fnc make(int amount): Product { return new Product(amount); }
+        pub static fnc twice(int amount): Product { return Product.make(amount * 2); }
+        pub amount_value():int {return self.amount;}
+    end
+    pub fnc main():int { return Product.twice(21).amount_value(); }
+"""
+POSITIVES["nominal-interface-dispatch"] = """
+    define interface Work as result(): int; end
+    define class A implements Work as pub result(): int { return 20; } end
+    define class B implements Work as pub result(): int { return 22; } end
+    pub fnc main():int {
+        val values = new Array<Work>();
+        values.add(new A()); values.add(new B());
+        let int sum = 0;
+        for (const item of values) { set sum <- sum + item.result(); }
+        return sum;
+    }
+"""
+
 NEGATIVES = {
     "scalar-identity": "pub fnc main(): int { if 1 is 1 do return 42; fi return 0; }",
     "value-equality": WITNESS + "pub fnc main(): int {" + TWO + "if a eq b do return 42; fi return 0;}",
@@ -177,6 +200,15 @@ NEGATIVES.update({
     "unresolved-sum": "pub fnc main():int {val a=Ok(42); return 42;}",
     "sum-wrong-type": "pub fnc main():int {val Option<int> a=Some(true); return 42;}",
     "recursive-routine": "routine f(int n):int {return f(n-1);} pub fnc main():int{return 42;}",
+})
+
+NEGATIVES.update({
+    "constructor-uninitialized": "define class C as val int x; pub constructor() {} end pub fnc main():int {val c=new C(); return 42;}",
+    "constructor-double-initialized": "define class C as val int x; pub constructor(){self.x=1; self.x=2;} end pub fnc main():int {val c=new C(); return 42;}",
+    "constructor-private": "define class C as val int x; constructor(){self.x=1;} end pub fnc main():int {val c=new C(); return 42;}",
+    "direct-init-outside-constructor": "define class C as let int x=0; pub bad(mut self)():void {self.x=1;return;} end pub fnc main():int{return 42;}",
+    "interface-signature-mismatch": "define interface I as value():int; end define class C implements I as pub value():bool{return true;} end pub fnc main():int{return 42;}",
+    "interface-nominal-mismatch": "define interface I as value():int; end define class C as pub value():int{return 42;} end pub fnc main():int {val I v=new C(); return 42;}",
 })
 
 FAILURES = {

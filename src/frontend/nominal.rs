@@ -5,6 +5,9 @@ use crate::functional_pipelines::{LinkedImportKind, LinkedUnit};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+#[path = "nominal_http.rs"]
+mod http;
+pub(crate) use http::HttpOp;
 
 const MAX_SOURCE: usize = 64 * 1024;
 const MAX_TOKENS: usize = 32768;
@@ -120,6 +123,27 @@ struct RawClass {
     public: bool,
     fields: Vec<RawField>,
     methods: Vec<RawFunction>,
+    constructor: Option<RawConstructor>,
+    implements: Vec<TypeSyntax>,
+}
+#[derive(Clone)]
+struct RawInterface {
+    name: String,
+    public: bool,
+    methods: Vec<RawInterfaceMethod>,
+}
+#[derive(Clone)]
+struct RawInterfaceMethod {
+    name: String,
+    receiver_mut: bool,
+    params: Vec<Parameter>,
+    result: TypeSyntax,
+}
+#[derive(Clone)]
+struct RawConstructor {
+    public: bool,
+    params: Vec<Parameter>,
+    body: Vec<Stmt>,
 }
 #[derive(Clone)]
 struct RawFunction {
@@ -127,9 +151,20 @@ struct RawFunction {
     public: bool,
     receiver_mut: bool,
     routine: bool,
+    suspends: bool,
+    static_method: bool,
     params: Vec<Parameter>,
     result: TypeSyntax,
     body: Vec<Stmt>,
+}
+
+#[derive(Clone)]
+struct RawActor {
+    name: String,
+    isolated: bool,
+    serial: bool,
+    unary: bool,
+    receive: RawFunction,
 }
 
 #[derive(Clone, Debug)]
@@ -165,8 +200,12 @@ impl BindingFlavor {
 enum Stmt {
     Let(String, Option<TypeSyntax>, Expr, BindingFlavor),
     Set(Expr, Expr),
+    InitField(String, Expr),
     For(Box<Stmt>, Expr, Box<Stmt>, Vec<Stmt>),
     ForEach(String, Expr, Vec<Stmt>),
+    Loop(Vec<Stmt>),
+    Break,
+    Try(Vec<Stmt>, String, Vec<Stmt>),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     Eval(Expr),
@@ -176,6 +215,8 @@ struct RawUnit {
     namespace: Option<String>,
     module: Option<(String, bool)>,
     classes: Vec<RawClass>,
+    interfaces: Vec<RawInterface>,
+    actors: Vec<RawActor>,
     functions: Vec<RawFunction>,
     imports: HashMap<String, usize>,
 }
@@ -327,6 +368,9 @@ impl Parser {
                     Loan::Default
                 };
                 let ty = self.ty(0)?;
+                if self.eat("mut") && loan != Loan::Take {
+                    return Err(error("post-type mut requires explicit owned formal"));
+                }
                 let name = self.name()?;
                 params.push(Parameter { name, ty, loan });
                 if params.len() > MAX_FIELDS {
@@ -370,7 +414,7 @@ impl Parser {
             Expr::New(ty, self.arguments(depth + 1)?)
         } else if matches!(
             self.peek(),
-            "!" | "not" | "-" | "share!" | "take!" | "copy!" | "borrow!" | "mut"
+            "!" | "not" | "-" | "share!" | "take!" | "copy!" | "borrow!" | "mut" | "await"
         ) {
             let mut op = self.peek().to_owned();
             self.at += 1;
@@ -406,7 +450,12 @@ impl Parser {
                 return Err(error("expression chain limit"));
             }
             if self.eat(".") {
-                value = Expr::Member(Box::new(value), self.name()?);
+                let member = if self.eat("end") {
+                    "end".into()
+                } else {
+                    self.name()?
+                };
+                value = Expr::Member(Box::new(value), member);
                 continue;
             }
             if self.eat("[") {
@@ -555,12 +604,49 @@ impl Parser {
                 let stmt = self.binding_decl()?;
                 self.need(";")?;
                 stmt
+            } else if self.peek() == "self"
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|token| token == ".")
+                && self
+                    .tokens
+                    .get(self.at + 3)
+                    .is_some_and(|token| token == "=")
+            {
+                self.need("self")?;
+                self.need(".")?;
+                let field = self.name()?;
+                self.need("=")?;
+                let value = self.expr(0, 0)?;
+                self.need(";")?;
+                Stmt::InitField(field, value)
             } else if self.peek() == "set" {
                 let stmt = self.set_statement()?;
                 self.need(";")?;
                 stmt
             } else if self.eat("for") {
                 self.for_statement(depth)?
+            } else if self.eat("loop") {
+                self.need("{")?;
+                let body = self.statements(&["}"], depth + 1)?;
+                self.need("}")?;
+                Stmt::Loop(body)
+            } else if self.eat("break") {
+                self.need(";")?;
+                Stmt::Break
+            } else if self.eat("try") {
+                self.need("{")?;
+                let body = self.statements(&["}"], depth + 1)?;
+                self.need("}")?;
+                self.need("catch")?;
+                self.need("(")?;
+                let failure = self.name()?;
+                self.need(")")?;
+                self.need("{")?;
+                let catch = self.statements(&["}"], depth + 1)?;
+                self.need("}")?;
+                Stmt::Try(body, failure, catch)
             } else if self.eat("return") || self.eat("^") {
                 let value = if self.peek() == ";" {
                     None
@@ -607,6 +693,8 @@ impl Parser {
             public,
             receiver_mut,
             routine,
+            suspends: false,
+            static_method: false,
             params,
             result,
             body,
@@ -614,9 +702,19 @@ impl Parser {
     }
     fn class(&mut self, public: bool) -> Result<RawClass, String> {
         let name = self.name()?;
+        let mut implements = Vec::new();
+        if self.eat("implements") {
+            loop {
+                implements.push(self.ty(0)?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
         self.need("as")?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
+        let mut constructor = None;
         while !self.eat("end") {
             let member_public = self.eat("pub");
             if matches!(self.peek(), "val" | "final" | "let") {
@@ -652,10 +750,32 @@ impl Parser {
                     writable_ref,
                     init,
                 });
+            } else if self.eat("constructor") {
+                if constructor.is_some() {
+                    return Err(error(
+                        "multiple explicit constructors require overload lowering",
+                    ));
+                }
+                let (params, _) = self.parameters(false)?;
+                self.need("{")?;
+                let body = self.statements(&["}"], 0)?;
+                self.need("}")?;
+                constructor = Some(RawConstructor {
+                    public: member_public,
+                    params,
+                    body,
+                });
             } else {
-                self.eat("fnc");
+                let static_method = self.eat("static");
+                if static_method {
+                    self.need("fnc")?;
+                } else {
+                    self.eat("fnc");
+                }
                 let method = self.name()?;
-                methods.push(self.function(method, member_public, true, false)?);
+                let mut function = self.function(method, member_public, !static_method, false)?;
+                function.static_method = static_method;
+                methods.push(function);
                 if methods.len() >= MAX_FUNCTIONS {
                     return Err(error("method limit"));
                 }
@@ -666,6 +786,103 @@ impl Parser {
             public,
             fields,
             methods,
+            constructor,
+            implements,
+        })
+    }
+    fn interface(&mut self, public: bool) -> Result<RawInterface, String> {
+        let name = self.name()?;
+        self.need("as")?;
+        let mut methods = Vec::new();
+        while !self.eat("end") {
+            self.eat("pub");
+            let name = self.name()?;
+            let (params, receiver_mut) = self.parameters(true)?;
+            if !self.eat(":") {
+                self.need("->")?;
+            }
+            let result = self.ty(0)?;
+            self.need(";")?;
+            methods.push(RawInterfaceMethod {
+                name,
+                receiver_mut,
+                params,
+                result,
+            });
+            if methods.len() >= MAX_FUNCTIONS {
+                return Err(error("interface method budget"));
+            }
+        }
+        Ok(RawInterface {
+            name,
+            public,
+            methods,
+        })
+    }
+    fn actor(&mut self) -> Result<RawActor, String> {
+        let isolated = self.eat("isolated");
+        let serial = if isolated { false } else { self.eat("serial") };
+        let unary = if !isolated && !serial && self.eat("unary") {
+            self.need("http")?;
+            true
+        } else {
+            false
+        };
+        if !isolated && !serial && !unary {
+            self.eat("shared");
+        }
+        self.need("actor")?;
+        let name = self.name()?;
+        if self.eat("receives") {
+            let received = self.ty(0)?;
+            let expected = if unary { "HttpRequest" } else { "String" };
+            if received.name.as_slice() != [expected] || !received.args.is_empty() {
+                return Err(error("unsupported HTTP actor payload"));
+            }
+        } else if unary {
+            return Err(error(
+                "unary HTTP actor requires explicit receives HttpRequest",
+            ));
+        }
+        if self.eat("sends") {
+            let sent = self.ty(0)?;
+            if !unary || sent.name.as_slice() != ["HttpResponse"] || !sent.args.is_empty() {
+                return Err(error("unsupported HTTP actor sends effect"));
+            }
+        } else if unary {
+            return Err(error(
+                "unary HTTP actor requires explicit sends HttpResponse",
+            ));
+        }
+        self.need("as")?;
+        let suspends = self.eat("susp");
+        self.need("receive")?;
+        let (params, _) = self.parameters(false)?;
+        if !self.eat(":") {
+            self.need("->")?;
+        }
+        let result = self.ty(0)?;
+        self.need("{")?;
+        let body = self.statements(&["}"], 0)?;
+        self.need("}")?;
+        self.need("end")?;
+        let receive = RawFunction {
+            name: "$receive".into(),
+            public: false,
+            receiver_mut: false,
+            routine: false,
+            suspends,
+            static_method: false,
+            params,
+            result,
+            body,
+        };
+        Ok(RawActor {
+            name,
+            isolated,
+            serial,
+            unary,
+            receive,
         })
     }
     fn unit(mut self, module: bool) -> Result<RawUnit, String> {
@@ -687,25 +904,42 @@ impl Parser {
             None
         };
         let mut classes = Vec::new();
+        let mut interfaces = Vec::new();
+        let mut actors = Vec::new();
         let mut functions = Vec::new();
         let terminator = if module.is_some() { "end" } else { "<eof>" };
         while self.peek() != terminator {
             let mut public = self.eat("pub");
             if self.eat("define") {
                 public |= self.eat("pub");
-                self.need("class")?;
-                classes.push(self.class(public)?);
+                if self.eat("interface") {
+                    interfaces.push(self.interface(public)?);
+                } else if matches!(
+                    self.peek(),
+                    "actor" | "isolated" | "serial" | "unary" | "shared"
+                ) {
+                    actors.push(self.actor()?);
+                } else {
+                    self.need("class")?;
+                    classes.push(self.class(public)?);
+                }
             } else if self.eat("class") {
                 classes.push(self.class(public)?);
             } else {
+                let suspends = self.eat("susp");
                 let routine = !self.eat("fnc");
                 if routine {
                     self.need("routine")?;
                 }
+                if routine && suspends {
+                    return Err(error("routine cannot suspend"));
+                }
                 let name = self.name()?;
-                functions.push(self.function(name, public, false, routine)?);
+                let mut function = self.function(name, public, false, routine)?;
+                function.suspends = suspends;
+                functions.push(function);
             }
-            if functions.len() + classes.len() > MAX_FUNCTIONS {
+            if functions.len() + classes.len() + interfaces.len() + actors.len() > MAX_FUNCTIONS {
                 return Err(error("declaration limit"));
             }
         }
@@ -717,6 +951,8 @@ impl Parser {
             namespace,
             module,
             classes,
+            interfaces,
+            actors,
             functions,
             imports: HashMap::new(),
         })
@@ -785,16 +1021,37 @@ pub(crate) enum Ty {
     Text,
     Void,
     Class(usize),
+    Interface(usize),
     Shared(usize),
     Array(usize),
     Option(usize),
     Result(usize),
+    Future(usize),
+    HttpExchange,
+    HttpHandler,
+    HttpServer,
+    HttpRequest,
+    HttpResponse,
+    ActorMailString,
+    ActorMailHttpRequest,
+    Error,
 }
 impl Ty {
     fn owner(self) -> bool {
         matches!(
             self,
-            Self::Class(_) | Self::Shared(_) | Self::Array(_) | Self::Option(_) | Self::Result(_)
+            Self::Class(_)
+                | Self::Interface(_)
+                | Self::Shared(_)
+                | Self::Array(_)
+                | Self::Option(_)
+                | Self::Result(_)
+                | Self::Future(_)
+                | Self::HttpExchange
+                | Self::HttpHandler
+                | Self::HttpServer
+                | Self::HttpResponse
+                | Self::Error
         )
     }
 }
@@ -848,7 +1105,12 @@ pub(crate) enum Value {
     Sum(i64, i64, Option<Box<Value>>),
     SumTest(i64, i64, Box<Value>),
     SumUnwrap(i64, i64, Box<Value>),
+    InterfaceCast(usize, usize, Box<Value>),
+    InterfaceCall(usize, Vec<(usize, usize)>, Box<Value>, Vec<Value>),
     Print(Ty, Box<Value>),
+    Http(HttpOp, Vec<Value>),
+    Await(Ty, Box<Value>),
+    ArrayPop(i64, Box<Value>),
 }
 pub(crate) enum Instruction {
     Let(usize, Value),
@@ -856,14 +1118,21 @@ pub(crate) enum Instruction {
     SetField(usize, usize, Value, Value),
     For(Vec<Instruction>, Value, Vec<Instruction>, Vec<Instruction>),
     ForEach(usize, usize, usize, Value, Vec<Instruction>),
+    Loop(Vec<Instruction>),
+    Break,
+    Try(Vec<Instruction>, usize, Vec<Instruction>),
     Return(Option<Value>),
     If(Value, Vec<Instruction>, Vec<Instruction>),
     Eval(Value),
 }
 pub(crate) struct Function {
     pub(crate) routine: bool,
+    pub(crate) suspends: bool,
+    pub(crate) actor: Option<usize>,
+    pub(crate) result: Ty,
     pub(crate) parameters: usize,
     pub(crate) locals: usize,
+    pub(crate) local_types: Vec<Ty>,
     pub(crate) body: Vec<Instruction>,
 }
 pub(crate) struct Program {
@@ -872,6 +1141,10 @@ pub(crate) struct Program {
     pub(crate) uses_text: bool,
     pub(crate) uses_arrays: bool,
     pub(crate) uses_stdout: bool,
+    pub(crate) root_suspends: bool,
+    pub(crate) uses_http: bool,
+    pub(crate) uses_pop: bool,
+    pub(crate) actors: Vec<ActorSignature>,
 }
 struct TypedValue {
     ty: Ty,
@@ -935,6 +1208,16 @@ struct Field {
     writable_ref: bool,
     init: Option<Expr>,
 }
+struct Interface {
+    public: bool,
+    methods: HashMap<(String, usize), InterfaceMethod>,
+}
+#[derive(Clone)]
+struct InterfaceMethod {
+    receiver_mut: bool,
+    params: Vec<Formal>,
+    result: Ty,
+}
 struct Class {
     unit: usize,
     public: bool,
@@ -950,22 +1233,39 @@ struct Signature {
     name: String,
     unit: usize,
     owner: Option<usize>,
+    constructor: Option<usize>,
     public: bool,
     routine: bool,
+    suspends: bool,
+    actor: Option<usize>,
     params: Vec<Formal>,
     result: Ty,
     body: Vec<Stmt>,
+}
+pub(crate) struct ActorSignature {
+    pub(crate) name: String,
+    pub(crate) isolated: bool,
+    pub(crate) serial: bool,
+    pub(crate) unary: bool,
+    pub(crate) function: usize,
 }
 struct Declarations {
     units: Vec<RawUnit>,
     classes: Vec<Class>,
     class_names: HashMap<(usize, String), usize>,
+    interfaces: Vec<Interface>,
+    interface_names: HashMap<(usize, String), usize>,
+    implements: HashSet<(usize, usize)>,
     functions: Vec<Signature>,
     function_names: HashMap<(usize, String, usize), usize>,
     method_names: HashMap<(usize, String, usize), usize>,
+    static_names: HashMap<(usize, String, usize), usize>,
+    constructors: HashMap<usize, usize>,
     array_types: RefCell<Vec<Ty>>,
     option_types: RefCell<Vec<Ty>>,
     result_types: RefCell<Vec<(Ty, Ty)>>,
+    future_types: RefCell<Vec<Ty>>,
+    actors: Vec<ActorSignature>,
 }
 impl Declarations {
     fn array_type(&self, element: Ty) -> Ty {
@@ -1019,8 +1319,33 @@ impl Declarations {
             _ => Err(error("sum payload type does not match variant")),
         }
     }
+    fn future_type(&self, payload: Ty) -> Ty {
+        let mut types = self.future_types.borrow_mut();
+        if let Some(index) = types.iter().position(|existing| *existing == payload) {
+            return Ty::Future(index);
+        }
+        let index = types.len();
+        types.push(payload);
+        Ty::Future(index)
+    }
     fn resolve_type(&self, unit: usize, ty: &TypeSyntax) -> Result<Ty, String> {
         if let [name] = ty.name.as_slice() {
+            if name == "Future" {
+                let [payload] = ty.args.as_slice() else {
+                    return Err(error("Future requires one payload"));
+                };
+                return Ok(self.future_type(self.resolve_type(unit, payload)?));
+            }
+            if name == "ActorMail" {
+                let [payload] = ty.args.as_slice() else {
+                    return Err(error("ActorMail requires one payload"));
+                };
+                return match self.resolve_type(unit, payload)? {
+                    Ty::Text => Ok(Ty::ActorMailString),
+                    Ty::HttpRequest => Ok(Ty::ActorMailHttpRequest),
+                    _ => Err(error("unsupported HTTP ActorMail payload")),
+                };
+            }
             if name == "Option" {
                 let [element] = ty.args.as_slice() else {
                     return Err(error("Option requires one payload type"));
@@ -1067,6 +1392,12 @@ impl Declarations {
                     "bool" | "boolean" => Some(Ty::Bool),
                     "String" | "string" => Some(Ty::Text),
                     "void" => Some(Ty::Void),
+                    "HttpExchange" => Some(Ty::HttpExchange),
+                    "HttpHandler" => Some(Ty::HttpHandler),
+                    "HttpServer" => Some(Ty::HttpServer),
+                    "HttpRequest" => Some(Ty::HttpRequest),
+                    "HttpResponse" => Some(Ty::HttpResponse),
+                    "Error" => Some(Ty::Error),
                     _ => None,
                 };
                 if let Some(ty) = primitive {
@@ -1088,15 +1419,21 @@ impl Declarations {
             ),
             _ => return Err(error("unsupported nominal type path")),
         };
-        let class = *self
-            .class_names
-            .get(&(owner, name.clone()))
-            .ok_or_else(|| error(format!("unknown class {name}")))?;
-        if owner != unit && !self.classes[class].public {
-            return Err(error(format!("private class {name}")));
+        if let Some(class) = self.class_names.get(&(owner, name.clone())).copied() {
+            if owner != unit && !self.classes[class].public {
+                return Err(error(format!("private class {name}")));
+            }
+            return Ok(Ty::Class(class));
         }
-        Ok(Ty::Class(class))
+        if let Some(interface) = self.interface_names.get(&(owner, name.clone())).copied() {
+            if owner != unit && !self.interfaces[interface].public {
+                return Err(error(format!("private interface {name}")));
+            }
+            return Ok(Ty::Interface(interface));
+        }
+        Err(error(format!("unknown class or interface {name}")))
     }
+
     fn frozen(&self, index: usize) -> bool {
         fn visit(
             declarations: &Declarations,
@@ -1117,7 +1454,20 @@ impl Declarations {
                             visit(declarations, child, visiting, known)
                         }
                         Ty::Int | Ty::Bool | Ty::Text => true,
-                        Ty::Void | Ty::Array(_) | Ty::Option(_) | Ty::Result(_) => false,
+                        Ty::Void
+                        | Ty::Array(_)
+                        | Ty::Option(_)
+                        | Ty::Result(_)
+                        | Ty::Interface(_)
+                        | Ty::Future(_)
+                        | Ty::HttpExchange
+                        | Ty::HttpHandler
+                        | Ty::HttpServer
+                        | Ty::HttpRequest
+                        | Ty::HttpResponse
+                        | Ty::ActorMailString
+                        | Ty::ActorMailHttpRequest
+                        | Ty::Error => false,
                     }
             });
             visiting.remove(&index);
@@ -1144,7 +1494,9 @@ impl Declarations {
             return Err(error("function graph limit"));
         }
         let mut params = Vec::new();
-        if let Some(class) = owner {
+        if let Some(class) = owner
+            && !function.static_method
+        {
             params.push(Formal {
                 name: "self".into(),
                 ty: Ty::Class(class),
@@ -1162,7 +1514,16 @@ impl Declarations {
         for param in function.params {
             let ty = self.resolve_type(unit, &param.ty)?;
             if ty == Ty::Void
-                || (param.loan == Loan::BorrowMut && !matches!(ty, Ty::Class(_) | Ty::Array(_)))
+                || (param.loan == Loan::BorrowMut
+                    && !matches!(
+                        ty,
+                        Ty::Class(_)
+                            | Ty::Array(_)
+                            | Ty::Interface(_)
+                            | Ty::HttpExchange
+                            | Ty::HttpHandler
+                            | Ty::HttpServer
+                    ))
                 || (!ty.owner() && param.loan != Loan::Default)
             {
                 return Err(error("unsupported parameter ownership"));
@@ -1187,8 +1548,13 @@ impl Declarations {
         let index = self.functions.len();
         let callable_name = function.name.clone();
         let inserted = if let Some(class) = owner {
-            self.method_names
-                .insert((class, function.name, params.len() - 1), index)
+            if function.static_method {
+                self.static_names
+                    .insert((class, function.name, params.len()), index)
+            } else {
+                self.method_names
+                    .insert((class, function.name, params.len() - 1), index)
+            }
         } else {
             self.function_names
                 .insert((unit, function.name, params.len()), index)
@@ -1200,8 +1566,11 @@ impl Declarations {
             name: callable_name,
             unit,
             owner,
+            constructor: None,
             public: function.public,
             routine: function.routine,
+            suspends: function.suspends,
+            actor: None,
             params,
             result,
             body: function.body,
@@ -1213,12 +1582,19 @@ impl Declarations {
             units,
             classes: Vec::new(),
             class_names: HashMap::new(),
+            interfaces: Vec::new(),
+            interface_names: HashMap::new(),
+            implements: HashSet::new(),
             functions: Vec::new(),
             function_names: HashMap::new(),
             method_names: HashMap::new(),
+            static_names: HashMap::new(),
+            constructors: HashMap::new(),
             array_types: RefCell::new(Vec::new()),
             option_types: RefCell::new(Vec::new()),
             result_types: RefCell::new(Vec::new()),
+            future_types: RefCell::new(Vec::new()),
+            actors: Vec::new(),
         };
         for (unit, module) in result.units.iter().enumerate() {
             for class in &module.classes {
@@ -1238,6 +1614,69 @@ impl Declarations {
                     public: class.public,
                     fields: Vec::new(),
                 });
+            }
+        }
+        for (unit, module) in result.units.iter().enumerate() {
+            for interface in &module.interfaces {
+                let key = (unit, interface.name.clone());
+                if result.class_names.contains_key(&key)
+                    || result
+                        .interface_names
+                        .insert(key, result.interfaces.len())
+                        .is_some()
+                {
+                    return Err(error("duplicate nominal class/interface"));
+                }
+                result.interfaces.push(Interface {
+                    public: interface.public,
+                    methods: HashMap::new(),
+                });
+            }
+        }
+        for unit in 0..result.units.len() {
+            for interface in result.units[unit].interfaces.clone() {
+                let index = result.interface_names[&(unit, interface.name)];
+                for method in interface.methods {
+                    let mut params = Vec::new();
+                    let mut names = HashSet::new();
+                    for parameter in method.params {
+                        let ty = result.resolve_type(unit, &parameter.ty)?;
+                        if ty == Ty::Void || !names.insert(parameter.name.clone()) {
+                            return Err(error("invalid interface parameter"));
+                        }
+                        result.validate_frozen_type(ty)?;
+                        let loan = if ty.owner() && parameter.loan == Loan::Default {
+                            Loan::Borrow
+                        } else {
+                            parameter.loan
+                        };
+                        if !ty.owner() && loan != Loan::Default
+                            || (loan == Loan::BorrowMut && matches!(ty, Ty::Shared(_)))
+                        {
+                            return Err(error("invalid interface loan"));
+                        }
+                        params.push(Formal {
+                            name: parameter.name,
+                            ty,
+                            loan,
+                        });
+                    }
+                    let return_type = result.resolve_type(unit, &method.result)?;
+                    if result.interfaces[index]
+                        .methods
+                        .insert(
+                            (method.name, params.len()),
+                            InterfaceMethod {
+                                receiver_mut: method.receiver_mut,
+                                params,
+                                result: return_type,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(error("duplicate interface method"));
+                    }
+                }
             }
         }
         for unit in 0..result.units.len() {
@@ -1295,9 +1734,123 @@ impl Declarations {
                 result.register_function(unit, None, function)?;
             }
             for class in result.units[unit].classes.clone() {
-                let id = result.class_names[&(unit, class.name)];
+                let id = result.class_names[&(unit, class.name.clone())];
+                if let Some(constructor) = class.constructor {
+                    let index = result.functions.len();
+                    result.register_function(
+                        unit,
+                        Some(id),
+                        RawFunction {
+                            name: "$constructor".into(),
+                            public: constructor.public,
+                            receiver_mut: false,
+                            routine: false,
+                            suspends: false,
+                            static_method: true,
+                            params: constructor.params,
+                            result: TypeSyntax {
+                                name: vec![class.name.clone()],
+                                args: Vec::new(),
+                            },
+                            body: constructor.body,
+                        },
+                    )?;
+                    result.functions[index].constructor = Some(id);
+                    result.constructors.insert(id, index);
+                }
                 for method in class.methods {
                     result.register_function(unit, Some(id), method)?;
+                }
+            }
+        }
+        let mut actor_names = HashSet::new();
+        for unit in 0..result.units.len() {
+            for actor in result.units[unit].actors.clone() {
+                let qualified = result.units[unit].module.as_ref().map_or_else(
+                    || actor.name.clone(),
+                    |(module, _)| format!("{module}.{}", actor.name),
+                );
+                if !actor_names.insert(qualified.clone()) {
+                    return Err(error("duplicate qualified actor declaration"));
+                }
+                let id = result.actors.len();
+                let index = result.functions.len();
+                let mut receive = actor.receive;
+                receive.name = format!("$actor_{id}");
+                result.register_function(unit, None, receive)?;
+                let signature = &mut result.functions[index];
+                let expected = if actor.unary {
+                    Ty::ActorMailHttpRequest
+                } else {
+                    Ty::ActorMailString
+                };
+                let returned = if actor.unary {
+                    Ty::HttpResponse
+                } else {
+                    Ty::Void
+                };
+                if signature.params.len() != 1
+                    || signature.params[0].ty != expected
+                    || signature.result != returned
+                {
+                    return Err(error("HTTP actor receive signature mismatch"));
+                }
+                signature.actor = Some(id);
+                result.actors.push(ActorSignature {
+                    name: qualified,
+                    isolated: actor.isolated,
+                    serial: actor.serial,
+                    unary: actor.unary,
+                    function: index,
+                });
+            }
+        }
+        for unit in 0..result.units.len() {
+            for class in result.units[unit].classes.clone() {
+                let id = result.class_names[&(unit, class.name)];
+                for interface in class.implements {
+                    let Ty::Interface(interface) = result.resolve_type(unit, &interface)? else {
+                        return Err(error("implements requires interface"));
+                    };
+                    if !result.implements.insert((id, interface)) {
+                        return Err(error("duplicate implemented interface"));
+                    }
+                    for ((name, arity), contract) in &result.interfaces[interface].methods {
+                        let function = *result
+                            .method_names
+                            .get(&(id, name.clone(), *arity))
+                            .ok_or_else(|| {
+                                error(format!("missing interface implementation {name}"))
+                            })?;
+                        let implementation = &result.functions[function];
+                        let receiver = if contract.receiver_mut {
+                            Loan::BorrowMut
+                        } else {
+                            Loan::Borrow
+                        };
+                        if !implementation.public
+                            || implementation.params.first().map(|param| param.loan)
+                                != Some(receiver)
+                            || implementation.result != contract.result
+                            || implementation.params[1..].iter().zip(&contract.params).any(
+                                |(actual, expected)| {
+                                    actual.ty != expected.ty || actual.loan != expected.loan
+                                },
+                            )
+                        {
+                            return Err(error(format!(
+                                "interface implementation signature mismatch {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        for interface in &result.interfaces {
+            for method in interface.methods.values() {
+                result.validate_frozen_type(method.result)?;
+                for formal in &method.params {
+                    result.validate_frozen_type(formal.ty)?;
                 }
             }
         }
@@ -1319,13 +1872,43 @@ struct Checker<'a> {
     declarations: &'a Declarations,
     signature: &'a Signature,
     locals: usize,
+    local_types: Vec<Ty>,
     uses_text: bool,
     uses_arrays: bool,
     uses_stdout: bool,
+    uses_http: bool,
+    uses_pop: bool,
+    claimed_http: bool,
+    loop_depth: usize,
     temporary_loans: HashSet<usize>,
     temporary_exclusive: HashSet<usize>,
 }
 impl Checker<'_> {
+    fn coerce(&self, value: TypedValue, expected: Ty) -> Result<TypedValue, String> {
+        if value.ty == expected {
+            return Ok(value);
+        }
+        if let (Ty::Class(class), Ty::Interface(interface)) = (value.ty, expected) {
+            if !self.declarations.implements.contains(&(class, interface))
+                || value.access != Access::Own
+            {
+                return Err(error(
+                    "interface conversion requires declared owned implementation",
+                ));
+            }
+            return Ok(TypedValue::owned(
+                expected,
+                Value::InterfaceCast(interface, class, Box::new(value.value)),
+            ));
+        }
+        Err(error(format!(
+            "type mismatch: expected {expected:?}, found {:?}",
+            value.ty
+        )))
+    }
+    fn expect_value(&self, value: TypedValue, expected: Ty, own: bool) -> Result<Value, String> {
+        self.coerce(value, expected)?.expect(expected, own)
+    }
     fn bind(
         &mut self,
         scope: &mut Scope,
@@ -1354,6 +1937,7 @@ impl Checker<'_> {
         }
         let index = self.locals;
         self.locals += 1;
+        self.local_types.push(ty);
         scope.insert(
             name,
             Binding {
@@ -1542,7 +2126,12 @@ impl Checker<'_> {
         {
             return self.choose_expected(scope, condition, yes, no, expected);
         }
-        self.expression(scope, expr)
+        let value = self.expression(scope, expr)?;
+        if let Some(expected) = expected {
+            self.coerce(value, expected)
+        } else {
+            Ok(value)
+        }
     }
     fn choose_expected(
         &mut self,
@@ -1609,6 +2198,9 @@ impl Checker<'_> {
             }
             Expr::Member(receiver, name) => {
                 let receiver = self.expression(scope, receiver)?;
+                if receiver.ty.http_receiver() {
+                    return self.http_member(receiver, name);
+                }
                 if receiver.ty == Ty::Text && name == "length" {
                     return Ok(TypedValue::plain(
                         Ty::Int,
@@ -1667,6 +2259,28 @@ impl Checker<'_> {
                 let Ty::Class(class) = ty else {
                     return Err(error("new requires nominal class"));
                 };
+                if let Some(constructor) = self.declarations.constructors.get(&class).copied() {
+                    let signature = &self.declarations.functions[constructor];
+                    if !signature.public && self.signature.owner != Some(class) {
+                        return Err(error("private explicit constructor"));
+                    }
+                    if arguments.len() != signature.params.len() {
+                        return Err(error("explicit constructor arity"));
+                    }
+                    let mut values = Vec::new();
+                    for (arg, formal) in arguments.iter().zip(&signature.params) {
+                        let value = self.expression_expected(scope, arg, Some(formal.ty))?;
+                        if formal.loan == Loan::BorrowMut && value.access != Access::Write {
+                            return Err(error("constructor mutable formal requires explicit loan"));
+                        }
+                        values.push(self.expect_value(
+                            value,
+                            formal.ty,
+                            formal.loan == Loan::Take,
+                        )?);
+                    }
+                    return Ok(TypedValue::owned(ty, Value::Call(constructor, values)));
+                }
                 let fields = self.declarations.classes[class].fields.clone();
                 let expected = fields.iter().filter(|f| f.init.is_none()).count();
                 if arguments.len() != expected {
@@ -1708,11 +2322,12 @@ impl Checker<'_> {
                             Some(field.ty),
                         )?
                     };
-                    values.push(value.expect(field.ty, true)?);
+                    values.push(self.expect_value(value, field.ty, true)?);
                 }
                 TypedValue::owned(ty, Value::New(class, mutable_mask, values))
             }
             Expr::Prefix(op, operand) => match op.as_str() {
+                "await" => return self.await_value(scope, operand),
                 "take!" => {
                     let Expr::Name(name) = operand.as_ref() else {
                         return Err(error("take requires a local owner place"));
@@ -1841,6 +2456,37 @@ impl Checker<'_> {
         }
         Ok(result)
     }
+    fn static_owner(&self, scope: &Scope, receiver: &Expr) -> Result<Option<usize>, String> {
+        let current = self.signature.unit;
+        match receiver {
+            Expr::Name(name) if !scope.contains_key(name) => Ok(self
+                .declarations
+                .class_names
+                .get(&(current, name.clone()))
+                .copied()),
+            Expr::Member(module, name) => {
+                let Expr::Name(alias) = module.as_ref() else {
+                    return Ok(None);
+                };
+                let Some(unit) = self.declarations.units[current].imports.get(alias) else {
+                    return Ok(None);
+                };
+                let Some(class) = self
+                    .declarations
+                    .class_names
+                    .get(&(*unit, name.clone()))
+                    .copied()
+                else {
+                    return Ok(None);
+                };
+                if !self.declarations.classes[class].public {
+                    return Err(error("private static class"));
+                }
+                Ok(Some(class))
+            }
+            _ => Ok(None),
+        }
+    }
     fn call(
         &mut self,
         scope: &mut Scope,
@@ -1856,11 +2502,24 @@ impl Checker<'_> {
                 .get(&(unit, name.clone(), args.len()))
                 .ok_or_else(|| error(format!("unknown function or arity {name}")))?,
             Expr::Member(receiver, name) => {
+                if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "http") {
+                    return self.http_global(scope, name, args);
+                }
+                if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "self")
+                    && name == "end"
+                    && self.signature.actor.is_some()
+                {
+                    return self.actor_end(args);
+                }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "stdio")
                     && name == "println"
                 {
-                    if !self.signature.routine {
-                        return Err(error("blocking stdio.println requires a routine"));
+                    if !self.signature.routine
+                        && !(self.signature.suspends && self.signature.actor.is_none())
+                    {
+                        return Err(error(
+                            "blocking stdio.println requires routine or source supervisor",
+                        ));
                     }
                     let [arg] = args else {
                         return Err(error("stdio.println arity"));
@@ -1897,7 +2556,19 @@ impl Checker<'_> {
                         Value::ArrayNew(values),
                     ));
                 }
-                if let Expr::Name(alias) = receiver.as_ref()
+                if let Some(class) = self.static_owner(scope, receiver)? {
+                    let index = *self
+                        .declarations
+                        .static_names
+                        .get(&(class, name.clone(), args.len()))
+                        .ok_or_else(|| error(format!("unknown static method or arity {name}")))?;
+                    if self.signature.owner != Some(class)
+                        && !self.declarations.functions[index].public
+                    {
+                        return Err(error("private static method"));
+                    }
+                    index
+                } else if let Expr::Name(alias) = receiver.as_ref()
                     && let Some(imported) = self.declarations.units[unit].imports.get(alias)
                 {
                     let index = *self
@@ -1912,6 +2583,69 @@ impl Checker<'_> {
                 } else {
                     let previous_reads = self.temporary_loans.clone();
                     let mut receiver = self.expression(scope, receiver)?;
+                    if receiver.ty.http_receiver() {
+                        return self.http_method(scope, receiver, name, args, &previous_reads);
+                    }
+                    if let Ty::Interface(interface) = receiver.ty {
+                        let contract = self.declarations.interfaces[interface]
+                            .methods
+                            .get(&(name.clone(), args.len()))
+                            .cloned()
+                            .ok_or_else(|| error(format!("unknown interface method {name}")))?;
+                        if contract.receiver_mut {
+                            receiver = self.acquire_write(scope, receiver, &previous_reads)?;
+                        }
+                        let mut arguments = Vec::new();
+                        for (arg, formal) in args.iter().zip(&contract.params) {
+                            let before = self.temporary_loans.clone();
+                            let mut value =
+                                self.expression_expected(scope, arg, Some(formal.ty))?;
+                            if formal.loan == Loan::BorrowMut && value.access != Access::Write {
+                                if matches!(arg, Expr::Name(name) if Self::local(scope, name)?.access == Access::Write)
+                                {
+                                    value = self.acquire_write(scope, value, &before)?;
+                                } else {
+                                    return Err(error(
+                                        "mutable interface formal requires exclusive loan",
+                                    ));
+                                }
+                            }
+                            arguments.push(self.expect_value(
+                                value,
+                                formal.ty,
+                                formal.loan == Loan::Take,
+                            )?);
+                        }
+                        let mut targets = self
+                            .declarations
+                            .implements
+                            .iter()
+                            .filter_map(|(class, implemented)| {
+                                if *implemented == interface {
+                                    Some((
+                                        *class,
+                                        self.declarations.method_names
+                                            [&(*class, name.clone(), args.len())],
+                                    ))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        targets.sort_unstable();
+                        let ty = contract.result;
+                        let value = Value::InterfaceCall(
+                            interface,
+                            targets,
+                            Box::new(receiver.value),
+                            arguments,
+                        );
+                        return Ok(if ty.owner() {
+                            TypedValue::owned(ty, value)
+                        } else {
+                            TypedValue::plain(ty, value)
+                        });
+                    }
                     if let Some(schema) = Declarations::sum_schema(receiver.ty) {
                         if !args.is_empty() {
                             return Err(error("sum inspection arity"));
@@ -1957,6 +2691,21 @@ impl Checker<'_> {
                     }
                     if let Ty::Array(kind) = receiver.ty {
                         return match name.as_str() {
+                            "pop" => {
+                                if !args.is_empty() {
+                                    return Err(error("Array.pop arity"));
+                                }
+                                let element = self.declarations.array_element(kind);
+                                receiver = self.acquire_write(scope, receiver, &previous_reads)?;
+                                let ty = self.declarations.option_type(element);
+                                self.uses_arrays = true;
+                                self.uses_pop = true;
+                                let schema = Declarations::sum_schema(ty).expect("Option schema");
+                                Ok(TypedValue::owned(
+                                    ty,
+                                    Value::ArrayPop(schema, Box::new(receiver.value)),
+                                ))
+                            }
                             "get" => {
                                 let [index] = args else {
                                     return Err(error("Array.get arity"));
@@ -1968,9 +2717,10 @@ impl Checker<'_> {
                                     return Err(error("Array.add arity"));
                                 };
                                 let element_type = self.declarations.array_element(kind);
-                                let element = self
-                                    .expression_expected(scope, element, Some(element_type))?
-                                    .expect(element_type, element_type.owner())?;
+                                let element =
+                                    self.expression_expected(scope, element, Some(element_type))?;
+                                let element =
+                                    self.expect_value(element, element_type, element_type.owner())?;
                                 receiver = self.acquire_write(scope, receiver, &previous_reads)?;
                                 self.uses_arrays = true;
                                 Ok(TypedValue::plain(
@@ -2061,7 +2811,7 @@ impl Checker<'_> {
             {
                 return Err(error("cannot consume an exclusive loan"));
             }
-            actuals.push(value.expect(formal.ty, formal.loan == Loan::Take)?);
+            actuals.push(self.expect_value(value, formal.ty, formal.loan == Loan::Take)?);
         }
         let ty = signature.result;
         let value = Value::Call(index, actuals);
@@ -2104,9 +2854,7 @@ impl Checker<'_> {
                     if ty == Ty::Void {
                         return Err(error("void binding"));
                     }
-                    if ty != value.ty {
-                        return Err(error("local annotation type mismatch"));
-                    }
+                    let value = self.coerce(value, ty)?;
                     let (access, root) = if !ty.owner() {
                         (Access::Copy, None)
                     } else if value.access == Access::Own {
@@ -2229,6 +2977,52 @@ impl Checker<'_> {
                         body,
                     ));
                 }
+                Stmt::Loop(body) => {
+                    let mut inner = scope.clone();
+                    self.loop_depth += 1;
+                    let (body, _) = self.statements(&mut inner, body)?;
+                    self.loop_depth -= 1;
+                    for (name, original) in scope.iter() {
+                        if original.ty.owner() && inner[name].moved != original.moved {
+                            return Err(error("loop-carried owner moved"));
+                        }
+                    }
+                    result.push(Instruction::Loop(body));
+                }
+                Stmt::Break => {
+                    if self.loop_depth == 0 {
+                        return Err(error("break outside loop"));
+                    }
+                    result.push(Instruction::Break);
+                    returned = true;
+                }
+                Stmt::Try(body, failure, catch) => {
+                    let mut normal = scope.clone();
+                    let mut on_failure = scope.clone();
+                    let (body, body_returns) = self.statements(&mut normal, body)?;
+                    let failure_slot = self.bind(
+                        &mut on_failure,
+                        failure.clone(),
+                        Ty::Error,
+                        Access::Own,
+                        BindingFlavor::Read,
+                        None,
+                    )?;
+                    let (catch, catch_returns) = self.statements(&mut on_failure, catch)?;
+                    for (name, binding) in scope.iter_mut() {
+                        if !body_returns {
+                            binding.moved |= normal[name].moved;
+                        }
+                        if !catch_returns {
+                            binding.moved |= on_failure[name].moved;
+                        }
+                    }
+                    returned = body_returns && catch_returns;
+                    result.push(Instruction::Try(body, failure_slot, catch));
+                }
+                Stmt::InitField(_, _) => {
+                    return Err(error("direct field initialization is constructor-only"));
+                }
                 Stmt::Return(value) => {
                     let expression = match value {
                         Some(value) => Some(
@@ -2266,6 +3060,105 @@ impl Checker<'_> {
         }
         Ok((result, returned))
     }
+    fn constructor_body(
+        &mut self,
+        scope: &mut Scope,
+        class: usize,
+    ) -> Result<Vec<Instruction>, String> {
+        let fields = self.declarations.classes[class].fields.clone();
+        let mut initialized = vec![None; fields.len()];
+        let mut body = Vec::new();
+        let mask = fields
+            .iter()
+            .enumerate()
+            .fold(0u64, |mask, (index, field)| {
+                if field.mutable {
+                    mask | (1 << index)
+                } else {
+                    mask
+                }
+            });
+        for (index, field) in fields.iter().enumerate() {
+            if let Some(initial) = &field.init {
+                let value = self
+                    .expression_expected(scope, initial, Some(field.ty))?
+                    .expect(field.ty, true)?;
+                let local = self.bind(
+                    scope,
+                    format!("$field{index}"),
+                    field.ty,
+                    if field.ty.owner() {
+                        Access::Own
+                    } else {
+                        Access::Copy
+                    },
+                    BindingFlavor::Read,
+                    None,
+                )?;
+                initialized[index] = Some(local);
+                body.push(Instruction::Let(local, value));
+            }
+        }
+        for (at, stmt) in self.signature.body.iter().enumerate() {
+            self.temporary_loans.clear();
+            self.temporary_exclusive.clear();
+            match stmt {
+                Stmt::InitField(name, value) => {
+                    let (index, field) = fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, field)| &field.name == name)
+                        .ok_or_else(|| error("unknown constructor field"))?;
+                    if initialized[index].is_some() {
+                        return Err(error("constructor field initialized twice"));
+                    }
+                    let value = self
+                        .expression_expected(scope, value, Some(field.ty))?
+                        .expect(field.ty, true)?;
+                    let local = self.bind(
+                        scope,
+                        format!("$field{index}"),
+                        field.ty,
+                        if field.ty.owner() {
+                            Access::Own
+                        } else {
+                            Access::Copy
+                        },
+                        BindingFlavor::Read,
+                        None,
+                    )?;
+                    initialized[index] = Some(local);
+                    body.push(Instruction::Let(local, value));
+                }
+                Stmt::Let(..) | Stmt::Eval(..) => {
+                    let (mut prefix, returned) =
+                        self.statements(scope, std::slice::from_ref(stmt))?;
+                    if returned {
+                        return Err(error(
+                            "constructor cannot return before field initialization",
+                        ));
+                    }
+                    body.append(&mut prefix);
+                }
+                Stmt::Return(None) if at + 1 == self.signature.body.len() => {}
+                _ => {
+                    return Err(error(
+                        "constructor requires straight-line complete field initialization",
+                    ));
+                }
+            }
+        }
+        let values = initialized
+            .into_iter()
+            .map(|local| {
+                local
+                    .map(Value::Local)
+                    .ok_or_else(|| error("constructor field was never initialized"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        body.push(Instruction::Return(Some(Value::New(class, mask, values))));
+        Ok(body)
+    }
 }
 
 pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, String> {
@@ -2286,18 +3179,26 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
     {
         return Err(error("expected public int or void main without parameters"));
     }
+    let root_suspends = signature.suspends;
     let mut functions = Vec::new();
     let mut uses_text = false;
     let mut uses_arrays = false;
     let mut uses_stdout = false;
+    let mut uses_http = false;
+    let mut uses_pop = false;
     for signature in &declarations.functions {
         let mut checker = Checker {
             declarations: &declarations,
             signature,
             locals: 0,
+            local_types: Vec::new(),
             uses_text: false,
             uses_arrays: false,
             uses_stdout: false,
+            uses_http: false,
+            uses_pop: false,
+            claimed_http: false,
+            loop_depth: 0,
             temporary_loans: HashSet::new(),
             temporary_exclusive: HashSet::new(),
         };
@@ -2326,9 +3227,18 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
                 None,
             )?;
         }
-        let (mut body, returned) = checker
-            .statements(&mut scope, &signature.body)
-            .map_err(|err| format!("{err} in callable {}", signature.name))?;
+        let (mut body, returned) = if let Some(class) = signature.constructor {
+            (
+                checker
+                    .constructor_body(&mut scope, class)
+                    .map_err(|err| format!("{err} in constructor"))?,
+                true,
+            )
+        } else {
+            checker
+                .statements(&mut scope, &signature.body)
+                .map_err(|err| format!("{err} in callable {}", signature.name))?
+        };
         if !returned {
             if signature.result != Ty::Void {
                 return Err(error("missing return on a control-flow path"));
@@ -2337,13 +3247,19 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         }
         functions.push(Function {
             routine: signature.routine,
+            suspends: signature.suspends,
+            actor: signature.actor,
+            result: signature.result,
             parameters: signature.params.len(),
             locals: checker.locals,
+            local_types: checker.local_types,
             body,
         });
         uses_text |= checker.uses_text;
         uses_arrays |= checker.uses_arrays;
         uses_stdout |= checker.uses_stdout;
+        uses_http |= checker.uses_http;
+        uses_pop |= checker.uses_pop;
     }
     Ok(Program {
         functions,
@@ -2351,5 +3267,9 @@ pub(crate) fn parse(source: &str, imports: &[LinkedUnit]) -> Result<Program, Str
         uses_text,
         uses_arrays,
         uses_stdout,
+        root_suspends,
+        uses_http,
+        uses_pop,
+        actors: declarations.actors,
     })
 }

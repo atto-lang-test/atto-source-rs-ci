@@ -29,6 +29,7 @@ pub(crate) struct Actor {
     pub(crate) name: String,
     pub(crate) isolated: bool,
     pub(crate) unary: bool,
+    pub(crate) serial: bool,
     pub(crate) terminal: bool,
     pub(crate) fields: Vec<i64>,
     pub(crate) actions: Vec<Action>,
@@ -324,6 +325,7 @@ fn parse_unary(mut p: HttpParser<'_>) -> Result<Actor, String> {
         name,
         isolated: false,
         unary: true,
+        serial: false,
         terminal: false,
         fields: Vec::new(),
         actions,
@@ -352,7 +354,12 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
         return parse_unary(p);
     }
     let isolated = p.take_word("isolated")?;
-    if !isolated {
+    let serial = if isolated {
+        false
+    } else {
+        p.take_word("serial")?
+    };
+    if !isolated && !serial {
         p.take_word("shared")?;
     }
     p.word("actor")?;
@@ -540,6 +547,7 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
         name,
         isolated,
         unary: false,
+        serial,
         terminal,
         fields,
         actions,

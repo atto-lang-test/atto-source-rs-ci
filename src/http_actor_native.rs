@@ -136,7 +136,7 @@ fn emit_init(
     imports: &Imports,
     actor: &Actor,
     prefix: &str,
-) -> Result<(), String> {
+) -> Result<FuncId, String> {
     let id = declare(
         module,
         &format!("{prefix}init"),
@@ -175,7 +175,8 @@ fn emit_init(
     b.finalize(module.target_config());
     module
         .define_function(id, &mut ctx)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 struct TextValues<'a> {
@@ -207,7 +208,7 @@ fn emit_receive(
     imports: &Imports,
     actor: &Actor,
     prefix: &str,
-) -> Result<(), String> {
+) -> Result<FuncId, String> {
     let id = declare(
         module,
         &format!("{prefix}receive_string"),
@@ -379,7 +380,8 @@ fn emit_receive(
     b.finalize(module.target_config());
     module
         .define_function(id, &mut ctx)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 fn emit_metadata(
@@ -408,7 +410,145 @@ fn emit_metadata(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn emit(actor: &Actor) -> Result<Vec<u8>, String> {
+pub(crate) struct Descriptor<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) heap_slots: u64,
+    pub(crate) isolated: bool,
+    pub(crate) unary: bool,
+    pub(crate) serial: bool,
+    pub(crate) terminal: bool,
+    pub(crate) init: FuncId,
+    pub(crate) receive: FuncId,
+    pub(crate) resume: Option<FuncId>,
+}
+
+pub(crate) fn emit_descriptor_table(
+    module: &mut ObjectModule,
+    descriptors: &[Descriptor<'_>],
+) -> Result<(), String> {
+    // Exactly the shared runtime-private OresSourceHttpActorDescriptorV1
+    // C layout: 72 bytes, a 64-bit native host, version 1.
+    const SIZE: i64 = 72;
+    if descriptors.is_empty() || descriptors.len() > 256 {
+        return Err("HTTP actor descriptor count limit".into());
+    }
+    emit_metadata(
+        module,
+        "oreslang_source_http_actor_count",
+        I64,
+        descriptors.len() as i64,
+    )?;
+    let id = declare(
+        module,
+        "oreslang_source_http_actor_descriptor",
+        Linkage::Export,
+        &[I64; 3],
+        &[I32],
+    )?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = module
+        .declarations()
+        .get_function_decl(id)
+        .signature
+        .clone();
+    let mut metadata = Vec::new();
+    let mut names = BTreeSet::new();
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        if descriptor.name.is_empty()
+            || descriptor.name.len() > 256
+            || !names.insert(descriptor.name)
+        {
+            return Err("invalid or duplicate HTTP actor descriptor name".into());
+        }
+        let data_id = module
+            .declare_data(
+                &format!("atto_http_descriptor_name_{index}"),
+                Linkage::Local,
+                false,
+                false,
+            )
+            .map_err(|e| e.to_string())?;
+        let mut data = DataDescription::new();
+        data.define(descriptor.name.as_bytes().to_vec().into_boxed_slice());
+        module
+            .define_data(data_id, &data)
+            .map_err(|e| e.to_string())?;
+        let name = module.declare_data_in_func(data_id, &mut ctx.func);
+        let init = module.declare_func_in_func(descriptor.init, &mut ctx.func);
+        let receive = module.declare_func_in_func(descriptor.receive, &mut ctx.func);
+        let resume = descriptor
+            .resume
+            .map(|id| module.declare_func_in_func(id, &mut ctx.func));
+        metadata.push((name, init, receive, resume));
+    }
+    let mut fbctx = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbctx);
+    let entry = b.create_block();
+    let fail = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    b.seal_block(entry);
+    let args = b.block_params(entry).to_vec();
+    let valid_size = b.ins().icmp_imm_s(IntCC::Equal, args[1], SIZE);
+    let valid_out = b.ins().icmp_imm_s(IntCC::NotEqual, args[2], 0);
+    let valid = b.ins().band(valid_size, valid_out);
+    guard(&mut b, valid, fail);
+    for (index, (descriptor, (name, init, receive, resume))) in
+        descriptors.iter().zip(metadata).enumerate()
+    {
+        let selected = b.ins().icmp_imm_s(IntCC::Equal, args[0], index as i64);
+        let write = b.create_block();
+        let next = b.create_block();
+        b.ins().brif(selected, write, &[], next, &[]);
+        b.switch_to_block(write);
+        b.seal_block(write);
+        for (offset, n) in [
+            (0, 1),
+            (4, SIZE),
+            (56, i64::from(descriptor.isolated)),
+            (60, i64::from(descriptor.unary)),
+            (64, i64::from(descriptor.serial)),
+            (68, i64::from(descriptor.terminal)),
+        ] {
+            let n = b.ins().iconst(I32, n);
+            b.ins().store(MemFlagsData::new(), n, args[2], offset);
+        }
+        let name = b.ins().symbol_value(I64, name);
+        let len = value(&mut b, descriptor.name.len() as i64);
+        let init = b.ins().func_addr(I64, init);
+        let receive = b.ins().func_addr(I64, receive);
+        let resume = match resume {
+            Some(reference) => b.ins().func_addr(I64, reference),
+            None => value(&mut b, 0),
+        };
+        let slots = value(&mut b, descriptor.heap_slots as i64);
+        for (offset, n) in [
+            (8, name),
+            (16, len),
+            (24, init),
+            (32, receive),
+            (40, resume),
+            (48, slots),
+        ] {
+            b.ins().store(MemFlagsData::new(), n, args[2], offset);
+        }
+        let success = b.ins().iconst(I32, 1);
+        b.ins().return_(&[success]);
+        b.switch_to_block(next);
+        b.seal_block(next);
+    }
+    b.ins().jump(fail, &[]);
+    b.switch_to_block(fail);
+    b.seal_block(fail);
+    let rejected = b.ins().iconst(I32, 0);
+    b.ins().return_(&[rejected]);
+    b.finalize(module.target_config());
+    module
+        .define_function(id, &mut ctx)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn emit(actor: &Actor, inventory: bool) -> Result<Vec<u8>, String> {
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     let isa = cranelift_native::builder()
@@ -424,13 +564,19 @@ pub(crate) fn emit(actor: &Actor) -> Result<Vec<u8>, String> {
     }
     let imports = Imports::new(&mut module, actor.unary)?;
     let prefix = format!("oreslang_actor_{}_", actor.name);
-    emit_init(&mut module, &imports, actor, &prefix)?;
-    emit_receive(&mut module, &imports, actor, &prefix)?;
+    let init = emit_init(&mut module, &imports, actor, &prefix)?;
+    let receive = emit_receive(&mut module, &imports, actor, &prefix)?;
     emit_metadata(
         &mut module,
         &format!("{prefix}http_unary"),
         I32,
         i64::from(actor.unary),
+    )?;
+    emit_metadata(
+        &mut module,
+        &format!("{prefix}http_receive_mode"),
+        I32,
+        i64::from(actor.serial),
     )?;
     emit_metadata(
         &mut module,
@@ -450,5 +596,21 @@ pub(crate) fn emit(actor: &Actor) -> Result<Vec<u8>, String> {
         I64,
         actor.fields.len() as i64,
     )?;
+    if inventory {
+        emit_descriptor_table(
+            &mut module,
+            &[Descriptor {
+                name: &actor.name,
+                heap_slots: actor.fields.len() as u64,
+                isolated: actor.isolated,
+                unary: actor.unary,
+                serial: actor.serial,
+                terminal: actor.terminal,
+                init,
+                receive,
+                resume: None,
+            }],
+        )?;
+    }
     module.finish().emit().map_err(|e| e.to_string())
 }

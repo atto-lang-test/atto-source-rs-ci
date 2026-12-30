@@ -211,7 +211,35 @@ NEGATIVES.update({
     "interface-nominal-mismatch": "define interface I as value():int; end define class C as pub value():int{return 42;} end pub fnc main():int {val I v=new C(); return 42;}",
 })
 
+POSITIVES.update({
+    "dynamic-copy-product": """
+        fnc selector(): int { return 1; }
+        pub fnc main(): int { const pair = tuple(7, 42); return pair[selector()]; }
+    """,
+    "checked-array-copy-and-owned-replacement": """
+        define class Buffer as
+            let mut Array<int> contents = new Array<int>();
+            pub append(mut self)(int value): void { self.contents.add(value); return; }
+            pub replace(mut self)(take! Array<int> next): bool {
+                set self.contents <- take! next;
+                return true;
+            }
+            pub read(): int { return self.contents.get_copy(0).unwrap_or(-1); }
+        end
+        pub fnc main(): int {
+            val buffer = new Buffer();
+            buffer.append(1);
+            val staged = Array.of(42);
+            if !buffer.replace(take! staged) || buffer.read() != 42 do return 1; fi
+            val numbers = Array.of(2);
+            if numbers.get_copy(-1).unwrap_or(42) != 42 do return 2; fi
+            return buffer.read();
+        }
+    """,
+})
+
 FAILURES = {
+    "dynamic-product-bounds": "fnc selector():int{return 4;} pub fnc main():int {const pair=tuple(1,2); return pair[selector()];}",
     "array-bounds": "pub fnc main():int {val a=Array.of(1); return a.get(-1);}",
     "sum-unwrap-failure": "pub fnc main():int {val Option<int> a=None; return a.unwrap();}",
     "recursive-depth": "fnc f(int n):int{return f(n+1);} pub fnc main():int{return f(0);}",

@@ -947,6 +947,31 @@ impl Lower<'_, '_> {
                 }
                 self.call_guest(*function, arguments)?
             }
+            Guest::Product(schema, elements) => {
+                let values = elements
+                    .iter()
+                    .map(|value| self.expression(value))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.allocate_record(*schema, 0, &values)?
+            }
+            Guest::ProductIndex(schema, count, product, index) => {
+                let owner = self.expression(product)?;
+                let index = self.expression(index)?;
+                let in_bounds =
+                    self.builder
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedLessThan, index, *count as i64);
+                guard(self.builder, in_bounds, self.fail);
+                let schema = constant(self.builder, *schema);
+                let count = constant(self.builder, *count as i64);
+                let checked = call(
+                    self.builder,
+                    self.imports.check_shape,
+                    &[owner, schema, count],
+                );
+                zero_guard(self.builder, checked, self.fail);
+                call(self.builder, self.imports.get, &[owner, schema, index])
+            }
             Guest::ArrayNew(elements) => {
                 let mut values = Vec::new();
                 for element in elements {
@@ -1379,6 +1404,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
         Guest::Binary(_, left, right)
         | Guest::ArrayGet(left, right)
         | Guest::ArrayGetCopy(_, left, right)
+        | Guest::ProductIndex(_, _, left, right)
         | Guest::SumUnwrapOr(_, left, right)
         | Guest::ArrayAdd(left, right)
         | Guest::StartsWith(left, right) => {
@@ -1418,7 +1444,7 @@ fn collect_expr(expr: &Guest, texts: &mut BTreeMap<String, ()>, calls: &mut Vec<
                 collect_expr(arg, texts, calls);
             }
         }
-        Guest::New(_, _, args) | Guest::ArrayNew(args) => {
+        Guest::New(_, _, args) | Guest::ArrayNew(args) | Guest::Product(_, args) => {
             for arg in args {
                 collect_expr(arg, texts, calls);
             }
@@ -1781,12 +1807,6 @@ fn direct_output(code: &[Instruction]) -> bool {
 }
 
 pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
-    let hosted = program.root_suspends || program.uses_http || !program.actors.is_empty();
-    if hosted && (!program.root_suspends || program.actors.is_empty()) {
-        return Err(
-            "E_HTTP_SOURCE_GRAPH: source supervisor and actor declarations are required".into(),
-        );
-    }
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     let isa = cranelift_native::builder()
@@ -1815,14 +1835,32 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     validate_calls(&edges, &program.functions)?;
     let mut reachable = vec![false; program.functions.len()];
     let mut pending = vec![program.entry];
-    for actor in &program.actors {
-        pending.push(actor.function);
-        pending.extend(actor.init);
-    }
     while let Some(index) = pending.pop() {
         if !reachable[index] {
             reachable[index] = true;
             pending.extend(edges[index].iter().copied());
+        }
+    }
+    let hosted = program.root_suspends
+        || (program.uses_http
+            && (!http_program::operations(program, &reachable).is_empty()
+                || program
+                    .serve_callbacks
+                    .iter()
+                    .any(|index| reachable[*index])));
+    if hosted && program.actors.is_empty() {
+        return Err("E_HTTP_SOURCE_GRAPH: native HTTP actor descriptors required".into());
+    }
+    if hosted {
+        for actor in &program.actors {
+            pending.push(actor.function);
+            pending.extend(actor.init);
+        }
+        while let Some(index) = pending.pop() {
+            if !reachable[index] {
+                reachable[index] = true;
+                pending.extend(edges[index].iter().copied());
+            }
         }
     }
     let prepared_outputs = program
@@ -1876,7 +1914,7 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     if program.uses_stdout {
         literals.insert("\n".into(), ());
     }
-    let operations = hosted.then(|| http_program::operations(program));
+    let operations = hosted.then(|| http_program::operations(program, &reachable));
     let imports = Imports::declare(
         &mut module,
         program.uses_text,

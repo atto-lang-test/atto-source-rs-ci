@@ -269,7 +269,9 @@ fn parse_unary(mut p: HttpParser<'_>) -> Result<Actor, String> {
     p.word("sends")?;
     p.word("HttpResponse")?;
     p.word("as")?;
-    p.word("suspends")?;
+    if !p.take_word("susp")? {
+        p.word("suspends")?;
+    }
     p.word("receive")?;
     p.punct(b'(')?;
     p.word("ActorMail")?;
@@ -370,6 +372,10 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
     p.word("as")?;
     let mut field_names = HashMap::new();
     let mut fields = Vec::new();
+    let sealed_state = p.take_word("state")?;
+    if sealed_state {
+        p.punct(b'{')?;
+    }
     while p.take_word("let")? {
         if fields.len() == 16 {
             return Err(format!("{PROFILE}: field budget"));
@@ -384,7 +390,12 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
         fields.push(value);
         p.punct(b';')?;
     }
-    p.word("suspends")?;
+    if sealed_state {
+        p.punct(b'}')?;
+    }
+    if !p.take_word("susp")? {
+        p.word("suspends")?;
+    }
     p.word("receive")?;
     p.punct(b'(')?;
     p.word("ActorMail")?;
@@ -397,6 +408,32 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
         p.word("->")?;
     }
     p.word("void")?;
+    let mut state_write = false;
+    let mut state_read = false;
+    if p.take_word("using")? {
+        if !sealed_state {
+            return Err(format!("{PROFILE}: state effect requires sealed state"));
+        }
+        loop {
+            p.word("state")?;
+            p.punct(b'.')?;
+            if p.take_word("write")? {
+                if state_write {
+                    return Err(format!("{PROFILE}: duplicate state effect"));
+                }
+                state_write = true;
+            } else {
+                p.word("read")?;
+                if state_read {
+                    return Err(format!("{PROFILE}: duplicate state effect"));
+                }
+                state_read = true;
+            }
+            if !p.take_punct(b',')? {
+                break;
+            }
+        }
+    }
     p.punct(b'{')?;
     p.word("val")?;
     let exchange = p.name()?;
@@ -456,7 +493,52 @@ pub(crate) fn parse(source: &str, units: &[SourceModule<'_>]) -> Result<Actor, S
             p.punct(b';')?;
             body_name = Some(body);
             actions.push(Action::Body);
+        } else if p.take_word("self")? {
+            if !sealed_state || !state_write {
+                return Err(format!(
+                    "{PROFILE}: critical write requires declared state.write"
+                ));
+            }
+            p.punct(b'.')?;
+            p.word("handle_state")?;
+            p.punct(b'(')?;
+            p.word("critical")?;
+            p.punct(b'-')?;
+            p.word("write")?;
+            p.punct(b'|')?;
+            let guard = p.name()?;
+            if bindings.contains(&guard) {
+                return Err(format!("{PROFILE}: state loan shadows receive binding"));
+            }
+            p.punct(b'|')?;
+            p.word("->")?;
+            p.punct(b'{')?;
+            while p.take_word("set")? {
+                p.binding(&guard)?;
+                p.punct(b'.')?;
+                let field = p.name()?;
+                let index = *field_names
+                    .get(&field)
+                    .ok_or_else(|| format!("{PROFILE}: unknown field"))?;
+                p.word("<-")?;
+                p.binding(&guard)?;
+                p.punct(b'.')?;
+                p.binding(&field)?;
+                p.punct(b'+')?;
+                let delta = p.number()?;
+                p.punct(b';')?;
+                if actions.len() >= 128 {
+                    return Err(format!("{PROFILE}: action budget"));
+                }
+                actions.push(Action::AddField(index, delta));
+            }
+            p.punct(b'}')?;
+            p.punct(b')')?;
+            p.punct(b';')?;
         } else if p.take_word("set")? {
+            if sealed_state {
+                return Err(format!("{PROFILE}: state field access requires a guard"));
+            }
             p.word("self")?;
             p.punct(b'.')?;
             let field = p.name()?;
@@ -676,5 +758,22 @@ mod tests {
                 "admitted helper {after}"
             );
         }
+    }
+    #[test]
+    fn sealed_state_guard_with_canonical_suspend_effect() {
+        let source = r#"define actor Echo as
+          state { let int count = 0; }
+          susp receive(ActorMail<String> mail): void using state.write {
+            val request = http.claim(mail.value);
+            self.handle_state(critical-write |s| -> {
+              set s.count <- s.count + 1;
+            });
+            await request.respond(200, "text/plain", "ok");
+          }
+        end"#;
+        let actor = parse(source, &[]).expect("canonical sealed state actor");
+        assert!(matches!(actor.actions.as_slice(), [Action::AddField(0, 1)]));
+        assert!(parse(&source.replace(" using state.write", ""), &[]).is_err());
+        assert!(parse(&source.replace("critical-write", "critical-read"), &[]).is_err());
     }
 }

@@ -523,7 +523,24 @@ impl RootLower<'_, '_, '_> {
                     self.return_status(ROOT_COMPLETED);
                     return Ok(true);
                 }
-                Instruction::Return(Some(_)) => return Err("E_HTTP_ROOT_NONVOID_RETURN".into()),
+                Instruction::Return(Some(value)) => {
+                    if self.lane_callback {
+                        return Err("E_HTTP_SERVE_NONVOID_RETURN".into());
+                    }
+                    let value = self.lower.expression(value)?;
+                    let set_exit = self
+                        .lower
+                        .imports
+                        .http
+                        .as_ref()
+                        .ok_or("E_HTTP_ROOT_RUNTIME")?
+                        .set_exit_code;
+                    let status = call(self.lower.builder, set_exit, &[value]);
+                    self.lower.http_status(status);
+                    self.end_scratch()?;
+                    self.return_status(ROOT_COMPLETED);
+                    return Ok(true);
+                }
                 Instruction::Loop(body) => {
                     let header = self.lower.builder.create_block();
                     let exit = self.lower.builder.create_block();
@@ -634,7 +651,7 @@ fn emit_root(
     texts: &BTreeMap<String, cranelift_module::DataId>,
 ) -> Result<(), String> {
     let function = &program.functions[program.entry];
-    if function.parameters != 0 || function.result != Ty::Void || !function.suspends {
+    if function.parameters != 0 || !matches!(function.result, Ty::Void | Ty::Int) {
         return Err("E_HTTP_ROOT_SIGNATURE".into());
     }
     let (layout, inline_offsets) =
@@ -1026,6 +1043,7 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         Guest::Binary(_, lhs, rhs)
         | Guest::ArrayGet(lhs, rhs)
         | Guest::ArrayGetCopy(_, lhs, rhs)
+        | Guest::ProductIndex(_, _, lhs, rhs)
         | Guest::SumUnwrapOr(_, lhs, rhs)
         | Guest::ArrayAdd(lhs, rhs)
         | Guest::StartsWith(lhs, rhs) => {
@@ -1046,6 +1064,7 @@ fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
         Guest::Call(_, args)
         | Guest::New(_, _, args)
         | Guest::ArrayNew(args)
+        | Guest::Product(_, args)
         | Guest::Http(_, args) => {
             for arg in args {
                 local_reads(arg, reads);
@@ -2070,6 +2089,7 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
         Guest::Binary(_, a, b)
         | Guest::ArrayGet(a, b)
         | Guest::ArrayGetCopy(_, a, b)
+        | Guest::ProductIndex(_, _, a, b)
         | Guest::SumUnwrapOr(_, a, b)
         | Guest::ArrayAdd(a, b)
         | Guest::StartsWith(a, b) => {
@@ -2087,7 +2107,10 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
                 http_expression_ops(arg, ops);
             }
         }
-        Guest::Call(_, args) | Guest::New(_, _, args) | Guest::ArrayNew(args) => {
+        Guest::Call(_, args)
+        | Guest::New(_, _, args)
+        | Guest::ArrayNew(args)
+        | Guest::Product(_, args) => {
             for arg in args {
                 http_expression_ops(arg, ops);
             }
@@ -2136,10 +2159,12 @@ fn http_statement_ops(code: &[Instruction], ops: &mut BTreeSet<HttpOp>) {
         }
     }
 }
-pub(super) fn operations(program: &Program) -> BTreeSet<HttpOp> {
+pub(super) fn operations(program: &Program, reachable: &[bool]) -> BTreeSet<HttpOp> {
     let mut ops = BTreeSet::new();
-    for function in &program.functions {
-        http_statement_ops(&function.body, &mut ops);
+    for (index, function) in program.functions.iter().enumerate() {
+        if reachable[index] {
+            http_statement_ops(&function.body, &mut ops);
+        }
     }
     ops
 }

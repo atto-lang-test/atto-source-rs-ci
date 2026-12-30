@@ -107,3 +107,18 @@ scratch generation against the authenticated main allocation table and
 retires it before parking or final completion; the runtime separately owns
 per-lane record and String scratch. Current callback profile admits the
 persistent receiver and scalar, String, and HTTP capabilities as lane locals.
+
+Reachable HTTP operations select source supervisor mode even for an
+ordinary int-returning main that creates handler capabilities without opening
+a listener. Successful source-root int completion publishes its authenticated
+process exit code once; ordinary roots with no reachable HTTP operations use
+the standalone checked nominal entry.
+
+Homogeneous Copy tuple products use distinct immutable checked record schemas;
+dynamic indexing checks the actual index against product extent before
+publishing the copied element. The deliberate hot-deploy broken fixture
+therefore emits a native object and fails on its real guest bounds operation.
+
+The standalone hosted HTTP actor verifier also admits canonical sealed
+scalar state with declared state.write and a synchronous scoped
+critical-write block, alongside its retained historical fixture profile.

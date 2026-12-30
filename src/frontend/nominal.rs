@@ -1280,6 +1280,7 @@ pub(crate) enum Ty {
     Interface(usize),
     Shared(usize),
     Array(usize),
+    Product(usize),
     Option(usize),
     Result(usize),
     Future(usize),
@@ -1363,6 +1364,8 @@ pub(crate) enum Value {
     TextLength(Box<Value>),
     StartsWith(Box<Value>, Box<Value>),
     ArrayNew(Vec<Value>),
+    Product(i64, Vec<Value>),
+    ProductIndex(i64, usize, Box<Value>, Box<Value>),
     ArraySize(Box<Value>),
     ArrayGet(Box<Value>, Box<Value>),
     ArrayGetCopy(i64, Box<Value>, Box<Value>),
@@ -1547,6 +1550,7 @@ struct Declarations {
     static_names: HashMap<(usize, String, usize), usize>,
     constructors: HashMap<usize, usize>,
     array_types: RefCell<Vec<Ty>>,
+    product_types: RefCell<Vec<(Ty, usize)>>,
     option_types: RefCell<Vec<Ty>>,
     result_types: RefCell<Vec<(Ty, Ty)>>,
     future_types: RefCell<Vec<Ty>>,
@@ -1585,6 +1589,21 @@ impl Declarations {
         let index = types.len();
         types.push((success, failure));
         Ty::Result(index)
+    }
+    fn product_type(&self, element: Ty, count: usize) -> Ty {
+        let mut types = self.product_types.borrow_mut();
+        if let Some(index) = types
+            .iter()
+            .position(|existing| *existing == (element, count))
+        {
+            return Ty::Product(index);
+        }
+        let index = types.len();
+        types.push((element, count));
+        Ty::Product(index)
+    }
+    fn product_schema(index: usize) -> i64 {
+        (1 << 24) + index as i64
     }
     fn sum_schema(ty: Ty) -> Option<i64> {
         // Distinct nominal record schema spaces, independent of class IDs.
@@ -1738,7 +1757,7 @@ impl Declarations {
                         Ty::Class(child) | Ty::Shared(child) => {
                             visit(declarations, child, visiting, known)
                         }
-                        Ty::Int | Ty::Bool | Ty::Text => true,
+                        Ty::Int | Ty::Bool | Ty::Text | Ty::Product(_) => true,
                         Ty::Void
                         | Ty::Array(_)
                         | Ty::Option(_)
@@ -1876,6 +1895,7 @@ impl Declarations {
             static_names: HashMap::new(),
             constructors: HashMap::new(),
             array_types: RefCell::new(Vec::new()),
+            product_types: RefCell::new(Vec::new()),
             option_types: RefCell::new(Vec::new()),
             result_types: RefCell::new(Vec::new()),
             future_types: RefCell::new(Vec::new()),
@@ -2700,7 +2720,21 @@ impl Checker<'_> {
             }
             Expr::Index(array, index) => {
                 let array = self.expression(scope, array)?;
-                self.array_get(scope, array, index, true)?
+                if let Ty::Product(product) = array.ty {
+                    let (element, count) = self.declarations.product_types.borrow()[product];
+                    let index = self.expression(scope, index)?.expect(Ty::Int, false)?;
+                    TypedValue::plain(
+                        element,
+                        Value::ProductIndex(
+                            Declarations::product_schema(product),
+                            count,
+                            Box::new(array.value),
+                            Box::new(index),
+                        ),
+                    )
+                } else {
+                    self.array_get(scope, array, index, true)?
+                }
             }
             Expr::New(ty, arguments) => {
                 let ty = self.declarations.resolve_type(self.signature.unit, ty)?;
@@ -3080,6 +3114,35 @@ impl Checker<'_> {
         args: &[Expr],
     ) -> Result<TypedValue, String> {
         let unit = self.signature.unit;
+        if matches!(callee, Expr::Name(name) if name == "tuple") {
+            if args.is_empty() || args.len() > MAX_FIELDS {
+                return Err(error("native Copy tuple arity"));
+            }
+            let mut values = Vec::new();
+            let mut element = None;
+            for arg in args {
+                let value = self.expression(scope, arg)?;
+                if !matches!(value.ty, Ty::Int | Ty::Bool | Ty::Text)
+                    || element.is_some_and(|ty| ty != value.ty)
+                {
+                    return Err(error(
+                        "native dynamic tuple indexing requires homogeneous Copy scalars",
+                    ));
+                }
+                element = Some(value.ty);
+                values.push(value.value);
+            }
+            let ty = self
+                .declarations
+                .product_type(element.unwrap(), values.len());
+            let Ty::Product(product) = ty else {
+                unreachable!()
+            };
+            return Ok(TypedValue::plain(
+                ty,
+                Value::Product(Declarations::product_schema(product), values),
+            ));
+        }
         if matches!(callee, Expr::Name(name) if name == "to_string") {
             if args.len() != 1 {
                 return Err(error("to_string arity"));

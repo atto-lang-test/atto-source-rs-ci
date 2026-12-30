@@ -1,13 +1,14 @@
 # Closed one-message actor applications
 
-On Linux, from native, run the following commands.
+From `native` on Linux x86-64, Linux arm64 or macOS, run the following commands.
 
 ```sh
 cargo build --locked --bin oresc
 target/debug/oresc tests/fixtures/ordinary-lifecycle.atto guest.o
 rustc --edition 2021 --crate-type staticlib runtime/one_message.rs -o libone.a
 cc guest.o libone.a -ldl -lpthread -lm -o guest
-ATTO_TRACE_ONE=1 ./guest
+rustc --edition 2021 -D warnings tests/actor_receive/observe.rs -o observe
+./observe ./guest
 bash tests/actor_receive/application.sh
 ```
 
@@ -29,8 +30,34 @@ Up to eight distinct siblings may forward the previous scalar output in spawn or
 The generated main supplies the mode and payload to a linked Rust runtime.
 The runtime constructs an immediately ready FrameDispatcher, admits one
 owned frame, calls the generated receive, fences admission, consumes the
-output and retires the frame before checking quiescence. Trace events go
-to stderr. The linked object and host must be trusted together.
+output and retires the frame before checking quiescence. The linked object
+and host must be trusted together.
+
+## Output and backpressure
+
+The raw application requires a connected, nonblocking stream socket on
+descriptor 1. Optional tracing with `ATTO_TRACE_ONE` uses a separate socket
+on descriptor 2. The trusted launcher owns the descriptors and must keep
+them open and nonblocking, including every alias, throughout the call.
+The guest checks the flags and uses `send` with `MSG_DONTWAIT` and
+`MSG_NOSIGNAL`. It never changes the flags. A terminal, regular file,
+pipe or blocking socket is unsupported for direct guest output.
+
+This closed profile cannot resume a pending output. On backpressure,
+disconnect or an unsupported destination, it returns status 1 after
+retiring the child frames. A partial prefix can already be visible. Do
+not replay a failed call as though it produced nothing. Trace events
+are best effort. The first failed trace send disables further tracing
+without affecting the actor result.
+
+`observe` is a test host. It gives the child two socket endpoints and
+reads neither endpoint until the child exits. It then prints the captured
+transcript for the existing shell assertions. The conformance adapter
+`runtime/run.sh` uses this same observer. The pressure tests separately
+fill each socket, restore blocking flags on deliberately invalid inputs
+and close each peer. They check the guest status and both siblings'
+terminal records when output fails. The observer's three-second watchdog
+is a hang detector, not a throughput target.
 
 This profile tests synchronous completion with one message per actor. It
 cannot establish concurrent scheduling, general async lowering, tenant

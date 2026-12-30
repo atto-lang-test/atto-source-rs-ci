@@ -1,0 +1,110 @@
+//! Test observer for a compiled, closed one-message application. Withhold
+//! both sockets until the process exits. Never dispatch work for the guest.
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn fill(mut stream: &UnixStream) -> io::Result<usize> {
+    stream.set_nonblocking(true)?;
+    let mut total = 0;
+    for block in [&[0u8; 8192][..], &[0u8][..]] {
+        loop {
+            match stream.write(block) {
+                Ok(0) => panic!("socket made no progress"),
+                Ok(n) => total += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn collect(mut stream: UnixStream, padding: usize) -> io::Result<Vec<u8>> {
+    stream.set_nonblocking(true)?;
+    let mut bytes = Vec::new();
+    (&mut stream)
+        .take(padding as u64 + 1025)
+        .read_to_end(&mut bytes)?;
+    assert!(bytes.len() <= padding + 1024);
+    assert!(bytes[..padding].iter().all(|b| *b == 0));
+    Ok(bytes.split_off(padding))
+}
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let guest = args.next().expect("compiled application");
+    let mode = args.next().unwrap_or_default();
+    let (out, sender) = UnixStream::pair()?;
+    let (events, trace) = UnixStream::pair()?;
+    let out = (mode != "closed-output").then_some(out);
+    let events = (mode != "closed-trace").then_some(events);
+    let output_full = mode == "full-output" || mode == "blocking-output";
+    let trace_full = mode == "full-trace" || mode == "blocking-trace";
+    let out_padding = if output_full { fill(&sender)? } else { 0 };
+    let trace_padding = if trace_full { fill(&trace)? } else { 0 };
+    // A blocking descriptor must be rejected before issuing any send.
+    sender.set_nonblocking(mode != "blocking-output" && mode != "writable-blocking-output")?;
+    trace.set_nonblocking(mode != "blocking-trace" && mode != "writable-blocking-trace")?;
+    let sink = if mode == "inherit-output" {
+        drop(sender);
+        Stdio::inherit()
+    } else if mode == "unsupported" {
+        drop(sender);
+        Stdio::null()
+    } else {
+        Stdio::from(OwnedFd::from(sender))
+    };
+    let start = Instant::now();
+    let mut child = Command::new(guest)
+        .env("ATTO_TRACE_ONE", "1")
+        .stdout(sink)
+        .stderr(OwnedFd::from(trace))
+        .spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() >= Duration::from_secs(3) {
+            let _ = child.kill();
+            child.wait()?;
+            panic!("guest waited for a consumer in mode {mode:?}");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let output = out
+        .map(|s| collect(s, out_padding))
+        .transpose()?
+        .unwrap_or_default();
+    let events = events
+        .map(|s| collect(s, trace_padding))
+        .transpose()?
+        .unwrap_or_default();
+    if mode == "inherit-output" {
+        assert_eq!(status.code(), Some(1));
+        assert_eq!(events, b"ready Concurrent\nsent\nfailed\n");
+    } else if output_full
+        || mode == "unsupported"
+        || mode == "closed-output"
+        || mode == "writable-blocking-output"
+    {
+        assert_eq!(status.code(), Some(1));
+        assert!(output.is_empty());
+        assert_eq!(
+            events,
+            b"ready Concurrent\nready Concurrent\nsent\nsent\nfailed\nfailed\n"
+        );
+    } else if trace_full || mode == "closed-trace" || mode == "writable-blocking-trace" {
+        assert!(status.success());
+        assert_eq!(output, b"42");
+        assert!(events.is_empty());
+    } else {
+        assert!(mode.is_empty() && status.success());
+        // Emit the completed transcript for the shell conformance oracle.
+        io::stdout().write_all(&output)?;
+        io::stderr().write_all(&events)?;
+    }
+    Ok(())
+}

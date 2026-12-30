@@ -6,11 +6,14 @@ trap 'rm -rf "$work"' EXIT
 cargo build --locked --bin oresc
 compiler="${CARGO_TARGET_DIR:-target}/debug/oresc"
 rustc --edition 2021 -D warnings --crate-type staticlib runtime/one_message.rs -o "$work/libone.a"
+rustc --edition 2021 -D warnings tests/actor_receive/observe.rs -o "$work/observe"
+ldflags=(-o "$work/run")
+if [[ $(uname -s) == Linux ]]; then ldflags+=(-Wl,-z,text); fi
 run() {
     "$compiler" --check "$1"
     "$compiler" "$1" "$work/guest.o"
-    cc -Wl,-z,text "$work/guest.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/run"
-    ATTO_TRACE_ONE=1 timeout 10 "$work/run" >"$work/output" 2>"$work/events"
+    cc "${ldflags[@]}" "$work/guest.o" "$work/libone.a" -ldl -lpthread -lm
+    timeout 10 "$work/observe" "$work/run" >"$work/output" 2>"$work/events"
     printf '%s' "$2" | cmp - "$work/output"
     if [[ ${4:-1} == 2 ]]; then
         printf 'ready %s\nready %s\nsent\nsent\noutput\ndone\ndone\n' "$3" "$3" | cmp - "$work/events"
@@ -19,21 +22,23 @@ run() {
     fi
 }
 run tests/fixtures/siblings-lifecycle.atto 42 Concurrent 2
+for mode in full-output full-trace blocking-output blocking-trace \
+    writable-blocking-output writable-blocking-trace closed-output closed-trace unsupported; do
+    timeout 10 "$work/observe" "$work/run" "$mode"
+done
+echo "PASS full and blocking socket refusal, trace loss and sibling retirement"
 sed 's/define actor/define serial actor/;s/+ 7/+ 9/' tests/fixtures/siblings-lifecycle.atto > "$work/pair.atto"
 run "$work/pair.atto" 46 Serial 2
 base=tests/fixtures/ordinary-lifecycle.atto
 run "$base" 42 Concurrent
 run tests/fixtures/serial-lifecycle.atto 42 Serial
-sed -e 's/A1/Echo/g;s/\<worker\>/channel_a/g;s/reply/result_a/g;s/mail/msg/g' \
+sed -e 's/A1/Echo/g;s/worker\([^s]\)/channel_a\1/g;s/reply/result_a/g;s/mail/msg/g' \
     -e 's/send(41)/send(3)/;s/+ 1/- 10/' "$base" >"$work/renamed.atto"
 run "$work/renamed.atto" -7 Concurrent
 sed 's/send(41)/send(0)/;s/ + 1//' "$base" >"$work/zero.atto"
 run "$work/zero.atto" 0 Concurrent
 if [[ -c /dev/full ]]; then
-    status=0
-    ATTO_TRACE_ONE=1 timeout 10 "$work/run" >/dev/full 2>"$work/events" || status=$?
-    test "$status" = 1
-    printf 'ready Concurrent\nsent\nfailed\n' | cmp - "$work/events"
+    timeout 10 "$work/observe" "$work/run" inherit-output >/dev/full
 fi
 for mutation in 's/ under workers//' 's/under workers/under unknown/' 's/under workers/under workers under workers/' \
     's/under workers/with { supervisor = workers; supervisor = workers; }/' 's/ActorMail<int>/ActorMail<bool>/' 's/mail.value/missing.value/' \
@@ -41,7 +46,7 @@ for mutation in 's/ under workers//' 's/under workers/under unknown/' 's/under w
     's/self.end();//' 's/await worker.get_done();//' 's/val reply/val worker/' \
     's/send(41)/send(9223372036854775807)/' 's/send(41)/send(9223372036854775808)/' \
     's/worker.send(41);/worker.send(41); worker.send(42);/' 's/reply.value/worker.value/' \
-    's/worker.outputs/unknown.outputs/' 's/worker/self/g' '$a garbage'; do
+    's/worker.outputs/unknown.outputs/' 's/worker/self/g' '$s/$/ garbage/'; do
     sed "$mutation" "$base" >"$work/invalid.atto"
     ! cmp -s "$base" "$work/invalid.atto"
     for mode in check object; do

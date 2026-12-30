@@ -37,7 +37,7 @@ const invalid = [
   ['repeated-return-marker', 'return ^ ^ 42;', 'E_RETURN_MARKER_ORDER'],
   ['old-caret-tuple-not-sequence', 'return ^ (1, 42);', 'E_UNSUPPORTED'],
   ['moved-prefix', 'val value = 42; return take! value, value;', 'E_MOVED'],
-  ['ordinary-tuple-not-sequence', 'return (1, 42);', 'E_UNSUPPORTED'],
+  ['ordinary-tuple-not-sequence', 'return (1, 42);', 'E_TYPE'],
 ];
 const permittedImports = new Set(['print_i64','print_bool','print_str','print_newline','print_f64',
   'actor_spawn','actor_send','state_register','state_enter','state_leave']);

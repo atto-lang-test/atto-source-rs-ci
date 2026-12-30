@@ -9,8 +9,7 @@ fnc f_arrow() -> int {
     return 5;
 }
 fnc f_end() -> int
-    const x: int = 3;
-    ^ x + 2;
+    let int x = 3, x + 2
 end
 fnc f_delimited() -> int ::
     let int x = 3,

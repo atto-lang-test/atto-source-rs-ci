@@ -25,7 +25,7 @@ fn nested_sequence_and_caret_return_compile() {
 fn nested_sequence_has_its_own_ast_and_lexer_marker() {
     let src = "pub fnc main(): int { const int x = (> let a = 5, a + 3); ^ x; }";
     let toks = lex(src).unwrap();
-    assert!(toks.iter().any(|t| t.tok == Tok::SequenceOpen));
+    assert!(toks.windows(2).any(|t| t[0].tok == Tok::LParen && t[1].tok == Tok::Gt));
     let ast = Parser::new(toks).parse_program().unwrap();
     let Stmt::Bind { init, .. } = &ast.funcs[0].body[0] else { panic!("expected binding"); };
     assert!(matches!(init.kind, ExprKind::Sequence(_, _)));
@@ -54,8 +54,8 @@ fn expression_delimiters_stay_distinct() {
     accepted("pub fnc main(): int { if (7 > 4) then ^ 42; else ^ 0; fi }");
     assert!(compile("pub fnc main(): int { ^ (1, 2); }").is_err(),
         "ordinary parentheses must never become a comma sequence");
-    assert!(lex("pub fnc main(): int { ^ 1 ^^ 0; }").is_err(),
-        "reserved XOR must not lex as two caret returns");
+    assert!(compile("pub fnc main(): int { ^ 1 ^^ 0; }").is_ok(),
+        "contiguous XOR must remain an integer operation");
 }
 
 #[test]

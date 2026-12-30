@@ -161,7 +161,7 @@ fn redundant_return_is_warned_not_a_sequence_selector() {
             assert_eq!(warnings[0].code, "W_REDUNDANT_RETURN");
             assert_eq!(warnings[0].pos.line, 1);
         }
-        let src = "fnc stop(): void { return ^; } pub fnc main(): int { stop(); return 42; }";
+        let src = "fnc stop_here(): void { return ^; } pub fnc main(): int { stop_here(); return 42; }";
         let (_, warnings) = compile_with_diagnostics(src, version).unwrap();
         assert_eq!(warnings.len(), 1);
         let (_, warnings) = compile_with_diagnostics("pub fnc main(): int { /* return ^ */ val s = \"return ^\"; return 42; }", version).unwrap();

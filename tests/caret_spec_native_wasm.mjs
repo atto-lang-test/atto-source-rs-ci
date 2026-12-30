@@ -88,7 +88,17 @@ try{
       if(native.error) throw native.error;
       const nativeCode=(native.stderr||'').match(/\bE_[A-Z0-9_]+\b/)?.[0];
       row.nativeCode=nativeCode;
-      if(c.expect==='reject') {
+      // Preserve the pinned historical corpus. Current integer XOR supersedes
+      // this one rejection, so require real execution and report it separately.
+      if(c.id==='reject-infix-caret-vs-xor'){
+        assert.equal(c.source.trim(),'pub fnc main(): int { ^ 1 ^^ 0; }');
+        assert.equal(native.status,0);
+        assert.ok(wasmHost.ok);
+        assert.deepEqual(await readFile(output),wasmHost.wasm);
+        assert.equal(guestRun(wasmHost.wasm),1n);
+        row.status='superseded';
+        row.detail='Current adjacent ^^ is XOR. Both compilers emitted identical bytes and the guest returned 1.';
+      } else if(c.expect==='reject') {
         let found=false;
         try{await stat(output);found=true}catch(e){if(e.code!=='ENOENT')throw e;}
         assert.equal(found,false,'rejected source emitted native artifact');
@@ -97,7 +107,13 @@ try{
         assert.equal(nativeCode,wasmHost.code,'hosts disagree on rejected diagnostic code');
         // Rejection itself is verified. The prose diagnostic category is NOT
         // yet mapped to a stable E_CODE: keep diagnostic_category_checked=false.
-        row.status=['E_UNSUPPORTED','E_UNSUPPORTED_TYPE'].includes(wasmHost.code)?'unsupported':'passed';
+        if(c.id==='reject-caret-infix'){
+          assert.equal(nativeCode,'E_UNSUPPORTED');
+          assert.match(native.stderr,/single infix caret is invalid/);
+          assert.match(wasmHost.message,/single infix caret is invalid/);
+          row.diagnostic_category_checked=true;
+          row.status='passed';
+        } else row.status=['E_UNSUPPORTED','E_UNSUPPORTED_TYPE'].includes(wasmHost.code)?'unsupported':'passed';
         row.detail=row.status==='passed'?'both hosts reject without artifact; code agrees (category unverified)':
           'both hosts reject via E_UNSUPPORTED';
       } else {
@@ -128,11 +144,11 @@ try{
       row.nativeDiagnostic.replace(/\s+/g,' ').slice(0,400));
   }
 }finally{await rm(work,{recursive:true,force:true});}
-const summary=Object.fromEntries(['passed','failed','unsupported','not_executed'].map(k=>
+const summary=Object.fromEntries(['passed','failed','unsupported','not_executed','superseded'].map(k=>
   [k,rows.filter(x=>x.status===k).length]));
 assert.equal(rows.length,49);
 const report={schema:'atto.caret.spec-audit.v1',specPullRequest:'atto-lang/atto-spec#35',
-  specGitBlob:sha,sourceVersioning:'unimplemented',
+  specGitBlob:sha,sourceVersioning:'legacy-default',
   backendPair:'native-rust-attoc/wasm32-unknown-unknown-rust',
   diagnosticCategoryMapping:'unverified',
   compilerWasmSha256:createHash('sha256').update(compilerBytes).digest('hex'),
@@ -142,7 +158,7 @@ await writeFile('dist/caret_spec_audit.json',JSON.stringify(report,null,2)+'\n',
 console.log('CARET_SPEC_AUDIT',JSON.stringify(summary),
   'corpus_sha='+sha,'strict='+String(process.env.ATTO_CARET_ENFORCE_ALL==='1'));
 if(process.env.ATTO_CARET_ENFORCE_ALL==='1'){
-  if(summary.passed!==49)process.exitCode=1;
+  if(summary.passed!==48 || summary.superseded!==1)process.exitCode=1;
 } else {
   // Never conceal a genuinely failed or unexecuted normative case in a
   // successful CI job. Unsupported profiles are disclosed separately and do

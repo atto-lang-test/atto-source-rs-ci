@@ -26,7 +26,7 @@ fn lexer_distinguishes_caret_from_comparison_and_reserved_xor() {
     let toks = lex("^ (1 > 0);").expect("caret and comparison lex");
     assert!(matches!(toks[0].tok, Tok::Caret));
     assert!(toks.iter().any(|t| matches!(t.tok, Tok::Gt)));
-    assert!(lex("^^").is_err(), "reserved XOR remains unsupported");
+    accepts("pub fnc main(): int { ^ 43 ^^ 1; }");
 }
 
 #[test]

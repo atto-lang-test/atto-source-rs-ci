@@ -88,7 +88,7 @@ fn bare_seq_initializer_is_not_falsely_advertised_as_supported() {
     let src="fnc f() -> int const int n = seq 1, 42; return n; end pub fnc main(): int { return f(); }";
     for version in [LanguageVersion::Legacy,LanguageVersion::Explicit] {
         let d=compile_with_version(src,version).unwrap_err();
-        assert_eq!(d.code,"E_SYNTAX");
+        assert_eq!(d.code,"E_UNBOUND"); // Ordinary bare call to an undeclared fnc named seq.
         assert_ne!(d.code,"E_BODY_VERSION");
     }
 }

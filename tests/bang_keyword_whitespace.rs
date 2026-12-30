@@ -66,3 +66,19 @@ fn lifetime_binders_are_never_calls() {
         assert_eq!(format_source(&out).unwrap(), out);
     }
 }
+
+#[test]
+fn lifetime_alias_is_canonical_only_in_generic_binders() {
+    let source = r#"define class Item as pub let int value = 21; end
+fnc get<T, lifetime! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> {
+  // get<T, lifetime! a>
+  val s = "get<T, lifetime! a>";
+  return x;
+}
+"#;
+    let out = format_source(source).unwrap();
+    assert!(out.contains("fnc get<T, lt! a>"), "{out}");
+    assert!(out.contains("// get<T, lifetime! a>"));
+    assert!(out.contains("\"get<T, lifetime! a>\""));
+    assert_eq!(format_source(&out).unwrap(), out);
+}

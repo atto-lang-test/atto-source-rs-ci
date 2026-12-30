@@ -14,72 +14,127 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count>=174&&count===questions.length,'question count');
+ check(count>=178&&count===questions.length,'question count');
  check(document.querySelector('#welcome > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
- check(!$('welcome').hidden&&$('game').hidden,'welcome before play');
+ check(new Set(questions.map(q=>q.prompt)).size===count,'unique questions');
+ check(!$('welcome').hidden && $('game').hidden,'welcome before play');
  $('start').click();
- check($('welcome').hidden&&!$('game').hidden,'start opens quiz');
- check(new Set(questions.map(q=>q[0])).size===count,'unique questions');
+ check($('welcome').hidden && !$('game').hidden,'start opens quiz');
  const tiers=['Easy','Intermediate','Advanced'];
- const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=difficultyByQuestion.get(q[0]),rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>difficultyByQuestion.get(q[0]))).size===tiers.length,'all difficulty tiers present');};
+ const checkTierOrder=()=>{let last=0;for(const q of questions){const tier=q.level,rank=tiers.indexOf(tier);check(rank>=last,'question difficulty order');last=rank;}check(new Set(questions.map(q=>q.level)).size===tiers.length,'all difficulty tiers present');};
  checkTierOrder();
  check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
- for(const q of questions){check(q.length===5&&q[2].length>0&&new Set(q[2]).size===q[2].length&&q[2].every(x=>Number.isInteger(x)&&x>=0&&x<q[1].length),'valid answer indices');}
- for(const key of Object.keys(explanationDiagrams))check(questions.some(q=>q[0]===key),'diagram has question');
+ check(questions.filter(q=>q.correct.length>1).length>=100,'multiple-answer coverage');
+ check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
+ for(const q of questions){
+  const choices=[...q.correct,...q.alternatives];
+  check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);
+  check(choices.every(x=>x.trim()) && new Set(choices).size===choices.length,'unique choices for '+q.prompt);
+ }
+ function checkPaths(id,question,reveal){
+  const rows=[...$(id).children], lines=question.diagram.split('\\n');
+  check(rows.length===lines.length && rows.length>=2,'diagram paths for '+question.prompt);
+  rows.forEach((row,index)=>{
+   const cells=[...row.children];
+   const [start,step,end]=lines[index].slice(2).split(' → ');
+   check(cells.length===3 && cells[0].textContent===start.slice(2,-2) &&
+     cells[1].textContent===step.slice(1,-1) && cells[2].textContent===(reveal?end:'?'),'path content '+index);
+   check(new Set(cells.map(x=>getComputedStyle(x).color)).size===3,'distinct diagram colors');
+  });
+  check(document.documentElement.scrollWidth<=innerWidth,'page overflow for '+question.prompt);
+ }
  $('check').click();check($('feedback').textContent.includes('Choose'),'empty answer');
  check($('back').disabled,'first back disabled');
  for(let n=0;n<count;n++){
   check($('progress').textContent==='Question '+(n+1)+' of '+count,'progress');
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
-  const sample=hintSamples.find(([pattern])=>pattern.test(questions[n][0]))?.[1];
+  const q=questions[n], choices=[...q.correct,...q.alternatives];
+  check($('explanation-box').hidden&&!$('text-diagram').children.length,'solution hidden before grading');
+  checkPaths('hint-diagram',q,false);
+  if(q.correct.length===1){
+   const answer=q.correct[0].toLowerCase();
+   const labels=[...$('hint-diagram').querySelectorAll('strong,em')];
+   check(labels.every(el=>el.textContent.trim().toLowerCase()!==answer),'hint reveals answer for '+q.prompt);
+  }
+  const sample=hintSamples.find(([pattern])=>pattern.test(q.prompt))?.[1];
   check($('hint-code').hidden===!sample,'hint sample visibility');
   if(sample){check($('hint-code').textContent===sample,'hint sample content');check($('hint-code').querySelector('.syntax-keyword'),'hint syntax highlighting');}
   const inputs=[...$('options').querySelectorAll('input')];
-  if(questions[n][0].includes('checkpoint!'))check([...$('question').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
-  if(questions[n][1].some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
-  if(questions[n][1].some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
-  check(inputs.length===questions[n][1].length,'all options rendered');
-  check($('difficulty').textContent==='Level: '+difficultyLabels[difficultyByQuestion.get(questions[n][0])],'difficulty follows question');
-  // Ten-option questions occur at multiple difficulty levels.
-  if(difficultyByQuestion.get(questions[n][0])==='Advanced'){
-   check($('difficulty').textContent==='Level: Hard / Advanced / Difficult','advanced difficulty follows question');
-   check($('difficulty').querySelector('.level-advanced'),'advanced difficulty styling');
+  if(choices.includes('checkpoint!'))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='checkpoint!'),'inline code checkpoint');
+  if(choices.some(x=>x.includes('.attoi')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='.attoi'),'inline code attoi option');
+  if(choices.some(x=>x.includes('set p <- bob;')))check([...$('options').querySelectorAll('code')].some(x=>x.textContent==='set p <- bob;'),'inline code rebind arrow');
+  check(inputs.length===choices.length,'all options rendered');
+  check($('difficulty').textContent==='Level: '+difficultyLabels[q.level],'difficulty follows question');
+  for(const input of inputs){
+    check(input.type===(q.correct.length>1?'checkbox':'radio'),'input type');
+    const label=input.nextElementSibling.textContent;
+    check(choices.includes(label),'rendered choice');
+    if(q.correct.includes(label))input.click();
   }
-  for(const input of inputs)if(questions[n][2].includes(Number(input.value)))input.click();
   $('check').click();check($('feedback').textContent.startsWith('Correct!'),'score '+n);
   check(!$('explanation-box').hidden&&$('explanation').textContent.length>0,'explanation');
-  if(questions[n][0].includes('define serial actor')||questions[n][0].includes('single-thread affinity'))check(!$('actor-diagram').hidden,'actor diagram');
   $('explanation-box').open=true;
-  const prompt=questions[n][0],diagram=explanationDiagrams[prompt];
-  const graphic=prompt.startsWith('If a checkout actor spawns')?'spawn-map':
-    prompt==='What are the five correctness-by-construction pillars?'?'pillar-map':
-    prompt==='Is a separate actor heap by itself a security sandbox?'?'tenant-security-diagram':
-    diagram?.startsWith('| ')?'placement-tables':diagram?.startsWith('- ')?'supervision-tree':null;
-  if(graphic)check($(graphic)&&!$(graphic).hidden,'missing '+graphic);
-  check($('text-diagram').hidden===(!diagram||!!graphic),'diagram visibility');
-  if(diagram)check($('text-diagram').textContent===diagram,'diagram content');
-  if(questions[n][0].startsWith('What does rebind'))check(!$('rebind-diagram').hidden,'rebind diagram');
-  if(n===0){check(!$('edit').hidden,'edit available');$('edit').click();check(!$('check').disabled&&$('edit').hidden&&$('next').hidden,'editing unlocks');check([...$('options').querySelectorAll('input:checked')].length===questions[n][2].length,'edit preserves selections');$('check').click();check($('feedback').textContent.startsWith('Correct!'),'recheck correct');}
+  check($('explanation').textContent===q.explanation,'explanation matches question');
+  checkPaths('text-diagram',q,true);
+  check($('difficulty').querySelector('.level-'+q.level.toLowerCase()),'level styling');
+  if(q.graphic)check(!$(q.graphic).hidden,'supplementary graphic');
+  check(!!$('placement-tables')===!!q.example?.startsWith('| '),'table visibility');
+  if($('placement-tables')){
+    const actual=[...$('placement-tables').querySelectorAll('tr')].map(row=>[...row.cells].map(c=>c.textContent));
+    const expected=q.example.split('\\n').filter(line=>line && !line.startsWith('| ---'))
+      .map(line=>line.slice(1,-1).split('|').map(value=>value.trim()));
+    check(JSON.stringify(actual)===JSON.stringify(expected),'example table content for '+q.prompt);
+  }
+  check(!!$('supervision-tree')===!!q.example?.startsWith('- '),'tree visibility');
+  for(const name of ['actor','rebind'])check($(name+'-diagram').hidden===(q.figure!==name),'supplementary figure');
+  if(n===0){check(!$('edit').hidden,'edit available');$('edit').click();check(!$('check').disabled&&$('edit').hidden&&$('next').hidden,'editing unlocks');check([...$('options').querySelectorAll('input:checked')].length===q.correct.length,'edit preserves selections');$('check').click();check($('feedback').textContent.startsWith('Correct!'),'recheck correct');}
   const order=inputs.map(x=>x.value).join(',');
   $('next').click();
   if(n===0){$('back').click();check($('feedback').textContent.startsWith('Correct!'),'back restores feedback');check([...$('options').querySelectorAll('input')].map(x=>x.value).join(',')===order,'back preserves order');check($('check').disabled,'no double scoring');$('next').click();}
  }
  check(!$('result').hidden&&$('score').textContent.includes(count+' / '+count),'final score');
- const beforeRetry=questions.map(q=>q[0]).join('|'),random=Math.random;
+ const beforeRetry=questions.map(q=>q.prompt).join('|'),random=Math.random;
  Math.random=()=>0;$('retry').click();Math.random=random;
- check(!$('welcome').hidden&&$('game').hidden,'retry returns to welcome');
+ check(!$('welcome').hidden && $('game').hidden,'retry returns to welcome');
  $('start').click();
  check(!$('game').hidden&&$('bar').value===0,'restart');
  checkTierOrder();
- check(questions.map(q=>q[0]).join('|')!==beforeRetry,'retry reshuffles within tiers');
- const partial=questions.findIndex(q=>q[2].length>=2&&q[2].length<q[1].length);
- check(partial>=0,'partial fixture');
- for(let n=0;n<=partial;n++){const inputs=[...$('options').querySelectorAll('input')],correct=questions[n][2];if(n===partial){inputs.find(x=>correct.includes(Number(x.value))).click();inputs.find(x=>!correct.includes(Number(x.value))).click();$('check').click();check($('feedback').classList.contains('feedback-partial'),'orange partial');check($('options').querySelector('.choice-wrong .choice-text'),'wrong squiggle target');check($('options').querySelector('.choice-missed'),'missed answer');$('edit').click();for(const x of $('options').querySelectorAll('input'))if(x.checked!==correct.includes(Number(x.value)))x.click();$('check').click();check($('feedback').textContent.startsWith('Correct!'),'partial corrected');break;}for(const x of inputs)if(correct.includes(Number(x.value)))x.click();$('check').click();$('next').click();}
+ check(questions.map(q=>q.prompt).join('|')!==beforeRetry,'retry reshuffles within tiers');
+ for(let n=0;n<count;n++){
+  const q=questions[n], inputs=[...$('options').querySelectorAll('input')];
+  const right=inputs.filter(x=>q.correct.includes(x.nextElementSibling.textContent));
+  // Edit redraws the choices in their original shuffled order.
+  const clickChoice=x=>$('options').querySelectorAll('input')[Number(x.value)].click();
+  const wrong=inputs.find(x=>!right.includes(x));
+  clickChoice(wrong);
+  $('check').click();
+  check($('feedback').classList.contains('feedback-wrong'),'incorrect answer');
+  check($('options').querySelectorAll('.choice-missed').length===right.length,'missed answers');
+  check($('options').querySelector('.choice-wrong .choice-text'),'wrong choice');
+  if(right.length>1){
+   $('edit').click();
+   clickChoice(wrong);
+   clickChoice(right[0]);
+   $('check').click();
+   check($('feedback').classList.contains('feedback-partial'),'incomplete set');
+   $('edit').click();
+   clickChoice(wrong);
+   for(const x of right.slice(1))clickChoice(x);
+   $('check').click();
+   check($('feedback').classList.contains('feedback-partial'),'extra incorrect choice');
+   $('edit').click();
+   clickChoice(wrong);
+   $('check').click();
+   check($('feedback').textContent==='Correct!','partial corrected');
+  }
+  $('next').click();
+ }
+ check($('score').textContent.startsWith(questions.filter(q=>q.correct.length>1).length+' / '),'score after edits');
  document.body.dataset.quizTest='PASS';
 }catch(e){document.body.dataset.quizTest='FAIL';document.body.append(document.createTextNode(e.stack));}
 `;
-test('Chromium completes quiz, checks hints, diagrams, scoring and restart',async t=>{
+for(const width of [500,1100])test('Chromium completes quiz, diagrams, scoring and restart at '+width+'px',async t=>{
  const files=new Map();
  for(const [path,type] of [['quiz/index.html','text/html'],['quiz/quiz.js','text/javascript'],['quiz/quiz.css','text/css'],['quiz/actor-execution.svg','image/svg+xml'],['quiz/tenant-security.svg','image/svg+xml'],['quiz/rebind.svg','image/svg+xml'],['assets/site.css','text/css']]){
   let bytes=await readFile(join(root,path));
@@ -97,7 +152,7 @@ test('Chromium completes quiz, checks hints, diagrams, scoring and restart',asyn
  t.after(()=>new Promise(ok=>server.close(ok)));
  const profile=await mkdtemp(join(tmpdir(),'atto-quiz-'));
  try{
-  const {stdout}=await run(process.env.CHROME_BIN||'google-chrome',['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--user-data-dir='+profile,'--dump-dom','http://127.0.0.1:'+server.address().port+'/quiz/'],{timeout:30000,maxBuffer:1024*1024});
+  const {stdout}=await run(process.env.CHROME_BIN||'google-chrome',['--headless','--window-size='+width+',900','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--user-data-dir='+profile,'--dump-dom','http://127.0.0.1:'+server.address().port+'/quiz/'],{timeout:30000,maxBuffer:1024*1024});
   assert.match(stdout,/data-quiz-test="PASS"/,stdout.slice(-3000));
  }finally{await rm(profile,{recursive:true,force:true})}
 });

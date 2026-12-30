@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Authorization aspect: Check a supplied permission before invoking a domain operation.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc core(): int { return 42; }
 fnc checked(bool permitted): int { if permitted { return core(); } fi return -1; }

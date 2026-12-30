@@ -1,27 +1,27 @@
-// SYNTAX PREVIEW — NOT browser-lowered with the pinned public Rust/Wasm compiler.
-// Current target: atto-spec language/cross-backend-semantics-reconciliation-v1.md
-// (November 23 numeric reconciliation supersedes the earlier float int/int rule).
-// The browser compiler must be qualified before this example becomes executable.
-// The portable int profile is checked signed i64 (-2^63 .. 2^63-1).
-// Every +, -, * or unary - checks EACH intermediate result; never wrap.
-// int / int returns int, truncated toward zero. Use explicit floating operands
-// for IEEE division; zero division and signed quotient overflow are ordinary errors.
-fnc quotient(int numerator, int denominator): int {
-  return numerator / denominator;
+// LANGUAGE PREVIEW — compiles and runs in this browser playground.
+// Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
+// See atto-spec/language/cross-backend-semantics-reconciliation-v1.md.
+// A divisor of two rules out both zero and signed minimum divided by -1.
+// The browser compiler rejects an unproved divisor until it can deliver
+// both ordinary errors. Check each intermediate result in signed i64.
+fnc half(int numerator): int {
+  return numerator / 2;
 }
 
-fnc checked_numerator(int numerator, int denominator): int {
-  return (numerator + 1) / denominator;
+fnc increment_then_half(int numerator): int {
+  return (numerator + 1) / 2;
 }
 
 pub fnc main(): int {
-  val positive: int = quotient(5, 2);
-  val negative: int = quotient(-5, 2);
+  // Both quotients truncate toward zero.
+  val positive: int = half(5);
+  val negative: int = half(-5);
+  val checked: int = increment_then_half(83);
   val xor_bits: int = 12 ^^ 10;
   val left_bit: int = 1 <<< 63;
   val boolean_xor: bool = Xor(true, false);
-  if positive eq 2 && negative eq -2 && xor_bits eq 6 && boolean_xor then
-    ^ 42;
+  if positive eq 2 && negative eq -2 && xor_bits eq 6 && boolean_xor && left_bit < 0 then
+    ^ checked;
   fi
   return 1;
 }

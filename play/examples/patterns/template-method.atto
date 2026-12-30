@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Template Method: Keep algorithm ordering fixed while a hook supplies a variable step.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define trait Workflow as
   mtd step(): int;

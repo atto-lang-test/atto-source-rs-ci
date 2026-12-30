@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Interpreter: Interpret a small expression language using explicit operation tags.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc evaluate(int opcode, int left, int right): int {
   return match opcode over

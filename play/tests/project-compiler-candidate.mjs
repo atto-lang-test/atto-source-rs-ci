@@ -85,8 +85,8 @@ for (const id of catalog.browser_repairs) {
   assert.ok(deniedPatterns.delete(id), 'repair must replace one historical denial: ' + id);
   expectedPatterns.add(id);
 }
-assert.equal(expectedPatterns.size, 65);
-assert.equal(deniedPatterns.size, 3);
+assert.equal(expectedPatterns.size, 68);
+assert.equal(deniedPatterns.size, 0);
 let patternRuns = 0;
 let patternDenials = 0;
 for (const entry of catalog.groups.flatMap(group => group.patterns)) {
@@ -124,5 +124,5 @@ for (const [key, expected] of Object.entries(labs)) {
   const guest = await WebAssembly.instantiate(result.wasm, {});
   assert.equal(guest.instance.exports.main(), BigInt(expected), key);
 }
-assert.equal(Object.keys(labs).length, 18);
-console.log('PASS: all 18 labs executed as candidate projects');
+assert.equal(Object.keys(labs).length, 31);
+console.log('PASS: all 31 labs executed as candidate projects');

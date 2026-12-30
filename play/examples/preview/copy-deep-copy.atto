@@ -1,9 +1,8 @@
-// SYNTAX PREVIEW — NOT browser-lowered; class graph copy!! requires a verifier.
-// copy! requires Copy-capable storage and cannot turn an arbitrary owning
-// class reference into a new independently writable graph.
-// copy!! constructs a deep graph clone, preserving cycles and internal
-// alias topology, but never linking mutable cloned nodes to original storage.
-// Allocation, quota and provenance errors must roll back partial clones.
+// LANGUAGE PREVIEW — compiles and runs in this browser playground.
+// Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
+// This example has one flat object with an immutable string field value.
+// A general deep graph copy must preserve cycles and internal alias topology.
+// Resource graphs and rollback on failure need separate compiler support.
 define class Profile as
   pub let string name = "original";
 end
@@ -11,13 +10,16 @@ end
 pub fnc main(): int {
   val scalar = 42;
   val duplicated_scalar = copy! scalar;
-  val mut Profile original = new Profile();
-  val mut Profile clone = copy!! original;
-  clone.name = "different";
-  // Original name remains "original".
-  // INVALID: val unsafe = copy! original; // non-Copy owning class
-  // INVALID: permit an alias to mutable source children in the deep graph
-  // INVALID: quietly truncate cycles or duplicate one shared child twice
-  // INVALID: leave leaked partial allocations on copy!! failure without rollback
+  val Profile original = new Profile();
+  let mut Profile clone = copy!! original;
+  block {
+    val writer = borrow! mut clone;
+    writer.name = "different";
+  }
+  stdio.println(original.name);
+  stdio.println(clone.name);
   return duplicated_scalar;
 }
+// INVALID: borrowing original and treating that view as an independently writable clone
+// INVALID: copy!! of an unverified resource graph
+// INVALID: retaining a mutable edge to the original object

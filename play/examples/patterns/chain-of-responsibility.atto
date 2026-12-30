@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Chain of Responsibility: Try ordered handlers; each can decline and let the next handle the request.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc fallback(int request): int { return request * 2; }
 fnc first(int request): int {

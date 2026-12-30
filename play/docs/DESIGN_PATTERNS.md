@@ -4,7 +4,7 @@
 
 **Unverified** means no blanket browser or cross-backend qualification is claimed. The intended return/stdout are learning oracles, not execution receipts. The canonical [pattern catalog](../pattern-catalog.json) records the expected results, pinned compiler baseline and exact native/backend candidate source blobs. Its tests probe every source and require previously executed guests to keep executing; structured rejections remain NOT_QUALIFIED. Successful Node guests do not alone qualify programs for the executable showcase. AOP examples use explicit wrappers and composition, not native aspect weaving. Architecture and concurrency examples are bounded teaching models, not production infrastructure.
 
-The picker marks individually tested repairs with “(browser)”. These examples use concrete receiver types where the pinned compiler rejects interface-typed arguments. They demonstrate static calls and make no dynamic dispatch claim.
+All 68 patterns run with the pinned browser compiler. Select one manually and choose Execute. Some examples use concrete receiver types where the compiler rejects interface-typed arguments. These calls use static dispatch.
 
 ## OOP — creational
 
@@ -44,14 +44,14 @@ The picker marks individually tested repairs with “(browser)”. These example
 ## Functional programming
 
 - [Function composition](../examples/patterns/function-composition.atto) — Combine independent transformations in a fixed pipeline. Intended return: `42`; stdout: `""`.
-- [Higher-order function](../examples/patterns/higher-order-function.atto) — Pass behavior as a typed callable (advanced callable syntax may be unsupported). Intended return: `42`; stdout: `""`.
+- [Higher-order function](../examples/patterns/higher-order-function.atto) — Pass a transformation to apply twice using a typed function object. Intended return: `42`; stdout: `""`.
 - [Closure](../examples/patterns/closure.atto) — Capture immutable context in a local callable. Intended return: `42`; stdout: `""`.
 - [Currying / partial application](../examples/patterns/currying.atto) — Fix one argument in a local closure before supplying the other. Intended return: `42`; stdout: `""`.
 - [Functor (Option map)](../examples/patterns/functor.atto) — Lift a pure transform over an optional value without changing its structure. Intended return: `42`; stdout: `""`.
 - [Applicative (Option lift2)](../examples/patterns/applicative.atto) — Combine independent optional inputs; absence prevents the combination. Intended return: `42`; stdout: `""`.
 - [Monad (Option bind)](../examples/patterns/monad.atto) — Sequence dependent computations with short-circuiting absence. Intended return: `42`; stdout: `""`.
 - [Lens](../examples/patterns/lens.atto) — A paired getter/setter updates an immutable data product. Intended return: `42`; stdout: `""`.
-- [Continuation / CPS](../examples/patterns/continuation.atto) — Make the remaining computation explicit using a continuation callable. Intended return: `42`; stdout: `""`.
+- [Continuation / CPS](../examples/patterns/continuation.atto) — Pass the remaining computation as an explicit continuation object. Intended return: `42`; stdout: `""`.
 - [Fold](../examples/patterns/fold.atto) — Reduce a finite sequence recursively into an accumulated result. Intended return: `42`; stdout: `""`.
 - [Unfold](../examples/patterns/unfold.atto) — Generate successive states from a seed until termination. Intended return: `42`; stdout: `""`.
 - [Memoization](../examples/patterns/memoization.atto) — Reuse a previously computed pure result for the same key. Intended return: `42`; stdout: `""`.
@@ -64,7 +64,7 @@ The picker marks individually tested repairs with “(browser)”. These example
 - [Array of structs (AoS)](../examples/patterns/array-of-structs.atto) — Explicit fixed-size AOS particle layout; no measured performance or general array claim. Intended return: `42`; stdout: `""`.
 - [Struct of arrays (SoA)](../examples/patterns/struct-of-arrays.atto) — Explicit fixed-size SOA particle layout; no measured performance or general array claim. Intended return: `42`; stdout: `""`.
 - [Array of structures of arrays (AoSoA)](../examples/patterns/array-of-struct-of-arrays.atto) — Explicit fixed-size AoSoA(4) layout with a logical tail in a second block; no performance claim. Intended return: `42`; stdout: `""`.
-- [Entity component system (ECS)](../examples/patterns/entity-component-system.atto) — Join component columns by entity index in a separate system. Intended return: `42`; stdout: `""`.
+- [Entity component system (ECS)](../examples/patterns/entity-component-system.atto) — Join position and velocity columns by entity in a movement system. Intended return: `42`; stdout: `""`.
 - [Data transformation pipeline](../examples/patterns/data-pipeline.atto) — Apply staged filter/transform/reduce logic without object inheritance. Intended return: `42`; stdout: `""`.
 
 ## Aspect-oriented programming

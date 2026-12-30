@@ -9,9 +9,9 @@ const entries = {
     "import * as helpers"
   ],
   "core-alloc-stdlib": [
-    "import pkg 'core.option'",
-    "import pkg 'alloc.collections'",
-    "import pkg 'std.http'"
+    "can_fit_bytes(",
+    "arena_next_generation(",
+    "compute_upload_admit("
   ],
   "collections-inline-literals": [
     "List<int>",
@@ -87,23 +87,30 @@ test('new modern syntax previews are documented and correctly packaged', async (
     read('../.github/scripts/package-playground.mjs'), read('tests/example-catalog.test.mjs')
   ]);
   const profile = JSON.parse(profileText);
+  const executable = {
+    'ownership-bang-operators': ['19', 'AdaAda\nLin\nGrace\n'],
+    'core-alloc-stdlib': ['9', ''],
+    'exception-unwind-hooks': ['42', 'finally\ncleanup\n'],
+    'result-question-mark': ['42', 'rejected\n42\nabsent\n13\n']
+  };
   for (const [slug, tags] of Object.entries(entries)) {
     const file = 'examples/preview/' + slug + '.atto';
     const contents = await read(file);
-    if (slug === 'exception-unwind-hooks' || slug === 'result-question-mark') {
+    if (Object.hasOwn(executable, slug)) {
       assert.match(contents, /^\/\/ LANGUAGE PREVIEW — compiles and runs in this browser playground/);
+      const [value, stdout] = executable[slug];
       assert.deepEqual(profile.preview.find(x => x.name === slug),
-        {name: slug, expect: 'exec', return: '42', stdout: slug === 'exception-unwind-hooks' ? 'finally\ncleanup\n' : 'rejected\n42\nabsent\n13\n'});
+        {name: slug, expect: 'exec', return: value, stdout});
     } else {
       assert.match(contents, /^\/\/ SYNTAX PREVIEW — NOT browser-lowered/);
     }
     assert.match(contents, /pub (?:susp )?fnc main\(\)/);
     assert.match(contents, /^\/\/ INVALID:/m);
     for (const tag of tags) assert.ok(contents.includes(tag), slug + ': missing ' + tag);
-    assert.equal(profile.preview.filter(x => x.name === slug && x.expect === (['exception-unwind-hooks', 'result-question-mark'].includes(slug) ? 'exec' : 'preview-only')).length, 1);
+    assert.equal(profile.preview.filter(x => x.name === slug && x.expect === (Object.hasOwn(executable, slug) ? 'exec' : 'preview-only')).length, 1);
     assert.equal(html.split('value="preview/' + slug + '"').length - 1, 1);
     assert.equal(app.split('"preview/' + slug + '"').length - 1,
-      ['exception-unwind-hooks', 'result-question-mark'].includes(slug) ? 2 : 1,
+      Object.hasOwn(executable, slug) ? 2 : 1,
       slug + ': runnable examples appear in both the preview allowlist and executable set');
     assert.equal(packageScript.split("'" + file + "'").length - 1, 1);
     assert.ok(catalog.includes('"' + slug + '"'), slug + ': catalog absent');

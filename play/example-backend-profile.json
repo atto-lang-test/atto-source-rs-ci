@@ -44,7 +44,9 @@
   "preview": [
     {
       "name": "binary-data",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "2018915346",
+      "stdout": ""
     },
     {
       "name": "bitwise",
@@ -94,7 +96,9 @@
     },
     {
       "name": "actor-isolation",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "1\n10\n3\n30\n"
     },
     {
       "name": "annotations",
@@ -102,15 +106,21 @@
     },
     {
       "name": "ownership",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "3",
+      "stdout": ""
     },
     {
       "name": "typed-messages",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "on\noff\n"
     },
     {
       "name": "error-propagation",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": "invalid digit\n"
     },
     {
       "name": "pattern-collections",
@@ -174,11 +184,15 @@
     },
     {
       "name": "with-refined-integers",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "with-refined-strings",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": ""
     },
     {
       "name": "where-generic-future",
@@ -366,11 +380,15 @@
     },
     {
       "name": "freeze-share",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "8080",
+      "stdout": "9000\n"
     },
     {
       "name": "copy-deep-copy",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": "original\ndifferent\n"
     },
     {
       "name": "shared-rwlock",
@@ -492,7 +510,9 @@
     },
     {
       "name": "typed-actor-messaging",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "0",
+      "stdout": "-40\n32\n212\n"
     },
     {
       "name": "unary-actor-replies",
@@ -548,7 +568,9 @@
     },
     {
       "name": "typeof-operator",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "ffi-aot",
@@ -600,7 +622,9 @@
     },
     {
       "name": "checked-arithmetic-division",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "42",
+      "stdout": ""
     },
     {
       "name": "actor-pipeline-bang-aliases",
@@ -624,7 +648,9 @@
     },
     {
       "name": "core-alloc-stdlib",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "9",
+      "stdout": ""
     },
     {
       "name": "collections-inline-literals",
@@ -688,7 +714,9 @@
     },
     {
       "name": "ownership-bang-operators",
-      "expect": "preview-only"
+      "expect": "exec",
+      "return": "19",
+      "stdout": "AdaAda\nLin\nGrace\n"
     },
     {
       "name": "tenantvm-capability-boundaries",

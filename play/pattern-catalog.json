@@ -212,7 +212,7 @@
         {
           "id": "higher-order-function",
           "title": "Higher-order function",
-          "description": "Pass behavior as a typed callable (advanced callable syntax may be unsupported).",
+          "description": "Pass a transformation to apply twice using a typed function object.",
           "expected": 42,
           "stdout": ""
         },
@@ -261,7 +261,7 @@
         {
           "id": "continuation",
           "title": "Continuation / CPS",
-          "description": "Make the remaining computation explicit using a continuation callable.",
+          "description": "Pass the remaining computation as an explicit continuation object.",
           "expected": 42,
           "stdout": ""
         },
@@ -336,7 +336,7 @@
         {
           "id": "entity-component-system",
           "title": "Entity component system (ECS)",
-          "description": "Join component columns by entity index in a separate system.",
+          "description": "Join position and velocity columns by entity in a movement system.",
           "expected": 42,
           "stdout": ""
         },
@@ -572,8 +572,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "d1e1b6ba83f9bbdf37c09bc33c765bcb7709dbc3",
-    "source_tree": "da5cf38ba5b587d80560dfe4994d1f9b5204c131",
+    "source_head": "c7a91a53d0524131ec9e2870eabf63f434333b81",
+    "source_tree": "8624ec6b51b3502d8d87046afa6264a89e2dd6ff",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {
@@ -658,7 +658,7 @@
       {
         "id": "singleton",
         "path": "play/examples/patterns/singleton.atto",
-        "blob": "05cf3f8d56aa3cb762700f41eb55f0c749459ffd"
+        "blob": "f656bcb3939eec9cbb2fa45bcc4b03923e3d9424"
       },
       {
         "id": "factory-method",
@@ -673,17 +673,17 @@
       {
         "id": "builder",
         "path": "play/examples/patterns/builder.atto",
-        "blob": "078f46cb6c0ce95d7b534eaea6f44df21476311d"
+        "blob": "70362ca7a63bc3b97f817ce6902c91c1782ccea8"
       },
       {
         "id": "prototype",
         "path": "play/examples/patterns/prototype.atto",
-        "blob": "dc826da7aee10cd19866ed34697dc8cf1ed3ec94"
+        "blob": "d3be533cf332abf6fd3c6db90ae1a2ec7db0690b"
       },
       {
         "id": "adapter",
         "path": "play/examples/patterns/adapter.atto",
-        "blob": "d34b86e892675a8fd8039d9acd6d1bbac65f53a1"
+        "blob": "a8abb2129171b123a7aff93f6c41929ffca2781d"
       },
       {
         "id": "bridge",
@@ -698,52 +698,52 @@
       {
         "id": "decorator",
         "path": "play/examples/patterns/decorator.atto",
-        "blob": "d8cb26983238ffc53332c4a28712403629564853"
+        "blob": "406d5096cea247e5ff272a2e0819d6e18fc34c28"
       },
       {
         "id": "facade",
         "path": "play/examples/patterns/facade.atto",
-        "blob": "f12d9fbd3426a9e5e3a61d81d4e4c340f86a7bb7"
+        "blob": "7897164c59a2aa066f355573d993abd1fb8720c9"
       },
       {
         "id": "flyweight",
         "path": "play/examples/patterns/flyweight.atto",
-        "blob": "da5088690ed18a4b3279e387f30ac0ed90e7ef84"
+        "blob": "9755795d10f2bd232e190a27570683d90122b43f"
       },
       {
         "id": "proxy",
         "path": "play/examples/patterns/proxy.atto",
-        "blob": "71c49e99bd5cb424a260be3effcb7476ac5d7c36"
+        "blob": "7002b9a0c0e32b881119e644a615e3afd4d210bb"
       },
       {
         "id": "chain-of-responsibility",
         "path": "play/examples/patterns/chain-of-responsibility.atto",
-        "blob": "5e6d2ba0b667ebb4ea93713d8643ca1bf9bae536"
+        "blob": "c9e191eab17c423bfddc7a11153e6c21f971b7a7"
       },
       {
         "id": "command",
         "path": "play/examples/patterns/command.atto",
-        "blob": "251de403162df9dc04f2a828ca3660f65d75af0a"
+        "blob": "108031749662b0f0f0ffe331f41f6fa2d4ae9036"
       },
       {
         "id": "interpreter",
         "path": "play/examples/patterns/interpreter.atto",
-        "blob": "b1a277cb7b08ec29ec30af7f2f7bf5cbc7795875"
+        "blob": "a83444681c0e463ee570d2ea0236063390e1cf3a"
       },
       {
         "id": "iterator",
         "path": "play/examples/patterns/iterator.atto",
-        "blob": "3460a7a238004ebc320593849672a43bc5848dfd"
+        "blob": "e52308c222117fcb945a6ac246c924fff2e60335"
       },
       {
         "id": "mediator",
         "path": "play/examples/patterns/mediator.atto",
-        "blob": "01f28c6037a1185416a81f2653dd8071d575695b"
+        "blob": "4ae5d74cd825bca5d30d98004655bdf24b7ce53e"
       },
       {
         "id": "memento",
         "path": "play/examples/patterns/memento.atto",
-        "blob": "e705f1b7c0b0680edb195ca109e7146edef596ee"
+        "blob": "fa64387217c2e919673b4d5bb025a2d98a44c87d"
       },
       {
         "id": "observer",
@@ -753,7 +753,7 @@
       {
         "id": "state",
         "path": "play/examples/patterns/state.atto",
-        "blob": "d45763f7904ace6383f7a7254c416358cd96e63e"
+        "blob": "00574090517d5652b9d72df5617b2197dac7fd64"
       },
       {
         "id": "strategy",
@@ -763,7 +763,7 @@
       {
         "id": "template-method",
         "path": "play/examples/patterns/template-method.atto",
-        "blob": "61d624e49ff1c6039f8ce7d997307c273bee34f7"
+        "blob": "20787ece23d3f88b276afa434625c06ffb65c3cc"
       },
       {
         "id": "visitor",
@@ -788,17 +788,17 @@
       {
         "id": "function-composition",
         "path": "play/examples/patterns/function-composition.atto",
-        "blob": "0e1a4c10c4335b222a250e8029b8fab59de1a792"
+        "blob": "5e2b7af8717829b21092067707bd292189f59419"
       },
       {
         "id": "higher-order-function",
         "path": "play/examples/patterns/higher-order-function.atto",
-        "blob": "0726207456b69dcaa8a5578a0c3669d5356564e2"
+        "blob": "41bf09d75f53b14af0526e5b688537765681d31d"
       },
       {
         "id": "closure",
         "path": "play/examples/patterns/closure.atto",
-        "blob": "3cfbb2a8e41ae25397659525f7f8517476f5cae5"
+        "blob": "536403b4e6d0691ae4580bfbae0d62501d7e8e5e"
       },
       {
         "id": "currying",
@@ -808,17 +808,17 @@
       {
         "id": "functor",
         "path": "play/examples/patterns/functor.atto",
-        "blob": "0d4470d776acd88d86c0fb13b9825a4357e6d450"
+        "blob": "35647d2e6d76351fc14c8927f58d5fff66e0149b"
       },
       {
         "id": "applicative",
         "path": "play/examples/patterns/applicative.atto",
-        "blob": "641abf30501dd448cb1f63dc6b86d527199d830d"
+        "blob": "d2f76148016409427da761f801aad59a59dedfa7"
       },
       {
         "id": "monad",
         "path": "play/examples/patterns/monad.atto",
-        "blob": "356edc3cfb57ea8bb605581f2b2e7eabd4b362d0"
+        "blob": "256cf5240bd28b9da987285275f92349fc83ee38"
       },
       {
         "id": "lens",
@@ -828,27 +828,27 @@
       {
         "id": "continuation",
         "path": "play/examples/patterns/continuation.atto",
-        "blob": "753eb94958bc72b727ed0b80ed7ecb7283796a2e"
+        "blob": "d2a93e1b27a298755cff712198c9945b13a40601"
       },
       {
         "id": "fold",
         "path": "play/examples/patterns/fold.atto",
-        "blob": "760fdc11165045330f0f01a4c8e83427d3d05da3"
+        "blob": "3cf5712f697fb6bbe8602778c0e166942366ed38"
       },
       {
         "id": "unfold",
         "path": "play/examples/patterns/unfold.atto",
-        "blob": "cecf532368a2ed606b49c633d3f9d87ac809c7e5"
+        "blob": "d933dbc164ea72def9b24094f044b91266438fd9"
       },
       {
         "id": "memoization",
         "path": "play/examples/patterns/memoization.atto",
-        "blob": "67de3520ea29857f780ae4d31155e5568a046ebb"
+        "blob": "d5014a0ec5b3d794b6762fee98e47b442ae9b7f0"
       },
       {
         "id": "separate-code-data",
         "path": "play/examples/patterns/separate-code-data.atto",
-        "blob": "ede9849e6f954260699b3f3ced842f9814e6606a"
+        "blob": "d2daef8c2db85564fd1cc6bbda767841b6c7617e"
       },
       {
         "id": "immutable-transform",
@@ -858,102 +858,102 @@
       {
         "id": "schema-as-data",
         "path": "play/examples/patterns/schema-as-data.atto",
-        "blob": "678ef2a0487e5d3b6cc107c0a42ae6c7712a8993"
+        "blob": "28c4014aa15ddbe9a6500efd84ed8cd0e9103488"
       },
       {
         "id": "array-of-structs",
         "path": "play/examples/patterns/array-of-structs.atto",
-        "blob": "acb3cf9c34ba43b83b150a663238856e3ec96ac6"
+        "blob": "94e7a37c2632c49985bb9664b3e97910afe65da2"
       },
       {
         "id": "struct-of-arrays",
         "path": "play/examples/patterns/struct-of-arrays.atto",
-        "blob": "9341ad00c117cb32100810a65a97fcc7abac7c53"
+        "blob": "84b7e4841bd770ae92bb63c17865424b744d5ce5"
       },
       {
         "id": "array-of-struct-of-arrays",
         "path": "play/examples/patterns/array-of-struct-of-arrays.atto",
-        "blob": "fba5fd698c8b380b1fef82a1407fc81373941adb"
+        "blob": "061ad20e8a993b6e18b8d197f35c12cc61778fee"
       },
       {
         "id": "entity-component-system",
         "path": "play/examples/patterns/entity-component-system.atto",
-        "blob": "244c84711dc48cc72b02d9e31dd0019b68cc7692"
+        "blob": "649a327387955a750063727f024a0b16ad3a9d50"
       },
       {
         "id": "data-pipeline",
         "path": "play/examples/patterns/data-pipeline.atto",
-        "blob": "2e564a0abfe2d281cdbe2b5942a2e4f411d63e08"
+        "blob": "9f1d36939b0f7a56c795ab6a925c1c3849ce5653"
       },
       {
         "id": "spectator",
         "path": "play/examples/patterns/spectator.atto",
-        "blob": "5b1af5ac8f09608905f7bafe68e9e046031e7bc4"
+        "blob": "efb5e5b6032791d622f82b6225da694bb6ae9819"
       },
       {
         "id": "regulator",
         "path": "play/examples/patterns/regulator.atto",
-        "blob": "5336d04dd7092fc02250d54631af71d5f62f9d3f"
+        "blob": "4f2d99c2a769f1e383bd5338134aabc922b29cf1"
       },
       {
         "id": "patch",
         "path": "play/examples/patterns/patch.atto",
-        "blob": "3594b64779e02a6fa604e7cdc5615c6a35acc184"
+        "blob": "a970880908fee898db2e019ad353ae1942b83be2"
       },
       {
         "id": "extension",
         "path": "play/examples/patterns/extension.atto",
-        "blob": "48c9421f0295d43cd8849970e7e0c2c752f7100b"
+        "blob": "0f5e5cdc4d2d7fcae3d4afc9e4a158a63d46599d"
       },
       {
         "id": "heterarchical-design",
         "path": "play/examples/patterns/heterarchical-design.atto",
-        "blob": "f302b6a7424ff88932d5f1272636206388db7f66"
+        "blob": "5b613a9321707d72797a55cb729b1f6d5a9ae00f"
       },
       {
         "id": "logging-aspect",
         "path": "play/examples/patterns/logging-aspect.atto",
-        "blob": "66d5598b6e5edfb13d3fcf061484aa6ca0b1386e"
+        "blob": "993ecb42e44dbc0d08bf8d41b3437fb347a1d3f2"
       },
       {
         "id": "transaction-aspect",
         "path": "play/examples/patterns/transaction-aspect.atto",
-        "blob": "15abf17d95927e6ce4e11155c1994cbf4fc87460"
+        "blob": "3c1ded6c411456ffad2c73a341dbacd5acff54ef"
       },
       {
         "id": "authorization-aspect",
         "path": "play/examples/patterns/authorization-aspect.atto",
-        "blob": "4bab19ebab747f8bb4ebf54e4722a0ea11d8ddf9"
+        "blob": "b9dcf018aab91503d46628c45ae9e1ee34c921a7"
       },
       {
         "id": "caching-aspect",
         "path": "play/examples/patterns/caching-aspect.atto",
-        "blob": "fe42af10d34cdfbdf08495de27da310aeedc7c39"
+        "blob": "f15bfa6007b6cd9aa1b76d60c42897172a55da53"
       },
       {
         "id": "repository",
         "path": "play/examples/patterns/repository.atto",
-        "blob": "dc157f170c73f7d7e3afafa8946645df79f4bd4d"
+        "blob": "c5dc82772d0498985bb6b6937b26c76192b6676c"
       },
       {
         "id": "unit-of-work",
         "path": "play/examples/patterns/unit-of-work.atto",
-        "blob": "7cec84622c95eec6ed6abd5f162308cf5d832529"
+        "blob": "689ac7a6192db4306116502795ec7c9200e1b6bd"
       },
       {
         "id": "cqrs",
         "path": "play/examples/patterns/cqrs.atto",
-        "blob": "5a4e7abf7e95b450c6bf382ee7aa282c6fb89d57"
+        "blob": "68cb26d8f24d3a446302a99b7424618402869af2"
       },
       {
         "id": "event-sourcing",
         "path": "play/examples/patterns/event-sourcing.atto",
-        "blob": "3e85b4ee04ee899d2baacc6ddcc7004474b6b49a"
+        "blob": "6d30091d890299e99c072a41317be9af517c75f8"
       },
       {
         "id": "saga",
         "path": "play/examples/patterns/saga.atto",
-        "blob": "5d218409952357fcc3901247f21fe6f236265d5a"
+        "blob": "297436b7bbe395d8198f445d6ce64e847f41d697"
       },
       {
         "id": "dependency-injection",
@@ -968,32 +968,32 @@
       {
         "id": "publish-subscribe",
         "path": "play/examples/patterns/publish-subscribe.atto",
-        "blob": "8098b0cd021b00417568acf64fe4d1a3d513714c"
+        "blob": "cc66faf70c61124ec76a3ae37c15ea593de239d3"
       },
       {
         "id": "producer-consumer",
         "path": "play/examples/patterns/producer-consumer.atto",
-        "blob": "dead3e5565f7d3aa7a6d3596fd1c73044acd1814"
+        "blob": "f2a115cf12c3679ef906858c44007cdb8c43c980"
       },
       {
         "id": "supervision",
         "path": "play/examples/patterns/supervision.atto",
-        "blob": "4c47c8fa80cfd6d8f4a47f65dec08a8d4f0a50fe"
+        "blob": "56c722b16ef48525b1bcbca0714b9806409c58c2"
       },
       {
         "id": "backpressure",
         "path": "play/examples/patterns/backpressure.atto",
-        "blob": "4cf09937360e22f0936db9f63db50a85614fc562"
+        "blob": "71f1a82fe94043857c1033195ab628020cea2f37"
       },
       {
         "id": "retry",
         "path": "play/examples/patterns/retry.atto",
-        "blob": "e72db0df8d5bc8c79ecc6e3ec7377dd1760cffee"
+        "blob": "fb5c321d39eaec523134d2a1d29f1bec316aa1f5"
       },
       {
         "id": "circuit-breaker",
         "path": "play/examples/patterns/circuit-breaker.atto",
-        "blob": "24cd51853762a69c8ab058cbc40bae024fa23aa3"
+        "blob": "71f501a19dd0cfa922c941c0dacc3e1becf690f2"
       }
     ]
   },
@@ -1093,6 +1093,9 @@
     "lens",
     "immutable-transform",
     "dependency-injection",
-    "ports-adapters"
+    "ports-adapters",
+    "higher-order-function",
+    "continuation",
+    "entity-component-system"
   ]
 }

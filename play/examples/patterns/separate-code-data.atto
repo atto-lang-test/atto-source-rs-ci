@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Separate code from data: A record represents facts while a standalone function interprets them.
-// Intended return: 42. Pinned browser compiler support is not yet established for this revision.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define record Line as
   int quantity;

@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Unit of Work: Stage related changes, then commit them together in a bounded model.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc commit(int old, int first, int second, bool valid): int {
   if valid { return old + first + second; } fi

@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Repository: Use a collection-like abstraction to query a domain value; in-memory illustration.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define class Repository as
   pub find(int id): int { if id eq 1 { return 42; } fi return -1; }

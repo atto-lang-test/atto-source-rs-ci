@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Array of structs (AoS): Explicit fixed-size AOS particle layout; no measured performance or general array claim.
-// Intended return: 42. Pinned browser compiler support is not yet established for this revision.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define struct Particle {
   x: int;

@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Saga / Process Manager: Model compensating a completed step when a later step fails.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc reserve(int balance): int { return balance - 10; }
 fnc compensate(int balance): int { return balance + 10; }

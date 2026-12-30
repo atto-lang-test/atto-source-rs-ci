@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Supervision / restart policy: Model bounded restart decisions as data; not a live actor supervisor.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc worker(int attempt): int { if attempt eq 0 { return -1; } fi return 42; }
 fnc supervise(int limit): int {

@@ -1,6 +1,5 @@
 // SYNTAX PREVIEW — NOT browser-lowered by the pinned public compiler.
-// TARGET functional operations; map/filter/reduce on Vector are not executable
-// in the current pinned browser compiler or bounded scalar guest proof.
+// Double each value, keep 6 and 8, then sum those two values from zero.
 // Lambdas always use explicit |...| delimiters, including zero parameters.
 pub fnc main(): int {
   val Vector<int> source = [1, 2, 3, 4];

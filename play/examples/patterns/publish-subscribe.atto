@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Publish / subscribe: Fan out a topic event to independently selected subscribers (synchronous model).
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc subscriber_a(int value): int { return value; }
 fnc subscriber_b(int value): int { return value; }

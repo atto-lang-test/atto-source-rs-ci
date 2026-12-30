@@ -43,6 +43,8 @@ const expected = {
     'val Map<string, int> scores = {"Ada" => 10, "Lin" => 20};',
     'val Map<string, int> adjusted = scores.updated("Ada", 15);',
     'val Set<int> plus_one = visited.inserted(5);',
+    'scores.get("Ada").unwrap() + adjusted.get("Ada").unwrap()',
+    'expanded.get("Sam").unwrap() + visited.len() + plus_one.len()',
     'INVALID: scores["Ada"] = 15;',
   ],
   'immutable-collection-pipelines': [

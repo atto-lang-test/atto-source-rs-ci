@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { createCompiler } from '../src/compiler.js';
-import { guestImports, usesStateLeases } from '../src/guest.js';
+import { createActorHost } from '../src/actor-host.js';
+import { actorNames, guestImports, usesStateLeases } from '../src/guest.js';
 import { createStateRuntime } from '../src/state-runtime.js';
 import { createOresVM, taskGuestAbi } from '../src/ores-vm.js';
 import { createVirtualClock } from '../src/ores-reactor.js';
@@ -74,7 +75,7 @@ test('every published language preview reaches the pinned compiler and never fab
   // print the exact stdout and return the exact value. Every other preview
   // must still be rejected with a positioned diagnostic and no artifact.
   const oracle = new Map(profile.preview.filter(x => x.expect === 'exec').map(x => [x.name, x]));
-  assert.equal(oracle.size, 50, 'executable preview count changed: update the oracle deliberately');
+  assert.equal(oracle.size, 64, 'executable preview count changed: update the oracle deliberately');
   for (const name of previewNames) {
     await t.test(name, async () => {
       const path = 'examples/preview/' + name + '.atto';
@@ -89,7 +90,9 @@ test('every published language preview reaches the pinned compiler and never fab
         const guestModule = await WebAssembly.compile(result.wasm);
         const output = { text: '', truncated: false };
         const state = usesStateLeases(guestModule) ? createStateRuntime() : null;
-        const { imports, bind } = guestImports(guestModule, output, null, null, { state });
+        const names = actorNames(guestModule);
+        const actors = names.length ? createActorHost({ module: guestModule, names, out: output }) : null;
+        const { imports, bind } = guestImports(guestModule, output, actors, null, { state });
         const instance = await WebAssembly.instantiate(guestModule, imports);
         bind(instance);
         // atto.task.v1 guests run on the OresVM (virtual clock: deterministic).
@@ -98,6 +101,14 @@ test('every published language preview reaches the pinned compiler and never fab
           : instance.exports.main();
         assert.equal(String(value), expected.return, name + ': return value');
         state?.complete();
+        if (actors) {
+          try {
+            assert.equal(actors.count, name === 'actor-isolation' ? 2 : 1, name);
+            assert.equal(await actors.drain(), null, name);
+          } finally {
+            actors.close();
+          }
+        }
         assert.equal(output.text, expected.stdout, name + ': stdout');
         assert.equal(output.truncated, false);
         return;
@@ -263,5 +274,36 @@ test('four added guest previews reject invalid counterpart programs', async () =
     const valid = compiler.compile(await read('examples/preview/' + name + '.atto'));
     assert.equal(valid.ok, true, name + ': recovery');
     assert.ok(WebAssembly.validate(valid.wasm), name);
+  }
+});
+
+test('ownership, return query and upload examples reject invalid edits in both editors', async () => {
+  const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
+  for (const [name, before, after, code] of [
+    ['typed-actor-messaging', 'thermometer.send(0)', 'thermometer.send(true)', 'E_TYPE'],
+    ['typed-actor-messaging', 'Thermometer receives int', 'Thermometer receives bool', 'E_ACTOR_RECEIVES'],
+    ['typed-actor-messaging', 'sends never as', 'sends void as', 'E_ACTOR_SEND_CONTRACT'],
+    ['typed-actor-messaging', 'sends never as', 'sends never sends int as', 'E_ACTOR_CONTRACT'],
+    ['typed-messages', 'light.send(true)', 'light.send(1)', 'E_TYPE'],
+    ['actor-isolation', 'left.send(1)', 'left.send(false)', 'E_TYPE'],
+    ['ownership', 'return dispatched.items', 'return parcel.items', 'E_MOVED'],
+    ['binary-data', 'u32_lane1(header)', 'u32_lane1(false)', 'E_TYPE'],
+    ['error-propagation', 'digit(ones)?', 'digit(false)?', 'E_TYPE'],
+    ['typeof-operator', 'typeof value', 'typeof missing', 'E_TYPE_QUERY_UNBOUND'],
+    ['ownership-bang-operators', 'moved.name', 'profile.name', 'E_MOVED'],
+    ['freeze-share', 'freeze! take! port', 'freeze! config', 'E_FREEZE_PROOF'],
+    ['copy-deep-copy', 'copy!! original', 'borrow! original', 'E_BORROW'],
+    ['core-alloc-stdlib', 'can_fit_bytes(48, size', 'can_fit_bytes(true, size', 'E_TYPE']
+  ]) {
+    const source = await read('examples/preview/' + name + '.atto');
+    const invalid = source.replace(before, after);
+    assert.notEqual(invalid, source, name);
+    for (const compile of [s => compiler.compile(s), s => compiler.compileProject([['main.atto', s]])]) {
+      const rejected = compile(invalid);
+      assert.equal(rejected.ok, false, name);
+      assert.equal(Object.hasOwn(rejected, 'wasm'), false, name);
+      assert.ok(rejected.diagnostics[0].message.startsWith(code + ':'), name);
+      assert.ok(WebAssembly.validate(compile(source).wasm), name);
+    }
   }
 });

@@ -32,8 +32,7 @@ test('all 23 GoF and extended teaching examples are selectable and explicitly pa
     const path = 'examples/patterns/'+entry.id+'.atto';
     assert.equal(release.split("'"+path+"'").length-1,1);
     const source = await read(path);
-    assert.ok(source.startsWith('// DESIGN PATTERN — ' + (catalog.browser_repairs.includes(entry.id)
-      ? 'pinned browser guest' : 'unverified teaching example')));
+    assert.ok(source.startsWith('// DESIGN PATTERN — pinned browser guest'), entry.id);
     assert.match(source, /(?:pub )?fnc main\(\)\s*(?::|->)\s*int/);
     assert.ok(source.includes(entry.description));
   }

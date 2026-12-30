@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Closure: Capture immutable context in a local callable.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 pub fnc main(): int {
   // Compatibility spelling required by the pinned browser compiler for direct captures.

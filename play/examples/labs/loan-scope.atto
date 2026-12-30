@@ -5,7 +5,7 @@ define class Stock as
 end
 
 pub fnc main(): int {
-  let stock = new Stock();
+  let mut stock = new Stock();
   block {
     val reader = borrow! stock;
     if reader.count() < 3 then return -1; fi

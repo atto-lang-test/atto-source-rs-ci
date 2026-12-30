@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Backpressure: Model refusing new work at a bounded queue capacity rather than silently dropping it.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc admit(int used, int capacity): bool { return used < capacity; }
 pub fnc main(): int {

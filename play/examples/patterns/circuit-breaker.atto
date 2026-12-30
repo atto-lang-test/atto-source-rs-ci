@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Circuit breaker: Stop calling an operation once a bounded failure threshold opens the circuit.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc call(int failures, int threshold): int {
   if failures >= threshold { return -1; } fi

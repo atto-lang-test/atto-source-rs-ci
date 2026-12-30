@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Heterarchical design: Compose independent cross-cutting concerns without an inheritance hierarchy.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc validate(int n): int { if n > 0 { return n; } fi return 0; }
 fnc normalize(int n): int { return n + 1; }

@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // CQRS: Keep the command that changes state separate from the read projection.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 fnc apply_command(int state, int delta): int { return state + delta; }
 fnc query(int state): int { return state * 2; }

@@ -109,6 +109,8 @@ const RESERVED: &[&str] = &[
     "let",
     "mut",
     "if",
+    "ifnot",
+    "unless",
     "guard",
     "then",
     "else",
@@ -4492,8 +4494,8 @@ impl Parser {
             Some("try") => self.parse_try(pos),
             Some("defer") => self.parse_defer(pos),
             Some("recover") => self.parse_recover(pos),
-            Some("if") => self.parse_if(false),
-            Some("do") if self.word_at(1) == Some("if") => {
+            Some("if" | "ifnot" | "unless") => self.parse_if(false),
+            Some("do") if matches!(self.word_at(1), Some("if" | "unless" | "ifnot")) => {
                 self.advance();
                 self.parse_if(true)
             }
@@ -5517,8 +5519,10 @@ impl Parser {
 
     fn parse_if(&mut self, prefix_do: bool) -> R<Stmt> {
         let pos = self.pos();
-        self.expect_word("if")?;
-        let cond = self.parse_cond_head()?;
+        let invert = self.eat_word("unless") || self.eat_word("ifnot");
+        if !invert { self.expect_word("if")?; }
+        let mut cond = self.parse_cond_head()?;
+        if invert { cond = Expr { kind: ExprKind::Unary(UnOp::Not, Box::new(cond)), pos }; }
         let mut arms = Vec::new();
         let mut otherwise = None;
         let braced = !prefix_do && *self.peek() == Tok::LBrace;
@@ -5585,6 +5589,11 @@ impl Parser {
                     }
                     arms.push((c, self.parse_stmts_until(&stops)?));
                 } else if self.eat_word("else") {
+                    let prefix = matches!(self.word_at(1), Some("if" | "unless" | "ifnot"))
+                        && self.toks.get(self.i + 1).is_some_and(|head| head.pos.line == self.pos().line);
+                    if suffix_do && self.toks[self.i - 1].pos.line == self.pos().line && !prefix {
+                        self.eat_word("do");
+                    }
                     otherwise = Some(self.parse_stmts_until(&["fi"])?);
                     break;
                 } else {
@@ -8533,7 +8542,7 @@ impl Parser {
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return false,
                 Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
-                Tok::Ident(w) if depth == 0 && w == "if" => keyword_if_depth += 1,
+                Tok::Ident(w) if depth == 0 && matches!(w.as_str(), "if" | "ifnot" | "unless") => keyword_if_depth += 1,
                 Tok::Ident(w) if depth == 0 && w == "fi" && keyword_if_depth != 0 => {
                     keyword_if_depth -= 1;
                 }
@@ -9059,11 +9068,40 @@ impl Parser {
         Ok(ExprKind::Array(items))
     }
 
-    // Single-expression keyword arms share typed, lazy ternary lowering.
-    // Multi-statement value sequences are a separate checked-lowering gate.
+    fn parse_value_arm(&mut self) -> R<Expr> {
+        let pos = self.pos();
+        let mut steps = Vec::new();
+        loop {
+            if steps.len() > 32 || matches!(self.word_at(0),
+                Some("fi" | "else" | "elif" | "return" | "do" | "set" | "let" | "val")) {
+                return Err(Diagnostic::new(self.pos(), "E_VALUE_ARM", "expected final value in bounded arm"));
+            }
+            if self.is_word("const") {
+                let binding = self.parse_binding()?;
+                if !matches!(binding, Stmt::Bind { kind: BindKind::Const, .. }) {
+                    return Err(Diagnostic::new(pos, "E_IF_EFFECT", "immutable arm binding required"));
+                }
+                self.expect(Tok::Semi, "';' after arm local")?;
+                steps.push(binding);
+                continue;
+            }
+            let value = self.parse_expr()?;
+            let comma = self.eat(&Tok::Comma);
+            let semi = !comma && self.eat(&Tok::Semi);
+            if !comma && matches!(self.word_at(0), Some("elif" | "else" | "fi")) {
+                return if steps.is_empty() { Ok(value) } else {
+                    Ok(Expr { kind: ExprKind::Sequence(steps, Box::new(value)), pos })
+                };
+            }
+            if !comma && !semi { return Err(self.expected("an arm delimiter")); }
+            steps.push(Stmt::Expr(value));
+        }
+    }
+
     fn parse_value_if(&mut self) -> R<Expr> {
         let pos = self.pos();
-        self.expect_word("if")?;
+        let invert = self.eat_word("unless") || self.eat_word("ifnot");
+        if !invert { self.expect_word("if")?; }
         let mut arms = Vec::new();
         loop {
             if arms.len() >= 127 {
@@ -9071,9 +9109,12 @@ impl Parser {
                     "value if exceeds 128 total arms"));
             }
             self.grow(1)?;
-            let cond = self.parse_cond_head()?;
+            let mut cond = self.parse_cond_head()?;
+            if invert && arms.is_empty() {
+                cond = Expr { kind: ExprKind::Unary(UnOp::Not, Box::new(cond)), pos };
+            }
             self.expect_word("then")?;
-            let value = self.parse_expr()?;
+            let value = self.parse_value_arm()?;
             arms.push((cond, value));
             if !self.eat_word("elif") {
                 break;
@@ -9083,7 +9124,7 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_VALUE_ARM",
                 "value if requires an else arm"));
         }
-        let mut result = self.parse_expr()?;
+        let mut result = self.parse_value_arm()?;
         self.expect_word("fi")?;
         self.height -= arms.len() as u32;
         for (cond, value) in arms.into_iter().rev() {
@@ -9160,7 +9201,7 @@ impl Parser {
                 self.parse_lambda_with_result(Some(declared))?
             }
             Tok::Ident(s) => match s.as_str() {
-                "if" => return self.parse_value_if(),
+                "if" | "ifnot" | "unless" => return self.parse_value_if(),
                 // A stateless, single-break value loop has no observable
                 // backedge or local bindings. Normalize only this exact
                 // braced form to its operand; ordinary checker/effect/loan

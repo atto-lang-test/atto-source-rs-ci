@@ -251,6 +251,19 @@
       "output": "stdlib/std/zorde.atto",
       "source_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2",
       "output_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2"
+    },
+    {
+      "source": "stdlib/alloc/policy/arena_lifecycle.atto",
+      "output": "stdlib/policy/alloc/arena_lifecycle.atto",
+      "source_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723",
+      "output_sha256": "0646fab42e50896d7cb7910e8805b7f5a8452578e6026699b9ad658252585723"
+    },
+    {
+      "source": "stdlib/core/atomic.atto",
+      "output": "stdlib/core/policy/atomic.atto",
+      "source_sha256": "4ba6c7b4c1ff43bd753d2fbae4181df5a4e986e2d48e42bbca4be49b28b706ee",
+      "module_wrap": true,
+      "output_sha256": "0a2424842c1c0296585aad7684dc167e6a9eacb9edcd353f44ff4eee6d80318c"
     }
   ]
 }

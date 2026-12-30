@@ -161,6 +161,7 @@ pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
 mod verified_quantities;
+mod measure_prelude;
 mod allocation_guarantees;
 pub mod verified_bounds;
 mod quantity_scale;
@@ -687,7 +688,8 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // same closed typed lane as the ordinary browser entry. Its complete
     // source grammar rejects imports before any loader can be invoked.
     // Do not restore the retired closed-expression evaluator.
-    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical) {
+    if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical)
+        || measure_prelude::requested(source, &lexical) {
         return compile_inner(source, Some(logical_path));
     }
     let capture_borrow = borrow_export::enabled();
@@ -874,8 +876,9 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
+    let measurement = measure_prelude::requested(source, &tokens);
     // A specialized entry must never bypass the callback contract.
-    if policy.is_some() && (pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
+    if policy.is_some() && (measurement || pair_local_lower::present(&tokens) || !source_local_nominals(&tokens)) {
         return Err(Diagnostic::new(Pos::default(), "E_CALLBACK_PROFILE",
             "callback verification requires a closed scalar source"));
     }
@@ -883,7 +886,7 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     if pair_local_lower::present(&tokens) {
         return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None);
     }
-    if output != WasmOutput::Plain && (contextual_specialization::present(&tokens)
+    if output != WasmOutput::Plain && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
@@ -901,6 +904,10 @@ fn compile_inner_mode_with_direct_declarations(source: &str, logical_path: Optio
     if allocation_guarantees::present(&tokens) {
         if javascript { return Err(js_scalar::unsupported()); }
         return allocation_guarantees::compile(tokens);
+    }
+    if measurement {
+        if javascript { return Err(js_scalar::unsupported()); }
+        return measure_prelude::compile(source);
     }
     // Admit bounded typed quantity/refinement sources and explicitly
     // contracted private scalar headers. The typed lowerer checks the entire

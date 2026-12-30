@@ -153,6 +153,9 @@ pub mod host_cooperation_gate;
 /// Native host-only ownership transfer; not guest or actor lowering.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod supervisor_handoff_v1;
+/// Native host-only retained error anchor; no guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod supervisor_anchor_v1;
 pub mod actor_placement;
 /// Bounded host-only select policy and advisory deadlines; no guest support.
 pub mod ready_policy_state_v1;

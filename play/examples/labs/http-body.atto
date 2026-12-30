@@ -31,6 +31,7 @@ pub fnc main(): int {
   guard !http_get_status_may_have_body(304) { return -3; }
   guard !http_get_status_may_have_body(600) { return -4; }
   val partial = 206;
-  guard http_status_success(partial) && http_get_status_may_have_body(partial) { return -5; }
+  guard http_status_success(partial) { return -5; }
+  guard http_get_status_may_have_body(partial) { return -5; }
   return partial;
 }

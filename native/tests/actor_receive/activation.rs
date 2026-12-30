@@ -265,22 +265,35 @@ pub(super) fn run(root: &Path, op: i64, args: &[String]) -> io::Result<()> {
 // Each invocation runs under the test supervisor. The directories are
 // pre-provisioned by this test, never shared with non-cooperating writers.
 pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
-    const N: usize = 1000;
     let first = match phase {
         "start" => true,
         "resume" => false,
         _ => return Err(InvalidData.into()),
     };
-    let supervisor = if first { 5 } else { 6 };
-    let mut active = Vec::with_capacity(N);
-    for i in 1..=N as u64 {
+    run_group(root, op, first, 1000, 0, 1, 5, 6)
+}
+
+fn run_group(
+    root: &Path,
+    op: i64,
+    first: bool,
+    total: u64,
+    shard: u64,
+    stride: u64,
+    source: u64,
+    dest: u64,
+) -> io::Result<()> {
+    let supervisor = if first { source } else { dest };
+    let phase = if first { "start" } else { "resume" };
+    let mut active = Vec::new();
+    for i in (shard + 1..=total).step_by(stride as usize) {
         let path = root.join(i.to_string());
         if first {
             std::fs::create_dir(&path)?;
             let initial = Recovery::open(&path, i, 4096)?;
             assert_eq!(initial.sequence(), 0);
             let mut r = Record {
-                owner: Authority::restore(i, 5, 1, false).unwrap(),
+                owner: Authority::restore(i, source, 1, false).unwrap(),
                 count: 0,
                 inbox: empty(),
             };
@@ -291,11 +304,11 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
         let lease = Recovery::open(&path, i, 4096)?;
         let mut r = Record::load(&lease, i, op)?;
         if first {
-            assert_eq!(r.owner, Authority::restore(i, 5, 1, false).unwrap());
+            assert_eq!(r.owner, Authority::restore(i, source, 1, false).unwrap());
         } else {
-            assert_eq!(r.owner, Authority::restore(i, 6, 4, true).unwrap());
-            assert!(r.owner.check(5, 4).is_err());
-            let child = i + N as u64;
+            assert_eq!(r.owner, Authority::restore(i, dest, 4, true).unwrap());
+            assert!(r.owner.check(source, 4).is_err());
+            let child = i + total;
             let child_guard = Recovery::open(&root.join(child.to_string()), child, 4096)?;
             let copy = Record::load(&child_guard, child, op)?;
             assert_eq!(copy.owner, Authority::restore(child, 7, 1, true).unwrap());
@@ -337,7 +350,16 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
 
     // One bounded storage queue. Poll all callers once before waiting for
     // receipts. The test coordinator drives wakes outside actor dispatch.
-    let (q, worker) = checkpoint::queue(N)?;
+    let size = active.len();
+    if stride > 1 && first {
+        // Every source still owns its parked frames until all three arrive.
+        signal(root, &format!("parked-{shard}"))?;
+        for peer in 0..stride {
+            wait_marker(root, &format!("parked-{peer}"))?;
+        }
+        metrics("parked", shard, size);
+    }
+    let (q, worker) = checkpoint::queue(512)?;
     let base = root.to_owned();
     let thread = std::thread::spawn(move || {
         worker.run(|key, data| {
@@ -350,32 +372,34 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
             let _ = self.1.send(self.0);
         }
     }
-    let (tx, rx) = mpsc::channel();
-    let mut tasks = Vec::with_capacity(N);
-    for (index, (_, d, _, wait, r)) in active.iter().enumerate() {
-        let w = Arc::new(Ready(index, tx.clone())).into();
-        let mut f =
-            Box::pin(d.checkpoint(&q, Some(*wait), || Ok((r.owner.revision(), r.encode(op)?))));
-        match f.as_mut().poll(&mut Context::from_waker(&w)) {
-            Poll::Ready(result) => {
-                result.unwrap();
-                tasks.push(None);
-            }
-            Poll::Pending => tasks.push(Some((w, f))),
-        }
-    }
-    let mut pending = tasks.iter().flatten().count();
-    while pending > 0 {
-        let i = rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        if let Some((w, f)) = &mut tasks[i] {
-            if let Poll::Ready(result) = f.as_mut().poll(&mut Context::from_waker(w)) {
-                result.unwrap();
-                tasks[i] = None;
-                pending -= 1;
+    for group in active.chunks(512) {
+        let (tx, rx) = mpsc::channel();
+        let mut tasks = Vec::with_capacity(group.len());
+        for (index, (_, d, _, wait, r)) in group.iter().enumerate() {
+            let w = Arc::new(Ready(index, tx.clone())).into();
+            let mut f =
+                Box::pin(d.checkpoint(&q, Some(*wait), || Ok((r.owner.revision(), r.encode(op)?))));
+            match f.as_mut().poll(&mut Context::from_waker(&w)) {
+                Poll::Ready(result) => {
+                    result.unwrap();
+                    tasks.push(None);
+                }
+                Poll::Pending => tasks.push(Some((w, f))),
             }
         }
+        let mut pending = tasks.iter().flatten().count();
+        while pending > 0 {
+            let i = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            if let Some((w, f)) = &mut tasks[i] {
+                if let Poll::Ready(result) = f.as_mut().poll(&mut Context::from_waker(w)) {
+                    result.unwrap();
+                    tasks[i] = None;
+                    pending -= 1;
+                }
+            }
+        }
+        drop(tasks);
     }
-    drop(tasks);
     drop(q);
     thread.join().unwrap();
     for (_lease, d, t, w, mut r) in active {
@@ -388,16 +412,16 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
         d.retire(t).unwrap();
         let i = r.owner.actor();
         if first {
-            let child = i + N as u64;
-            let dest = root.join(child.to_string());
-            std::fs::create_dir(&dest)?;
-            let _child_guard = Recovery::open(&dest, child, 4096)?;
+            let child = i + total;
+            let child_path = root.join(child.to_string());
+            std::fs::create_dir(&child_path)?;
+            let _child_guard = Recovery::open(&child_path, child, 4096)?;
             let fork = Record {
-                owner: r.owner.child(5, 2, child, 7).unwrap(),
+                owner: r.owner.child(source, 2, child, 7).unwrap(),
                 count: r.count,
                 inbox: empty(),
             };
-            fork.publish(&dest, op)?;
+            fork.publish(&child_path, op)?;
             drive(d.snapshot_window(None))
                 .unwrap()
                 .seal_source()
@@ -405,9 +429,9 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
             assert!(d.checkpoint_ready());
             drop(d);
             let path = root.join(i.to_string());
-            r.owner = r.owner.stage(5, 2, Change::Hibernate).unwrap();
+            r.owner = r.owner.stage(source, 2, Change::Hibernate).unwrap();
             r.publish(&path, op)?;
-            r.owner = r.owner.stage(5, 3, Change::Handoff(6)).unwrap();
+            r.owner = r.owner.stage(source, 3, Change::Handoff(dest)).unwrap();
             r.publish(&path, op)?;
         } else {
             assert_eq!(r.inbox.committed(), 2);
@@ -415,6 +439,100 @@ pub(super) fn fleet(root: &Path, op: i64, phase: &str) -> io::Result<()> {
             assert!(!r.owner.asleep());
         }
     }
-    println!("PASS {N} durable actors {phase}");
+    println!("PASS {size} durable actors {phase} shard={shard}");
+    Ok(())
+}
+
+fn signal(root: &Path, name: &str) -> io::Result<()> {
+    std::fs::File::create_new(root.join(name))?;
+    Ok(())
+}
+fn wait_marker(root: &Path, name: &str) -> io::Result<()> {
+    let start = std::time::Instant::now();
+    while !root.join(name).try_exists()? {
+        if start.elapsed() > Duration::from_secs(180) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // Supervisor rendezvous only. No dispatch worker waits on this path.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+fn fd_count() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
+}
+fn metrics(label: &str, shard: u64, size: usize) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kib = |key: &str| {
+        status
+            .lines()
+            .find(|l| l.starts_with(key))
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+    println!(
+        "METRIC {shard} {label} actors={size} fd={} rss_kib={} peak_kib={}",
+        fd_count(),
+        kib("VmRSS:"),
+        kib("VmHWM:")
+    );
+}
+
+pub(super) fn cluster(root: &Path, op: i64, index: &str) -> io::Result<()> {
+    const TOTAL: u64 = 10_000;
+    let shard = number(index)?;
+    if shard >= 3 {
+        return Err(InvalidData.into());
+    }
+    let baseline = fd_count();
+    metrics("before", shard, 0);
+    // Process zero is killed by the shell after publication. Its lock on the
+    // final directory must be reclaimed by the kernel before takeover.
+    let target = |s: u64| if s == 1 { 12 } else { 11 };
+    run_group(root, op, true, TOTAL, shard, 3, 10 + shard, target(shard))?;
+    assert_eq!(fd_count(), baseline);
+    metrics("retired", shard, 0);
+    if shard == 0 {
+        let held = Recovery::open(&root.join(TOTAL.to_string()), TOTAL, 4096)?;
+        assert_eq!(held.sequence(), 4);
+        signal(root, "published-0")?;
+        std::thread::sleep(Duration::from_secs(240));
+        panic!("missing injected process failure");
+    }
+    signal(root, &format!("published-{shard}"))?;
+    wait_marker(root, "killed-0")?;
+    for peer in [1, 2] {
+        wait_marker(root, &format!("published-{peer}"))?;
+    }
+    for src in 0..3 {
+        if target(src) != 10 + shard {
+            continue;
+        }
+        run_group(root, op, false, TOTAL, src, 3, 10 + src, 10 + shard)?;
+        assert_eq!(fd_count(), baseline);
+        // Read back every committed state after releasing all write leases.
+        let mut verified = 0;
+        for i in (src + 1..=TOTAL).step_by(3) {
+            let lease = Recovery::open(&root.join(i.to_string()), i, 4096)?;
+            let mut r = Record::load(&lease, i, op)?;
+            assert_eq!(
+                r.owner,
+                Authority::restore(i, 10 + shard, 5, false).unwrap()
+            );
+            assert!(r.owner.check(10 + src, 5).is_err());
+            let value = (i as i64 + 1) * op;
+            assert_eq!(r.count, value);
+            assert_eq!(r.inbox.offer(2, 1), Ok(Offer::Replay(&value)));
+            assert_eq!(r.inbox.committed(), 2);
+            assert!(r.inbox.pending().is_empty());
+            verified += 1;
+        }
+        assert_eq!(fd_count(), baseline);
+        metrics("verified", src, verified);
+    }
     Ok(())
 }

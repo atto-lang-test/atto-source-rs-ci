@@ -134,6 +134,7 @@ fn main() -> io::Result<()> {
         "batch" => return batch::run(root, op, &args[3..]),
         "life" => return activation::run(root, op, &args[3..]),
         "fleet" => return activation::fleet(root, op, &args[3]),
+        "cluster" => return activation::cluster(root, op, &args[3]),
         "seed" => (1, 0, 40, 2),
         "resume" => {
             let (value, last, pending, next) = recover(root, 1, op)?;

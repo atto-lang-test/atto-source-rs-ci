@@ -154,3 +154,6 @@ if [[ $(ulimit -Sn) != unlimited ]] && (( $(ulimit -Sn) < 2048 )); then ulimit -
 mkdir "$work/fleet"
 timeout 240 "$a" "$work/fleet" fleet start
 timeout 240 "$b" "$work/fleet" fleet resume
+if [[ $(uname -s) == Linux ]]; then
+    timeout 600 bash tests/actor_receive/cluster.sh "$a" "$b"
+fi

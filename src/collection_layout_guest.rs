@@ -709,9 +709,31 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         if p.ident()? != owner {
             return Err(error(pos, "E_UNSUPPORTED", "scalar Array mutation requires its exact local owner"));
         }
-        let target = scalar_cell(p,len,index_name.as_deref())?;
-        p.expect(Tok::Assign, "'=' in scalar cell write")?;
-        let replacement = scalar_literal(p)?;
+        // A member setter is only an alias for the checked owner-local
+        // scalar write. No arbitrary method calls or aliasing are admitted.
+        let (target,replacement) = if p.eat(Tok::Dot) {
+            p.word("set")?;
+            p.expect(Tok::LParen,"'(' after set")?;
+            let target = if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
+                p.word(index_name.as_deref().expect("matched selector"))?;
+                ScalarCell::Dynamic
+            } else {
+                let pos=p.pos();
+                let n=scalar_literal(p)?;
+                if n<0 || n as u64>=len as u64 {
+                    return Err(error(pos,"E_LAYOUT_BOUNDS","array index outside logical length"));
+                }
+                ScalarCell::Static(((n as u32)+1)*8)
+            };
+            p.expect(Tok::Comma,"',' after set index")?;
+            let replacement=scalar_literal(p)?;
+            p.expect(Tok::RParen,"')' after set value")?;
+            (target,replacement)
+        } else {
+            let target=scalar_cell(p,len,index_name.as_deref())?;
+            p.expect(Tok::Assign,"'=' in scalar cell write")?;
+            (target,scalar_literal(p)?)
+        };
         p.expect(Tok::Semi, "';'")?;
         match target {
             ScalarCell::Static(offset) => body.push(write(offset,i64_const(replacement))),
@@ -783,10 +805,161 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     })
 }
 
+// Closed two-function read-only loan profile. The only call site owns the
+// entire literal allocation. No export, loan storage, recursion, mutation,
+// forwarding, suspension, or returned pointer is admitted. The callee's
+// dispatch length is derived from that single checked allocation, not a
+// caller assertion. General borrowed-array ABI is intentionally unsupported.
+fn borrowed_array_read_candidate(toks: &[Token]) -> bool {
+    let w=|i:usize,s:&str| matches!(toks.get(i).map(|t| &t.tok),Some(Tok::Ident(n)) if n==s);
+    w(0,"fnc") && toks.get(2).is_some_and(|t| t.tok==Tok::LParen)
+        && w(3,"borrow") && w(4,"Array")
+        && toks.get(5).is_some_and(|t| t.tok==Tok::Lt)
+        && w(6,"int") && toks.get(7).is_some_and(|t| t.tok==Tok::Gt)
+}
+fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
+    fn name(p:&mut Parser<'_>)->Result<String,Diagnostic>{
+        let pos=p.pos(); let n=p.ident()?;
+        if n=="_" || n=="main" || crate::parser::is_reserved(&n)
+            || crate::check::reserved_top_level_function_name(&n) {
+            return Err(error(pos,"E_RESERVED","invalid closed loan binding"));
+        }
+        Ok(n)
+    }
+    p.word("fnc")?; let helper=name(p)?;
+    p.expect(Tok::LParen,"'('")?;p.word("borrow")?;p.word("Array")?;
+    p.expect(Tok::Lt,"'<'")?;p.word("int")?;p.expect(Tok::Gt,"'>'")?;
+    let loan=name(p)?;p.expect(Tok::Comma,"','")?;p.word("int")?;let index=name(p)?;
+    if helper==loan || helper==index || loan==index {
+        return Err(error(p.pos(),"E_DUPLICATE","loan, helper and index bindings must differ"));
+    }
+    p.expect(Tok::RParen,"')'")?;if !p.eat(Tok::Colon){p.expect(Tok::Arrow,"return type")?;}
+    p.word("int")?;p.expect(Tok::LBrace,"'{'")?;p.word("return")?;p.word(&loan)?;
+    if p.eat(Tok::Dot){p.word("get")?;p.expect(Tok::LParen,"'('")?;p.word(&index)?;p.expect(Tok::RParen,"')'")?;}
+    else {p.expect(Tok::LBracket,"'['")?;p.word(&index)?;p.expect(Tok::RBracket,"']'")?;}
+    p.expect(Tok::Semi,"';'")?;p.expect(Tok::RBrace,"'}'")?;
+    p.word("pub")?;p.word("fnc")?;p.word("main")?;
+    p.expect(Tok::LParen,"'('")?;p.expect(Tok::RParen,"')'")?;
+    if !p.eat(Tok::Colon){p.expect(Tok::Arrow,"return type")?;}
+    p.word("int")?;p.expect(Tok::LBrace,"'{'")?;
+    p.word("val")?;p.word("Array")?;p.expect(Tok::Lt,"'<'")?;p.word("int")?;
+    p.expect(Tok::Gt,"'>'")?;let owner=name(p)?;
+    if owner==helper {return Err(error(p.pos(),"E_DUPLICATE","owner shadows helper"));}
+    p.expect(Tok::Assign,"'='")?;p.expect(Tok::LBracket,"'['")?;
+    let mut values=Vec::new();
+    if !p.eat(Tok::RBracket){
+        loop{
+            if values.len()>=MAX_SCALAR_CELLS {return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar Array exceeds 32 cells"));}
+            values.push(scalar_literal(p)?);
+            if p.eat(Tok::RBracket){break;}
+            p.expect(Tok::Comma,"','")?;if p.eat(Tok::RBracket){break;}
+        }
+    }
+    p.expect(Tok::Semi,"';'")?;p.word("return")?;p.word(&helper)?;
+    p.expect(Tok::LParen,"'('")?;p.word("rt")?;p.word("borrow")?;p.word(&owner)?;
+    p.expect(Tok::Comma,"','")?;let arg=scalar_literal(p)?;
+    p.expect(Tok::RParen,"')'")?;p.expect(Tok::Semi,"';'")?;
+    p.expect(Tok::RBrace,"'}'")?;
+    if *p.peek()!=Tok::Eof {return Err(unsupported(p.pos(),"additional source in closed loan profile"));}
+    let len=values.len();
+    let mut caller=vec![TStmt::Set(0,TE{e:TExpr::CollectionAlloc(((len+1)*8) as u32),ty:Type::Array(0)}),write(0,i64_const(len as i64))];
+    for (i,v) in values.into_iter().enumerate(){caller.push(write(((i+1)*8) as u32,i64_const(v)));}
+    caller.push(TStmt::Return(Some(TE{e:TExpr::Call(0,vec![loc(),i64_const(arg)]),ty:Type::Int})));
+    // Params occupy slots 0 and 1; the bounds error uses scratch locals 2 and 3.
+    let callee=vec![scalar_dispatch(len,None,2,3),TStmt::Unreachable];
+    Ok(TProgram{
+        funcs:vec![
+            TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![Type::Str,Type::Error],body:callee},
+            TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
+        ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
+        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),heap:true,globals:vec![],actors:vec![],
+        strings:true,guest_eh:true,raise_tag:false,catch_depth:false,
+    })
+}
+
+// Closed fresh-owner return: no arguments, aliases, forwarding or escaping
+// array result beyond main's local binding. Allocation remains the existing
+// guest heap profile; this does not establish prompt reclamation or general
+// move checking. The only transfer is the final return of the fresh owner.
+fn owned_array_return_candidate(toks:&[Token])->bool{
+    let w=|i:usize,s:&str|matches!(toks.get(i).map(|t|&t.tok),Some(Tok::Ident(n)) if n==s);
+    let t=|i:usize,x:Tok|toks.get(i).is_some_and(|v|v.tok==x);
+    w(0,"fnc") && t(2,Tok::LParen) && t(3,Tok::RParen)
+        && (t(4,Tok::Colon)||t(4,Tok::Arrow)) && w(5,"Array")
+        && t(6,Tok::Lt)&&w(7,"int")&&t(8,Tok::Gt)
+}
+fn owned_array_return(p:&mut Parser<'_>)->Result<TProgram,Diagnostic>{
+    fn name(p:&mut Parser<'_>)->Result<String,Diagnostic>{
+        let pos=p.pos();let n=p.ident()?;
+        if n=="_"||n=="main"||crate::parser::is_reserved(&n)
+            ||crate::check::reserved_top_level_function_name(&n){
+            return Err(error(pos,"E_RESERVED","invalid closed owner binding"));
+        }
+        Ok(n)
+    }
+    fn array_type(p:&mut Parser<'_>)->Result<(),Diagnostic>{
+        p.word("Array")?;p.expect(Tok::Lt,"'<'")?;p.word("int")?;p.expect(Tok::Gt,"'>'")
+    }
+    p.word("fnc")?;let helper=name(p)?;
+    p.expect(Tok::LParen,"'('")?;p.expect(Tok::RParen,"')'")?;
+    if !p.eat(Tok::Colon){p.expect(Tok::Arrow,"return type")?;}
+    array_type(p)?;p.expect(Tok::LBrace,"'{'")?;
+    p.word("val")?;array_type(p)?;let owner=name(p)?;
+    if owner==helper{return Err(error(p.pos(),"E_DUPLICATE","owner shadows helper"));}
+    p.expect(Tok::Assign,"'='")?;p.expect(Tok::LBracket,"'['")?;
+    let mut values=Vec::new();
+    if !p.eat(Tok::RBracket){
+        loop{
+            if values.len()>=MAX_SCALAR_CELLS{return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar Array exceeds 32 cells"));}
+            values.push(scalar_literal(p)?);
+            if p.eat(Tok::RBracket){break;}
+            p.expect(Tok::Comma,"','")?;if p.eat(Tok::RBracket){break;}
+        }
+    }
+    p.expect(Tok::Semi,"';'")?;p.word("return")?;
+    p.word("rt")?;p.word("take")?;p.word(&owner)?;
+    p.expect(Tok::Semi,"';'")?;p.expect(Tok::RBrace,"'}'")?;
+    let len=values.len();
+    let mut callee=vec![TStmt::Set(0,TE{e:TExpr::CollectionAlloc(((len+1)*8) as u32),ty:Type::Array(0)}),write(0,i64_const(len as i64))];
+    for(i,v)in values.into_iter().enumerate(){callee.push(write(((i+1)*8)as u32,i64_const(v)));}
+    callee.push(TStmt::Return(Some(loc())));
+    p.word("pub")?;p.word("fnc")?;p.word("main")?;
+    p.expect(Tok::LParen,"'('")?;p.expect(Tok::RParen,"')'")?;
+    if !p.eat(Tok::Colon){p.expect(Tok::Arrow,"return type")?;}
+    p.word("int")?;p.expect(Tok::LBrace,"'{'")?;
+    p.word("val")?;array_type(p)?;let received=name(p)?;
+    if received==helper{return Err(error(p.pos(),"E_DUPLICATE","receiver shadows helper"));}
+    p.expect(Tok::Assign,"'='")?;p.word(&helper)?;
+    p.expect(Tok::LParen,"'('")?;p.expect(Tok::RParen,"')'")?;p.expect(Tok::Semi,"';'")?;
+    let mut caller=vec![TStmt::Set(0,TE{e:TExpr::Call(0,vec![]),ty:Type::Array(0)})];
+    let mut writes=0;
+    while !matches!(p.peek(),Tok::Ident(n) if n=="return"){
+        if writes==MAX_SCALAR_WRITES{return Err(error(p.pos(),"E_SOURCE_LIMIT","scalar Array exceeds 128 writes"));}
+        p.word(&received)?;
+        let offset=scalar_cell_offset(p,len)?;
+        p.expect(Tok::Assign,"'='")?;let value=scalar_literal(p)?;
+        p.expect(Tok::Semi,"';'")?;caller.push(write(offset,i64_const(value)));writes+=1;
+    }
+    p.word("return")?;p.word(&received)?;
+    let offset=if p.eat(Tok::Dot){p.word("size")?;0}else{scalar_cell_offset(p,len)?};
+    caller.push(TStmt::Return(Some(cell(offset))));
+    p.expect(Tok::Semi,"';'")?;p.expect(Tok::RBrace,"'}'")?;
+    if *p.peek()!=Tok::Eof{return Err(unsupported(p.pos(),"additional source in closed owner return"));}
+    Ok(TProgram{
+        funcs:vec![
+            TFunc{name:helper,params:vec![],ret:Type::Array(0),locals:vec![Type::Array(0)],body:callee},
+            TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
+        ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],data:vec![],
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+    })
+}
+
 /// If the source requests the strictly supported fixed-scalar struct+Array
 /// profile, build and return its checked, typed program. All other sources
 /// remain on the existing production parser and reject unsupported syntax.
 pub fn try_lower(toks: &[Token]) -> Result<Option<TProgram>, Diagnostic> {
+    if owned_array_return_candidate(toks) { return owned_array_return(&mut Parser::new(toks)).map(Some); }
+    if borrowed_array_read_candidate(toks) { return borrowed_array_read(&mut Parser::new(toks)).map(Some); }
     if scalar_array_candidate(toks) {
         return build_scalar_array(&mut Parser::new(toks)).map(Some);
     }

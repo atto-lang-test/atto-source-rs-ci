@@ -1,6 +1,8 @@
 // Fail-closed, bounded subset of Oreslang. Not a general Oreslang parser.
 #[path = "frontend/attached_scalar_values.rs"]
 pub(crate) mod attached_scalar_values;
+#[path = "frontend/unary_session.rs"]
+mod unary_session;
 #[path = "closed_option.rs"]
 mod closed_option;
 #[path = "ordered_scalar_helpers.rs"]
@@ -371,6 +373,7 @@ pub(crate) struct Parser<'a> {
     mutex_scan: bool,
     pub(crate) strict_fixed_arrays: bool,
     pub(crate) closed_growing_array_profile: bool,
+    protocol_client: bool,
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
@@ -492,6 +495,7 @@ impl<'a> Parser<'a> {
             mutex_scan,
             strict_fixed_arrays: false,
             closed_growing_array_profile: false,
+            protocol_client: false,
             closed_option_profile: false,
             reusable_slot_profile: false,
             point_placement_profile: false,
@@ -1065,7 +1069,8 @@ impl<'a> Parser<'a> {
         } else if first == b'!' && b.get(self.pos) != Some(&b'=') {
             // Bang invocation is not a runtime scalar call.
             return Err("CRANELIFT_MACRO_EXPANDER_REQUIRED: bang invocation requires compile-time macro expansion before AOT/CLIF; no runtime/JIT fallback".into());
-        } else if ((self.closed_option_profile
+        } else if ((self.protocol_client
+            || self.closed_option_profile
             || self.attached_struct_target
             || self.conditional_ternary
             || self.ordinary_bool_profile)
@@ -3462,7 +3467,7 @@ impl<'a> Parser<'a> {
             // Preserve the generic declaration-denial category for existing
             // clients, but make the unsupported protocol runtime explicit.
             if kind == "protocol" {
-                return Err("DECL_KIND_UNSUPPORTED: E_PROTOCOL_RUNTIME_UNSUPPORTED: typed protocol graph, affine authority and reply lowering are not verified in scalar Cranelift".into());
+                return Err(unary_session::denial(self));
             }
             if kind == "singleton" {
                 return Err("DECL_KIND_UNSUPPORTED: ORES-SINGLETON-UNSUPPORTED: singleton requires compiler-resolved application-domain identity, once-only immutable publication and guarded unique-owner RW lowering; scalar Cranelift cannot provide it".into());

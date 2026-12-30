@@ -1,0 +1,15 @@
+// Final fields • compute rectangle area
+define class Rectangle as
+  final int width;
+  final int height;
+  constructor(int width, int height) {
+    self.width = width;
+    self.height = height;
+  }
+  pub area(): int { return self.width * self.height; }
+end
+
+pub fnc main(): int {
+  val panel = new Rectangle(6, 9);
+  return panel.area();
+}

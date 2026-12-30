@@ -1,13 +1,12 @@
-// DESIGN PATTERN — unverified teaching example
-// Visitor: Double dispatch: an element accepts a visitor which performs the operation.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Visitor: A number node delegates evaluation to a concrete visitor.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define interface Visitor as
   mtd visit_number(int value): int;
 end
 define class NumberNode as
-  int value: 21
-  pub accept(Visitor visitor): int { return visitor.visit_number(self.value); }
+  pub accept(Evaluate visitor): int { return visitor.visit_number(21); }
 end
 define class Evaluate implements Visitor as
   pub visit_number(int value): int { return value * 2; }

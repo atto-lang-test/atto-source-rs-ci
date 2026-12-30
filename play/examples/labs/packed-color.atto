@@ -1,0 +1,8 @@
+// Binary data • unpack RGB channels
+pub fnc main(): int {
+  val rgb = 0b000100010010001000110011;
+  val red = (rgb >>> 16) & 255;
+  val green = (rgb >>> 8) & 255;
+  val blue = rgb & 255;
+  return red + green + blue;
+}

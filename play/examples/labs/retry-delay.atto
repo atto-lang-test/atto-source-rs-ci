@@ -1,0 +1,12 @@
+// Guarded match • backoff by attempt
+fnc delay(int attempt): int {
+  return match attempt over
+    on 0 -> 25,
+    on n when n > 2 -> 100,
+    on _ -> 50
+  end;
+}
+
+pub fnc main(): int {
+  return delay(0) + delay(3);
+}

@@ -1,7 +1,7 @@
 // LANGUAGE PREVIEW — compiles and runs in this browser playground.
 // Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
 // Cross-backend DESIGN PREVIEW: && and || are short-circuiting bool operations.
-// The ^^ token remains reserved by Atto; use Xor(a,b) for executable XOR.
+// Integer ^^ is bitwise XOR in the target contract. Use Xor(a,b) for bool.
 // Other backend/compiler parity and public-pinned Wasm deployment are separate.
 // And(a,b), Or(a,b), Xor(a,b) are browser-v2 compatibility functions.
 pub fnc main(): int {

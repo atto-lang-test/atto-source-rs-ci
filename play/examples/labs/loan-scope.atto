@@ -1,0 +1,18 @@
+// Borrow • write after a scoped reader
+define class Stock as
+  pub let int units = 12;
+  pub count(): int { return self.units; }
+end
+
+pub fnc main(): int {
+  let stock = new Stock();
+  block {
+    val reader = borrow! stock;
+    if reader.count() < 3 then return -1; fi
+  }
+  block {
+    val writer = borrow! mut stock;
+    writer.units = 9;
+  }
+  return stock.count();
+}

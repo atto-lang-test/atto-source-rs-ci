@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
-// Strategy: Select an interchangeable algorithm through a strategy interface.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Strategy: Choose between two concrete implementations of the same strategy contract.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define interface Strategy as
   mtd apply(int value): int;
@@ -8,5 +8,16 @@ end
 define class Double implements Strategy as
   pub apply(int value): int { return value * 2; }
 end
-fnc run(Strategy strategy, int value): int { return strategy.apply(value); }
-pub fnc main(): int { return run(new Double(), 21); }
+define class Increment implements Strategy as
+  pub apply(int value): int { return value + 1; }
+end
+// Static dispatch on each branch keeps the two concrete types separate.
+fnc run(bool scale, int value): int {
+  if scale then
+    val twice = new Double();
+    return twice.apply(value);
+  fi
+  val step = new Increment();
+  return step.apply(value);
+}
+pub fnc main(): int { return run(true, run(false, 20)); }

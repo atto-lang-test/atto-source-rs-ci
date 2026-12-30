@@ -1,6 +1,6 @@
-// DESIGN PATTERN — unverified teaching example
+// DESIGN PATTERN — pinned browser guest
 // Factory Method: Creator delegates construction to a specialized creator.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
 
 define interface Creator as
   mtd create(): int;
@@ -8,5 +8,6 @@ end
 define class AnswerCreator implements Creator as
   pub create(): int { return 42; }
 end
-fnc use_creator(Creator creator): int { return creator.create(); }
+// Use a concrete parameter here. The pinned compiler rejects interface-typed parameters.
+fnc use_creator(AnswerCreator creator): int { return creator.create(); }
 pub fnc main(): int { return use_creator(new AnswerCreator()); }

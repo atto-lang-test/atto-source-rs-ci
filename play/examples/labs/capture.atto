@@ -1,0 +1,9 @@
+// Lambda • capture an immutable offset
+pub fnc main(): int {
+  val offset = 12;
+  val translate = |x| : int -> x + offset;
+  block {
+    val offset = 99;
+    return translate(20);
+  }
+}

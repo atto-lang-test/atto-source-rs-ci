@@ -1064,3 +1064,128 @@ fn file_local_module_native_visibility_and_namespace() {
         }
     }
 }
+
+#[test]
+fn declared_path_dependency_export_executes_the_real_module() {
+    let project = Project::new();
+    project.write(
+        "app/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.app"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.provider" = { path = "../provider" }
+"#,
+    );
+    project.write(
+        "provider/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.provider"
+version = "1.0.0"
+[namespaces]
+"routing.api" = "src/router.atto"
+[exports]
+"public/router" = "routing.api"
+"#,
+    );
+    project.write(
+        "provider/src/router.atto",
+        "namespace routing.api;\ndefine pub module router as\n\
+           pub fnc twice(int n): int { return n * 2; }\n\
+           fnc private_helper(int n): int { return n + 1; }\n\
+         end\n",
+    );
+    let entry = project.write(
+        "app/main.atto",
+        "import module router as route from pkg '@acme.demo.provider/public/router';\n\
+         pub fnc main(): int { return route.twice(21); }\n",
+    );
+    let native = invoke("run", &entry);
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, b"42\n");
+    let object = invoke("emit-object", &entry);
+    assert!(
+        object.status.success(),
+        "{}",
+        String::from_utf8_lossy(&object.stderr)
+    );
+    let object_path = project.base.join("linked-package.o");
+    fs::write(&object_path, object.stdout).unwrap();
+    let host = project.write("host.c", "#include <stdint.h>\nextern int32_t oreslang_scalar_entry(int64_t,int64_t,int64_t,int64_t,int64_t*);\nint main(void) { int64_t value = -1; return oreslang_scalar_entry(0,0,0,0,&value) != 0 || value != 42; }\n");
+    for optimization in ["-O0", "-O2"] {
+        let executable = project.base.join(format!("package-{optimization}"));
+        let link = Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", optimization])
+            .arg(&host)
+            .arg(&object_path)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            link.status.success(),
+            "{}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        assert!(Command::new(executable).status().unwrap().success());
+    }
+    for (name, source, diagnostic) in [
+        (
+            "undeclared",
+            "import module router from pkg \"@acme.demo.other/public/router\";",
+            "E_PACKAGE_UNDECLARED",
+        ),
+        (
+            "private-path",
+            "import module router from pkg \"@acme.demo.provider/src/router.atto\";",
+            "E_PACKAGE_NAMESPACE",
+        ),
+        (
+            "wrong-module",
+            "import module other from pkg \"@acme.demo.provider/public/router\";",
+            "E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING",
+        ),
+        (
+            "relative-escape",
+            "import module router from \"../provider/src/router.atto\";",
+            "E_LINK_OUTSIDE_PACKAGE",
+        ),
+    ] {
+        let path = project.write(
+            &format!("app/{name}.atto"),
+            &format!("{source}\npub fnc main(): int {{ return 42; }}\n"),
+        );
+        reject_all(&path, diagnostic);
+    }
+    let private = project.write("app/private.atto", "import module router from pkg \"@acme.demo.provider/public/router\";\npub fnc main(): int { return router.private_helper(41); }\n");
+    reject_all(&private, "E_LINK_");
+}
+
+#[test]
+fn package_graph_rejects_unused_cycles_before_import_execution() {
+    let project = Project::new();
+    project.write(
+        "app/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.app"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.provider" = { path = "../provider" }
+"#,
+    );
+    project.write(
+        "provider/.atto.pkg.toml",
+        r#"[package]
+name = "@acme.demo.provider"
+version = "1.0.0"
+[dependencies]
+"@acme.demo.app" = { path = "../app" }
+"#,
+    );
+    let path = project.write("app/main.atto", "import module router from pkg \"@acme.demo.provider/public/router\";\npub fnc main(): int { return 42; }\n");
+    reject_all(&path, "E_PACKAGE_CYCLE");
+}

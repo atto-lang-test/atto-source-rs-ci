@@ -605,6 +605,13 @@ fn run() -> Result<(), String> {
             return Err("E_LINK_ISOLATE_UNSUPPORTED".into());
         }
         let functions = module_link::parse(&path, linked_source)?;
+        if mode == "emit-object" {
+            // The resolved scalar import graph is complete. Apply the same
+            // checked native ABI used by standalone closed scalar graphs.
+            linked_native::validate(&functions)?;
+            let object = linked_native::emit_closed_object(&functions)?;
+            return std::io::stdout().lock().write_all(&object).map_err(|e| e.to_string());
+        }
         return run_linked_native(&mode, &values, &functions);
     }
     // A valid standalone multi-function .atto translation unit must reach the
@@ -650,7 +657,7 @@ fn run() -> Result<(), String> {
                     || functional_pipelines::requires_closed_conditional_lowering(&functions))))
     {
         // Closed standalone graphs may use the same fully validated object
-        // emitter as conditional-return graphs. Imported graphs remain separate.
+        // emitter as conditional-return graphs.
         if mode == "emit-object" {
             // Named scalar calls share the checked binder/emitter with JIT.
             // Retain the existing source tuple/pattern AOT boundary.

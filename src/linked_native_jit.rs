@@ -154,6 +154,7 @@ mod tests {
             kind: LinkedImportKind::Function,
             exported_name: "twice".into(),
             local_name: "twice".into(),
+            expected_namespace: None,
             source: helper.into(),
         }])
             .expect("parse declared helper graph")
@@ -281,6 +282,7 @@ mod tests {
                 kind: LinkedImportKind::Function,
                 exported_name: "twice".into(),
                 local_name: "twice".into(),
+                expected_namespace: None,
                 source: module.into(),
             }],
         )

@@ -1389,6 +1389,7 @@ pub(crate) struct LinkedUnit {
     pub(crate) kind: LinkedImportKind,
     pub(crate) exported_name: String,
     pub(crate) local_name: String,
+    pub(crate) expected_namespace: Option<String>,
     pub(crate) source: String,
 }
 
@@ -1414,6 +1415,7 @@ pub(crate) fn parse_linked_native(entry: &str, units: &[LinkedUnit]) -> Result<V
             kind,
             exported_name: requested,
             local_name: local,
+            expected_namespace,
             source: text,
         } = unit;
         if reserved_sum_name(requested) || reserved_sum_name(local) {
@@ -1427,6 +1429,19 @@ pub(crate) fn parse_linked_native(entry: &str, units: &[LinkedUnit]) -> Result<V
             module_aliases.insert(local.clone());
             let prefix = format!("$module_{index}");
             let mut parser = Parser::with_scope(text, LINKED_MAX_ARITY, LinkScope::Module(&prefix))?;
+            if let Some(namespace) = expected_namespace {
+                parser.eat("use");
+                parser.need("namespace").map_err(|_| "E_PACKAGE_NAMESPACE: exported file must declare its namespace")?;
+                let mut actual = parser.name()?;
+                while parser.eat(".") {
+                    actual.push('.');
+                    actual.push_str(&parser.name()?);
+                }
+                parser.need(";")?;
+                if actual != *namespace {
+                    return Err("E_PACKAGE_NAMESPACE: exported file declares a different namespace".into());
+                }
+            }
             parser.need("define")?;
             if !parser.eat("pub") {
                 return Err("E_LINK_EXPORT_NOT_PUBLIC_OR_MISSING".into());

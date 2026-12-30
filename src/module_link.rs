@@ -1,12 +1,12 @@
 //! Bounded, explicitly-authorized source graph for the trusted scalar JIT.
-//! This is NOT a general Atto package resolver or a native tenant sandbox.
+//! Declared path dependencies are admitted for the linked scalar profile.
 //! No fallback to ambient ORES_PATHS, user directories, or arbitrary imports.
 use crate::frontend::{line_break_width, quoted_source::scan_quoted, skip_block_comment};
 use crate::functional_pipelines;
 use crate::functional_pipelines::{Fn as ScalarFn, LinkedImportKind, LinkedUnit};
 use crate::open_source_file;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -14,12 +14,15 @@ const MAX_IMPORTS: usize = 8;
 const MAX_MODULE_BYTES: u64 = 16 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SPECIFIER_BYTES: usize = 256;
+const MAX_PACKAGES: usize = 128;
+const MAX_PACKAGE_DEPTH: usize = 32;
 
 struct NamedImport {
     kind: LinkedImportKind,
     exported_name: String,
     local_name: String,
     specifier: String,
+    package: bool,
 }
 
 fn valid_identifier(text: &str) -> bool {
@@ -36,7 +39,10 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     let remainder = line.strip_prefix("import ").ok_or("E_LINK_IMPORT_SYNTAX")?;
     let (kind, remainder) = match remainder.strip_prefix("module ") {
         Some(selector) => (LinkedImportKind::Module, selector),
-        None => (LinkedImportKind::Function, remainder),
+        None => (
+            LinkedImportKind::Function,
+            remainder.strip_prefix("fnc ").unwrap_or(remainder),
+        ),
     };
     let (name, path) = remainder
         .split_once(" from ")
@@ -50,14 +56,31 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
     {
         return Err("E_PIPE_TAGGED_SUM_UNSUPPORTED: typed Option/Result/trap is unsupported by the Cranelift scalar backend".into());
     }
-    let raw = path
+    let (package, path) = match path.strip_prefix("pkg ") {
+        Some(selector) => (true, selector),
+        None => (false, path),
+    };
+    if package && kind != LinkedImportKind::Module {
+        return Err("E_LINK_PACKAGE_SELECTOR_UNSUPPORTED".into());
+    }
+    let literal = path.strip_suffix(';').ok_or("E_LINK_IMPORT_SYNTAX")?.trim();
+    let raw = literal
         .strip_prefix('"')
-        .and_then(|p| p.strip_suffix("\";"))
+        .and_then(|p| p.strip_suffix('"'))
+        .or_else(|| {
+            if package {
+                literal
+                    .strip_prefix('\'')
+                    .and_then(|p| p.strip_suffix('\''))
+            } else {
+                None
+            }
+        })
         .ok_or("E_LINK_IMPORT_SYNTAX")?;
-    if raw.contains('"') || raw.len() > MAX_SPECIFIER_BYTES {
+    if raw.contains(['"', '\'']) || raw.len() > MAX_SPECIFIER_BYTES {
         return Err("E_LINK_PATH_SYNTAX".into());
     }
-    if kind == LinkedImportKind::Module {
+    if kind == LinkedImportKind::Module && !package {
         let local = raw.trim_start_matches("./").trim_start_matches("../");
         let local = local
             .strip_prefix("+/")
@@ -76,6 +99,7 @@ fn parse_import_line(line: &str) -> Result<NamedImport, String> {
         exported_name: exported_name.to_owned(),
         local_name: local_name.to_owned(),
         specifier: raw.to_owned(),
+        package,
     })
 }
 
@@ -300,6 +324,10 @@ struct PackageRoot {
     directory: PathBuf,
     source_roots: Vec<PathBuf>,
     canonical: bool,
+    name: String,
+    dependencies: HashMap<String, String>,
+    namespaces: HashMap<String, String>,
+    exports: HashMap<String, String>,
 }
 
 impl PackageRoot {
@@ -320,7 +348,14 @@ fn parse_canonical_manifest(source: &str, directory: &Path) -> Result<PackageRoo
     if document.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "schema_version" | "package" | "project" | "source" | "entrypoints"
+            "schema_version"
+                | "package"
+                | "project"
+                | "source"
+                | "entrypoints"
+                | "dependencies"
+                | "namespaces"
+                | "exports"
         )
     }) {
         return Err("E_LINK_MANIFEST_PROFILE_UNSUPPORTED".into());
@@ -343,20 +378,20 @@ fn parse_canonical_manifest(source: &str, directory: &Path) -> Result<PackageRoo
         .get("name")
         .and_then(toml::Value::as_str)
         .ok_or(INVALID)?;
-    let valid_name_part = |text: &str| {
-        !text.is_empty()
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    };
-    let valid_name = if let Some(scoped) = name.strip_prefix('@') {
-        let parts: Vec<_> = scoped.split('/').collect();
-        package.is_some() && parts.len() == 3 && parts.into_iter().all(valid_name_part)
-    } else {
-        valid_name_part(name)
-    };
-    if !valid_name {
+    let valid_local_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if !(valid_local_name || package.is_some() && valid_scoped_name(name)) {
         return Err(INVALID.into());
+    }
+    if valid_scoped_name(name)
+        && !identity
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .is_some_and(valid_version)
+    {
+        return Err("E_PACKAGE_MANIFEST: expected exact package version".into());
     }
     if let Some(package) = package {
         require_manifest_identity(package, false)?;
@@ -394,10 +429,67 @@ fn parse_canonical_manifest(source: &str, directory: &Path) -> Result<PackageRoo
     if source_roots.is_empty() {
         source_roots.push(directory.to_path_buf());
     }
+    let mut dependencies = HashMap::new();
+    if let Some(table) = read_table("dependencies")? {
+        if !valid_scoped_name(name) {
+            return Err(
+                "E_PACKAGE_MANIFEST: declared dependencies require a scoped package".into(),
+            );
+        }
+        for (dependency, value) in table {
+            if !valid_scoped_name(dependency) {
+                return Err("E_PACKAGE_MANIFEST: invalid dependency name".into());
+            }
+            let path_table = value
+                .as_table()
+                .ok_or("E_LINK_PACKAGE_VERSION_UNSUPPORTED")?;
+            let path = path_table
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .filter(|_| path_table.len() == 1)
+                .ok_or("E_LINK_PACKAGE_VERSION_UNSUPPORTED")?;
+            dependency_directory(directory, path)?;
+            dependencies.insert(dependency.clone(), path.to_owned());
+        }
+    }
+    let mut namespaces = HashMap::new();
+    if let Some(table) = read_table("namespaces")? {
+        for (namespace, value) in table {
+            if !namespace.split('.').all(valid_identifier) {
+                return Err("E_PACKAGE_NAMESPACE: invalid namespace name".into());
+            }
+            let path = value.as_str().ok_or(INVALID)?;
+            let path = if path.ends_with('/') {
+                format!("{path}namespace.atto")
+            } else {
+                path.to_owned()
+            };
+            checked_path_suffix(&path)?;
+            if namespaces.values().any(|existing| existing == &path) {
+                return Err("E_PACKAGE_NAMESPACE: duplicate namespace entry file".into());
+            }
+            namespaces.insert(namespace.clone(), path);
+        }
+    }
+    let mut exports = HashMap::new();
+    if let Some(table) = read_table("exports")? {
+        for (subpath, value) in table {
+            checked_relative_path(subpath)?;
+            let namespace = value.as_str().ok_or(INVALID)?;
+            if namespace == "default" || !namespaces.contains_key(namespace) {
+                return Err("E_PACKAGE_NAMESPACE: unknown exported namespace".into());
+            }
+            exports.insert(subpath.clone(), namespace.to_owned());
+        }
+    }
     Ok(PackageRoot {
         directory: directory.to_path_buf(),
         source_roots,
         canonical: true,
+        name: name.to_owned(),
+        dependencies,
+        namespaces,
+        exports,
     })
 }
 
@@ -438,6 +530,10 @@ fn package_root(entry: &Path) -> Result<PackageRoot, String> {
                     source_roots: vec![directory.clone()],
                     directory,
                     canonical: false,
+                    name: String::new(),
+                    dependencies: HashMap::new(),
+                    namespaces: HashMap::new(),
+                    exports: HashMap::new(),
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -519,6 +615,123 @@ fn resolve_import(entry: &Path, root: &PackageRoot, spec: &str) -> Result<PathBu
     Ok(candidate)
 }
 
+fn valid_scoped_name(name: &str) -> bool {
+    name.strip_prefix('@').is_some_and(|name| {
+        let mut count = 0;
+        for part in name.split('.') {
+            count += 1;
+            let bytes = part.as_bytes();
+            if bytes.is_empty()
+                || bytes.len() > 64
+                || !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+                || !bytes.iter().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+            {
+                return false;
+            }
+        }
+        count == 3
+    })
+}
+
+fn valid_version(version: &str) -> bool {
+    let parts = version.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 9
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+        })
+}
+
+fn dependency_directory(directory: &Path, path: &str) -> Result<PathBuf, String> {
+    // Path dependency declarations may name a sibling using leading ../.
+    // Never normalize an interior component followed by ..: that could hide
+    // a symlink. The existing descriptor-relative no-follow reader checks
+    // every component of the resulting absolute manifest/source path.
+    let mut base = directory.to_path_buf();
+    let mut tail = path.strip_prefix("./").unwrap_or(path);
+    while let Some(next) = tail.strip_prefix("../") {
+        if !base.pop() {
+            return Err("E_PACKAGE_PATH: parent traversal escapes filesystem root".into());
+        }
+        tail = next;
+    }
+    let suffix = checked_relative_path(tail)?;
+    Ok(base.join(suffix))
+}
+
+fn collect_path_dependencies(
+    owner: &PackageRoot,
+    packages: &mut HashMap<String, PackageRoot>,
+    visiting: &mut HashSet<String>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_PACKAGE_DEPTH || !visiting.insert(owner.name.clone()) {
+        return Err("E_PACKAGE_CYCLE: cyclic or over-deep dependency graph".into());
+    }
+    for (name, path) in &owner.dependencies {
+        if visiting.contains(name) {
+            return Err("E_PACKAGE_CYCLE: path dependency cycle".into());
+        }
+        let directory = dependency_directory(&owner.directory, path)?;
+        if let Some(known) = packages.get(name) {
+            if known.directory != directory {
+                return Err("E_PACKAGE_DUPLICATE: package name resolves to multiple roots".into());
+            }
+            continue;
+        }
+        if packages.len() + visiting.len() >= MAX_PACKAGES {
+            return Err("E_PACKAGE_LIMIT: dependency graph is too large".into());
+        }
+        let manifest_path = directory.join(".atto.pkg.toml");
+        let text = load_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
+        let dependency = parse_canonical_manifest(&text, &directory)?;
+        if dependency.name != *name {
+            return Err(
+                "E_PACKAGE_NAME: declared dependency identity does not match manifest".into(),
+            );
+        }
+        collect_path_dependencies(&dependency, packages, visiting, depth + 1)?;
+        packages.insert(name.clone(), dependency);
+    }
+    visiting.remove(&owner.name);
+    Ok(())
+}
+
+fn resolve_package_export(
+    importer: &PackageRoot,
+    packages: &HashMap<String, PackageRoot>,
+    selector: &str,
+) -> Result<(PathBuf, String), String> {
+    let (name, subpath) = selector
+        .split_once('/')
+        .ok_or("E_PACKAGE_NAMESPACE: module selector requires an exported subpath")?;
+    if !valid_scoped_name(name) || !importer.dependencies.contains_key(name) {
+        return Err("E_PACKAGE_UNDECLARED: package dependency must be declared".into());
+    }
+    checked_relative_path(subpath)?;
+    let package = packages
+        .get(name)
+        .ok_or("E_PACKAGE_MISSING: package graph entry is missing")?;
+    let namespace = package
+        .exports
+        .get(subpath)
+        .ok_or("E_PACKAGE_NAMESPACE: subpath is not exported")?;
+    let source = package
+        .namespaces
+        .get(namespace)
+        .ok_or("E_PACKAGE_NAMESPACE: export namespace is missing")?;
+    let target = package.directory.join(source);
+    package.admit_source(&target)?;
+    require_no_nested_manifest(&package.directory, &target)?;
+    Ok((target, namespace.clone()))
+}
+
 /// Link explicitly named public scalar helpers and modules in a manifest-backed
 /// single-package source graph. The resulting validated graph is lowered
 /// to separate native Cranelift helper functions by the linked ABI builder.
@@ -538,14 +751,22 @@ pub fn parse(entry_path: &Path, source: ImportHeader<'_>) -> Result<Vec<ScalarFn
     let entry = absolute_entry(entry_path)?;
     let root = package_root(&entry)?;
     root.admit_source(&entry)?;
+    let mut packages = HashMap::new();
+    collect_path_dependencies(&root, &mut packages, &mut HashSet::new(), 0)?;
     let mut units = Vec::with_capacity(imports.len());
     for import in imports {
-        let path = resolve_import(&entry, &root, &import.specifier)?;
+        let (path, namespace) = if import.package {
+            let (path, namespace) = resolve_package_export(&root, &packages, &import.specifier)?;
+            (path, Some(namespace))
+        } else {
+            (resolve_import(&entry, &root, &import.specifier)?, None)
+        };
         let text = load_bounded(&path, MAX_MODULE_BYTES)?;
         units.push(LinkedUnit {
             kind: import.kind,
             exported_name: import.exported_name,
             local_name: import.local_name,
+            expected_namespace: namespace,
             source: text,
         });
     }
@@ -578,14 +799,21 @@ mod tests {
     #[test]
     fn import_offsets_follow_lexical_line_boundaries() {
         for newline in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"] {
-            let input = format!("import a from \"./a.atto\";{newline}import b from \"./b.atto\";{newline}val text = `hello{newline}import c from \"./c.atto\";{newline}world`;");
+            let input = format!(
+                "import a from \"./a.atto\";{newline}import b from \"./b.atto\";{newline}val text = `hello{newline}import c from \"./c.atto\";{newline}world`;"
+            );
             let scanned = source_with_import_header(&input).unwrap().unwrap();
             let (body, imports) = split_entry(scanned).unwrap();
             assert_eq!(imports.len(), 2);
             assert!(body.contains("import c from"));
-            let late = format!("import a from \"./a.atto\";{newline}val x = 1;{newline}import b from \"./b.atto\";");
+            let late = format!(
+                "import a from \"./a.atto\";{newline}val x = 1;{newline}import b from \"./b.atto\";"
+            );
             let scanned = source_with_import_header(&late).unwrap().unwrap();
-            assert_eq!(split_entry(scanned).err().as_deref(), Some("E_LINK_IMPORT_ORDER"));
+            assert_eq!(
+                split_entry(scanned).err().as_deref(),
+                Some("E_LINK_IMPORT_ORDER")
+            );
         }
     }
 
@@ -612,7 +840,11 @@ mod tests {
     }
     #[test]
     fn duplicate_import_names_and_missing_imports_are_rejected() {
-        assert!(source_with_import_header("fnc main(): int { return 42; }").unwrap().is_none());
+        assert!(
+            source_with_import_header("fnc main(): int { return 42; }")
+                .unwrap()
+                .is_none()
+        );
         let duplicate = "import a from \"./lib/a.atto\";\n\nimport a from \"./lib/b.atto\";\n\nfnc main(): int { return 42; }";
         let scanned = source_with_import_header(duplicate).unwrap().unwrap();
         assert!(split_entry(scanned).is_err());

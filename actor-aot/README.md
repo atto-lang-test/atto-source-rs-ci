@@ -27,6 +27,12 @@ ACTOR_BACKEND=llvm17 sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/acto
 ACTOR_BACKEND=cranelift ATTO_COMPILER="$PWD/target/debug/orescranelift" sh "$CONF/fixtures/supervised-actor-v1/check.sh" "$PWD/actor-aot/run.sh"
 ```
 
+The linked program reads `ATTO_WORKERS_MAX_CHILDREN` at startup. The default
+is eight children. A single ASCII digit from 1 through 8 sets a smaller or
+equal limit. Invalid values produce `E_SPAWN_POLICY`. If the entire chain
+cannot fit, the root exits with status 1 and `E_SPAWN_QUOTA` before starting
+any child. This cap applies to one closed group and counts children only.
+
 ## Serial counter extension
 
 The opt-in counter form executes 1–64 ordered rounds on one serial child.

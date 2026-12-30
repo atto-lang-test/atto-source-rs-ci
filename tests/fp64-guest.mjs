@@ -1,12 +1,28 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
-export const backend=process.env.ATTO_LLVM?'LLVM':'WASM';
+assert.ok(!(process.env.ATTO_JS && process.env.ATTO_LLVM));
+export const backend=process.env.ATTO_JS?'JS':process.env.ATTO_LLVM?'LLVM':'WASM';
+const js=backend==='JS'?await import(pathToFileURL(resolve(process.env.ATTO_JS)).href):null;
 const native=backend==='LLVM';
 const compiler=resolve(process.env.ATTO_LLVM||process.env.ATTOC||'target/debug/attoc');
 export function runGuest(dir,source,expected,diagnostic){
+ if(js){
+   if(diagnostic){
+     assert.throws(()=>js.compileBoundedFP64(source),e=>e instanceof SyntaxError&&e.message.includes(diagnostic));
+     return;
+   }
+   const code=js.compileBoundedFP64(source);
+   assert.match(code,/new Float64Array/);
+   const file=join(dir,'guest.mjs');
+   writeFileSync(file,code+'\nconsole.log(String(main()));\n');
+   const result=spawnSync(process.execPath,[file],{encoding:'utf8',timeout:5000});
+   assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
+   assert.equal(result.stdout,String(expected)+'\n');
+   return;
+ }
  const input=join(dir,'guest.atto'),out=join(dir,native?'guest.ll':'guest.wasm');
  writeFileSync(input,source);rmSync(out,{force:true});
  const p=spawnSync(compiler,[input,'-o',out,...(native?['--emit-llvm']:[])],{encoding:'utf8',timeout:30000});

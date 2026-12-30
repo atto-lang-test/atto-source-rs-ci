@@ -122,3 +122,21 @@ therefore emits a native object and fails on its real guest bounds operation.
 The standalone hosted HTTP actor verifier also admits canonical sealed
 scalar state with declared state.write and a synchronous scoped
 critical-write block, alongside its retained historical fixture profile.
+
+The portable Spin replay harness accepts scripts/replay-cranelift-native.py
+as its compiler adapter. Build the compiler checkout first, and pass clean
+compiler and runtime source revisions using these environment variables.
+
+- ATTO_CRANELIFT_REPLAY_COMPILER_ROOT
+- ATTO_CRANELIFT_REPLAY_COMPILER_SHA
+- ATTO_CRANELIFT_REPLAY_RUNTIME_ROOT
+- ATTO_CRANELIFT_REPLAY_RUNTIME_SHA
+
+ATTO_CRANELIFT_REPLAY_COMPILER_BINARY optionally selects the built executable.
+ATTO_CRANELIFT_REPLAY_CACHE chooses an external object and binary receipt
+directory. ATTO_CRANELIFT_REPLAY_SANITIZE=1 selects sanitizer linkage and
+ATTO_ROOT_CARRIERS controls the hosted source scheduler carrier count. The
+adapter compiles every supplied source path with the pinned compiler, resolves
+whether the native object exports the standalone nominal entry or hosted
+source supervisor, links the corresponding verified runtime source, and writes
+source, compiler, object, runtime, and binary hash receipts to its cache.

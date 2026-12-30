@@ -268,6 +268,9 @@ pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
 pub mod mobile_step_v1;
+mod counted_ready;
+/// Explicit closed-world ready-only counted selection, no actor/worker scheduler.
+pub fn compile_counted_ready_v1(source: &str) -> Result<Vec<u8>, Diagnostic> { counted_ready::compile(source) }
 
 pub use diag::{Diagnostic, Pos};
 mod gradual_bounds;
@@ -1886,6 +1889,10 @@ mod abi {
         compile_mode(length, 7, 0)
     }
 
+    /// Explicit closed ready-only counted selection; ordinary compilation unchanged.
+    #[no_mangle]
+    pub extern "C" fn compile_counted_ready_v1(length: i32) -> i32 { compile_mode(length, 9, 0) }
+
     #[cfg(feature = "browser-js-export")]
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
@@ -2034,6 +2041,7 @@ mod abi {
                     })
                 },
                 7 => super::typed_overflow_wasm_v1::compile_browser(source),
+                9 => super::compile_counted_ready_v1(source),
                 #[cfg(feature = "browser-index-export")]
                 3 => index_facts(source, unit),
                 #[cfg(feature = "browser-strict-export")]

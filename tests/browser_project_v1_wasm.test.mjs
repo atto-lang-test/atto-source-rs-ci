@@ -509,3 +509,42 @@ test('editable manifest links and executes every local import kind together',asy
   }
   assert.deepEqual([guests,denials],[36,12]);
 });
+
+test('persistent integer sequences keep prior snapshots and distinguish List from Vector', async () => {
+  const guests = [
+    ['const Vector<int> empty = []; val Vector<int> next = empty.appended(42); return next[0];', 42n],
+    ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; current = current.updated(0,9); return seed[0]+current[0];', 10n],
+    ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
+    ['val List<int> original = [2,3]; val List<int> prefixed = original.prepended(1); val List<int> empty = []; return prefixed[0]+original[0];', 3n],
+    ['let Vector<int> a = [4,8]; val Vector<int> old = a; a = a.updated(0,a[1]); return old[0]+a[0];', 12n],
+  ];
+  const rejected = [
+    'val Vector<int> a = []; return a[0];',
+    'val Vector<int> a = [1]; return a[1];',
+    'val Vector<int> a = [1]; val i = 0; return a[i];',
+    'val Vector<int> a = [1]; a = a.updated(0,2); return a[0];',
+    'let Vector<int> a = [1]; a[0] = 2; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.updated(1,3); return a[0];',
+    'const Vector<int> a = [true]; return 1;',
+    'val n = 42; const Vector<int> a = [n]; return a[0];',
+    'val List<int> a = [1]; val Vector<int> b = a; return b[0];',
+    'let Vector<int> a = [1]; val List<int> b = [2]; a = b; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.prepended(2); return b[0];',
+    'val List<int> a = [1]; return a;',
+    'val Vector<int> a = [' + Array(17).fill(0).join(',') + ']; return a[0];',
+  ];
+  for (const build of [
+    src => compile(Buffer.from(src), api.compile),
+    src => compile(pack([['main.atto', src]])),
+    src => compile(pack([['main.atto', src]]), api.compile_project_transitive_v1),
+  ]) {
+    for (const body of rejected) assert.equal(build('pub fnc main(): int {' + body + '}'), null, body);
+    for (const [body, expected] of guests) {
+      const bytes = build('pub fnc main(): int {' + body + '}');
+      assert.ok(bytes, body);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), expected, body);
+    }
+  }
+});

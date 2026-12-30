@@ -7728,6 +7728,10 @@ impl<'a> FnCx<'a> {
     }
 
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(name, crate::bounded_sequence_guest::VECTOR | crate::bounded_sequence_guest::LIST) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "expected a bounded local integer sequence with valid static indices and persistent operations"));
+        }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));

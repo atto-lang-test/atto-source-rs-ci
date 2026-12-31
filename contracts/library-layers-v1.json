@@ -1303,6 +1303,26 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/core/collection.atto",
+      "layer": "core",
+      "imports": [
+        "stdlib/core/ordering.atto"
+      ],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/ordering.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/core/io.atto",
       "layer": "core",
       "imports": [],

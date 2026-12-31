@@ -38,8 +38,8 @@ For Atto, the borrow rules are checked by a separate master checker, atto-borrow
 
 - **Shared graph corpus (L1).** It runs against the Java, Rust and LLVM checkers.
 - **Per function on real `.atto` sources (L3).** Each compiler exports its own verdict plus a canonical MIR, and the master re-verifies it.
-  - Java has an exporter (java #3936, extended to loops, Copy assignment and `break`/`continue` in #4077 and #4090). On a 1,150-file corpus, 888 functions agree, with no exporter defects.
-  - LLVM has one too (llvm #2674). On 1,303 files, 1,162 functions agree, with no case where LLVM is more permissive. There is one legitimate stricter case, because MIR v1 has no binding-mutability bit.
+  - Java has an exporter (java #3936, extended to loops, Copy assignment and `break`/`continue` in #4077 and #4090). On a 1,150-file corpus, 888 functions agree. How many of them exercise ownership has not been measured, so this is not a measure of ownership coverage.
+  - LLVM has one too (llvm #2674, corrected in #2686). It exports 1,419 functions from real sources and 1,416 agree, but 1,290 of them only use scalars and only 2 of the agreements are rejections. The stronger evidence is 15 programs written to test moves, loans, loops and branches: both checkers accept the same 7 and reject the same 8, with the same error families.
   - .NET and Cranelift have no general ownership checker yet, only bounded scalar profiles.
 
 The master also plans drops: `panic_drops` lists which owners must be dropped at each panic site, in LIFO order (#144). Its planner classifies the fields of an actor state upgrade (carry, initialise, drop, needs a handler), and the native heap migration that executes the plan is llvm #2146.

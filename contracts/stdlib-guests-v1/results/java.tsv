@@ -12,11 +12,11 @@ alloc/bounds	pass		ce7c526c96187170	85b75c556c38a1d1
 alloc/box	rejected	main.atto:33:22: error: external receiver must be a non-generic nominal actor	229c879730d63b1a	5f999c6c88a2717c
 alloc/byte_array	pass		046ce166ee93059f	1b34f323f0622c0e
 alloc/dense_index	pass		2d0aa78fa96add50	f34fad4ef1c5f039
-alloc/deque	pass		34720b4fb17c9a6a	458074cc323f9043
+alloc/deque	pass		3f61bdc892a66e03	bc807940dbbfce69
 alloc/drop	pass		aca493b502a1b26f	a64b85317a31575e
 alloc/io_copy	pass		548704c3d7541934	f82d1a447a33d256
 alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
-alloc/linked_list	pass		e96b8f8edc8604ef	209f03fd73e98236
+alloc/linked_list	pass		a603bdaa28f34b15	bb42d8c9964eec2f
 alloc/perf_trace_buffer	pass		d6509af9dcc740cb	24cee99db5bf1a4f
 alloc/policy/arena_lifecycle	pass		e0b2941ef3158cd3	2ab2beffcbbdf695
 alloc/policy/vec	rejected	main.atto:18:17: error: external receiver must be a non-generic nominal actor	7c182624a62dc494	01bbd0acbb96d528

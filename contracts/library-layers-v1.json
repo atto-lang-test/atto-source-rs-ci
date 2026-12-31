@@ -1117,7 +1117,9 @@
     {
       "path": "stdlib/alloc/deque.atto",
       "layer": "alloc",
-      "imports": [],
+      "imports": [
+        "stdlib/core/collection.atto"
+      ],
       "capabilities": [
         "allocator"
       ],
@@ -1146,7 +1148,9 @@
     {
       "path": "stdlib/alloc/linked_list.atto",
       "layer": "alloc",
-      "imports": [],
+      "imports": [
+        "stdlib/core/collection.atto"
+      ],
       "capabilities": [
         "allocator"
       ],

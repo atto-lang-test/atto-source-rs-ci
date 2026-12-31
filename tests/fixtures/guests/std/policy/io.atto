@@ -33,8 +33,7 @@ end
 // Results as one number: a count, -1 for the end, or the negated error code.
 fnc took(Result<Option<int>, int> r): int {
   match r over
-    on Ok(Some(n)) -> { return n; }
-    on Ok(None) -> { return -1; }
+    on Ok(some) -> { match some over on Some(n) -> { return n; } on None -> { return -1; } end }
     on Err(code) -> { return -code; }
   end
 }

@@ -10,11 +10,11 @@ alloc/arc	pass		2555845130ca1481	3a3fc314be2c5a6e
 alloc/arena	pass		c7111295f7080bd8	1ee31b6ac2858321
 alloc/bounds	pass		ce7c526c96187170	85b75c556c38a1d1
 alloc/box	rejected	main.atto:33:22: error: external receiver must be a non-generic nominal actor	229c879730d63b1a	5f999c6c88a2717c
-alloc/byte_array	pass		09225d31c1361965	1b34f323f0622c0e
+alloc/byte_array	pass		046ce166ee93059f	1b34f323f0622c0e
 alloc/dense_index	pass		2d0aa78fa96add50	f34fad4ef1c5f039
 alloc/deque	pass		34720b4fb17c9a6a	458074cc323f9043
 alloc/drop	pass		4115ec6f80b1c7a0	a64b85317a31575e
-alloc/io_copy	pass		036c2131d54a6d15	f82d1a447a33d256
+alloc/io_copy	pass		548704c3d7541934	f82d1a447a33d256
 alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
 alloc/linked_list	pass		e96b8f8edc8604ef	209f03fd73e98236
 alloc/perf_trace_buffer	pass		d6509af9dcc740cb	24cee99db5bf1a4f
@@ -26,7 +26,7 @@ alloc/region	pass		57d16911373c3f97	fde1ba4053b04d60
 alloc/secure	pass		e6e767c225fbe313	4500aac09f437909
 alloc/set	pass		a68f7ba32bb3adb7	0a2f9032216b5a73
 alloc/slab	pass		c29c5cf916f3fe5c	479375ee2e202578
-alloc/small_ascii_builder	pass		7011aa3dd7ef90cb	e19e70d982e01712
+alloc/small_ascii_builder	pass		5ba06223ebc14ebe	e19e70d982e01712
 alloc/stats	pass		ed6e43c08225411b	07d6c184a04be571
 alloc/task	pass		4edfc9d313a5a953	6bb52d6f9dd309fd
 alloc/text_convert	pass		584d2891e12d4cc6	54bd0888523dbffc
@@ -58,7 +58,7 @@ core/identity	pass		ff71155c2076d2f7	ec6546e173fe0978
 core/incremental_scalar	pass		2a1259726abc7300	6c224f6a83b76f05
 core/index_bounds	pass		78cb50ae2bb52e34	7ac296aa829d535f
 core/integer	pass		60e0235e2bad9da6	943f6546b7218638
-core/io	pass		9e478afd1f59db7c	1202210c78d0b5e9
+core/io	pass		4bac57efd16e3911	84b09fab93fa3876
 core/math	pass		89d4f17b54183cf5	00a2dcdecd6de2cc
 core/mem	pass		65580307d7e0e423	d11a9fd611d6246f
 core/num	pass		9ae24c59157afca6	13057e3e6e8e722b
@@ -93,4 +93,4 @@ core/unicode	pass		201ce4f9059cd9a3	86729d15f34958c2
 core/utf8_width_v1	pass		f4f054c5d63628c7	4332cfed900702c6
 core/zorde	pass		b5321401a10fdb19	de6f0187a2717cd8
 std/log	pass		38cdcd6d69432c19	873564817a4d5b17
-std/policy/io	pass		b89c09dc22f1d38a	5f82b75a234ffcaa
+std/policy/io	pass		be7364ee0adce93b	42ddf739745acb36

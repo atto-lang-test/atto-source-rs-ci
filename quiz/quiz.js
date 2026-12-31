@@ -245,13 +245,23 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which responsibilities belong to OresVM when one process hosts several tenants?",
-    correct: ["Broker capabilities", "Manage thread-pools", "Supervise tenant environments"],
-    alternatives: ["Own the application data of every actor as one shared heap"],
-    hint: "Which services must remain trusted across tenants?",
-    explanation: "The runtime root coordinates resources across tenants while each tenant retains its own permissions and private state.",
-    diagram: `- **OS process** → _trusted root_ → OresVM
-- **OresVM** → _separate grants_ → TenantVMs`
+    prompt: "Two stores run in one operating-system process. Each store is a separate tenant* with its own TenantVM. Store A has a limit of four worker threads and can read only its own orders. A rush of orders arrives while Store B is quiet. What should OresVM, Atto’s trusted runtime, do to keep the stores isolated?",
+    correct: [
+      "Check which store is requesting a file and deny Store A access to Store B’s private orders",
+      "Enforce Store A’s limit of four worker threads even when Store B’s thread-pool is idle",
+      "Let the host stop Store A’s TenantVM without shutting down Store B’s TenantVM"
+    ],
+    alternatives: [
+      "Lend Store B’s idle worker threads to Store A until the rush ends",
+      "Let Store A choose its own memory limit because its actors have private heaps",
+      "Choose which of Store A’s customers qualify for a rush-order discount"
+    ],
+    hint: "Suppose Store A asks for a fifth worker thread, tries to open Store B’s orders and offers a discount. Which decisions must the host be able to enforce even if Store A’s code misbehaves?",
+    explanation: "OresVM enforces the host’s rules for each TenantVM. If Store A has a four-thread limit, a fifth thread request cannot take capacity from Store B’s thread-pool. The same separation applies to permissions and shutdown. Store A cannot read Store B’s private orders, and the host can stop A while B keeps running. Store A’s own application code decides who gets a discount.\\n\\n* A tenant is a customer or application with its own permissions and resource limits. Its TenantVM is the runtime environment where those rules apply.",
+    diagram: `- **Store A** → _requests a fifth thread_ → four-thread limit enforced
+- **Store A** → _asks for Store B’s orders_ → access denied
+- **Host** → _stops TenantVM A_ → TenantVM B keeps running`,
+    graphic: "tenant-process"
   },
   {
     level: "Easy",

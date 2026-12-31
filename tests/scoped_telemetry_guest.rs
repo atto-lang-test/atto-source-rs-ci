@@ -140,7 +140,9 @@ telemetry.setEnabled(true);
 assert.throws(run, WebAssembly.RuntimeError);
 assert.equal(instance.exports.panic_code.value, 1);
 const { completed, active, dropped } = telemetry.drain();
-assert.deepEqual(completed.map(s => [s.operation, s.disposition]), [['overflow', 'abandoned']]);
+// atto-spec ch.27: panic! is an unwinding exit, so the scope closes exactly once
+// in guest cleanup before the panic reaches the host as a trap (rs#2317).
+assert.deepEqual(completed.map(s => [s.operation, s.disposition]), [['overflow', 'closed']]);
 assert.equal(active, 0);
 assert.equal(dropped, 0);
 "#);
@@ -242,4 +244,30 @@ assert.equal(run(), 42n);
 assert.equal(seen, expected.length, 'all in-execution observations reached');
 assert.deepEqual(telemetry.drain(), {completed: [], active: 0, dropped: 0});
 "#);
+}
+
+#[test]
+fn closed_imported_scopes_have_file_linker_and_browser_byte_parity() {
+    use std::path::Path;
+    for source in [
+        include_str!("fixtures/pass/205-play-scoped-span.atto"),
+        include_str!("fixtures/pass/206-play-nested-scoped-spans.atto"),
+    ] {
+        let expected = compile(source).expect("closed browser profile");
+        let linked = atto_compiler::compile_with_imports(source, Path::new("main.atto"), |_| {
+            panic!("closed compiler-owned imports must not invoke external loader")
+        }).expect("same closed file profile");
+        assert_eq!(linked, expected);
+        for (from, to) in [
+            ("core.telemetry", "core.unknown"),
+            ("std.time", "../external"),
+            ("import sleep from pkg", "import sleep from"),
+        ] {
+            let invalid = source.replace(from, to);
+            assert!(compile(&invalid).is_err(), "invalid closed import must fail");
+            assert!(atto_compiler::compile_with_imports(&invalid, Path::new("main.atto"), |_| {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not admitted"))
+            }).is_err(), "invalid linked import must fail");
+        }
+    }
 }

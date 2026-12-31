@@ -44,6 +44,13 @@ pub struct Local {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Integer(i64),
+    Bool(bool),
+    Equals(Box<Expr>, Box<Expr>),
+    Conditional {
+        condition: Box<Expr>,
+        when_true: Box<Expr>,
+        when_false: Box<Expr>,
+    },
     Name(String),
     Call { name: String, args: Vec<Expr> },
     Add(Box<Expr>, Box<Expr>),
@@ -51,7 +58,7 @@ pub enum Expr {
     Multiply(Box<Expr>, Box<Expr>),
     Negate(Box<Expr>),
 }
-// Internal guarded-i32 profile: one forward terminal branch, no public AST
+// Internal guarded-i32 profile: bounded forward terminal branches, no public AST
 // change or implicit conversion into the ordinary scalar compiler.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Compare {
@@ -70,8 +77,8 @@ pub(crate) enum Condition {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
-    pub condition: Condition,
-    pub yes: Expr,
+    pub arms: Vec<(Condition, Expr)>,
+    pub invert_first: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -114,6 +121,10 @@ enum Kind {
     ReturnFirstBullet,
     #[token(".")]
     Dot,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
     #[token("const")]
     Const,
     #[token("val")]
@@ -138,8 +149,12 @@ enum Kind {
     Semicolon,
     #[token(":")]
     Colon,
+    #[token("==")]
+    EqualEqual,
     #[token("=")]
     Equals,
+    #[token("?")]
+    Question,
     #[token(",")]
     Comma,
     #[token("+")]
@@ -286,6 +301,7 @@ pub const MAX_PAREN_NESTING: usize = 64;
 /// Bound recursive primary parsing and left-associated AST depth.
 pub const MAX_PRIMARY_DEPTH: usize = 128;
 pub const MAX_INFIX_OPERATORS: usize = 256;
+pub const MAX_EXPRESSION_DEPTH: usize = 96;
 
 /// Execution-domain words reserved by every Oreslang backend (Java and LLVM
 /// reject them as identifiers too).
@@ -594,6 +610,7 @@ fn parse_scalar(
         guarded,
         explicit_ssa,
         guard: None,
+        expression_depth: 0,
     };
     let mut functions = Vec::new();
     let mut directives = Vec::new();
@@ -666,6 +683,7 @@ struct Parser {
     guarded: bool,
     explicit_ssa: bool,
     guard: Option<Guard>,
+    expression_depth: usize,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -910,7 +928,26 @@ impl Parser {
                 }
             }
         };
-        if self.explicit_ssa {
+        // Use the versioned-local path for ordinary signed scalar bodies
+        // with a mutable declaration. Do not scan across function boundaries.
+        let mutable_body = !return_first
+            && !self.unsigned
+            && !self.narrow_i32
+            && !self.guarded
+            && self.tokens[self.cursor..]
+                .iter()
+                .take_while(|t| !matches!(t.kind, Kind::Return | Kind::RBrace | Kind::End))
+                .enumerate()
+                .any(|(i, t)| {
+                    (i == 0 || self.tokens[self.cursor + i - 1].kind == Kind::Semicolon)
+                        && t.kind == Kind::Identifier
+                        && matches!(t.text.as_str(), "let" | "mut")
+                        && matches!(
+                            self.tokens.get(self.cursor + i + 1).map(|v| v.kind),
+                            Some(Kind::Int | Kind::Identifier)
+                        )
+                });
+        if self.explicit_ssa || mutable_body {
             let (locals, expression) = self.explicit_ssa_body(&params)?;
             self.expect(if uses_end { Kind::End } else { Kind::RBrace })?;
             return Ok(Function {
@@ -951,7 +988,7 @@ impl Parser {
             });
         }
         // A source-level immutable binding must never silently turn into a
-        // write; the Rust scalar compiler does not yet lower let/mut.
+        // write; mutable declarations take the separate SSA path.
         if let (Some(name), Some(op)) = (
             self.tokens.get(self.cursor),
             self.tokens.get(self.cursor + 1),
@@ -967,27 +1004,19 @@ impl Parser {
                 return Err(ParseError {
                     offset: name.start,
                     class: "immutable_binding",
-                    message: "immutable binding cannot be reassigned; let/mut unsupported".into(),
+                    message: "immutable binding cannot be reassigned".into(),
                 });
             }
         }
-        let expression = if self.guarded && self.word("do") {
-            self.require_word("do")?;
-            self.require_word("if")?;
-            let condition = self.condition_or()?;
-            self.require_word("then")?;
-            let yes = self.terminal_return()?;
-            let no = if self.word("else") {
-                self.require_word("else")?;
-                let no = self.terminal_return()?;
-                self.require_word("fi")?;
-                no
-            } else {
-                self.require_word("fi")?;
-                self.terminal_return()?
-            };
-            self.guard = Some(Guard { condition, yes });
-            no
+        let expression = if self.guarded && (self.word("do") || self.word("if") || self.word("ifnot") || self.word("unless")) {
+            self.guarded_chain(false)?
+        } else if self.guarded && self.peek() == Some(Kind::Return)
+            && self.tokens.get(self.cursor + 1).is_some_and(|t| matches!(t.text.as_str(), "if" | "ifnot" | "unless"))
+        {
+            self.expect(Kind::Return)?;
+            let value = self.guarded_chain(true)?;
+            self.expect(Kind::Semicolon)?;
+            value
         } else {
             self.terminal_return()?
         };
@@ -1008,7 +1037,7 @@ impl Parser {
         })
     }
     // This profile is deliberately straight-line: no shadowing, mutable
-    // parameters, implicit assignments, branches, or loop joins.
+    // parameters, branches, or loop joins. The opt-in profile requires set.
     fn explicit_ssa_body(&mut self, params: &[String]) -> Result<(Vec<Local>, Expr), ParseError> {
         let mut current: HashMap<String, (bool, String)> = HashMap::new();
         for name in params {
@@ -1033,8 +1062,20 @@ impl Parser {
         let mut next_version = 0usize;
         let mut locals = Vec::new();
         while self.peek() != Some(Kind::Return) {
-            if self.word("set") {
-                self.require_word("set")?;
+            let assignment = !self.explicit_ssa
+                && self.peek() == Some(Kind::Identifier)
+                && match self.tokens.get(self.cursor + 1).map(|t| t.kind) {
+                    Some(Kind::Equals) => true,
+                    Some(Kind::Plus | Kind::Minus) => self
+                        .tokens
+                        .get(self.cursor + 2)
+                        .is_some_and(|t| t.kind == Kind::Equals),
+                    _ => false,
+                };
+            if self.word("set") || assignment {
+                if !assignment {
+                    self.require_word("set")?;
+                }
                 let target = self.expect(Kind::Identifier)?;
                 let (mutable, previous) = current.get(&target.text).cloned().ok_or_else(|| {
                     self.ssa_error("unknown_name", "set requires an existing scalar")
@@ -1077,10 +1118,14 @@ impl Parser {
                 });
                 current.insert(target.text, (true, version));
             } else {
-                let mutable = self.word("mut");
+                let mutable = self.word("mut") || (!self.explicit_ssa && self.word("let"));
+                let mut typed_mutable = false;
                 if mutable {
-                    self.require_word("mut")?;
-                    self.scalar_type()?;
+                    self.cursor += 1;
+                    typed_mutable = self.explicit_ssa || self.scalar_type_ahead();
+                    if typed_mutable {
+                        self.scalar_type()?;
+                    }
                 } else if matches!(self.peek(), Some(Kind::Const | Kind::Val)) {
                     self.cursor += 1;
                     if self.scalar_type_ahead() {
@@ -1091,17 +1136,19 @@ impl Parser {
                 } else {
                     return Err(self.ssa_error(
                         "syntax_error",
-                        "expected scalar declaration, explicit set, or return",
+                        "expected scalar declaration, assignment, or return",
                     ));
                 }
                 let name = self.expect(Kind::Identifier)?;
-                if matches!(name.text.as_str(), "mut" | "set") || current.contains_key(&name.text) {
+                if matches!(name.text.as_str(), "mut" | "set" | "let")
+                    || current.contains_key(&name.text)
+                {
                     return Err(self.ssa_error(
                         "duplicate_declaration",
                         "scalar shadowing is outside this profile",
                     ));
                 }
-                if !mutable && self.peek() == Some(Kind::Colon) {
+                if !typed_mutable && self.peek() == Some(Kind::Colon) {
                     self.expect(Kind::Colon)?;
                     self.scalar_type()?;
                 }
@@ -1155,6 +1202,20 @@ impl Parser {
                 Self::ssa_reads(b, current, offset)?;
             }
             Expr::Negate(a) => Self::ssa_reads(a, current, offset)?,
+            Expr::Bool(_) => {}
+            Expr::Equals(a, b) => {
+                Self::ssa_reads(a, current, offset)?;
+                Self::ssa_reads(b, current, offset)?;
+            }
+            Expr::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                Self::ssa_reads(condition, current, offset)?;
+                Self::ssa_reads(when_true, current, offset)?;
+                Self::ssa_reads(when_false, current, offset)?;
+            }
         }
         Ok(())
     }
@@ -1175,6 +1236,51 @@ impl Parser {
         self.expect(Kind::Identifier)?;
         Ok(())
     }
+    // Only terminal values use the return edge. No continuation or local
+    // initializer can be skipped by lowering a value this way.
+    fn guarded_chain(&mut self, value: bool) -> Result<Expr, ParseError> {
+        let prefix = !value && self.word("do");
+        if prefix {
+            self.require_word("do")?;
+        }
+        let invert_first = self.word("unless") || self.word("ifnot");
+        if invert_first { self.expect(Kind::Identifier)?; } else { self.require_word("if")?; }
+        let mut arms = Vec::new();
+        loop {
+            if arms.len() == 17 {
+                return Err(self.ssa_error("guarded_i32_profile", "at most 16 elif arms"));
+            }
+            let condition = self.condition_or()?;
+            self.require_word(if prefix || value { "then" } else { "do" })?;
+            let yes = if value { self.expression()? } else { self.terminal_return()? };
+            arms.push((condition, yes));
+            if !self.word("elif") {
+                break;
+            }
+            self.require_word("elif")?;
+        }
+        let fallback = if value {
+            self.require_word("else")?;
+            let result = self.expression()?;
+            self.require_word("fi")?;
+            result
+        } else if self.word("else") {
+            let end = self.pos() + "else".len();
+            self.require_word("else")?;
+            if !prefix && self.word("do") && !self.source[end..self.pos()].contains(['\n', '\r']) {
+                self.require_word("do")?;
+            }
+            let result = self.terminal_return()?;
+            self.require_word("fi")?;
+            result
+        } else {
+            self.require_word("fi")?;
+            self.terminal_return()?
+        };
+        self.guard = Some(Guard { arms, invert_first });
+        Ok(fallback)
+    }
+
     fn terminal_return(&mut self) -> Result<Expr, ParseError> {
         self.expect(Kind::Return)?;
         let value = self.expression()?;
@@ -1233,6 +1339,42 @@ impl Parser {
         Ok(())
     }
     fn expression(&mut self) -> Result<Expr, ParseError> {
+        if self.expression_depth >= MAX_EXPRESSION_DEPTH {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "resource_limit",
+                message: "nested expression depth exceeds prototype limit".into(),
+            });
+        }
+        self.expression_depth += 1;
+        let result = self.conditional();
+        self.expression_depth -= 1;
+        result
+    }
+    fn conditional(&mut self) -> Result<Expr, ParseError> {
+        let condition = self.equality()?;
+        if self.peek() != Some(Kind::Question) {
+            return Ok(condition);
+        }
+        self.expect(Kind::Question)?;
+        let when_true = self.expression()?;
+        self.expect(Kind::Colon)?;
+        let when_false = self.expression()?;
+        Ok(Expr::Conditional {
+            condition: Box::new(condition),
+            when_true: Box::new(when_true),
+            when_false: Box::new(when_false),
+        })
+    }
+    fn equality(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.sum()?;
+        while self.peek() == Some(Kind::EqualEqual) {
+            self.expect(Kind::EqualEqual)?;
+            lhs = Expr::Equals(Box::new(lhs), Box::new(self.sum()?));
+        }
+        Ok(lhs)
+    }
+    fn sum(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.product()?;
         loop {
             lhs = match self.peek() {
@@ -1261,6 +1403,11 @@ impl Parser {
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
+        // Consume a run of identity prefixes iteratively. The existing
+        // token budget bounds work without introducing recursive stack use.
+        while self.peek() == Some(Kind::Plus) {
+            self.expect(Kind::Plus)?;
+        }
         if self.primary_depth >= MAX_PRIMARY_DEPTH {
             return Err(ParseError {
                 offset: self.pos(),
@@ -1278,6 +1425,14 @@ impl Parser {
             Some(Kind::Plus) => {
                 self.expect(Kind::Plus)?;
                 self.primary()
+            }
+            Some(Kind::True) => {
+                self.expect(Kind::True)?;
+                Ok(Expr::Bool(true))
+            }
+            Some(Kind::False) => {
+                self.expect(Kind::False)?;
+                Ok(Expr::Bool(false))
             }
             Some(Kind::Number) => {
                 let t = self.expect(Kind::Number)?;
@@ -1386,6 +1541,20 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ternary_lexer_unicode_line_comments_do_not_hide_block_comments() {
+        for sep in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+            let valid = format!(
+                "// inert{sep}/* false ? bad : bad */\n\
+                 fnc main():int{{return true ? 42 : 7;}}"
+            );
+            let parsed = parse(&valid).expect("comment boundary is lexically inert");
+            assert!(matches!(parsed.functions[0].expression, Expr::Conditional { .. }));
+            let unclosed = format!("// inert{sep}/* unclosed");
+            assert_eq!(parse(&unclosed).unwrap_err().class, "unterminated_comment");
+        }
+    }
     #[test]
     fn rejects_excessive_parenthesis_nesting_before_recursive_descent() {
         let expression = format!(
@@ -1482,3 +1651,7 @@ mod tests {
         assert_eq!(parsed.functions[0].expression, Expr::Integer(42));
     }
 }
+
+pub mod actor_receive;
+pub mod actor_application;
+pub mod checkpoint;

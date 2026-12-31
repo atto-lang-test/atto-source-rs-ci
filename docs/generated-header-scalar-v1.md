@@ -1,13 +1,16 @@
 # Generated interfaces for scalar modules
 
-`attoc` writes the three interface files ratified in atto-spec
-[`language/header-ratification-v1.md`](https://github.com/atto-lang/atto-spec/blob/main/language/header-ratification-v1.md)
-for one unit. Each command prints one file to stdout:
+`attoc` writes four interface files for one unit. Three are ratified in atto-spec
+[`language/header-ratification-v1.md`](https://github.com/atto-lang/atto-spec/blob/main/language/header-ratification-v1.md).
+The fourth, `.attoi`, follows
+[`proposals/generated-semantic-interfaces-v1.md`](https://github.com/atto-lang/atto-spec/blob/main/proposals/generated-semantic-interfaces-v1.md).
+Each command prints one file to stdout:
 
 ```sh
 attoc --emit-header=atto --unit core/cmp stdlib/core/cmp.atto > cmp.attoh
 attoc --emit-header=c    --unit core/cmp stdlib/core/cmp.atto > cmp.atto.h
 attoc --emit-abi         --unit core/cmp stdlib/core/cmp.atto > cmp.attoabi
+attoc --emit-interface   --unit core/cmp stdlib/core/cmp.atto > cmp.attoi
 ```
 
 `--unit` is the logical name of the unit, not a path. It defaults to the module
@@ -27,6 +30,25 @@ atto-common-source does.
 
 The profile name is `atto-header-module-scalar-v1`. It is separate from
 `atto-header-v1` in atto-source.rust, which describes a single `main`.
+
+## `.attoi`
+
+`.attoi` is the semantic interface: what an Atto caller may rely on. `.attoabi`
+describes the compiled side instead, so C symbols, the calling convention and
+machine types appear only there.
+
+Each function lists its generics, parameters in order (name, type, ownership,
+default), result, thrown errors, and whether it suspends or may trap. An empty
+list or `false` is a checked fact, because a unit that has the feature is
+rejected. `not_covered` names what was not checked: the package identity, which
+bodies a caller may have embedded, and when a call traps.
+
+`api_sha256` is SHA-256 of `atto-semantic-interface-scalar-v1`, a zero byte, and
+every byte before the last line. It changes only when the interface changes. It
+does not say who produced the file, so it must not admit a cached build alone.
+
+The owner chose the `.attoi` suffix on 2026-12-31. atto-spec has not ratified an
+encoding yet. This JSON is a candidate, named by its `format` field.
 
 ## What is an error
 
@@ -48,13 +70,14 @@ unchanged.
 ## What stays the same
 
 The files depend only on the unit name and its public signatures. They contain no
-path, source hash, compiler version or date. A change to a body, a comment, a
-private function or the declaration order leaves all three byte-identical.
+path, hash of the source text, compiler version or date. A change to a body, a comment, a
+private function or the declaration order leaves all four byte-identical.
 Parameter names are part of the interface, because Atto calls can name arguments.
 
 ## Limits
 
-- `.attoh` cannot be imported yet. `.attoabi` is not a cache key or a proof.
+- `.attoh` and `.attoi` cannot be imported yet. None of the files is a cache key or a proof.
+- Units with actors are rejected. These files do not describe actor messages, actor state or hot upgrades.
 - `attoc` emits Wasm, so it does not build the native library behind the C
   header. `attoc-c` in atto-source.c does.
 - `may_trap` is always listed. Checked arithmetic can overflow, and the generator

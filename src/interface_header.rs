@@ -5,7 +5,10 @@
 //! * `.atto.h`: C and C++ header;
 //! * `.attoabi`: machine-readable contract.
 //!
-//! All three are rendered from one [`Interface`]. Every public function of the
+//! `.attoi` is the semantic interface of atto-spec
+//! `proposals/generated-semantic-interfaces-v1.md`, for Atto callers.
+//!
+//! All four are rendered from one [`Interface`]. Every public function of the
 //! unit must take and return only `int` and `bool`. Anything else is an error
 //! that names the export, so an export is never left out silently.
 //!
@@ -19,6 +22,8 @@ use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
 
 pub const PROFILE: &str = "atto-header-module-scalar-v1";
+/// Format and fingerprint domain of `.attoi`.
+pub const SEMANTIC: &str = "atto-semantic-interface-scalar-v1";
 const MAX_UNIT: usize = 128;
 
 type R<T> = Result<T, Diagnostic>;
@@ -393,5 +398,28 @@ impl Interface {
             f.name, self.symbol(&f.name), list(f.params.iter().map(|p| p.0.as_str()).collect()),
             list(f.params.iter().map(|p| p.1.abi()).collect()), f.ret.abi())).collect::<Vec<_>>().join(",\n");
         format!("{{\"profile\":\"{PROFILE}\",\"unit\":\"{}\",\"module\":{module},\"abi\":\"cdecl\",\"effects\":[\"may_trap\"],\"functions\":[\n{functions}\n]}}\n", self.unit)
+    }
+
+    /// Semantic interface: what an Atto caller may rely on, with no C symbol or
+    /// machine representation. Every empty list and `false` was checked, because
+    /// [`interface`] rejects a unit that has the feature. What was not checked is
+    /// listed under `not_covered`.
+    ///
+    /// The last line holds SHA-256 of [`SEMANTIC`], a zero byte, and every byte
+    /// before that line. It identifies the interface. It does not authenticate it.
+    pub fn attoi(&self) -> String {
+        let module = self.module.as_ref().map_or("null".to_string(), |m| format!("\"{m}\""));
+        let functions = self.functions.iter().map(|f| {
+            let params = f.params.iter().map(|(n, t)| format!(
+                "{{\"name\":\"{n}\",\"type\":\"{}\",\"ownership\":\"copy\",\"default\":null}}", t.atto()))
+                .collect::<Vec<_>>().join(",");
+            format!("{{\"name\":\"{}\",\"generics\":[],\"params\":[{params}],\"result\":\"{}\",\"throws\":[],\"suspends\":false,\"may_trap\":true}}",
+                f.name, f.ret.atto())
+        }).collect::<Vec<_>>().join(",\n");
+        let mut out = format!("{{\"format\":\"{SEMANTIC}\",\"unit\":\"{}\",\"module\":{module},\"capabilities\":[],\
+            \"not_covered\":[\"package_identity\",\"body_dependencies\",\"trap_conditions\"],\"functions\":[\n{functions}\n],\n", self.unit);
+        let digest = crate::sha256::hex_digest(format!("{SEMANTIC}\0{out}").as_bytes());
+        out += &format!("\"api_sha256\":\"{digest}\"}}\n");
+        out
     }
 }

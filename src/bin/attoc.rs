@@ -26,9 +26,9 @@
 //!   __atto_cov_site_<n> functions and atto.coverage.sites.v1 metadata.
 //! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
 //!   --index-unit. This is an operator-declared tree, not Git membership proof.
-//! Generated interfaces: attoc --emit-header=atto|c or --emit-abi, then
-//!   [--unit core/cmp] input.atto. Writes .attoh, .atto.h or .attoabi text to
-//!   stdout for a unit whose public functions use only int and bool.
+//! Generated interfaces: attoc --emit-header=atto|c, --emit-abi or
+//!   --emit-interface, then [--unit core/cmp] input.atto. Writes .attoh, .atto.h,
+//!   .attoabi or .attoi text to stdout for a unit whose public functions use only int and bool.
 //! Actor hot upgrade (CBC21): --actor-state-manifest=PATH records actor state;
 //!   --upgrade-from=PATH refuses a version whose state cannot be derived from it.
 use std::io::Read;
@@ -119,7 +119,7 @@ enum Input {
 fn usage() -> ExitCode {
     eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
-    eprintln!("       attoc --emit-header=atto|--emit-header=c|--emit-abi [--unit LAYER/NAME] <input.atto>");
+    eprintln!("       attoc --emit-header=atto|--emit-header=c|--emit-abi|--emit-interface [--unit LAYER/NAME] <input.atto>");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
     eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
@@ -295,7 +295,7 @@ fn bounds_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// `--emit-header=atto|c` and `--emit-abi`: one generated interface file on
+/// `--emit-header=atto|c`, `--emit-abi` and `--emit-interface`: one generated interface file on
 /// stdout, written only after the whole unit was checked.
 fn interface_command(raw: &[String]) -> ExitCode {
     use atto_compiler::interface_header::Interface;
@@ -303,6 +303,7 @@ fn interface_command(raw: &[String]) -> ExitCode {
         "--emit-header=atto" => Interface::attoh,
         "--emit-header=c" => Interface::c_header,
         "--emit-abi" => Interface::attoabi,
+        "--emit-interface" => Interface::attoi,
         _ => return usage(),
     };
     let (unit, input) = match &raw[1..] {
@@ -346,7 +347,7 @@ fn main() -> ExitCode {
     if raw.first().is_some_and(|arg| arg == "--verify-bounds-v1") {
         return bounds_command(&raw[1..]);
     }
-    if raw.first().is_some_and(|a| a == "--emit-abi" || a.starts_with("--emit-header=")) {
+    if raw.first().is_some_and(|a| a == "--emit-abi" || a == "--emit-interface" || a.starts_with("--emit-header=")) {
         return interface_command(&raw);
     }
     // Separate explicit ABI, no package/import lookup or borrow-report modes.

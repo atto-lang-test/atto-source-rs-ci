@@ -10,8 +10,9 @@
 //! structured control flow (`if`/`elif`/`else`, `while`, `loop`, `for`,
 //! `break`, `continue`) exported as real CFG blocks. The master checker
 //! judges branches and loops with its hybrid V0 + cyclic_v1 verdict.
+//! Assigning to a scalar local is its operand reads, then a `Write`.
 //! Anything else sets `mirUnavailable` with a reason, never a partial graph:
-//! `match`, ternaries, method calls, closures, reassignment, actors,
+//! `match`, ternaries, method calls, closures, reassigned owners, actors,
 //! generators, class/actor bodies and so on.
 //!
 //! Mapping rules (see the conformance plan's M1 notes):

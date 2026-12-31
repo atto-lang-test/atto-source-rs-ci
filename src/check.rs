@@ -4862,13 +4862,13 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt_checked(&mut self, s: &Stmt) -> R<TStmt> {
-        if let Some(tr) = self.trace.as_mut() {
+        if self.trace.is_some() {
             let outside = match s {
                 Stmt::Bind { .. } | Stmt::Expr(_) | Stmt::Return(..) | Stmt::Block(_) => None,
                 // Structured control flow is exported as CFG blocks (structured-cfg-v1).
                 Stmt::If { .. } | Stmt::While { .. } | Stmt::Loop { .. } | Stmt::For { .. }
                 | Stmt::Break(_) | Stmt::Continue(_) => None,
-                Stmt::Assign { .. } => Some("reassignment (no canonical re-initialization op)"),
+                Stmt::Assign { name, .. } => self.assign_outside_profile(name),
                 Stmt::FieldAssign { .. } => None, // The typed field checker decides trace admission.
                 Stmt::Match { .. } => Some("match statement (pattern arms not exported yet)"),
                 Stmt::ForIn { .. } => Some("generator for-in loop (generator protocol not exported)"),
@@ -4878,7 +4878,7 @@ impl<'a> FnCx<'a> {
                 Stmt::StateWrite { .. } | Stmt::Yield(..) | Stmt::YieldFrom(..) =>
                     Some("protected state or generator statement"),
             };
-            if let Some(reason) = outside {
+            if let (Some(tr), Some(reason)) = (self.trace.as_mut(), outside) {
                 tr.unavailable(reason);
             }
         }
@@ -5140,6 +5140,8 @@ impl<'a> FnCx<'a> {
                 if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
                     self.fresh_class_roots.remove(&slot);
                 }
+                // Canonically the operand reads come first, then the write.
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, *pos); }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -6151,6 +6153,28 @@ impl<'a> FnCx<'a> {
                     && matches!(candidate.ty,
                         Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))
             })
+    }
+
+    /// Why an assignment to `name` cannot be exported as one canonical
+    /// `Write`, or `None` when it can: a scalar local that still holds its
+    /// value and has no loan. Giving a moved, dropped or class binding a new
+    /// value starts a new owner, which the exporter does not express yet.
+    fn assign_outside_profile(&self, name: &str) -> Option<&'static str> {
+        let local = self.lookup(name)?;
+        let slot = local.slot;
+        if !is_copy_scalar(local.ty) {
+            return Some("reassignment of a binding that owns its value");
+        }
+        if self.moved.contains_key(&slot) {
+            return Some("reassignment after the binding was moved or dropped");
+        }
+        if self.mutable_field_aliases.contains(&slot) || self.shared_handles.contains(&slot)
+            || self.borrowed_slots.contains(&slot) || self.loans.contains_key(&slot)
+            || self.loans.values().any(|loan| loan.owner == slot)
+        {
+            return Some("reassignment of a loaned binding or an alias");
+        }
+        None
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {

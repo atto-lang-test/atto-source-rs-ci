@@ -247,6 +247,30 @@ impl RootLower<'_, '_, '_> {
         }
         Ok(())
     }
+    /// Starts one scoped loop iteration. A suspension before the loop leaves
+    /// its scratch region open, so the first iteration takes that region over
+    /// instead of opening a second one. Later iterations always find it closed.
+    fn enter_loop_scratch(&mut self) -> Result<(), String> {
+        let active = self.lower.builder.ins().load(
+            I64,
+            MemFlagsData::new(),
+            self.storage,
+            self.layout.scratch,
+        );
+        let fresh = self.lower.builder.create_block();
+        let ready = self.lower.builder.create_block();
+        self.lower
+            .builder
+            .ins()
+            .brif(active, ready, &[], fresh, &[]);
+        self.lower.builder.switch_to_block(fresh);
+        self.lower.builder.seal_block(fresh);
+        self.begin_scratch()?;
+        self.lower.builder.ins().jump(ready, &[]);
+        self.lower.builder.switch_to_block(ready);
+        self.lower.builder.seal_block(ready);
+        Ok(())
+    }
     fn retire_lane_arrays(&mut self) {
         if self.lane_callback
             && let (Some(context), Some(arrays)) =
@@ -1614,7 +1638,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.builder.ins().jump(header, &[]);
                     self.lower.builder.switch_to_block(header);
                     if scoped {
-                        self.begin_scratch()?;
+                        self.enter_loop_scratch()?;
                         self.scratch_loop_depth += 1;
                         self.channel_scratch_depth += 1;
                     }
@@ -1702,7 +1726,7 @@ impl RootLower<'_, '_, '_> {
                     self.lower.builder.switch_to_block(loop_body);
                     self.lower.builder.seal_block(loop_body);
                     if scoped {
-                        self.begin_scratch()?;
+                        self.enter_loop_scratch()?;
                         self.scratch_loop_depth += 1;
                         self.channel_scratch_depth += usize::from(channel_scope);
                     }

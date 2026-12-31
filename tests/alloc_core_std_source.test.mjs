@@ -54,11 +54,11 @@ test('layer DAG is core -> alloc -> std only; no ambient host capabilities', () 
   }
 });
 test('freestanding size helpers reject signed inputs and guard all doubling', () => {
-  assert.match(core, /if a < 0 \|\| b < 0 \|\| limit < 0 then return false; fi/g);
+  assert.match(core, /if a < 0 \|\| b < 0 \|\| limit < 0 do return false; fi/g);
   assert.match(core, /return b <= limit - a;/);
   assert.match(core, /while count <= remaining - count do/);
-  assert.match(core, /if chunk > budget - chunk then return false; fi/);
-  assert.match(core, /budget = budget - chunk;/);
+  assert.match(core, /if chunk > budget - chunk do return false; fi/);
+  assert.match(core, /set budget <- budget - chunk;/);
   assert.doesNotMatch(core, /return a <= limit \/ b;/);
   assert.doesNotMatch(core, /\b(?:new|alloc|await|spawn)\b/);
 });
@@ -224,7 +224,7 @@ function checkEncoding(source){
   const rows=[...body.matchAll(/bytes\.add\(([^;\n]+)\);/g)].map(m=>m[1]);
   const expected=['scalar','192 + (scalar >>> 6)','128 + (scalar & 63)','224 + (scalar >>> 12)','128 + ((scalar >>> 6) & 63)','128 + (scalar & 63)','240 + (scalar >>> 18)','128 + ((scalar >>> 12) & 63)','128 + ((scalar >>> 6) & 63)','128 + (scalar & 63)'];
   must(rows.length===expected.length&&rows.every((x,i)=>x===expected[i]),"encoding expression drift");
-  must(body.includes("if !valid_scalar(scalar); do")&&body.includes("if scalar <= 127; do")&&body.includes("if scalar <= 2047; do")&&body.includes("if scalar <= 65535; do"),"encoding guard drift");
+  must(body.includes("if !valid_scalar(scalar) do")&&body.includes("if scalar <= 127 do")&&body.includes("if scalar <= 2047 do")&&body.includes("if scalar <= 65535 do"),"encoding guard drift");
   let count=0;
   // Independent arithmetic reference: division and remainder, no bit shifts.
   for(let s=0;s<=1114111;s++){

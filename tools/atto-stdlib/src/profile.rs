@@ -17,6 +17,9 @@ const DOMAINS: &[&str] = &[
     "advanced_compute",
     "hot_deployment",
 ];
+/// Domains that serve only an actor runtime, Atto Theatre or tenant VMs.
+/// A backend without actors never ships them, whatever layer they sit in.
+const ACTOR_DOMAINS: [&str; 3] = ["actors", "distributed", "hot_deployment"];
 const FEATURES: &[&str] = &[
     "classes",
     "mutable_receivers",
@@ -229,6 +232,8 @@ fn select(
                                 && row[2] == "actors"
                                 && row[1] != "freestanding-core"))
                             && m.requires.is_disjoint(&excluded)
+                            && (row[2] == "actors"
+                                || !ACTOR_DOMAINS.iter().any(|d| m.domains.contains(*d)))
                             && (backend != "mini"
                                 || (m.domains.len() == 1 && m.domains.contains("general")))
                     })

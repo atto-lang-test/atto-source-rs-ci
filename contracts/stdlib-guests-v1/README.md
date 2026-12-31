@@ -12,7 +12,7 @@ instead, for example `tests/fixtures/guests/core/reactive.atto`.
 - The guest is appended to its unit, so it can call the unit's functions directly, or through
   the module name when the unit starts with `define module`.
 - `main` returns 42 when every check passes. Any other value names the first check that failed.
-  Keep the values between 2 and 255: some compilers pass `main`'s result on as an exit status, where
+  Keep the values between 2 and 255, and never let a computed value reach 42: some compilers pass `main`'s result on as an exit status, where
   1 usually means that the program crashed.
 - Check what the unit's comments promise, including refused calls and values at the limits. Calling
   the unit's own `self_test()` is a start, not a replacement.

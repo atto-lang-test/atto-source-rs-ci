@@ -754,7 +754,7 @@ fn actor_layer_is_admitted_only_with_an_actor_runtime() {
     );
     write(
         &f.upstream.join("contracts/stdlib-profiles-v1/backends.tsv"),
-        b"backend\tlibrary_mode\tconcurrency\texcludes\toutcome\nmini\thosted-std\ttasks_await\tactor_runtime,hot_code_loading\tNOT_EXECUTED\nllvm\thosted-std\tactors\t-\tNOT_EXECUTED\nbare\tfreestanding-alloc\tactors\t-\tNOT_EXECUTED\ncoreonly\tfreestanding-core\tactors\t-\tNOT_EXECUTED\n",
+        b"backend\tlibrary_mode\tconcurrency\texcludes\toutcome\nmini\thosted-std\ttasks_await\tactor_runtime,hot_code_loading\tNOT_EXECUTED\nllvm\thosted-std\tactors\t-\tNOT_EXECUTED\nbare\tfreestanding-alloc\tactors\t-\tNOT_EXECUTED\ncoreonly\tfreestanding-core\tactors\t-\tNOT_EXECUTED\nfabric\tfreestanding-core\tnone\tactor_runtime,hot_code_loading\tNOT_EXECUTED\n",
     );
     write(
         &f.upstream.join("contracts/library-layers-v1.json"),
@@ -775,6 +775,15 @@ fn actor_layer_is_admitted_only_with_an_actor_runtime() {
     };
     assert!(ships("llvm"));
     assert!(ships("bare"));
+    let route = |backend: &str| {
+        profile::manifest(&f.upstream, "HEAD", backend).unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("stdlib/core/deploy_route.atto"))
+    };
+    // A core unit that only serves hot deployment follows the actors too.
+    assert!(route("llvm"));
+    assert!(!route("fabric"));
     assert!(!ships("mini"));
     assert!(!ships("coreonly"));
 }

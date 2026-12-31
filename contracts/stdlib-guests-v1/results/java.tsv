@@ -1,4 +1,4 @@
-# compiler revision: 5d219250b943df13ec4040518e4801291eff0aba
+# compiler revision: 63016fb670090967a4255d84fadceeabe3c91c0a
 unit	status	detail	source	guest
 actor/actor_heap	pass		0cda5b634040a20f	5d5dade8e46a6efc
 alloc/allocator	pass		505064074be67940	89844d10e59462e9
@@ -10,10 +10,16 @@ alloc/pool	pass		a75ebc687f04558e	07a27b09ee702410
 alloc/region	pass		57d16911373c3f97	fde1ba4053b04d60
 alloc/set	pass		99cb286ab41ce2df	e9e1df081cf70a4c
 alloc/slab	pass		ba1896a7999f30df	3537be3768d1b4c4
+alloc/vec	pass		952292521875da97	66c806ba9ed7abb7
 alloc/weak	pass		f34773494f75c1dd	1cf087f17df4733f
+core/ascii	pass		fe83b6df871f7b1b	234456582ac6434e
+core/bits	pass		28c49b2f333f3dd6	5cfde1b26ccf722e
 core/deploy_route	pass		c5b164a62ff2f02c	88df93561737a8e1
 core/fmt	pass		7899f3b3c74e95a7	864eb6715b07acf7
+core/hash	pass		b0942164f89e277a	6fdc3ffffd6a170a
 core/index_bounds	pass		71a1203e0eef4975	7ac296aa829d535f
+core/integer	pass		a924bf369f4fcbc2	943f6546b7218638
+core/math	pass		89d4f17b54183cf5	00a2dcdecd6de2cc
 core/random_philox	pass		ffbd81e7a170dc72	756cf2446a3ea8e9
 core/shard_route	pass		4ff847538297a388	5dae66b686639e82
 core/time_index_partition	pass		f83373b361a1e7c5	6d4c3ea2ccdfe091
@@ -24,3 +30,4 @@ core/time_index_strided_storage	pass		73179fb359aa447c	7c4d20c54a74c3d1
 core/time_index_tree_coordinates	pass		2256db23149fe38a	212c35d00d7a708b
 core/timeseries_bounds	pass		995df7df7b19f3d2	2917358150751905
 core/unicode	pass		6562fa6682308c8e	86729d15f34958c2
+std/log	pass		38cdcd6d69432c19	873564817a4d5b17

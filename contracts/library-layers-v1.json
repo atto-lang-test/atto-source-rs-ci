@@ -32,6 +32,15 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/actor/actor_heap.atto",
+      "layer": "actor",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/alloc/arena.atto",
       "layer": "alloc",
       "imports": [
@@ -1062,15 +1071,6 @@
         "stdlib/core/string_growth.atto",
         "stdlib/core/unicode.atto"
       ],
-      "capabilities": [
-        "allocator"
-      ],
-      "execution": "NOT_EXECUTED"
-    },
-    {
-      "path": "stdlib/alloc/actor_heap.atto",
-      "layer": "alloc",
-      "imports": [],
       "capabilities": [
         "allocator"
       ],

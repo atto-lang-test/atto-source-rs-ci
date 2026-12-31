@@ -1,4 +1,4 @@
-// AttoLang alloc/actor_heap: bounded actor-local *logical* word allocator.
+// AttoLang actor/actor_heap: bounded actor-local *logical* word allocator.
 // Physical Array allocations remain backend-managed. This is NOT evidence
 // of off-heap allocation, zero GC, or enforced actor isolation. The compiler
 // must bind this object to an actor incarnation, prevent cross-actor access,

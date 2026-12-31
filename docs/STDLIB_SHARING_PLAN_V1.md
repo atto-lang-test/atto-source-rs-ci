@@ -254,7 +254,8 @@ so the larger Java sources can move too.
 ### Wave 4, first part: Java's bounded collections and allocator policies
 
 Eleven units came from atto-source.java:
-`alloc/{set,allocator,drop,linked_list,slab,actor_heap,pool,deque,arc,weak,region}`.
+`alloc/{set,allocator,drop,linked_list,slab,pool,deque,arc,weak,region}` and
+`actor/actor_heap`, which is in the actor layer because it names actors.
 None of them imports anything. What changed on the way:
 
 - Local updates, imperative branches and borrows use the canonical spellings

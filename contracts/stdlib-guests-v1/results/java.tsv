@@ -26,6 +26,7 @@ alloc/set	pass		97d852ee02d36d16	0a2f9032216b5a73
 alloc/slab	pass		c29c5cf916f3fe5c	479375ee2e202578
 alloc/small_ascii_builder	pass		4fab8a0dc79fe5ce	87d26ee04a4d0bf4
 alloc/stats	pass		ed6e43c08225411b	07d6c184a04be571
+alloc/string	pass		78877e812c9ffca3	66e2dac5e726aee6
 alloc/task	pass		4edfc9d313a5a953	6bb52d6f9dd309fd
 alloc/text_convert	pass		584d2891e12d4cc6	54bd0888523dbffc
 alloc/text_fmt	pass		18fa78c0f6cb0a90	f32aa76af764d16f

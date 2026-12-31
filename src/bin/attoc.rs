@@ -17,6 +17,8 @@
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
 //!   writes atto-index-facts-v1 lines (diagnostic header only on rejection).
+//!   With --check, a file that declares no main is checked as a library and its
+//!   header carries "library":true. Every other mode still requires main.
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
@@ -807,6 +809,9 @@ fn main() -> ExitCode {
         eprintln!("--index-dependency-evidence requires --check SOURCE --index NEW_FILE");
         return ExitCode::from(2);
     }
+    if index_path.is_some() && !dependency_evidence && matches!(&input, Input::Check(_)) {
+        atto_compiler::index_export::begin_check_only();
+    }
     if mobile_step && !matches!(&input, Input::Single(_)) { return usage(); }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -988,6 +993,7 @@ fn main() -> ExitCode {
             eprintln!("--index supports single-source compiles only");
             return ExitCode::from(2);
         };
+        let library = atto_compiler::index_export::is_library();
         let records = atto_compiler::index_export::finish();
         let digest = atto_compiler::sha256::hex_digest(source);
         let text = String::from_utf8_lossy(source);
@@ -1000,6 +1006,7 @@ fn main() -> ExitCode {
             compiler_version: env!("CARGO_PKG_VERSION"),
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
+            library,
         };
         // A rejected compilation has no publishable checked unit. Preserve
         // the diagnostic header, but keep provisional function prefixes out

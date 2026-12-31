@@ -247,6 +247,11 @@ pub mod target_syntax;
 pub mod mutex_fast_guest;
 pub mod mutex_using_preview_gate;
 pub(crate) mod mutex_lease_hir_v1;
+/// Bounded TaskScope and mutex waiter model for the host. Not connected to
+/// guest imports or the active scheduler, and never part of the browser build.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod mutex_wait_queue_v1;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.

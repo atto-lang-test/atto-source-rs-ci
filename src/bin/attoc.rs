@@ -105,6 +105,36 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
+/// The directory a source's unit key is relative to, when the key is a suffix
+/// of where the source really is.
+fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !source.ends_with(unit) { return None; }
+    let root = source.ancestors().nth(unit.components().count())?;
+    Some((root.to_path_buf(), unit.to_path_buf()))
+}
+
+/// Read one imported file. Only canonical paths inside the project root are
+/// admitted, and never more than the compiler's own source byte cap.
+fn read_import(root: &Path, path: &Path) -> std::io::Result<String> {
+    let resolved = root.join(path).canonicalize()?;
+    if !resolved.starts_with(root) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+            "import resolves outside project root"));
+    }
+    // Read at most SOURCE_CAP+1 bytes: importing a huge
+    // dependency must never allocate its entire contents
+    // before the lexer can enforce the byte admission cap.
+    let mut data = String::new();
+    std::fs::File::open(resolved)?
+        .take((atto_compiler::SOURCE_CAP + 1) as u64)
+        .read_to_string(&mut data)?;
+    if data.len() > atto_compiler::SOURCE_CAP {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+            "imported source exceeds compiler byte limit"));
+    }
+    Ok(data)
+}
+
 enum Input {
     Single(String),
     Check(String),
@@ -881,6 +911,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let mut external_index_dependency = false;
+    // The files a checked, indexed source imports, and its own logical path.
+    let mut index_links: Option<(atto_compiler::index_link::Links, PathBuf)> = None;
     // Set when a single source compiled without a manifest, so its root was
     // only the file's own directory: path errors then get a migration hint.
     let mut no_manifest_root = false;
@@ -889,7 +921,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let check_only = matches!(&input, Input::Check(_));
-    let (label, compiled) = match input {
+    let (label, mut compiled) = match input {
         Input::Single(path) | Input::Check(path) => {
             let source = match std::fs::read(&path).map(String::from_utf8) {
                 Ok(Ok(s)) => s,
@@ -938,6 +970,19 @@ fn main() -> ExitCode {
                     let (root, name) = (found.root, found.logical);
                     if let Some(result) = closed_regex(&source) { result }
                     else if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
+                    else if check_only && index_path.is_some() && !dependency_evidence {
+                        // Nothing is emitted here, so the facts may describe one
+                        // file of a linked program as long as they name the rest.
+                        // Without a manifest, the unit key says where the tree
+                        // starts, so `../` can reach the rest of it.
+                        let (root, name) = if found.manifest { (root, name) } else {
+                            index_unit.as_deref().and_then(|unit| unit_root(&root.join(&name), Path::new(unit)))
+                                .unwrap_or((root, name))
+                        };
+                        let (result, links) = atto_compiler::index_link::compile(&source, &name, |path| read_import(&root, path));
+                        index_links = Some((links, name));
+                        result
+                    }
                     else { atto_compiler::compile_with_imports(&source, name.as_path(), |path| {
                         // Do not publish root-only freshness for a linked input.
                         if index_path.is_some() {
@@ -945,24 +990,7 @@ fn main() -> ExitCode {
                             return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
                                 "index v1 requires a closed source unit; linked dependency facts unsupported"));
                         }
-                        // Restrict file imports to canonical paths inside this project root.
-                        let resolved = root.join(path).canonicalize()?;
-                        if !resolved.starts_with(&root) {
-                            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                                "import resolves outside project root"));
-                        }
-                        // Read at most SOURCE_CAP+1 bytes: importing a huge
-                        // dependency must never allocate its entire contents
-                        // before the lexer can enforce the byte admission cap.
-                        let mut data = String::new();
-                        std::fs::File::open(resolved)?
-                            .take((atto_compiler::SOURCE_CAP + 1) as u64)
-                            .read_to_string(&mut data)?;
-                        if data.len() > atto_compiler::SOURCE_CAP {
-                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                                "imported source exceeds compiler byte limit"));
-                        }
-                        Ok(data)
+                        read_import(&root, path)
                     }) }
                 }
             };
@@ -994,10 +1022,31 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         let library = atto_compiler::index_export::is_library();
-        let records = atto_compiler::index_export::finish();
+        let mut records = atto_compiler::index_export::finish();
         let digest = atto_compiler::sha256::hex_digest(source);
         let text = String::from_utf8_lossy(source);
         let unit = index_unit.clone().unwrap_or_else(|| label.clone());
+        let mut dependencies = Vec::new();
+        if check_only && !dependency_evidence {
+            let lines = text.lines().count();
+            let (links, logical) = index_links.take().unwrap_or_default();
+            // Imported files are named relative to the same place as this one.
+            let base = atto_compiler::index_link::slashed(&logical)
+                .and_then(|logical| unit.strip_suffix(logical.as_str()))
+                .filter(|base| base.is_empty() || base.ends_with('/'));
+            let name = |path: &Path| atto_compiler::index_link::slashed(path).unwrap_or_default();
+            match base {
+                Some(base) => {
+                    let key = |path: &Path| format!("{base}{}", name(path));
+                    compiled = compiled.map_err(|d| links.attribute(&records, lines, d));
+                    records = links.own_records(records, lines, &key);
+                    dependencies = links.dependencies.iter().map(|(path, sha256)| (key(path), sha256.clone())).collect();
+                }
+                None if links.dependencies.is_empty() => records = links.own_records(records, lines, &name),
+                None => compiled = Err(root_error("E_INDEX_DEPENDENCY_UNVERIFIED",
+                    format!("--index-unit must end with {} to name the files it imports", logical.display()))),
+            }
+        }
         let ctx = atto_compiler::index_export::FactsContext {
             unit: &unit,
             source: &text,
@@ -1027,7 +1076,7 @@ fn main() -> ExitCode {
                 eprintln!("{out}: cannot create dependency evidence bundle");
                 return ExitCode::from(2);
             }
-        } else if std::fs::write(out, atto_compiler::index_export::facts_lines(published, &ctx)).is_err() {
+        } else if std::fs::write(out, atto_compiler::index_export::linked_facts_lines(published, &ctx, &dependencies)).is_err() {
             eprintln!("{out}: cannot write index facts");
             return ExitCode::from(2);
         }

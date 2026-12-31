@@ -51,6 +51,9 @@ pub enum Callee {
     /// A qualified name the exporter resolves against recorded functions
     /// (for example `Class.constructor` for `new Class(..)`).
     Named(String),
+    /// A function of another file, as that file's index names it
+    /// (`src/math.atto::square/1`).
+    Linked(String),
     /// A compiler builtin or host import (`stdio.println`, `And`, ..).
     Builtin(String),
     /// `spawn Actor()`.
@@ -471,6 +474,12 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
+    linked_facts_lines(records, ctx, &[])
+}
+
+/// `facts_lines` for a unit that imports files. Each dependency is the unit
+/// key and source hash of a file the checker read, or tried to read (`None`).
+pub fn linked_facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>, dependencies: &[(String, Option<String>)]) -> String {
     let mut out = String::new();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
@@ -497,6 +506,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 Some(Some(k)) => (k.clone(), "EXACT"),
                 _ => (n.clone(), "UNKNOWN"),
             },
+            Callee::Linked(key) => (key.clone(), "EXACT"),
             Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
             Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
             Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
@@ -512,12 +522,17 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         None => "null".into(),
     };
     out.push_str(&format!(
-        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}}}"#,
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}{}}}"#,
         esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
         ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
         esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
         ctx.source.lines().count(),
-        if ctx.library { r#","library":true"# } else { "" }));
+        if ctx.library { r#","library":true"# } else { "" },
+        if dependencies.is_empty() { String::new() } else {
+            format!(r#","dependencies":[{}]"#, dependencies.iter().map(|(unit, sha256)| format!(
+                r#"{{"unit":{},"sha256":{}}}"#, esc(unit), sha256.as_deref().map(esc).unwrap_or_else(|| "null".into())))
+                .collect::<Vec<_>>().join(","))
+        }));
     out.push('\n');
     for r in records {
         let fid = fkey(r);

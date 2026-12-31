@@ -182,7 +182,17 @@ fn parse_manifest(text: &str) -> Result<(String, String, BTreeMap<String, String
                 }
             }
             "dependencies" => {
-                if direct.insert(key.to_owned(), quoted(value)?).is_some() {
+                // The manifest reader needs only TOML parsing. Keep the exact
+                // registry pin and disabled defaults in the lock admission gate.
+                let pin = if key == "toml" {
+                    if value != r#"{ version = "=0.8.23", default-features = false, features = ["parse"] }"# {
+                        return Err("unapproved TOML dependency configuration".into());
+                    }
+                    "=0.8.23".to_owned()
+                } else {
+                    quoted(value)?
+                };
+                if direct.insert(key.to_owned(), pin).is_some() {
                     return Err("duplicate direct dependency".into());
                 }
             }
@@ -352,6 +362,17 @@ checksum = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #[test]
 fn actual_locked_dependency_graph_matches_exact_policy() {
     assert!(validate(REAL_LOCK, REAL_MANIFEST).unwrap() > 10);
+}
+
+#[test]
+fn manifest_parser_dependency_requires_exact_parse_only_registry_configuration() {
+    for changed in [
+        REAL_MANIFEST.replace("default-features = false", "default-features = true"),
+        REAL_MANIFEST.replace("=0.8.23", "0.8"),
+        REAL_MANIFEST.replace("features = [\"parse\"]", "features = [\"display\"]"),
+    ] {
+        assert_eq!(validate(REAL_LOCK, &changed).unwrap_err(), "unapproved TOML dependency configuration");
+    }
 }
 
 #[test]

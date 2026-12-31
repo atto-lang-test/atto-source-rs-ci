@@ -17,12 +17,16 @@ mod sequence_frontend;
 mod sequence_native;
 // Internal analysis only; no guest parking lowering.
 mod functional_pipelines;
+mod http_actor_native;
 mod index_declarations_v1;
 mod index_scalar_cfg;
 pub mod layout;
 mod linked_native;
 mod module_link;
 mod namespace_provider;
+#[path = "frontend/nominal.rs"]
+mod nominal_frontend;
+mod nominal_native;
 #[allow(dead_code)]
 mod owned_region;
 #[allow(dead_code)]
@@ -115,81 +119,6 @@ fn open_source_file(path: &std::path::Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-// Dispatch to the package-authorized linker only for a real import header.
-// A line inside a multiline comment is not an import, and its text must not
-// cause the otherwise valid single-unit scalar compiler to require a package
-// manifest. This is a routing check, NOT an alternate import parser: the
-// restricted module linker still validates every admitted header and forbids
-// unsupported block-comment syntax within imported source graphs.
-fn has_real_import_header(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    let mut pos = 0;
-    let mut block_depth = 0usize;
-    let mut line_comment = false;
-    let mut quote = false;
-    let mut escaped = false;
-    let mut at_line_start = true;
-    while pos < bytes.len() {
-        let current = bytes[pos];
-        if current == b'\n' {
-            line_comment = false;
-            at_line_start = true;
-            pos += 1;
-            continue;
-        }
-        if line_comment {
-            pos += 1;
-            continue;
-        }
-        if block_depth > 0 {
-            if bytes[pos..].starts_with(b"/*") {
-                block_depth += 1;
-                pos += 2;
-            } else if bytes[pos..].starts_with(b"*/") {
-                block_depth -= 1;
-                pos += 2;
-            } else {
-                pos += 1;
-            }
-            continue;
-        }
-        if quote {
-            if escaped {
-                escaped = false;
-            } else if current == b'\\' {
-                escaped = true;
-            } else if current == b'"' {
-                quote = false;
-            }
-            pos += 1;
-            continue;
-        }
-        if bytes[pos..].starts_with(b"//") {
-            line_comment = true;
-            pos += 2;
-            continue;
-        }
-        if bytes[pos..].starts_with(b"/*") {
-            block_depth = 1;
-            pos += 2;
-            continue;
-        }
-        if at_line_start && matches!(current, b' ' | b'\t' | b'\r') {
-            pos += 1;
-            continue;
-        }
-        if at_line_start && bytes[pos..].starts_with(b"import ") {
-            return true;
-        }
-        at_line_start = false;
-        if current == b'"' {
-            quote = true;
-        }
-        pos += 1;
-    }
-    false
-}
-
 // Only trusted native scalar programs enter this ABI. Imported modules and
 // standalone multi-function sources share exactly the same IR validator,
 // checked call-status propagation and non-executing IR inspection path.
@@ -226,7 +155,7 @@ fn run() -> Result<(), String> {
     let mut argv = std::env::args_os();
     let _ = argv.next();
     let mode = argv.next().ok_or(
-        "usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities",
+        "usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-hosted-http-actor-inventory-v1|emit-hosted-nominal-object-v1|check-nominal-source-v1|check-source-http-graph-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities",
     )?.into_string().map_err(|_| "invalid command mode encoding")?;
     if mode == "emit-actor-bundle-v1" {
         let usage = "emit-actor-bundle-v1 <source.atto> <fresh-directory>";
@@ -462,6 +391,12 @@ fn run() -> Result<(), String> {
             | "isolate"
             | "check"
             | "emit-object"
+            | "emit-hosted-text-object-v1"
+            | "emit-hosted-http-actor-object-v1"
+            | "emit-hosted-http-actor-inventory-v1"
+            | "emit-hosted-nominal-object-v1"
+            | "check-source-http-graph-v1"
+            | "check-nominal-source-v1"
             | "emit-object-u64"
             | "emit-object-i32"
             | "emit-object-static-i32"
@@ -477,7 +412,7 @@ fn run() -> Result<(), String> {
             | "emit-growing-array-host-backed-v1"
             | "emit-growing-array-object-v1"
     ) {
-        return Err("usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-host-backed-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities".into());
+        return Err("usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-hosted-http-actor-inventory-v1|emit-hosted-nominal-object-v1|check-nominal-source-v1|check-source-http-graph-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-host-backed-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities".into());
     }
     let path = std::path::PathBuf::from(argv.next().ok_or("missing source file")?);
     // The stage-0 JIT ABI takes at most four i64 arguments. Reject surplus
@@ -489,6 +424,12 @@ fn run() -> Result<(), String> {
         mode.as_str(),
         "ir" | "check"
             | "emit-object"
+            | "emit-hosted-text-object-v1"
+            | "emit-hosted-http-actor-object-v1"
+            | "emit-hosted-http-actor-inventory-v1"
+            | "emit-hosted-nominal-object-v1"
+            | "check-source-http-graph-v1"
+            | "check-nominal-source-v1"
             | "emit-object-u64"
             | "emit-object-i32"
             | "emit-object-static-i32"
@@ -529,6 +470,101 @@ fn run() -> Result<(), String> {
         return Err("source exceeds 1 MiB limit".into());
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| "source is not valid UTF-8")?;
+    if matches!(
+        mode.as_str(),
+        "emit-hosted-nominal-object-v1" | "check-source-http-graph-v1" | "check-nominal-source-v1"
+    ) {
+        if path.extension().and_then(|extension| extension.to_str()) != Some("atto") {
+            return Err("E_NOMINAL_SOURCE: canonical .atto source required".into());
+        }
+        let (body, imports) = if let Some(header) = module_link::source_with_import_header(source)?
+        {
+            module_link::load_nominal_linked_units(&path, header)?
+        } else {
+            (source.to_owned(), Vec::new())
+        };
+        if mode == "check-nominal-source-v1" {
+            return nominal_frontend::check(&body, &imports);
+        }
+        let program = nominal_frontend::parse(&body, &imports)?;
+        if mode == "check-source-http-graph-v1" {
+            if !program.root_suspends || program.actors.is_empty() {
+                return Err(
+                    "E_HTTP_SOURCE_GRAPH: expected source supervisor and actor declarations".into(),
+                );
+            }
+            for actor in &program.actors {
+                if actor.function >= program.functions.len()
+                    || actor.name.is_empty()
+                    || (actor.unary && (actor.serial || actor.isolated))
+                {
+                    return Err("E_HTTP_SOURCE_GRAPH: invalid actor metadata".into());
+                }
+            }
+            return Ok(());
+        }
+        let object = nominal_native::emit(&program)?;
+        return std::io::stdout()
+            .lock()
+            .write_all(&object)
+            .map_err(|e| e.to_string());
+    }
+    if matches!(
+        mode.as_str(),
+        "emit-hosted-http-actor-object-v1" | "emit-hosted-http-actor-inventory-v1"
+    ) {
+        if path.extension().and_then(|extension| extension.to_str()) != Some("atto") {
+            return Err("E_HTTP_ACTOR_PROFILE: canonical .atto source required".into());
+        }
+        let (body, units) = if let Some(header) = module_link::source_with_import_header(source)? {
+            module_link::load_linked_units(&path, header)?
+        } else {
+            (source.to_owned(), Vec::new())
+        };
+        let modules = units
+            .iter()
+            .map(|unit| {
+                if unit.kind != functional_pipelines::LinkedImportKind::Module
+                    || unit.compiler_owned
+                    || !unit.imports.is_empty()
+                {
+                    return Err(
+                        "E_HTTP_ACTOR_PROFILE: expected a declared response module".to_owned()
+                    );
+                }
+                Ok(frontend::http_actor::SourceModule {
+                    exported_name: &unit.exported_name,
+                    local_name: &unit.local_name,
+                    expected_namespace: unit.expected_namespace.as_deref(),
+                    source: &unit.source,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let actor = frontend::http_actor::parse(&body, &modules)?;
+        let object =
+            http_actor_native::emit(&actor, mode == "emit-hosted-http-actor-inventory-v1")?;
+        return std::io::stdout()
+            .lock()
+            .write_all(&object)
+            .map_err(|e| e.to_string());
+    }
+    if mode == "emit-hosted-text-object-v1" {
+        if path.extension().and_then(|extension| extension.to_str()) != Some("atto") {
+            return Err("E_LINK_TEXT_AOT_PROFILE: canonical .atto source required".into());
+        }
+        let functions = if let Some(header) = module_link::source_with_import_header(source)? {
+            module_link::parse(&path, header)?
+        } else if let Some(functions) = functional_pipelines::parse_cli_file_modules(source)? {
+            functions
+        } else {
+            functional_pipelines::parse_cli_hosted_text(source)?
+        };
+        let object = linked_native::emit_hosted_text_object(&functions)?;
+        return std::io::stdout()
+            .lock()
+            .write_all(&object)
+            .map_err(|error| error.to_string());
+    }
     if mode == "emit-growing-array-host-backed-v1" {
         if !values.is_empty() || path.extension().and_then(|x| x.to_str()) != Some("atto") {
             return Err("E_SEQUENCE_PROFILE: expected .atto and no arguments".into());
@@ -689,6 +725,11 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string());
     }
     if path.extension().and_then(|ext| ext.to_str()) == Some("atto")
+        && let Some(functions) = functional_pipelines::parse_cli_file_modules(source)?
+    {
+        return run_linked_native(&mode, &values, &functions);
+    }
+    if path.extension().and_then(|ext| ext.to_str()) == Some("atto")
         && let Some(functions) = functional_pipelines::parse_cli_overflow_linked_native(source)?
     {
         if mode == "emit-object" {
@@ -723,14 +764,23 @@ fn run() -> Result<(), String> {
     {
         return run_linked_native(&mode, &values, &functions);
     }
-    let linked_source = has_real_import_header(source);
-    if linked_source {
+    if let Some(linked_source) = module_link::source_with_import_header(source)? {
         // Module graphs must not enter the experimental host-mediated
         // TenantVM isolate lane, even before reading imported source files.
         if mode == "isolate" {
             return Err("E_LINK_ISOLATE_UNSUPPORTED".into());
         }
-        let functions = module_link::parse(&path, source)?;
+        let functions = module_link::parse(&path, linked_source)?;
+        if mode == "emit-object" {
+            // The resolved scalar import graph is complete. Apply the same
+            // checked native ABI used by standalone closed scalar graphs.
+            linked_native::validate(&functions)?;
+            let object = linked_native::emit_closed_object(&functions)?;
+            return std::io::stdout()
+                .lock()
+                .write_all(&object)
+                .map_err(|e| e.to_string());
+        }
         return run_linked_native(&mode, &values, &functions);
     }
     // A valid standalone multi-function .atto translation unit must reach the
@@ -776,7 +826,7 @@ fn run() -> Result<(), String> {
                     || functional_pipelines::requires_closed_conditional_lowering(&functions))))
     {
         // Closed standalone graphs may use the same fully validated object
-        // emitter as conditional-return graphs. Imported graphs remain separate.
+        // emitter as conditional-return graphs.
         if mode == "emit-object" {
             // Named scalar calls share the checked binder/emitter with JIT.
             // Retain the existing source tuple/pattern AOT boundary.
@@ -1106,7 +1156,13 @@ mod machine_v1;
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--machine-v1") {
-        std::process::exit(if machine_v1::run(&args) == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        std::process::exit(
+            if machine_v1::run(&args) == std::process::ExitCode::SUCCESS {
+                0
+            } else {
+                1
+            },
+        );
     }
 
     #[cfg(feature = "native-session-v1")]

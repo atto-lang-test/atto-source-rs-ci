@@ -72,7 +72,7 @@ test('the actor theory slides stay accurate about status and limits', () => {
   assert.match(limits, /Not for a compiler or runtime/);
   assert.match(limits, /Serial does not mean all-or-nothing/);
   assert.match(limits, /CORRECT ACTORS ARE NOT A CORRECT SYSTEM/);
-  for (const label of ['Specified, partly implemented', 'Draft proofs', 'Proposed']) assert.ok(limits.includes(label), label);
+  for (const label of ['Specified, partly implemented', 'Early proofs', 'Proposed']) assert.ok(limits.includes(label), label);
 });
 
 test('CSP and local-only JS and CSS retain the release boundary', () => {

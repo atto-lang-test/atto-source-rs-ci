@@ -132,7 +132,7 @@ self.handle_state(critical-write |s| -> {
 
 Declaring the actor `serial` also prevents this overlap. Its code looks the same, because every actor reaches its state through `handle_state`, serial actors included. A serial actor may need less locking for it, or none.
 
-Neither kind of actor makes a whole receive all-or-nothing. Every `await` commits the state changes and outgoing messages made so far, in memory. If the receive fails later, only the work since its last `await` is undone. The language owner decided this on 31 December 2026, and the rule is written up in [draft PR 1212](https://github.com/atto-lang/atto-spec/pull/1212) to the specification. It has a direct consequence for proofs: the invariant must hold at every `await`, for serial actors too.
+Neither kind of actor makes a whole receive all-or-nothing. Every `await` commits the state changes and outgoing messages made so far, in memory. If the receive fails later, only the work since its last `await` is undone. The language owner decided this on 31 December 2026, and the rule is in [chapter 18 of the specification](https://github.com/atto-lang/atto-spec/blob/main/spec/18-runtime-guarantees.md#commit), with the [reasons and details](https://github.com/atto-lang/atto-spec/blob/main/proposals/await-commit-boundary-v1.md) in a separate note. It has a direct consequence for proofs: the invariant must hold at every `await`, for serial actors too.
 
 A proof for a concurrent actor has to show that its invariant holds whenever other work can run, and that nothing assumed before a suspension is relied on afterwards without a new check. Rely-guarantee reasoning and concurrent separation logic are established methods for this. Isolation keeps the problem inside one actor. It does not remove it.
 
@@ -214,14 +214,14 @@ Reviewed on 31 December 2026 against the public repositories.
 | Private heap per actor | **Specified, partly implemented.** Chapter 27's status table, dated 20 November 2026, lists it as working for Java and .NET, limited to a scalar heap for LLVM, and host-only for Wasm |
 | `receive` takes one `ActorMail<T>` | **Specified** in chapter 5. Support differs between compilers |
 | Concurrent by default, `serial` opt-in | **Specified** in chapter 5. Support differs between compilers |
-| Every `await` commits | **Decided**, with the specification text in draft PR 1212. In a small test reported there, Cranelift and .NET commit when the receive really pauses, but not always when the awaited work has already finished. LLVM and Java were not run |
+| Every `await` commits | **Specified** in chapter 18 and only partly implemented. In a small test reported with the rule, Cranelift and .NET commit when the receive really pauses, but not always when the awaited work has already finished. LLVM and Java were not run |
 | Incremental compilation | **Partial, and not per actor.** The [Rust compiler](https://github.com/atto-lang/atto-source.rs/blob/main/docs/incremental-compilation-v1.md) has an in-memory cache for whole builds, plus a tested planner that works out which namespaces to recheck. The [Java compiler](https://github.com/atto-lang/atto-source.java/blob/main/docs/INCREMENTAL_COMPILATION_V1.md) caches by file |
 | Actor-level reuse | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/proposals/actor-ownership-and-supervisor-upgrades-v1.md) that reports no measured speedup |
 | Actor semantics for verification | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/docs/proposals/actor-centric-formal-verification.md) that is not yet normative |
 | Actor invariants, message protocols, proof receipts | **Proposed.** The Java parser accepts `requires` and `ensures` on a narrow form of checked integer function, not on actors |
-| Machine-checked proofs | **Draft**, about a hand-written model of actors, described below |
+| Machine-checked proofs | **Early**, about a hand-written model of actors, described below |
 
-The most complete proofs are in [draft PR 1211](https://github.com/atto-lang/atto-spec/pull/1211) to the specification. They are written in Lean 4 about a small, hand-written model of Atto actors, and they cover every schedule the model allows. As of 31 December 2026 the draft is unmerged and has had no independent review. It proves that, in the model:
+The most complete proofs are in the [specification repository](https://github.com/atto-lang/atto-spec/tree/main/formal/verification/lean/actors). They are written in Lean 4 about a small, hand-written model of Atto actors, and they cover every schedule the model allows. They were merged on 31 December 2026 and have had no independent review. It proves that, in the model:
 
 - One actor cannot change or observe another's memory, provided every access is checked.
 - An object moved through a message has one holder at all times, even if the sender fails.

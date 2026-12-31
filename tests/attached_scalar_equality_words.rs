@@ -6,7 +6,8 @@ use std::{fs, process::Command};
 const SOURCE: &str = include_str!("fixtures/attached_scalar_mutable.atto");
 
 fn compile(name: &str, source: &str) -> Result<Vec<u8>, String> {
-    let path = std::env::temp_dir().join(format!("atto-attached-{name}-{}.atto", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("atto-attached-{name}-{}.atto", std::process::id()));
     fs::write(&path, source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_orescranelift"))
         .arg("emit-attached-struct-object")
@@ -27,7 +28,8 @@ fn compile(name: &str, source: &str) -> Result<Vec<u8>, String> {
 /// keeps the comparison in the object; an unused one would be optimized away.
 fn program(comparison: &str) -> String {
     let flag = "define struct Flag { bool value; } with { constructor(bool value) { self.value = value; } }\n";
-    let use_it = format!("p.shift(10); let flag = Flag(({comparison}) && 9223372036854775807 + p.y < 0);");
+    let use_it =
+        format!("p.shift(10); let flag = Flag(({comparison}) && 9223372036854775807 + p.y < 0);");
     format!("{flag}{}", SOURCE.replace("p.shift(10);", &use_it))
 }
 
@@ -35,7 +37,10 @@ fn program(comparison: &str) -> String {
 fn both_spellings_compile_to_the_same_object() {
     let fixture = SOURCE.replace("self.x == 0 && self.y == 0", "self.x eq 0 && self.y eq 0");
     assert_ne!(fixture, SOURCE);
-    assert_eq!(compile("fixture-eq", &fixture).unwrap(), compile("fixture", SOURCE).unwrap());
+    assert_eq!(
+        compile("fixture-eq", &fixture).unwrap(),
+        compile("fixture", SOURCE).unwrap()
+    );
 
     for (symbol, word) in [
         ("p.x == 1", "p.x eq 1"),
@@ -57,7 +62,13 @@ fn eq_and_neq_stay_distinct_and_typed() {
     let neq = compile("neq", &program("p.x neq 1")).unwrap();
     assert_ne!(eq, neq);
 
-    for invalid in ["p.x eq true", "p.x neq false", "p.x eq", "eq 1", "p.x equals 1"] {
+    for invalid in [
+        "p.x eq true",
+        "p.x neq false",
+        "p.x eq",
+        "eq 1",
+        "p.x equals 1",
+    ] {
         assert!(compile("invalid", &program(invalid)).is_err(), "{invalid}");
     }
 }

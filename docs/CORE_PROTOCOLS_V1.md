@@ -2,6 +2,13 @@
 
 Status: **source declarations added; executable backend conformance remains unverified**.
 
+## Which contract to use
+
+`stdlib/core/io.atto` holds the contracts for calls that never wait: `Reader`, `Writer`, `Readable<T>`,
+`Writable<T>`, `Flusher`, `Closer` and the byte views. They run on Java (with atto-source.java #4103) and are the ones shared units
+implement. The traits on this page describe the waiting forms, which return a `Future`. Their names stay
+reserved here until compilers accept suspending interface members.
+
 ## Import identity
 
 The compiler-owned import namespace is `ores.core/*`, not `ores.std/*` or the

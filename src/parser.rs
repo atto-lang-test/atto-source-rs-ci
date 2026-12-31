@@ -4931,6 +4931,8 @@ impl Parser {
                 self.advance();
                 self.parse_state_critical_stmt()
             }
+            Some("set") if self.word_at(1) == Some("self") && *self.peek_at(2) == Tok::Dot =>
+                self.parse_field_set(),
             // Plain `<-` and '=' keep the ordinary checked assignment arms below
             // (move origins, self-move denial, index lineage).
             Some("set") if self.explicit_scalar_set_at(0)
@@ -5899,6 +5901,62 @@ impl Parser {
             matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
     }
 
+    /// The operator of a `set`: none for `<-` and `=`.
+    fn parse_set_operator(&mut self) -> R<Option<BinOp>> {
+        Ok(if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
+            None
+        } else if self.eat(&Tok::PlusAssign) {
+            Some(BinOp::Add)
+        } else {
+            let op = match self.peek() {
+                Tok::Minus => BinOp::Sub,
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
+                    "explicit set requires a local or a field of 'self' and ++, --, <-, =, +=, -=, *= or /=")),
+            };
+            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
+                return Err(self.expected("a contiguous compound assignment operator"));
+            }
+            self.advance();
+            self.advance();
+            Some(op)
+        })
+    }
+
+    /// `set self.field <- value;`, the same checked write as `self.field = value;`.
+    /// `self` names one place, so a compound form may read it again.
+    fn parse_field_set(&mut self) -> R<Stmt> {
+        let pos = self.pos();
+        self.expect_word("set")?;
+        self.advance(); // self
+        self.expect(Tok::Dot, "'.'")?;
+        let (field, _) = self.ident("a field name")?;
+        let target = Expr { kind: ExprKind::SelfRef, pos };
+        let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
+        let (op, value) = if self.eat(&Tok::PlusPlus) {
+            (Some(BinOp::Add), one)
+        } else if self.eat(&Tok::MinusMinus) {
+            (Some(BinOp::Sub), one)
+        } else {
+            let op = self.parse_set_operator()?;
+            // A compound form puts the value under one more node.
+            self.grow(1)?;
+            let value = self.parse_expr();
+            self.height -= 1;
+            (op, value?)
+        };
+        self.terminator()?;
+        let value = match op {
+            None => value,
+            Some(op) => {
+                let old = Expr { kind: ExprKind::Member(Box::new(target.clone()), field.clone()), pos };
+                Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at }
+            }
+        };
+        Ok(Stmt::FieldAssign { target, field, value, pos })
+    }
+
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
         let pos = self.pos();
         if self.in_suspending || self.in_generator || self.state_method {
@@ -5921,25 +5979,7 @@ impl Parser {
         if self.eat(&Tok::MinusMinus) {
             return Ok((name, Some(BinOp::Sub), one(), true, pos));
         }
-        let op = if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
-            None
-        } else if self.eat(&Tok::PlusAssign) {
-            Some(BinOp::Add)
-        } else {
-            let op = match self.peek() {
-                Tok::Minus => BinOp::Sub,
-                Tok::Star => BinOp::Mul,
-                Tok::Slash => BinOp::Div,
-                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
-                    "explicit scalar set requires a local and ++, --, <-, =, +=, -=, *= or /=")),
-            };
-            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
-                return Err(self.expected("a contiguous compound assignment operator"));
-            }
-            self.advance();
-            self.advance();
-            Some(op)
-        };
+        let op = self.parse_set_operator()?;
         // Account for the compiler-generated ascriptions and binary parent.
         self.grow(3)?;
         let result = self.parse_expr();

@@ -160,6 +160,28 @@ end
 }
 
 #[test]
+fn set_writes_a_field_like_a_plain_assignment() {
+    let program = |write: &str, receiver: &str, binding: &str| format!(r#"
+define class Counter as
+  let int count = 9;
+  pub hit{receiver}: int {{ {write} return self.count; }}
+end
+pub fnc main(): int {{ {binding} c = new Counter(); return c.hit(); }}"#);
+    for (set, plain) in [("set self.count <- 4;", "self.count = 4;"), ("set self.count = 4;", "self.count = 4;"),
+        ("set self.count += 2;", "self.count = self.count + 2;"), ("set self.count -= 2;", "self.count = self.count - 2;"),
+        ("set self.count *= 2;", "self.count = self.count * 2;"), ("set self.count++;", "self.count = self.count + 1;"),
+        ("set self.count--;", "self.count = self.count - 1;")] {
+        assert_eq!(compile(&program(set, "()", OWNER)).unwrap_or_else(|e| panic!("{set}: {e}")),
+            compile(&program(plain, "()", OWNER)).unwrap(), "{set}");
+        assert_eq!(code(&program(set, "()", READONLY)), "E_OWNERSHIP", "{set}");
+        assert_eq!(code(&program(set, "(self)()", OWNER)), "E_OWNERSHIP", "{set}");
+    }
+    assert_eq!(code(&program("set self <- 4;", "()", OWNER)), "E_RESERVED");
+    let unmarked = program("set self.count <- 4;", "()", OWNER).replace("let int count", "int count");
+    assert_eq!(code(&unmarked), "E_OWNERSHIP");
+}
+
+#[test]
 fn a_mutable_method_written_first_in_a_class_needs_no_special_shape() {
     let source = r#"
 define class Cell as

@@ -27,6 +27,14 @@ Model currency and rounding, checked arithmetic, idempotency and transactional l
 
 A transfer request debits one account and credits another under a unique operation identity. Independent actor ownership does not make the two updates atomic. The design must use a suitable transaction or explicitly modeled compensation and reconciliation protocol. Monetary arithmetic needs specified precision, rounding and overflow behavior; low latency cannot replace correctness.
 
+## How financial systems are built in practice
+
+- **Single-threaded business logic.** The LMAX exchange processed about 6 million orders per second on one thread per business-logic processor, with input journalled and replicated before processing (Martin Fowler, *The LMAX Architecture*, 2011). The Disruptor ring buffer it uses avoids locks between stages. This is the same one-writer-per-state model as an actor.
+- **Ordered, recoverable messaging.** The FIX protocol numbers every message in a session. A gap triggers a resend request, and sessions are reset only by agreement. Exchanges and brokers keep sequence numbers durable across restarts.
+- **Decimal money.** Binary floating point cannot represent 0.10 exactly. Ledgers use integer minor units or decimal types (Java `BigDecimal`, .NET `decimal`, IEEE 754-2008 decimal formats) with a stated rounding rule, often round-half-even (banker's rounding).
+- **Double-entry ledgers.** Every transfer debits one account and credits another by the same amount, so the total is always zero. TigerBeetle builds this invariant into the database, with two-phase (pending and posted) transfers and fixed-size records.
+- **Clock rules.** MiFID II (RTS 25) requires high-frequency trading venues and firms to keep clocks within 100 µs of UTC, with timestamps at 1 µs granularity.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

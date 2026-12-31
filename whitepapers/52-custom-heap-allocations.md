@@ -27,6 +27,18 @@ Use per-actor arenas for phase lifetimes, slabs for fixed-size objects, pools fo
 
 Consider an order-processing actor that parses a request into temporary arena storage, allocates a fixed-size order record from a slab, and transfers an immutable response buffer to an outbound mailbox. The arena cannot reset until the parser and any outstanding I/O stop referring to its storage; the record and response have separate lifetimes.
 
+## How production allocators are designed
+
+- **Slab allocation.** Jeff Bonwick's slab allocator (USENIX Summer 1994) keeps caches of fixed-size objects carved from pages, so allocation and freeing are a list operation. A 2001 paper (Bonwick and Adams) added per-CPU *magazines* to remove lock contention. Linux's SLUB allocator, the default since 2.6.23, follows the same design. The older SLOB and SLAB allocators were removed in Linux 6.4 and 6.8.
+- **General-purpose allocators.** jemalloc uses size classes, several arenas to reduce contention and per-thread caches. tcmalloc uses per-CPU caches built on restartable sequences (`rseq`). mimalloc (Leijen et al., 2019) shards free lists per page and keeps a separate list for frees from other threads.
+- **Arenas and pools.** Compilers, game engines and request handlers use arenas that are freed all at once, as in Apache's APR pools and nginx's per-request pools ([Paper 25](25-deterministic-reclamation.html)).
+
+## Current Atto implementation state
+
+- **Merged in every backend.** `ActorSlabHeap` is a per-actor slab heap with 32-bit offsets (`Offset32`), handles (`Handle32`) and size classes from 16 to 2,048 bytes. It is merged in LLVM (#816), Rust/Wasm (#487), .NET (#196) and Java (#1724). The shared goldens v1–v3 must match byte for byte in every port, including the failure paths.
+- **Real state on the heap.** .NET keeps actor `int` and `bool` state on it (#1277), which cut managed memory per actor from 7,251 to 2,054 bytes and garbage per update from 240 bytes to 0. On the other backends, real actor state and references are not on it yet.
+- **Known costs.** The heap takes one 4 KiB page per size class per actor, so very small actors use more memory than with `malloc`. The new general-actor compilers mostly bypass this heap so far.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

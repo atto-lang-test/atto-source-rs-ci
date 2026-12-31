@@ -27,6 +27,15 @@ Fingerprint source, configuration, interfaces and analysis dependencies; invalid
 
 A module changes the default type argument of a public generic declaration. Its callers may require recompilation even though their source files are unchanged. An incremental compiler must detect semantic dependencies rather than relying only on timestamps. The resulting artifacts and diagnostics should match a clean build under the same documented inputs.
 
+## How incremental builds work in practice
+
+- **Content-addressed build systems.** Bazel and Buck2 key every action by the hashes of its inputs and command line, so a result can be reused from a local or remote cache and shared between developers and CI. Buck2 (Meta, open-sourced in 2023, written in Rust) keeps a single incremental dependency graph in memory between builds.
+- **Incremental compilers.** rustc's incremental mode records a dependency graph of compiler queries and, after an edit, re-checks only the queries whose inputs changed (the "red-green" algorithm). rust-analyzer uses the Salsa framework for the same purpose. The Go toolchain caches compiled packages by content hash, so an unchanged package is never recompiled.
+- **Compiler caches.** ccache and sccache wrap a compiler and reuse object files when the preprocessed input and flags are unchanged. sccache can share a cache across machines.
+- **The limit is the unit of compilation.** A change to a widely imported definition still invalidates everything that depends on it. Languages with stable interfaces per module, where dependents see only the interface and not the body, recompile less.
+
+Atto's goal is incremental compilation by namespace and package, with interfaces that let a body change avoid recompiling dependents.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

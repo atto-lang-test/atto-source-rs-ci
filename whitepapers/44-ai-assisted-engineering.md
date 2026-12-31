@@ -27,6 +27,15 @@ Explicit effects, ownership, stable diagnostics and compiler facts can make cand
 
 An assistant proposes a change to an actor's reservation handler. The compiler checks types and ownership, but the generated code may still reserve the wrong quantity or mishandle a duplicate. The intended invariant, negative cases and an independent test oracle must be supplied separately. An assistant's confident explanation is not a verification receipt.
 
+## What is known about AI-assisted programming
+
+- **Measured effects vary.** In a controlled study, developers using GitHub Copilot finished a small HTTP-server task 55.8% faster (Peng et al., 2023). METR's 2025 randomised trial with 16 experienced open-source developers working in their own repositories found them 19% *slower* with AI tools, although they believed they were faster. Results depend heavily on the task and the codebase.
+- **Benchmarks.** SWE-bench asks a model to resolve real GitHub issues and checks the result with the project's tests. SWE-bench Verified (2024) is a subset of 500 tasks that humans have checked can be solved. Passing hidden tests is the evaluation, so precise and fast feedback matters.
+- **Tool access.** The Language Server Protocol and the Model Context Protocol (MCP, 2024) give models structured access to definitions, references, diagnostics and builds instead of raw text search.
+- **Compiler feedback loops.** Agents that compile, read errors and retry work better with diagnostics that have stable codes, exact source spans and suggested fixes.
+
+For Atto, this means stable diagnostic codes, a compiler-built semantic index that is exposed over MCP ([Paper 53](53-atto-index-rs.html)) and fast incremental checks ([Paper 48](48-incremental-compilation.html)).
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

@@ -27,6 +27,15 @@ Emit versioned facts from the compiler, retain certainty and coverage metadata, 
 
 A developer renames a function used by several modules. A text search finds spelling matches, but a semantic index distinguishes references bound to that function from unrelated symbols with the same spelling. The index must identify its source revision and resolution completeness. If a dependency changes, affected entries must be invalidated or marked stale before a refactoring tool relies on them.
 
+## How existing code-intelligence systems work
+
+- **LSIF and SCIP.** Microsoft's LSIF (2019) dumps language-server answers (definitions, references, hovers) into a graph file. Sourcegraph's SCIP (2022) replaced it with a Protocol Buffers format built around human-readable symbol strings, which makes indexes easier to merge across repositories.
+- **Kythe** (Google) and **Glean** (Meta) store facts produced by compiler-based indexers in a central store. Glean is queried with its own language, Angle, and serves code navigation for Meta's monorepo.
+- **Stack graphs** (GitHub) resolve names from source text with per-language rules and no build, trading precision for coverage.
+- **Incremental, query-based compilers.** rust-analyzer is built on Salsa, a framework of memoised queries that recomputes only what an edit invalidates. Roslyn exposes the C# compiler's own syntax trees and semantic model as an API.
+
+These systems differ in where the facts come from. Text-based indexers are fast but approximate. Compiler-based ones are precise but need a working build. Atto's index is produced by the compiler itself, and every fact records whether it is EXACT, MAY or UNKNOWN ([Paper 53](53-atto-index-rs.html)).
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

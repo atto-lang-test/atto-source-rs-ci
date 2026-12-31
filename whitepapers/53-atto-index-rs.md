@@ -27,6 +27,14 @@ Facts carry explicit coverage gaps and EXACT/MAY/UNKNOWN edge certainty. Structu
 
 Imagine a developer investigating whether an actor handler can reach a blocking I/O operation. A query should return the relevant call edges, their certainty, the revision and any known coverage gaps. It should not claim a runtime path was executed simply because a static structural path exists.
 
+## How AttoIndex compares with existing indexers
+
+- **Facts come from the compiler.** SCIP and Kythe indexes are produced by a separate indexer for each language, and Glean stores facts produced by such indexers. AttoIndex reads facts emitted by Atto's own compilers in one versioned format (facts v1, JSON Lines), so every backend reports the same keys.
+- **Precision is explicit.** Every fact is tagged EXACT, MAY or UNKNOWN, where SCIP and LSIF record only what was resolved. A query result says which of its facts are approximate.
+- **Local and inspectable.** The index is a set of SQLite files under `.atto/index/` (static, runtime and proofs). It can be queried from the command line or over MCP by coding agents, in the same way as Sourcegraph's and Glean's servers but without a central service.
+
+Current state: all four main compilers declare tool hooks (java #3937, llvm #2507, net #1272; Rust at index level L2). The Rust and Cranelift compilers also emit coverage counters with matching keys (rs #897, cranelift #1206). Statement-level facts for LLVM, .NET and Java, and profiler, debugger and tracer hooks, are not implemented yet.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

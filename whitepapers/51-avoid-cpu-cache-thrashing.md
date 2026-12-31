@@ -27,6 +27,15 @@ Separate frequently written per-carrier counters and queue indices where measure
 
 Suppose a worker alternates rapidly between actors with large active working sets, each of which displaces much of the previous actor's cache footprint. Running more consecutive turns of a hot actor can improve reuse, but may increase waiting for other actors. The improvement must be assessed with cache counters, completed operations and tail latency under balanced and skewed loads.
 
+## How cache thrashing shows up in real systems
+
+- **False sharing.** Two threads that write different variables on the same cache line force the line back and forth between cores. Linux's `perf c2c` reports such lines directly. Go's runtime uses `cpu.CacheLinePad`, Java uses `@Contended`, and Rust crates such as `crossbeam_utils::CachePadded` pad to 128 bytes on x86-64.
+- **Conflict misses.** Caches are set-associative. Arrays whose stride is a large power of two map to the same few sets and evict each other even when the cache is mostly empty. Loads that differ by a multiple of 4 KiB can also falsely depend on earlier stores on Intel cores ("4K aliasing"). Padding row sizes by one line avoids both.
+- **Migration.** When the scheduler moves a thread to another core, its cache contents stay behind. Pinning, or keeping an actor on the core that last ran it, avoids refilling the cache.
+- **Noisy neighbours.** One streaming workload can evict everyone else's data from the shared last-level cache. Intel Cache Allocation Technology and Arm MPAM partition the last-level cache by class of service, exposed on Linux through the `resctrl` file system.
+
+Atto's runtime can avoid most of these by construction: one owner per actor heap, padded mailbox counters, and scheduler affinity per actor. Claims of improvement still need `perf c2c` or hardware-counter evidence.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

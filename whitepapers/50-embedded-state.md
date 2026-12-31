@@ -27,6 +27,15 @@ A SQLite-backed actor can use transactions and snapshots; in-memory state is not
 
 An embedded database stores the state of a durable inventory actor and an operation ledger. The actor serializes conflicting commands, but storage can still fail between writes. If the actor acknowledges a reservation as durable, its state and deduplication outcome must survive the specified failure model. An embedded database is an integration choice, not proof of actor-level transaction semantics.
 
+## How embedded storage engines behave
+
+- **SQLite WAL mode** allows readers to run concurrently with one writer and appends changes to a write-ahead log that is checkpointed into the database. With `synchronous=FULL` a committed transaction survives power loss. With `synchronous=NORMAL` in WAL mode the database stays consistent, but the last transactions before a power loss may be rolled back.
+- **LMDB** is a copy-on-write B+ tree in a memory-mapped file. It has one writer at a time, and readers never block. Long-lived read transactions keep old pages from being reused, so the file grows.
+- **RocksDB** is a log-structured merge tree. It writes to a WAL and an in-memory table, then flushes and compacts sorted files in the background. When compaction falls behind it slows or stops writes (write stalls), which applications see as latency spikes.
+- **Crash consistency is easy to get wrong.** Pillai et al. (*All File Systems Are Not Created Equal*, OSDI 2014) found 60 crash-consistency bugs in 11 widely used applications and libraries, including databases and version-control systems. In 2018 PostgreSQL found that a failed `fsync` on Linux can clear the error, so a retry falsely appears to succeed ("fsyncgate"). PostgreSQL now stops with an error (PANIC) instead of retrying.
+
+Actor-owned state on an embedded store therefore needs an explicit durability level per write and a power-loss test, not just a successful commit call.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

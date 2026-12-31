@@ -27,6 +27,15 @@ Use typed versioned messages, explicit encoding, capability checks, deadlines an
 
 An actor requests a calculation from a foreign-language library. A proxy converts the typed request into the library's accepted representation and maps the result back into the actor protocol. If the foreign library retains a callback, the proxy must keep its context alive until release. If the foreign call blocks, scheduling isolation may be necessary.
 
+## How other platforms connect languages
+
+- **GraalVM Truffle polyglot** runs several languages (JavaScript, Python, Ruby, R, LLVM bitcode) in one process and one heap. Objects cross languages through an interop protocol, and the JIT compiler can inline across language boundaries.
+- **Native interfaces.** JNI calls between Java and C are costly and easy to get wrong. The Foreign Function & Memory API (final in Java 22, JEP 454) replaces it with method handles and bounds-checked memory segments. .NET uses P/Invoke, and Rust–Python bindings commonly use PyO3.
+- **The WebAssembly component model** describes interfaces in WIT and generates bindings, so components written in different languages can be linked with copies only at the boundary.
+- **Over the network,** gRPC with Protocol Buffers is the common contract between services in different languages. Dapr provides a sidecar per service, so actors and state management are available to any language over HTTP or gRPC.
+
+Running each language in its own actor, with a typed message contract at the boundary, combines the network model's isolation with in-process speed. The cost is copying at the boundary.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

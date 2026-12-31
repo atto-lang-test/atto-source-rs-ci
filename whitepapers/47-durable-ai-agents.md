@@ -27,6 +27,15 @@ Supervise scoped tasks, persist approved decisions and idempotency keys, and sep
 
 An agent processes a document-review request, obtains evidence from an authorized source and proposes a change. Its durable state records the task, completed steps and pending tool outcomes. If the host crashes after a tool action, recovery must establish whether the action occurred before attempting it again. Durable actor state is not evidence that generated decisions are correct.
 
+## How durable agent runtimes work today
+
+- **Temporal** runs workflows as deterministic code whose every step is recorded in an event history. After a crash, the workflow is replayed from the history. Non-deterministic work, such as a model call, runs as an *activity* whose result is recorded, so replay does not call the model again.
+- **LangGraph** saves a checkpoint after each step of an agent graph. A run can be resumed from any checkpoint, and an *interrupt* pauses the run for human approval.
+- **Restate**, **AWS Step Functions** and **Azure Durable Functions** offer the same idea: durable steps, retries and timers outside the application process.
+- **Tool access** for agents is converging on the Model Context Protocol (MCP), which describes tools with JSON Schema.
+
+The common lesson is that model output is non-deterministic and must be recorded, not recomputed. An agent built as an Atto actor would keep its state in the actor, record each model call and tool result as an event, and run under a supervisor with explicit restart and budget limits.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

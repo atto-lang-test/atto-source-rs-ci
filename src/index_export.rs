@@ -261,6 +261,10 @@ pub fn begin_check_only() {
     LIBRARY.with(|l| l.set(Library::Allowed));
 }
 
+/// Name of the entry a library gets. Source cannot spell it, so a call to an
+/// undeclared `main` stays an unknown function instead of finding this one.
+pub(crate) const LIBRARY_ENTRY: &str = "<library entry>";
+
 /// True once the current unit was checked as a library. Read before `finish`.
 pub fn is_library() -> bool { LIBRARY.with(|l| l.get() == Library::Entered) }
 
@@ -272,7 +276,7 @@ pub(crate) fn enter_library(p: &mut Program) {
         return;
     }
     p.funcs.push(Func {
-        name: "main".into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
+        name: LIBRARY_ENTRY.into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
         // The task scheduler requires a suspending entry for suspending code.
         is_suspending: p.funcs.iter().any(|f| f.is_suspending),
         is_pure: false, declared_effects: None, params: Vec::new(), ret: Type::Void,
@@ -292,7 +296,7 @@ pub fn finish() -> Vec<FnRecord> {
     all.reverse();
     all.sort_by_key(|r| r.index);
     if LIBRARY.with(|l| l.replace(Library::Off)) == Library::Entered {
-        all.retain(|r| !(r.owner == "top" && r.qname == "main"));
+        all.retain(|r| !(r.owner == "top" && r.qname == LIBRARY_ENTRY));
     }
     all
 }

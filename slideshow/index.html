@@ -344,10 +344,10 @@ end</code></pre>
 <thead><tr><th scope="col">Where we are</th><th scope="col">Parts</th></tr></thead>
 <tbody>
 <tr><th scope="row">Specified, partly implemented</th><td>Private actor heaps; <code>receive</code> takes one <code>ActorMail&lt;T&gt;</code>; concurrent by default, serial by choice</td></tr>
-<tr><th scope="row">Prototype</th><td>Small Lean and Rust models that pass in CI. They check the ideas, not a compiler or runtime</td></tr>
+<tr><th scope="row">Draft proofs</th><td>Isolation, single ownership of moved objects and invariant rules, proved in Lean 4 for a hand-written model. Not for a compiler or runtime</td></tr>
 <tr><th scope="row">Proposed</th><td>Compile reuse per actor, actor invariants, message protocols, proof receipts, deployment that requires a receipt</td></tr>
 </tbody></table></div>
-<div class="context"><h2 class="context-title">Deeper context &amp; discussion</h2><p>The <a href="https://github.com/atto-lang/atto-platform-conformance/tree/main/docs/proposals/actor-state-machine">prototype models</a> include a Rust program that tries every interleaving of two receives, finds the stale-read bug above and finds no violation once it is fixed. <a href="/whitepapers/71-actor-boundary-law.html">White paper 71</a> has the full status table and the tests that could prove us wrong.</p><p><strong>Discussion:</strong> What is the smallest real actor we could prove correct from source to binary?</p></div>
+<div class="context"><h2 class="context-title">Deeper context &amp; discussion</h2><p>The <a href="https://github.com/atto-lang/atto-spec/pull/1211">draft proofs</a> cover every schedule their model allows. Breaking any of 11 rules in the model makes a proof fail. They do not show progress or freedom from deadlock.</p><p>Serial does not mean all-or-nothing. In that model an <code>await</code> commits the work so far, so if the receive fails later, the earlier half stays. The invariant must hold at every <code>await</code>. <a href="/whitepapers/71-actor-boundary-law.html">White paper 71</a> has the full status table.</p><p><strong>Discussion:</strong> What is the smallest real actor we could prove correct from source to binary?</p></div>
 </section>
 
 <!-- 15 -->

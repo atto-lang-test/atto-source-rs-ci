@@ -69,8 +69,10 @@ test('the actor theory slides stay accurate about status and limits', () => {
   assert.match(proof, /invariant is not Atto syntax yet/);
   assert.match(proof, /rebeca-lang\.org/);
   assert.match(limits, /concurrent by default/);
+  assert.match(limits, /Not for a compiler or runtime/);
+  assert.match(limits, /Serial does not mean all-or-nothing/);
   assert.match(limits, /CORRECT ACTORS ARE NOT A CORRECT SYSTEM/);
-  for (const label of ['Specified, partly implemented', 'Prototype', 'Proposed']) assert.ok(limits.includes(label), label);
+  for (const label of ['Specified, partly implemented', 'Draft proofs', 'Proposed']) assert.ok(limits.includes(label), label);
 });
 
 test('CSP and local-only JS and CSS retain the release boundary', () => {

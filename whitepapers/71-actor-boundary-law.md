@@ -83,7 +83,7 @@ Classes and structs remain useful inside an actor. The actor adds an outer limit
 
 An actor has a state, takes a message, and produces a new state and some effects. That is a transition system, whether or not the programmer names the states. It need not be finite: the heap, the mailbox and suspended work are all part of the state.
 
-For a serial actor, one receive can be treated as one step, provided nothing observes it halfway. Proving that a property `I` always holds then takes two arguments:
+For a serial actor, a receive that never suspends can be treated as one step, provided nothing observes it halfway. Proving that a property `I` always holds then takes two arguments:
 
 ```text
 I(initial state)
@@ -130,7 +130,9 @@ self.handle_state(critical-write |s| -> {
 })
 ```
 
-A proof for a concurrent actor therefore has to show that its invariant holds whenever other work can run, and that nothing assumed before a suspension is relied on afterwards without a new check. Rely-guarantee reasoning and concurrent separation logic are established methods for this. Isolation keeps the problem inside one actor. It does not remove it.
+Declaring the actor `serial` also prevents this overlap, but it does not make the receive all-or-nothing. In the draft model described in section 5, as in the runtimes it was written from, an `await` commits the work done so far. If the receive fails afterwards, the earlier half stays. The specification does not yet settle this point. In that model, the invariant must therefore hold at every `await`, for serial actors too.
+
+A proof for a concurrent actor has to show that its invariant holds whenever other work can run, and that nothing assumed before a suspension is relied on afterwards without a new check. Rely-guarantee reasoning and concurrent separation logic are established methods for this. Isolation keeps the problem inside one actor. It does not remove it.
 
 <figure class="wp-figure">
   <img src="/whitepapers/assets/71-verification-boundary.svg" alt="Left panel, inside one actor: two receives both read a balance of 100, both suspend, and both withdraw 100, so 200 is paid from 100; checking and subtracting in one critical section lets only one succeed. Right panel, between actors: actor A and actor B each have a private heap and a local proof, joined by a typed message contract; a separate system proof covers deadlock, delivery and failure." width="1200" height="600" loading="lazy" decoding="async">
@@ -214,15 +216,22 @@ Reviewed on 31 December 2026 against the public repositories.
 | Actor-level reuse | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/proposals/actor-ownership-and-supervisor-upgrades-v1.md) that reports no measured speedup |
 | Actor semantics for verification | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/docs/proposals/actor-centric-formal-verification.md) that is not yet normative |
 | Actor invariants, message protocols, proof receipts | **Proposed.** The Java parser accepts `requires` and `ensures` on a narrow form of checked integer function, not on actors |
-| Machine-checked models | **Prototypes** of simplified models, described below |
+| Machine-checked proofs | **Draft**, about a hand-written model of actors, described below |
 
-The [prototype models](https://github.com/atto-lang/atto-platform-conformance/tree/main/docs/proposals/actor-state-machine) are small and [pass in CI](https://github.com/atto-lang/atto-platform-conformance/actions/runs/52897401998):
+The most complete proofs are in [draft PR 1211](https://github.com/atto-lang/atto-spec/pull/1211) to the specification. They are written in Lean 4 about a small, hand-written model of Atto actors, and they cover every schedule the model allows. As of 31 December 2026 the draft is unmerged and has had no independent review. It proves that, in the model:
 
-- A Lean model of a serial order workflow proves that a cancelled order stays cancelled and a delivered order stays delivered, for any sequence of messages.
-- A second Lean model proves basic facts about ownership transfer and independent writes. It represents each heap as a single number, so isolation is largely built into the model.
-- A Rust program explores every interleaving of two receives competing for one unit. It finds the stale-read bug from section 3.3 and finds no violation in the corrected version.
+- One actor cannot change or observe another's memory, provided every access is checked.
+- An object moved through a message has one holder at all times, even if the sender fails.
+- A suspended receive can be woken at most once with the same ticket.
+- A failed turn leaves state and mail as they were at the last commit.
+- An actor invariant can be established by one of two rules, one for ordinary actors and one for serial actors. Both require it to hold at every `await`.
+- Two steps that pass an independence check reach the same state in either order.
 
-They check the ideas. They do not verify an Atto compiler, runtime or program.
+It also proves, for a small order workflow, that an order cannot ship unpaid, whatever messages arrived before. Eleven deliberate changes to the model's rules each make a proof fail, which shows that the results depend on those rules.
+
+Separately, an earlier [Rust prototype](https://github.com/atto-lang/atto-platform-conformance/tree/main/docs/proposals/actor-state-machine) explores every interleaving of two receives competing for one unit. It finds the stale-read bug from section 3.3 and finds no violation in the corrected version.
+
+None of this verifies an Atto program, compiler or runtime. Nobody has shown that a compiler or runtime matches the model. Progress and freedom from deadlock are not proved, and the model leaves out timers, child tasks, borrows, frozen sharing and segments of one actor running in parallel.
 
 ## 6. How the claims could fail
 
@@ -238,7 +247,7 @@ Each claim should be tested in a way that can refute it.
 
 The tests need deliberate faults, such as a removed dependency edge, a stale proof or an unguarded interleaving. A checker that has never rejected anything has not shown much.
 
-The sensible next step is narrow: one compiler, one serial actor and one concurrent actor, with an invariant proved for each, a planted bug caught in each, and a measured private edit.
+The sensible next step is narrow: one compiler, one serial actor and one concurrent actor, with an invariant proved for the code that compiler actually produces, a planted bug caught in each, and a measured private edit.
 
 ## 7. Related work
 

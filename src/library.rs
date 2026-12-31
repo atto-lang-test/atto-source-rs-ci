@@ -53,13 +53,25 @@ struct Unit {
 
 const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "identity", os: OsFilter::Any, source: include_str!("../stdlib/core/identity.atto") },
+    Unit { layer: Layer::Core, name: "size_math", os: OsFilter::Any, source: include_str!("../stdlib/core/size_math.atto") },
+    Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
     Unit { layer: Layer::Core, name: "result", os: OsFilter::Any, source: include_str!("../stdlib/core/result.atto") },
     Unit { layer: Layer::Core, name: "mem", os: OsFilter::Any, source: include_str!("../stdlib/core/mem.atto") },
+    Unit { layer: Layer::Core, name: "atomic", os: OsFilter::Any, source: include_str!("../stdlib/core/policy/atomic.atto") },
+    Unit { layer: Layer::Core, name: "arena_limits", os: OsFilter::Any, source: include_str!("../stdlib/policy/core/arena_limits.atto") },
+    Unit { layer: Layer::Core, name: "borrow_ranges", os: OsFilter::Any, source: include_str!("../stdlib/core/borrow_ranges.atto") },
+    Unit { layer: Layer::Core, name: "byte_budget", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_budget.atto") },
     Unit { layer: Layer::Alloc, name: "arena", os: OsFilter::Any, source: include_str!("../stdlib/alloc/arena.atto") },
+    Unit { layer: Layer::Alloc, name: "arena_lifecycle", os: OsFilter::Any, source: include_str!("../stdlib/policy/alloc/arena_lifecycle.atto") },
     Unit { layer: Layer::Std, name: "io", os: OsFilter::Any, source: include_str!("../stdlib/std/io.atto") },
+    Unit { layer: Layer::Std, name: "fs_text_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_text_policy.atto") },
+    Unit { layer: Layer::Std, name: "fs_api_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_api_policy.atto") },
+    Unit { layer: Layer::Std, name: "fs_io_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_io_policy.atto") },
+    Unit { layer: Layer::Std, name: "http_response_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/http_response_policy.atto") },
+    Unit { layer: Layer::Std, name: "stream_watermarks", os: OsFilter::Any, source: include_str!("../stdlib/std/stream_watermarks.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Posix, source: include_str!("../stdlib/std/path_posix.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Windows, source: include_str!("../stdlib/std/path_windows.atto") },
 ];
@@ -235,7 +247,8 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                 if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
                     && normalize(raw).and_then(|(layer, unit)| find(layer, unit, target_os())).is_none()
                 {
-                    return Err(err(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+                    return Err(err(pos, "E_UNSUPPORTED", format!(
+                        "unknown compiler-owned atto.std module '{raw}' (standard library import)")));
                 }
             }
             selector = quoted;
@@ -512,6 +525,10 @@ fn visit(
         return Err(err(imp.pos, "E_IMPORT", format!(
             "module binding '{}' must match library unit '{}'", imp.binding, unit.name)));
     }
+    let file_root = layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds");
+    if file_root && !imp.v2 {
+        return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
+    }
     if done.iter().any(|(l, n, _)| *l == layer && *n == unit.name) {
         return Ok(());
     }
@@ -528,7 +545,13 @@ fn visit(
     }
     stack.pop();
     let spans: Vec<_> = deps.iter().map(|d| (d.start, d.end)).collect();
-    done.push((layer, unit.name, blank(unit.source, &spans)));
+    let text = blank(unit.source, &spans);
+    // Canonical file-root exports have a namespace view only. The module
+    // container is internal to the existing linker, never a source export.
+    let text = if file_root {
+        format!("define module {} as\n{}\nend\n", unit.name, text)
+    } else { text };
+    done.push((layer, unit.name, text));
     Ok(())
 }
 

@@ -591,3 +591,57 @@ fn editable_manifest_diagnostics_name_source_namespaces_not_internal_aliases() {
     assert!(error.message.contains("math.twice"), "{}", error.message);
     assert!(!error.message.contains("__atto_"), "{}", error.message);
 }
+
+
+#[test]
+fn editable_manifest_generated_import_edge_is_not_source_authority() {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    const MATH: &str = "use namespace math; pub fnc answer(): int { return 42; } fnc hidden(): int { return 7; } pub define class Point as pub int x: 1; end";
+    let build = |root: &str, reverse: bool| {
+        let mut records = [("main.atto", root), ("math.atto", MATH)];
+        if reverse { records.reverse(); }
+        let mut request = b"ATM1".to_vec();
+        request.extend_from_slice(&(MANIFEST.len() as u16).to_le_bytes());
+        request.extend_from_slice(MANIFEST.as_bytes());
+        request.extend_from_slice(&pack(&records, if reverse { 1 } else { 0 }));
+        compile_package_request(&request)
+    };
+    for (root, code) in [
+        ("import fnc answer from './math.atto'; pub fnc main(): int { return AttoFnImport0.answer(); }", "E_RESERVED"),
+        ("import fnc answer from './math.atto'; pub fnc main(): int { return AttoFnImport0.hidden(); }", "E_RESERVED"),
+        ("import namespace math as AttoFnImport0 from './math.atto'; pub fnc main(): int { return 42; }", "E_RESERVED"),
+        ("import fnc hidden from './math.atto'; pub fnc main(): int { return 42; }", "E_PRIVATE"),
+        ("import class answer from './math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
+        ("import fnc Point from './math.atto'; pub fnc main(): int { return 42; }", "E_IMPORT_KIND"),
+        ("import fnc missing from './math.atto'; pub fnc main(): int { return 42; }", "E_UNBOUND"),
+    ] {
+        for reverse in [false, true] {
+            let error = build(root, reverse).unwrap_err();
+            assert_eq!(error.code, code, "{root}: {error:?}");
+        }
+    }
+    let source = "import fnc answer from './math.atto'; pub fnc main(): int { let AttoFnImporter = 0; return answer() + AttoFnImporter; }";
+    let expected = build(source, false).unwrap();
+    assert_eq!(expected, build(source, true).unwrap());
+}
+
+#[test]
+fn persistent_sequence_diagnostics_match_spec_in_both_compilers() {
+    // atto-spec/contracts/persistent-immutable-collections-v1/cases.json
+    for (body, code) in [
+        ("const Vector<int> data = [1,2,3]; data[0] = 42;", "E_IMMUTABLE"),
+        ("let Vector<int> data = [1,2,3]; data[0] = 42;", "E_IMMUTABLE"),
+        ("val data = [];", "E_TYPE_INFERENCE"),
+        ("val n = 42; const Vector<int> data = [n];", "E_NON_CONST_INITIALIZER"),
+        // Collection lowering must preserve the ordinary wildcard diagnostic.
+        ("val Vector<int> _ = [42];", "E_WILDCARD_BINDING"),
+        ("const _: List<int> = [];", "E_WILDCARD_BINDING"),
+        ("let _ as Set<int> = Set.of(1);", "E_WILDCARD_BINDING"),
+        ("val Vector<int> a = [1]; val Map<string,int> _ = {};", "E_WILDCARD_BINDING"),
+    ] {
+        let source = format!("pub fnc main(): int {{ {body} return 0; }}");
+        let frame = pack(&[("main.atto", &source)], 0);
+        assert_eq!(atto_compiler::compile(&source).unwrap_err().code, code, "{body}");
+        assert_eq!(compile_request(&frame).unwrap_err().code, code, "{body}");
+    }
+}

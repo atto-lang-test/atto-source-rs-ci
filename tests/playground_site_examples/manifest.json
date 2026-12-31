@@ -1,7 +1,7 @@
 {
   "schema": "atto.compiler.playground-exact-source.v1",
   "site_repository": "atto-lang/atto-lang.github.io",
-  "site_commit": "f6cd896aa9cf6b0932dd3fb7fb9c04172c509799",
+  "site_commit": "ce38ce6a0d140e4355dda798995810f44d9f2968",
   "compiler_scope": "browser guest v2 subset, not Java/LLVM semantic parity",
   "cases": [
     {
@@ -47,7 +47,7 @@
     {
       "name": "actors",
       "path": "actors.atto",
-      "site_blob": "141e1c42f4d37bfe8bb4a78b99a7ff718f0d9675",
+      "site_blob": "3776c58044dc6fa8c9a6b67ab6f2eda3f3d3cfce",
       "kind": "execute",
       "exit": "0",
       "stdout": "main sent 5 messages\n1\n3\n6\n10\n15\n",

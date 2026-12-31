@@ -1,6 +1,6 @@
 // expect-error: E_IMMUTABLE
 // java: rejects
-define actor W as
+define serial actor W as
     val int n = 0;
     receive(ActorMail<int> mail): void { self.n = mail.value; return; }
 end

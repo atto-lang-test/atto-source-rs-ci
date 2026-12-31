@@ -20,6 +20,8 @@ pub use crate::frontend::point_placement::Plan as PlacementPlan;
 pub use native_readonly::ReadonlyResourceReceipt;
 pub use telemetry::{LossReport, Span};
 
+pub(crate) const TEXT_RUNTIME_FAILURE: i32 = 10;
+
 pub struct Compiled {
     pub(crate) module: JITModule, // Own executable allocations until after every native call.
     pub(crate) id: cranelift_module::FuncId,
@@ -1283,6 +1285,7 @@ pub(crate) fn scalar_entry_result(status: i32, out: i64) -> Result<i64, String> 
         7 => Err("E_REFINEMENT_VIOLATION".into()),
         8 => Err("E_I32_OVERFLOW".into()),
         9 => Err("E_SHIFT_DISTANCE".into()),
+        TEXT_RUNTIME_FAILURE => Err("E_LINK_TEXT_OPERATION".into()),
         _ => Err("invalid generated native status".into()),
     }
 }

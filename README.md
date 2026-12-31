@@ -115,6 +115,16 @@ int64_t *result)`. Supply the declared source arguments in order and pad
 unused arguments with zero. Status 0 writes a result. Status 1, 2 or 3
 signals checked overflow, division by zero or a negative exponent.
 
+`emit-hosted-text-object-v1 file.atto > guest.o` emits a checked linked
+scalar program that uses immutable UTF-8 text, including concatenation and
+literal replacement. Build the corresponding static runtime provider with
+`rustc --edition 2024 --crate-type staticlib --crate-name atto_link_text_v1 native/linked_text_v1_runtime.rs --print native-static-libs -o libatto_link_text_v1.a`.
+Link the object and that archive with a native host using the same entry
+ABI and the native library flags printed by `rustc`. The entry owns a
+bounded synchronous text region and releases it on success or checked
+failure. Status 10 indicates text-operation or region failure. This mode
+supports the linked scalar text profile, including imported functions.
+
 The scalar body admits nested and fallthrough
 `using telemetry.span("checkout") as span { ... }` scopes with literal names.
 The object references the legacy Oreslang ABI symbols `ores_native_telemetry_span_begin` and

@@ -9,14 +9,30 @@ pub struct Charge([u64; 4]);
 impl Charge {
     pub fn new(heap: u64, stack: u64, mailbox_bytes: u64, messages: u64) -> Result<Self, Error> {
         let values = [heap, stack, mailbox_bytes, messages];
-        if values.contains(&0) { return Err(Error::Quota); }
+        if values.contains(&0) {
+            return Err(Error::Quota);
+        }
         Ok(Self(values))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { Quota, Policy, Full, Exhausted, Stale, InitAuthority, Retiring, NotRetired, InFlight }
+pub enum Error {
+    Quota,
+    Policy,
+    Full,
+    Exhausted,
+    Stale,
+    InitAuthority,
+    Retiring,
+    NotRetired,
+    InFlight,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase { Initializing, Ready, Retiring }
+enum Phase {
+    Initializing,
+    Ready,
+    Retiring,
+}
 #[derive(Clone, Copy)]
 struct Entry<const R: usize> {
     generation: u64,
@@ -31,12 +47,25 @@ struct Entry<const R: usize> {
 // Private, nonforgeable host identity. A stale permit keeps the original
 // identity alive, preventing allocator-address reuse from authenticating it.
 #[derive(Clone, Debug)]
-pub struct Permit { owner: Arc<()>, slot: usize, generation: u64 }
-impl Permit { pub fn generation(&self) -> u64 { self.generation } }
+pub struct Permit {
+    owner: Arc<()>,
+    slot: usize,
+    generation: u64,
+}
+impl Permit {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
 #[derive(Debug)]
-pub struct InitLease { permit: Permit }
+pub struct InitLease {
+    permit: Permit,
+}
 #[derive(Debug)]
-pub struct ReceiveLease { permit: Permit, id: u64 }
+pub struct ReceiveLease {
+    permit: Permit,
+    id: u64,
+}
 
 pub struct Gate<const N: usize, const R: usize> {
     identity: Arc<()>,
@@ -47,33 +76,69 @@ pub struct Gate<const N: usize, const R: usize> {
 }
 impl<const N: usize, const R: usize> Gate<N, R> {
     pub fn new(limit: Charge) -> Self {
-        Self { identity: Arc::new(()), limit, used: [0; 4],
-            generation: 0, entries: [None; N] }
+        Self {
+            identity: Arc::new(()),
+            limit,
+            used: [0; 4],
+            generation: 0,
+            entries: [None; N],
+        }
     }
-    pub fn usage(&self) -> [u64; 4] { self.used }
+    pub fn usage(&self) -> [u64; 4] {
+        self.used
+    }
     pub fn reserve(&mut self, charge: Charge) -> Result<Permit, Error> {
         self.reserve_with_receive_limit(charge, R)
     }
     /// Per-actor logical receive limit must fit the fixed host ticket table.
     /// Reject invalid policy before reserving quota or advancing generation.
-    pub fn reserve_with_receive_limit(&mut self, charge: Charge, max_live_receives: usize) -> Result<Permit, Error> {
-        if max_live_receives == 0 || max_live_receives > R { return Err(Error::Policy); }
+    pub fn reserve_with_receive_limit(
+        &mut self,
+        charge: Charge,
+        max_live_receives: usize,
+    ) -> Result<Permit, Error> {
+        if max_live_receives == 0 || max_live_receives > R {
+            return Err(Error::Policy);
+        }
         if (0..4).any(|i| charge.0[i] > self.limit.0[i] - self.used[i]) {
             return Err(Error::Quota);
         }
-        let slot = self.entries.iter().position(Option::is_none).ok_or(Error::Full)?;
+        let slot = self
+            .entries
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::Full)?;
         let generation = self.generation.checked_add(1).ok_or(Error::Exhausted)?;
-        let permit = Permit { owner: Arc::clone(&self.identity), slot, generation };
-        self.entries[slot] = Some(Entry { generation, charge, phase: Phase::Initializing,
-            init_started: false, init_live: false, max_live_receives, receives: [None; R], next_receive: 0 });
-        for i in 0..4 { self.used[i] += charge.0[i]; }
+        let permit = Permit {
+            owner: Arc::clone(&self.identity),
+            slot,
+            generation,
+        };
+        self.entries[slot] = Some(Entry {
+            generation,
+            charge,
+            phase: Phase::Initializing,
+            init_started: false,
+            init_live: false,
+            max_live_receives,
+            receives: [None; R],
+            next_receive: 0,
+        });
+        for i in 0..4 {
+            self.used[i] += charge.0[i];
+        }
         self.generation = generation;
         Ok(permit)
     }
     fn entry(&self, p: &Permit) -> Result<&Entry<R>, Error> {
-        if !Arc::ptr_eq(&p.owner, &self.identity) { return Err(Error::Stale); }
-        self.entries.get(p.slot).and_then(Option::as_ref)
-            .filter(|e| e.generation == p.generation).ok_or(Error::Stale)
+        if !Arc::ptr_eq(&p.owner, &self.identity) {
+            return Err(Error::Stale);
+        }
+        self.entries
+            .get(p.slot)
+            .and_then(Option::as_ref)
+            .filter(|e| e.generation == p.generation)
+            .ok_or(Error::Stale)
     }
     fn entry_mut(&mut self, p: &Permit) -> Result<&mut Entry<R>, Error> {
         self.entry(p)?;
@@ -81,14 +146,18 @@ impl<const N: usize, const R: usize> Gate<N, R> {
     }
     pub fn begin_init(&mut self, p: &Permit) -> Result<InitLease, Error> {
         let e = self.entry_mut(p)?;
-        if e.phase != Phase::Initializing || e.init_started { return Err(Error::InitAuthority); }
+        if e.phase != Phase::Initializing || e.init_started {
+            return Err(Error::InitAuthority);
+        }
         e.init_started = true;
         e.init_live = true;
         Ok(InitLease { permit: p.clone() })
     }
     pub fn complete_init(&mut self, lease: &InitLease, success: bool) -> Result<bool, Error> {
         let e = self.entry_mut(&lease.permit)?;
-        if !e.init_live { return Err(Error::InitAuthority); }
+        if !e.init_live {
+            return Err(Error::InitAuthority);
+        }
         e.init_live = false;
         if e.phase == Phase::Retiring || !success {
             e.phase = Phase::Retiring;
@@ -102,16 +171,25 @@ impl<const N: usize, const R: usize> Gate<N, R> {
     }
     pub fn try_enter_receive(&mut self, p: &Permit) -> Result<Option<ReceiveLease>, Error> {
         let e = self.entry_mut(p)?;
-        if e.phase != Phase::Ready { return Ok(None); }
+        if e.phase != Phase::Ready {
+            return Ok(None);
+        }
         // Saturation is ordinary backpressure, never an admitted receive.
         if e.receives.iter().filter(|slot| slot.is_some()).count() >= e.max_live_receives {
             return Ok(None);
         }
-        let slot = e.receives.iter().position(Option::is_none).ok_or(Error::Full)?;
+        let slot = e
+            .receives
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::Full)?;
         let id = e.next_receive.checked_add(1).ok_or(Error::Exhausted)?;
         e.receives[slot] = Some(id);
         e.next_receive = id;
-        Ok(Some(ReceiveLease { permit: p.clone(), id }))
+        Ok(Some(ReceiveLease {
+            permit: p.clone(),
+            id,
+        }))
     }
     /// Checked admission distinguishes capacity pressure from an inactive permit.
     pub fn try_enter_receive_checked(&mut self, p: &Permit) -> Result<Option<ReceiveLease>, Error> {
@@ -122,7 +200,11 @@ impl<const N: usize, const R: usize> Gate<N, R> {
     }
     pub fn finish_receive(&mut self, lease: &ReceiveLease) -> Result<(), Error> {
         let e = self.entry_mut(&lease.permit)?;
-        let slot = e.receives.iter_mut().find(|s| **s == Some(lease.id)).ok_or(Error::Stale)?;
+        let slot = e
+            .receives
+            .iter_mut()
+            .find(|s| **s == Some(lease.id))
+            .ok_or(Error::Stale)?;
         *slot = None;
         Ok(())
     }
@@ -132,11 +214,17 @@ impl<const N: usize, const R: usize> Gate<N, R> {
     }
     pub fn release_after_quiescence(&mut self, p: &Permit) -> Result<(), Error> {
         let e = self.entry(p)?;
-        if e.phase != Phase::Retiring { return Err(Error::NotRetired); }
-        if e.init_live || e.receives.iter().any(Option::is_some) { return Err(Error::InFlight); }
+        if e.phase != Phase::Retiring {
+            return Err(Error::NotRetired);
+        }
+        if e.init_live || e.receives.iter().any(Option::is_some) {
+            return Err(Error::InFlight);
+        }
         let charge = e.charge;
         self.entries[p.slot] = None;
-        for i in 0..4 { self.used[i] -= charge.0[i]; }
+        for i in 0..4 {
+            self.used[i] -= charge.0[i];
+        }
         Ok(())
     }
 }

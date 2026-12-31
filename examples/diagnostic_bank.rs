@@ -1,6 +1,4 @@
-#[allow(dead_code)] // this example only calls the validation entry points
-#[path = "../src/frontend.rs"]
-mod frontend;
+use orescranelift::frontend;
 
 fn main() {
     for token in ["throw!", "raise!", "panic!", "copy!!", "trap!?"] {

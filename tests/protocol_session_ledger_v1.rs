@@ -906,6 +906,7 @@ mod lifecycle_history {
         let a = l.open().unwrap();
         let b = l.open().unwrap();
         assert!(l.open().is_none() && l.abort(&a) && l.abort(&b));
+        assert_eq!(l.outstanding(), Some(0));
     }
     #[test]
     fn two_session_concurrent_lifecycle_histories() {

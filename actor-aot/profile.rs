@@ -16,15 +16,21 @@ impl<'a> Tokens<'a> {
                 if s.is_empty() {
                     break;
                 }
-                let n = if s.starts_with("critical-write") && !s.as_bytes().get(14).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+                let n = if s.starts_with("critical-write")
+                    && !s
+                        .as_bytes()
+                        .get(14)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
                     14
                 } else if s.starts_with("->") {
                     2
-                } else { s
-                    .bytes()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
-                    .count()
-                    .max(1) };
+                } else {
+                    s.bytes()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                        .count()
+                        .max(1)
+                };
                 tokens.push_back(&s[..n]);
                 s = &s[n..];
             }
@@ -106,7 +112,9 @@ pub fn parse(src: &str) -> Result<Plan> {
         }
         p.require("| -> {")?;
         let projection = format!("{view} . {field}");
-        p.require(&format!("{projection} = {projection} + {mail} . value ; {projection} ; }} ) ;"))?;
+        p.require(&format!(
+            "{projection} = {projection} + {mail} . value ; {projection} ; }} ) ;"
+        ))?;
         p.require(&format!("self . send ( {total} ) ;"))?;
     } else {
         p.require("receive ( ActorMail < int >")?;
@@ -180,12 +188,20 @@ pub fn parse(src: &str) -> Result<Plan> {
             }
             p.require(". value ) ;")?;
         }
-        p.require(&format!("stop {worker} ; await {worker} . get_done ( ) ; return ; }}"))?;
+        p.require(&format!(
+            "stop {worker} ; await {worker} . get_done ( ) ; return ; }}"
+        ))?;
         if !p.0.is_empty() {
             return Err("E_TRAILING");
         }
         let input = *turns.first().ok_or("E_NO_TURNS")?;
-        return Ok(Plan { serial, stages: 1, input, delta, turns });
+        return Ok(Plan {
+            serial,
+            stages: 1,
+            input,
+            delta,
+            turns,
+        });
     }
     let mut input = 0;
     let mut value = 0;
@@ -367,9 +383,11 @@ fn serial_counter() {
     ] {
         assert!(parse(&source.replace(before, after)).is_err(), "{after}");
     }
-    let extra = |n| (0..n).map(|i| format!(
+    let extra = |n| {
+        (0..n).map(|i| format!(
         "worker.send(1); val r{i} = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r{i}.value);"
-    )).collect::<String>();
+    )).collect::<String>()
+    };
     let expand = |n| source.replace("stop worker;", &(extra(n) + "stop worker;"));
     assert_eq!(parse(&expand(62)).unwrap().turns.len(), 64);
     assert_eq!(parse(&expand(63)).unwrap_err(), "E_TURN_LIMIT");

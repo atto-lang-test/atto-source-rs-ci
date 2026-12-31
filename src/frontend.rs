@@ -3,6 +3,9 @@
 pub(crate) mod attached_scalar_values;
 #[path = "frontend/unary_session.rs"]
 mod unary_session;
+#[path = "frontend/http_actor.rs"]
+#[allow(dead_code)] // Used by the CLI hosted object compiler, not the scalar host library.
+pub(crate) mod http_actor;
 #[path = "closed_option.rs"]
 mod closed_option;
 #[path = "ordered_scalar_helpers.rs"]
@@ -10,14 +13,14 @@ mod ordered_scalar_helpers;
 #[path = "quantity_scalar.rs"]
 mod quantity_scalar;
 #[path = "quoted_source.rs"]
-mod quoted_source;
+pub(crate) mod quoted_source;
 // Generated subset of atto-common-source diagnostics.rs
 const E_BANG_KEYWORD_WHITESPACE: &str = "E_BANG_KEYWORD_WHITESPACE";
 const E_REMOVED_RT_FAIL: &str = "E_REMOVED_RT_FAIL";
 
 // Use the same line boundaries as the Java/Rust source lexer and the
 // quoted-template scanner. Keep byte offsets stable for all diagnostics.
-fn line_break_width(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn line_break_width(bytes: &[u8], at: usize) -> usize {
     match bytes.get(at).copied() {
         Some(b'\r' | b'\n') => 1,
         Some(0xc2) if bytes.get(at + 1) == Some(&0x85) => 2,
@@ -150,7 +153,7 @@ fn is_java_v1_reserved_parameter_name(name: &str) -> bool {
         .is_ok()
 }
 
-fn integer_digits(token: &str) -> Result<String, String> {
+pub(crate) fn integer_digits(token: &str) -> Result<String, String> {
     let bytes = token.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         if *byte == b'_'
@@ -363,6 +366,8 @@ struct NamedAggregate {
     fields: std::collections::BTreeMap<String, (bool, i64)>,
 }
 
+type ScalarBindings = Vec<(String, Option<i64>, usize)>;
+
 pub(crate) struct Parser<'a> {
     input: &'a str,
     pos: usize,
@@ -374,10 +379,11 @@ pub(crate) struct Parser<'a> {
     pub(crate) strict_fixed_arrays: bool,
     pub(crate) closed_growing_array_profile: bool,
     protocol_client: bool,
+    hosted_http_actor: bool,
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
-    bindings: Vec<(String, Option<i64>, usize)>,
+    bindings: ScalarBindings,
     local_initializers: Vec<Expr>,
     named_aggregate_types: std::collections::BTreeMap<String, NamedAggregate>,
     named_aggregate_locals: std::collections::BTreeMap<String, NamedAggregate>,
@@ -453,6 +459,7 @@ type LexicalFailure = (&'static str, std::ops::Range<usize>);
 
 /// Only report a token when the ordinary scalar frontend rejects with the
 /// same failure. Never infer a position from prose or a later rejected token.
+#[allow(dead_code)] // Shared with the diagnostics_v4 example.
 pub fn diagnostic_lexical_failure(input: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
     let rejected = parse(input).err()?;
     let mut parser = Parser::before_first_token(input, false).ok()?;
@@ -496,6 +503,7 @@ impl<'a> Parser<'a> {
             strict_fixed_arrays: false,
             closed_growing_array_profile: false,
             protocol_client: false,
+            hosted_http_actor: false,
             closed_option_profile: false,
             reusable_slot_profile: false,
             point_placement_profile: false,
@@ -669,7 +677,10 @@ impl<'a> Parser<'a> {
             self.current = Token::Word("<-");
             return Ok(());
         }
-        if (self.protocol_client || self.attached_struct_target || self.finite_matcher_profile)
+        if (self.protocol_client
+            || self.attached_struct_target
+            || self.finite_matcher_profile
+            || self.hosted_http_actor)
             && self.input[start..].starts_with("->")
         {
             self.pos += 2;
@@ -844,6 +855,18 @@ impl<'a> Parser<'a> {
                         "{E_BANG_KEYWORD_WHITESPACE}: whitespace required after bang keyword"
                     ));
                 }
+            }
+            // Only the hosted HTTP signature parser admits its exact
+            // mutable exchange loan. No ownership operation is made available
+            // to the scalar compiler or to unrestricted actor bodies.
+            if self.hosted_http_actor
+                && self.current == Token::Word("borrow")
+                && b.get(self.pos) == Some(&b'!')
+                && !comparison
+            {
+                self.pos += 1;
+                self.current = Token::Word("borrow!");
+                return Ok(());
             }
             if matches!(
                 self.current,
@@ -1219,7 +1242,7 @@ impl<'a> Parser<'a> {
         self.node(Expr::InlineTask(Box::new(body)))
     }
 
-    fn scalar_captures(&mut self) -> Result<(Vec<Expr>, Vec<(String, Option<i64>, usize)>), String> {
+    fn scalar_captures(&mut self) -> Result<(Vec<Expr>, ScalarBindings), String> {
         let mut captures = Vec::new();
         let mut bindings = Vec::new();
         for (index, name) in self.parameters.clone().into_iter().enumerate() {
@@ -4482,7 +4505,7 @@ fn eval_const_i64(expr: &Expr) -> Result<i64, String> {
 
 /// Admit source bytes only when visual order and line breaks cannot disagree
 /// between editor display and the actual lexer. Check ignored comments too.
-fn reject_source_unicode_controls(text: &str) -> Result<(), String> {
+pub(crate) fn reject_source_unicode_controls(text: &str) -> Result<(), String> {
     for (offset, ch) in text.char_indices() {
         let cp = ch as u32;
         // Check the original UTF-8 source in byte order. Neither quotes nor

@@ -1138,18 +1138,21 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Counters A and B share code. A starts at 4 and receives one increment. B starts at 9 and receives no mail. What are their final values?",
+    prompt: "A and B are separate Atto actors running the same Counter code. A’s count starts at 4 and B’s at 9. Only A gets an Increment message, which adds 1. What are the counts after A finishes handling the message?",
     correct: ["A is 5 and B is 9"],
-    alternatives: ["A and B are both 5", "A is 4 and B is 10"],
-    hint: "Which counter receives the message?",
-    explanation: "The handler code is shared. The receiver determines which private count the increment changes.",
-    diagram: `- **A starts at 4** → _increment once_ → 5
-- **B starts at 9** → _no message_ → 9`,
-    example: `| Counter state | A | B |
-| --- | --- | --- |
-| Before | 4 | 9 |
-| Message | Increment | None |
-| After | 5 | 9 |`
+    alternatives: ["A is 5 and B is 10", "A and B are both 5", "A is 4 and B is 9"],
+    hint: "The actors share the instructions for adding 1. Which actor’s mailbox gets the message, and whose count does the handler update?",
+    explanation: "Both actors use the same Increment code, but each stores its own count in its private heap. Putting the message in A’s mailbox leaves both counts unchanged. When A runs the handler, it reads 4 and writes 5. B receives no message, so its count stays at 9.",
+    marbles: {
+      title: "Only A handles Increment",
+      lanes: [
+        ["Message", "Before", "Queued at A", "Handled"],
+        ["A’s count", "4", "4", "5"],
+        ["B’s count", "9", "9", "9"]
+      ]
+    },
+    diagram: `- **Actor A** → _handles Increment_ → its private count rises to 5
+- **Actor B** → _receives no message_ → its private count stays at 9`
   },
   {
     level: "Intermediate",
@@ -1173,18 +1176,24 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A cart actor sends the number 48 to a checkout actor. The cart actor uses 48 as an offset into its private heap. What does the checkout actor receive?",
-    correct: ["A number that grants no access to the cart’s heap"],
-    alternatives: ["A read-only reference to the cart’s object", "An offset into the checkout actor’s heap that identifies the same object"],
-    hint: "What information gives an offset its meaning?",
-    explanation: "Only the cart actor can use offset 48 to find the object in its heap. If the checkout actor needs the item count, it can ask the cart actor to count the items and send back the result.",
-    diagram: `- **Cart actor** → _look up offset 48_ → local object
-- **Checkout actor** → _receive number 48_ → no access to the cart’s heap`,
-    example: `| Step | Checkout actor | Cart actor |
-| --- | --- | --- |
-| Request | Asks for count | Receives request |
-| Local read | Waits for reply | Counts 3 items |
-| Reply | Receives 3 | Sends 3 |`
+    prompt: "Cart and Checkout are separate Atto actors. Cart has 3 items and stores that count 48 bytes from the start of its private heap. If Cart sends Checkout the number 48, can Checkout use it to read the count?",
+    correct: ["No. Checkout receives the number 48 and must ask Cart for the count"],
+    alternatives: [
+      "Yes. Checkout can read Cart’s memory at that location because Cart sent the number",
+      "Yes. Reading 48 bytes from the start of Checkout’s own heap finds the same count",
+      "Yes. The runtime automatically replaces 48 with the value stored there"
+    ],
+    hint: "The number 48 measures a distance. From the start of whose memory?",
+    explanation: "The number 48 is a heap offset*. It tells Cart where it stored the count. Sending that integer gives Checkout no permission to read Cart’s private memory. Checkout can instead send GetItemCount to Cart. Cart reads its own heap and replies with the value 3.\n\n* A heap offset is a distance in bytes from the start of a particular heap. The same offset in a different actor’s heap refers to a different location.",
+    marbles: {
+      title: "Ask Cart for the value",
+      lanes: [
+        ["Checkout", "Ask", "Wait", "Gets 3"],
+        ["Cart", "Get request", "Read 3", "Send 3"]
+      ]
+    },
+    diagram: `- **Send the offset** → _Checkout receives 48_ → no access to Cart’s memory
+- **Send the count** → _Checkout receives 3_ → knows how many items are in Cart`
   },
   {
     level: "Intermediate",

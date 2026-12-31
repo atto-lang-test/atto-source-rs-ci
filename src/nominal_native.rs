@@ -30,6 +30,9 @@ mod generic_actor;
 use generic_actor::{GenericActorImports, TaskImports};
 #[path = "nominal_actor_v2_native.rs"]
 mod actor_v2;
+#[cfg(test)]
+#[path = "nominal_array_generation_test.rs"]
+mod array_generation_test;
 use crate::nominal_frontend::ActorValueLayout;
 use actor_v2::{AccessIds, ChannelProbeImports, LayoutData, PipeImports, V2Imports};
 
@@ -41,6 +44,14 @@ const ARRAYS_PER_REGION: i64 = 64;
 const ROOT_REGION_LIMIT: i64 = 64;
 const MAX_NATIVE_CALL_DEPTH: i64 = 512;
 const ROOT_ARRAY_LIMIT: i64 = ARRAYS_PER_REGION * ROOT_REGION_LIMIT;
+// A private array handle is (generation << ARRAY_SLOT_BITS) | (slot + 1). A
+// generation is never reused, so a stale handle never names a later array. Each
+// request takes a new generation: the 46-bit range lasts over two years at one
+// million requests per second.
+const ARRAY_SLOT_BITS: i64 = 17;
+const ARRAY_SLOT_MASK: i64 = (1 << ARRAY_SLOT_BITS) - 1;
+const ARRAY_GENERATION_LIMIT: i64 = (1 << (63 - ARRAY_SLOT_BITS)) - 1;
+const _: () = assert!(ROOT_ARRAY_LIMIT <= ARRAY_SLOT_MASK);
 const ARRAY_COUNT: i32 = 0;
 const REGION_COUNT: i32 = 8;
 const ARRAY_GENERATION: i32 = 16;
@@ -604,8 +615,8 @@ impl Lower<'_, '_> {
     }
     fn array_handle(&mut self, array: Value) -> Result<(Value, Value), String> {
         let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
-        let generation = self.builder.ins().ushr_imm_s(array, 32);
-        let slot_one = self.builder.ins().band_imm_s(array, 0xffff_ffff);
+        let generation = self.builder.ins().ushr_imm_s(array, ARRAY_SLOT_BITS);
+        let slot_one = self.builder.ins().band_imm_s(array, ARRAY_SLOT_MASK);
         one_guard(self.builder, slot_one, self.fail);
         let count = self
             .builder
@@ -658,7 +669,7 @@ impl Lower<'_, '_> {
                 .ins()
                 .load(I64, MemFlagsData::new(), context, ARRAY_SCRATCH_ACTIVE);
         let no_scratch = self.builder.ins().icmp_imm_s(IntCC::Equal, scratch, 0);
-        let generation = self.builder.ins().ushr_imm_s(array, 32);
+        let generation = self.builder.ins().ushr_imm_s(array, ARRAY_SLOT_BITS);
         let current = self
             .builder
             .ins()
@@ -730,7 +741,7 @@ impl Lower<'_, '_> {
         // The generation and slot are private compiler handle identity.
         // A new request generation can reuse retired physical array slots
         // without reviving any prior request's logical handle.
-        let generation = self.builder.ins().ishl_imm_s(generation, 32);
+        let generation = self.builder.ins().ishl_imm_s(generation, ARRAY_SLOT_BITS);
         Ok(self.builder.ins().bor(generation, next))
     }
     fn array_read(&mut self, array: Value, index: Value) -> Result<Value, String> {
@@ -1707,7 +1718,7 @@ impl Lower<'_, '_> {
                             .drop;
                         self.builder.ins().call(drop, &[region, token]);
                         let context = self.array_context.ok_or("E_NOMINAL_ARRAY_CONTEXT")?;
-                        let slot = self.builder.ins().band_imm_s(old, 0xffff_ffff);
+                        let slot = self.builder.ins().band_imm_s(old, ARRAY_SLOT_MASK);
                         let slot = self.builder.ins().iadd_imm_s(slot, -1);
                         let address = indexed_address(self.builder, context, ARRAY_TOKENS, slot);
                         let zero = constant(self.builder, 0);
@@ -2140,9 +2151,22 @@ fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef
     let zero = constant(builder, 0);
     retire_arrays_to(builder, arrays, context, zero, zero);
 }
+#[cfg(test)]
+thread_local! {
+    /// Lets a test start an invocation as if earlier requests had run.
+    static FIRST_ARRAY_GENERATION: std::cell::Cell<i64> = const { std::cell::Cell::new(1) };
+}
+#[cfg(test)]
+fn first_array_generation() -> i64 {
+    FIRST_ARRAY_GENERATION.get()
+}
+#[cfg(not(test))]
+fn first_array_generation() -> i64 {
+    1
+}
 fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
     let zero = constant(builder, 0);
-    let first = constant(builder, 1);
+    let first = constant(builder, first_array_generation());
     for offset in [
         ARRAY_COUNT,
         REGION_COUNT,
@@ -2260,17 +2284,21 @@ fn direct_output(code: &[Instruction]) -> bool {
     })
 }
 
-pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+fn object_module() -> Result<ObjectModule, String> {
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     let isa = cranelift_native::builder()
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(flags))
         .map_err(|e| e.to_string())?;
-    let mut module = ObjectModule::new(
+    Ok(ObjectModule::new(
         ObjectBuilder::new(isa, "atto_nominal_v1", default_libcall_names())
             .map_err(|e| e.to_string())?,
-    );
+    ))
+}
+
+pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+    let mut module = object_module()?;
     if module.target_config().pointer_type() != I64 {
         return Err("E_NOMINAL_TARGET: 64-bit hosted target required".into());
     }

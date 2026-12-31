@@ -80,11 +80,11 @@ test('every bundled example compiles and behaves as documented', async () => {
 });
 
 test('control flow, recursion and overloads', async () => {
-  assert.equal((await run(main('  let s = 0;\n  for (let i = 0; i < 5; i++) do\n    s = s + i;\n  done\n  return s;'))).value, 10n);
-  assert.equal((await run(main('  let i = 0;\n  while i < 3 do\n    i = i + 1;\n  done\n  return i;'))).value, 3n);
-  assert.equal((await run(main('  val x = 5;\n  if x < 3 then\n    return 1;\n  elif x < 6 then\n    return 2;\n  else\n    return 3;\n  fi'))).value, 2n);
+  assert.equal((await run(main('  let s = 0;\n  for (let i = 0; i < 5; i++) do\n    set s <- s + i;\n  done\n  return s;'))).value, 10n);
+  assert.equal((await run(main('  let i = 0;\n  while i < 3 do\n    set i <- i + 1;\n  done\n  return i;'))).value, 3n);
+  assert.equal((await run(main('  val x = 5;\n  if x < 3 do\n    return 1;\n  elif x < 6 do\n    return 2;\n  else\n    return 3;\n  fi'))).value, 2n);
   assert.equal((await run('fnc f(int a): int { return a; }\nfnc f(int a, int b): int { return a * b; }\n' + main('  return f(2) + f(3, 4);'))).value, 14n);
-  assert.equal((await run('fnc fact(int n): int {\n  if n <= 1 then\n    return 1;\n  fi\n  return n * fact(n - 1);\n}\n' + main('  return fact(20);'))).value, 2432902008176640000n);
+  assert.equal((await run('fnc fact(int n): int {\n  if n <= 1 do\n    return 1;\n  fi\n  return n * fact(n - 1);\n}\n' + main('  return fact(20);'))).value, 2432902008176640000n);
 });
 
 test('compilation produces source-dependent Wasm artifacts', async () => {
@@ -129,10 +129,10 @@ test('invalid programs fail closed and never return wasm', () => {
     [main('  return 9223372036854775808;'), 'E_INTEGER_RANGE'],
     // Division must be statically proven safe (nonzero, no MIN / -1).
     [main('  val z = 0;\n  return 1 / z;'), 'E_UNSUPPORTED'],
-    [main('  if 1 then\n    return 1;\n  fi\n  return 0;'), 'E_TYPE'],
+    [main('  if 1 do\n    return 1;\n  fi\n  return 0;'), 'E_TYPE'],
     [main('  return 0;') + '\u0000', 'E_NUL'],
     ['fnc helper(): int { return 1; }', 'E_ENTRY'],
-    ['fnc f(int a): int {\n  if a > 1 then\n    return 1;\n  fi\n}\n' + main('  return f(0);'), 'E_RETURN'],
+    ['fnc f(int a): int {\n  if a > 1 do\n    return 1;\n  fi\n}\n' + main('  return f(0);'), 'E_RETURN'],
     ['define abstract class P as\nend\n' + main('  return 0;'), 'E_UNSUPPORTED'],
     ['define actor W as\n  receive(int v): int { return v; }\nend\n' + main('  return 0;'), 'E_TYPE'],
     ['define class P as\n  static fnc f(): int { return 1; }\nend\n' + main('  return P.f();'), 'E_PRIVATE'],

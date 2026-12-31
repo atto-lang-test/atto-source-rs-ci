@@ -1,17 +1,14 @@
-// SYNTAX PREVIEW — NOT browser-lowered; package linking remains gated.
-// import pkg binds a namespace; imports expose public exports only.
-// This is static resolution, not a grant of runtime I/O authority.
-// Draft contract: atto-spec #150.
-import pkg 'telemetry';
-import pkg 'std.clock' as clock;
-import module math from pkg 'std.math';
-import * as helpers from './helpers.atto';
+// SYNTAX PREVIEW — NOT browser-lowered. Assume these external packages export
+// a math module and a shipping namespace. No packages are downloaded here.
+// The built-in assertion namespace uses a different selector.
+import module math from pkg "org.example.geometry";
+import * as shipping from pkg "org.example.delivery";
+import namespace assert from std.assert;
 
 pub fnc main(): int {
-  // A qualifier is necessary; imports do not flatten exports into scope.
-  stdio.println("telemetry, clock, math and helpers stay distinct");
-  return 0;
+  val volume = math.volume(2, 3, 4);
+  assert.true(volume > 0);
+  return shipping.quote(volume);
 }
-// INVALID: two imported packages binding the same namespace.
-// INVALID: import pkg 'hyphen-name'; // explicit alias required.
-// INVALID: accessing private package exports or ambient host capabilities.
+// INVALID: importing two modules under the same local name.
+// INVALID: calling a private member through a namespace alias.

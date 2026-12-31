@@ -28,8 +28,8 @@ const cases = {
   "package-namespace-imports": [
     "// SYNTAX PREVIEW — NOT browser-lowered",
     "// INVALID:",
-    "import pkg 'std.math'",
-    "import pkg 'std.time' as clock"
+    "import namespace byte_region from alloc.byte_region",
+    "import namespace byte_ops from std.byte_ops"
   ],
   "return-first-signatures": [
     "// SYNTAX PREVIEW — NOT browser-lowered",
@@ -107,7 +107,7 @@ test('return-first effects use concrete domain errors and exact failure paths', 
   ];
   for (const [name, verb, guard, message] of errors) {
     assert.ok(src.includes('define class ' + name + ' extends Error as end'), name + ': not an Error subclass');
-    assert.ok(src.includes('if ' + guard + ' then'), name + ': missing failure condition');
+    assert.ok(src.includes('if ' + guard + ' do'), name + ': missing failure condition');
     assert.ok(src.includes(verb + ' new ' + name + '("' + message + '");'), name + ': missing failure transition');
   }
   assert.match(src, /pub fnc main\(\): int \{[\s\S]*return bullet_answer\("42", true\) \+ arrow_answer\(true, false, true\) - 42;/);

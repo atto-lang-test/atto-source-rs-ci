@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { ASSETS, PUBLICATION_ASSETS, maxAssetBytes } from './package-playground.mjs';
 
-export const PUBLIC_ORIGIN = 'https://atto-lang.github.io';
+export const PUBLIC_ORIGIN = 'https://atto-lang.org';
 export const FORBIDDEN = Object.freeze([
   '/play/tests/actor-event-loop-progress.test.mjs',
   '/play/tests/dyn-owned-candidate.test.mjs',
@@ -28,6 +28,7 @@ export const FORBIDDEN = Object.freeze([
   '/play/tests/project-compiler-transport.test.mjs',
   '/play/tests/project-save.test.mjs',
   '/play/tests/project-save-bounded.test.mjs',
+  '/play/tests/project-rename.test.mjs',
   '/play/tests/project-zip-unicode.test.mjs',
   '/play/docs/BROWSER_FETCH_ABI.html',
   '/play/docs/BROWSER_FETCH_ABI.md',
@@ -49,11 +50,18 @@ export const FORBIDDEN = Object.freeze([
   '/play/tests/canonical-arithmetic-parity-preview.test.mjs',
   '/play/tests/standalone-function-calls-guest.test.mjs',
   '/play/tests/pointer-showcase-regression.test.mjs',
+  '/play/tests/browser-labs.test.mjs',
+  '/play/tests/lab-cases.json',
+  '/play/tests/browser-programs.test.mjs',
+  '/play/tests/program-cases.json',
+  '/play/tests/program-harness.mjs',
+  '/play/tests/borrow-range-cases.json',
   '/play/tests/design-patterns.test.mjs',
   '/play/tests/editor-themes.test.mjs',
   '/play/tests/design-pattern-catalog.test.mjs',
   '/play/pattern-catalog.json',
   '/play/tests/example-catalog.test.mjs',
+  '/play/tests/homepage-example-links.test.mjs',
   '/play/tests/ifnot-unless-guard-preview.test.mjs',
   '/play/tests/collection-literal-gallery.test.mjs',
   '/play/tests/immutable-collection-gallery.test.mjs',
@@ -303,7 +311,7 @@ export async function auditLivePlayground({
   // have a separately accessible index.html file from a newer release.
   // Verify the user-facing marketing, docs and executable-showcase routes,
   // not just static file URLs; a 200 on /index.html does not prove / is live.
-  for (const [routePath, name] of [['/','index.html'],['/atto-the-pl/','atto-the-pl/index.html'],['/comparisons/','comparisons/index.html'],['/deck/','deck/index.html'],['/survey/','survey/index.html'],['/whitepapers/','whitepapers/index.html'],['/play/showcase/','play/showcase/index.html']]) {
+  for (const [routePath, name] of [...PUBLICATION_ASSETS.filter(name => name === 'index.html' || name.endsWith('/index.html')).map(name => ['/' + name.slice(0,-'index.html'.length),name]),['/play/showcase/','play/showcase/index.html']]) {
     const response = await get(routePath);
     if (response.status !== 200 || mime(response) !== 'text/html')
       throw new Error('NOT_CERTIFIED: route missing or not HTML: ' + routePath);

@@ -1,7 +1,7 @@
 // SYNTAX PREVIEW — NOT browser-lowered; WebSocket API names are proposals.
 // Browsers may open client connections, not raw TCP listeners. A host broker
 // must validate URL, origin, frame size, quotas and tenant socket capability.
-import pkg 'std.net.websocket' as websocket;
+import namespace websocket from std.net.websocket;
 
 susp fnc receive_one(): Result<int, Error> {
   val socket = (await websocket.connect("wss://example.invalid/events"))?;

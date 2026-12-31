@@ -8,28 +8,28 @@
 // The pinned executable "trap" demo is a historical Option-returning ABI, not this rule.
 
 fnc checked_id(int id): Result<int, Error> {
-  if id < 0 then
+  if id < 0 do
     return Err(Error("id must be nonnegative"));
   fi
   return Ok(id);
 }
 
 fnc checked_or_throw(int id): Result<int, Error> throws(Error) {
-  if id eq 13 then
+  if id eq 13 do
     throw! Error("unexpected id");
   fi
   return checked_id(id);
 }
 
 fnc count_or_throw(int count): int throws(Error) {
-  if count < 0 then
+  if count < 0 do
     throw! Error("negative count");
   fi
   return count;
 }
 
 fnc optional_id(bool present): Option<int> {
-  if !present then
+  if !present do
     return None;
   fi
   return Some(8080);

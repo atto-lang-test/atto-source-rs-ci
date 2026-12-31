@@ -32,6 +32,7 @@ export const ASSETS = Object.freeze([
   'create/project-backup.js',
   'create/project-save.js',
   'create/project-zip.js',
+  'create/project-paths.js',
   'showcase/styles.css',
   'src/app.js',
   'src/editor.js',
@@ -70,6 +71,89 @@ export const ASSETS = Object.freeze([
   'examples/patterns/command-interface.atto',
   'examples/patterns/observer-subject.atto',
   'examples/patterns/visitor-multi-element.atto',
+  'examples/labs/packed-color.atto',
+  'examples/labs/permission-mask.atto',
+  'examples/labs/ring-buffer.atto',
+  'examples/labs/signed-division.atto',
+  'examples/labs/short-circuit.atto',
+  'examples/labs/saturating-credit.atto',
+  'examples/labs/port-result.atto',
+  'examples/labs/optional-index.atto',
+  'examples/labs/retry-delay.atto',
+  'examples/labs/early-exit.atto',
+  'examples/labs/capture.atto',
+  'examples/labs/discard.atto',
+  'examples/labs/loan-scope.atto',
+  'examples/labs/snapshot.atto',
+  'examples/labs/handoff.atto',
+  'examples/labs/constructor.atto',
+  'examples/labs/partition.atto',
+  'examples/labs/watermark.atto',
+  'examples/labs/arena-generation.atto',
+  'examples/labs/arena-drain.atto',
+  'examples/labs/byte-budget.atto',
+  'examples/labs/byte-range.atto',
+  'examples/labs/upload-policy.atto',
+  'examples/labs/vec-reserve.atto',
+  'examples/labs/file-quota.atto',
+  'examples/labs/stream-pressure.atto',
+  'examples/labs/sample-period.atto',
+  'examples/labs/borrow-ranges.atto',
+  'examples/labs/fragmentation.atto',
+  'examples/labs/partial-write.atto',
+  'examples/labs/http-body.atto',
+  'examples/labs/dispatch-window.atto',
+  'examples/labs/billable-blocks.atto',
+  'examples/labs/meter-readers.atto',
+  'examples/labs/freight-volume.atto',
+  'examples/labs/earliest-train.atto',
+  'examples/labs/sensor-offset.atto',
+  'examples/labs/seat-allocation.atto',
+  'examples/labs/quote-sandbox.atto',
+  'examples/programs/gray-code.atto',
+  'examples/programs/hamming-distance.atto',
+  'examples/programs/bit-reversal.atto',
+  'examples/programs/day-of-week.atto',
+  'examples/programs/leap-years.atto',
+  'examples/programs/shape-areas.atto',
+  'examples/programs/pascal-triangle.atto',
+  'examples/programs/modular-power.atto',
+  'examples/programs/climbing-stairs.atto',
+  'examples/programs/subset-sum.atto',
+  'examples/programs/cleanup-order.atto',
+  'examples/programs/retry-fallback.atto',
+  'examples/programs/validation-pipeline.atto',
+  'examples/programs/loan-schedule.atto',
+  'examples/programs/mandelbrot.atto',
+  'examples/programs/stack-machine.atto',
+  'examples/programs/matrix-fibonacci.atto',
+  'examples/programs/fizzbuzz.atto',
+  'examples/programs/fold-with-recur.atto',
+  'examples/programs/collatz.atto',
+  'examples/programs/gcd-lcm.atto',
+  'examples/programs/perfect-numbers.atto',
+  'examples/programs/prime-factors.atto',
+  'examples/programs/complex-rotation.atto',
+  'examples/programs/rational-numbers.atto',
+  'examples/programs/newton-sqrt.atto',
+  'examples/programs/simpson-integral.atto',
+  'examples/programs/token-bucket.atto',
+  'examples/programs/ackermann.atto',
+  'examples/programs/hanoi.atto',
+  'examples/programs/integer-sqrt.atto',
+  'examples/programs/n-queens.atto',
+  'examples/programs/cellular-automaton.atto',
+  'examples/programs/game-of-life.atto',
+  'examples/programs/monte-carlo-pi.atto',
+  'examples/programs/random-lcg.atto',
+  'examples/programs/circuit-breaker.atto',
+  'examples/programs/vending-machine.atto',
+  'examples/programs/task-fan-out.atto',
+  'examples/programs/binary-text.atto',
+  'examples/programs/decimal-text.atto',
+  'examples/programs/roman-numerals.atto',
+  'examples/programs/crc-8.atto',
+  'examples/programs/luhn-check.atto',
   'examples/patterns/singleton.atto',
   'examples/patterns/factory-method.atto',
   'examples/patterns/abstract-factory.atto',
@@ -239,6 +323,7 @@ export const ASSETS = Object.freeze([
   'examples/preview/rx-observable.atto',
   'examples/preview/rx-interop.atto',
   'examples/preview/annotations-override.atto',
+  'examples/preview/result-explicit-capture.atto',
   'examples/preview/result-patterns-typed.atto',
   'examples/preview/typed-actor-messaging.atto',
   'examples/preview/unary-actor-replies.atto',
@@ -444,6 +529,8 @@ export function validateLogoPng(bytes, name) {
 
 export const PUBLICATION_ASSETS = Object.freeze([
   'index.html',
+  'blog/index.html',
+  'blog/five-benefits-of-actors.html',
   'atto-the-pl/index.html',
   'comparisons/index.html',
   'comparisons/comparisons.css',
@@ -459,6 +546,15 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'slideshow/logo-atto-2.png',
   'slideshow/logo-atto-red-blue.png',
   'slideshow/logo-atto-bluewhite.png',
+  'slideshow-2/index.html',
+  'slideshow-2/slideshow.css',
+  'slideshow-2/slideshow.js',
+  'quiz/index.html',
+  'quiz/quiz.css',
+  'quiz/quiz.js',
+  'quiz/actor-execution.svg',
+  'quiz/rebind.svg',
+  'quiz/tenant-security.svg',
   'survey/index.html',
   'survey/survey.css',
   'survey/survey.js',
@@ -557,6 +653,7 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'whitepapers/68-vs-ray.html',
   'whitepapers/69-rapid-actor-deployment.html',
   'whitepapers/70-par-inspired-actor-protocols.html',
+  'whitepapers/71-actor-boundary-law.html',
   'whitepapers/assets/12-standard-library.svg',
   'whitepapers/assets/13-compile-time-programming.svg',
   'whitepapers/assets/14-browser-execution.svg',
@@ -616,6 +713,8 @@ export const PUBLICATION_ASSETS = Object.freeze([
   'whitepapers/assets/69-rapid-actor-deployment.svg',
   'whitepapers/assets/70-par-inspired-actor-protocols.svg',
   'whitepapers/assets/70-par-progress-boundary.svg',
+  'whitepapers/assets/71-actor-boundary-law.svg',
+  'whitepapers/assets/71-invalidation-boundaries.svg',
   // Owner-supplied wordmark gallery: one reviewed index, one stylesheet and the
   // 16 square + 16 landscape PNGs, each pinned by validateLogoPng.
   'logos/index.html',
@@ -787,6 +886,16 @@ export async function packagePlayground({
         if (inspected.split(trustedTag).length !== 2) throw new Error('Missing or duplicate slideshow entry script');
         validationHtml = inspected.replace(trustedTag, '');
       }
+      if (name === 'slideshow-2/index.html') {
+        const trustedTag = '<script src="./slideshow.js" defer></script>';
+        if (inspected.split(trustedTag).length !== 2) throw new Error('Missing or duplicate slideshow-2 entry script');
+        validationHtml = inspected.replace(trustedTag, '');
+      }
+      if (name === 'quiz/index.html') {
+        const trustedTag = '<script defer src="quiz.js"></script>';
+        if (inspected.split(trustedTag).length !== 2) throw new Error('Missing or duplicate quiz entry script');
+        validationHtml = inspected.replace(trustedTag, '');
+      }
       if (name === 'survey/index.html') {
         const trustedTag = '<script src="./survey.js" defer></script>';
         if (inspected.split(trustedTag).length !== 2) throw new Error('Missing or duplicate survey entry script');
@@ -816,7 +925,7 @@ export async function packagePlayground({
       if (/@import\b|url\s*\(/i.test(content)) throw new Error('External CSS dependency is forbidden: ' + name);
     } else if (name.endsWith('.js')) {
       // Restrict executable website JS to this audited, small, offline-only file.
-      if (!['deck/deck.js','slideshow/slideshow.js','survey/survey.js','assets/contributing-search.js'].includes(name) || bytes.length > 16384 ||
+      if (!['deck/deck.js','slideshow/slideshow.js','slideshow-2/slideshow.js','survey/survey.js','assets/contributing-search.js','quiz/quiz.js'].includes(name) || bytes.length > (name === 'quiz/quiz.js' ? 288 * 1024 : 16384) ||
           /\b(?:eval|Function)\s*\(|document\.write\s*\(|\.innerHTML\s*=|\bfetch\s*\(|XMLHttpRequest|WebSocket|\bimport\s*\(/.test(content)) {
         throw new Error('Unsafe publication script: ' + name);
       }

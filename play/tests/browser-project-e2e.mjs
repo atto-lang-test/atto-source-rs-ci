@@ -24,7 +24,29 @@ const expectPackage = WebAssembly.Module.exports(compilerModule).some(e=>e.name=
 const expectGroupedImports = process.env.ATTO_EXPECT_GROUPED_IMPORTS === '1';
 if (expectGroupedImports) assert.ok(expectPackage, 'grouped local imports require the package compiler');
 const expectBrowserConstructs = process.env.ATTO_EXPECT_BROWSER_CONSTRUCTS === '1';
+// A compiler that links module, namespace, fnc and class imports in one
+// package program (atto-source.rs #1923). Older pins must keep the button off.
+const expectAllImportKinds = process.env.ATTO_EXPECT_ALL_IMPORT_KINDS === '1';
+if (expectAllImportKinds) assert.ok(candidate && expectPackage, 'all import kinds qualification requires the package candidate');
 if (expectBrowserConstructs) assert.ok(candidate && expectPackage, 'language construct qualification requires the package candidate');
+// Candidate-only qualification does not change admission on the public pin.
+const galleryCases = process.env.ATTO_EXPECT_COLLECTION_GALLERY === '1' ? [
+  ['immutable-vector-const', 9],
+  ['immutable-vector-updates', 139],
+  ['immutable-vector-rebinding', 10],
+  ['immutable-list', 3],
+  ['immutable-map-set', 60],
+  ['immutable-collection-pipelines', 14],
+  ['dyn-interfaces', 0, 'hello\n']
+] : [];
+if (process.env.ATTO_EXPECT_GENERIC_DEFAULTS === '1') galleryCases.push(['generic-defaults', 42]);
+if (process.env.ATTO_EXPECT_NEGATED_CONDITIONALS === '1') galleryCases.push(['ifnot-unless-guard', 42]);
+if (process.env.ATTO_EXPECT_OPTIONAL_STRING === '1') {
+  galleryCases.push(['optional-omittable', 0, 'Hello, guest\nHello, stranger\nHello, Atto\n']);
+}
+if (process.env.ATTO_EXPECT_OWNER_PERMISSIONS === '1') galleryCases.push(['local-mutability', 2]);
+const galleryCandidate = galleryCases.length > 0;
+if (galleryCandidate) assert.ok(candidate && expectProject, 'gallery checks require a project candidate');
 const browserConstructs = [
   ['hex and defaulted generics', 'fnc answer<T=int>(T n): T { return n; } pub fnc main(): int { val n = 0x2a; return answer(n); }'],
   ['string-keyed maps', 'pub fnc main(): int { val map: Map<string,int> = {"answer" => 42}; return map.get("answer").expect("missing"); }'],
@@ -59,11 +81,11 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const serverPort = server.address().port;
 const userDir = await mkdtemp(join(tmpdir(), 'atto-chrome-'));
-const debuggerPort = 9222;
+// Each concurrent qualification must connect only to its own Chrome profile.
 const chrome = spawn(process.env.CHROME_BIN || 'chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
   '--disable-background-networking', '--no-first-run', '--no-proxy-server',
-  `--remote-debugging-port=${debuggerPort}`, `--user-data-dir=${userDir}`, 'about:blank'
+  '--remote-debugging-port=0', `--user-data-dir=${userDir}`, 'about:blank'
 ], {stdio:['ignore','ignore','pipe']});
 let chromeLog='';
 chrome.stderr.on('data', chunk => {chromeLog=(chromeLog+chunk.toString()).slice(-3000);});
@@ -72,6 +94,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function waitForPort(){
   for(let i=0;i<300;i++){
     try {
+      const portFile = await readFile(join(userDir,'DevToolsActivePort'),'utf8');
+      const debuggerPort = Number(portFile.split('\n')[0]);
+      if (!Number.isInteger(debuggerPort) || debuggerPort < 1 || debuggerPort > 65535) throw new Error('Invalid DevTools port');
       const response=await fetch(`http://127.0.0.1:${debuggerPort}/json/list`,{signal:AbortSignal.timeout(900)});
       if(response.ok)return debuggerPort;
     }catch{}
@@ -85,6 +110,7 @@ function timeout(promise, ms, label){
   let timer;
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${label} timed out`)),ms);})]).finally(()=>clearTimeout(timer));
 }
+const playCases = [];
 let ws;
 try {
   const port=await waitForPort();
@@ -212,6 +238,7 @@ try {
   assert.equal(await js("document.querySelector('#project-profile').options[1].disabled"),!expectTransitive);
   assert.equal(await js("document.querySelector('#load-package').disabled"),!expectPackage);
   assert.equal(await js("document.querySelector('#load-module').disabled"),!expectPackage);
+  assert.equal(await js("document.querySelector('#load-all-kinds').disabled"),!expectAllImportKinds);
   if (!expectProject) {
     assert.equal(await js("document.querySelector('#project-status').dataset.state"),'unsupported');
     assert.equal(await js("document.querySelector('#run-project').disabled"),true);
@@ -224,6 +251,64 @@ try {
     await js("document.querySelector('#run-project').click()");
     await until("['success','error'].includes(document.querySelector('#project-status')?.dataset.state)",'execute');
     assert.equal(await js("document.querySelector('#project-output').textContent"),'main() → 42');
+    // Keep Create's other starter files in place, just as when pasting a Play example.
+    const starter = await js("document.querySelector('#file-0').value");
+    const labs = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url), 'utf8'));
+    const patterns = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url), 'utf8'));
+    const expectedOutput = {};
+    for (const entry of patterns.groups.flatMap(group => group.patterns)) {
+      labs['patterns/' + entry.id] = entry.expected;
+      expectedOutput['patterns/' + entry.id] = entry.stdout;
+    }
+    const programs = JSON.parse(await readFile(new URL('./program-cases.json', import.meta.url), 'utf8'));
+    for (const [name, expected] of Object.entries(programs)) {
+      labs[name] = expected.return;
+      expectedOutput[name] = expected.stdout;
+    }
+    const profile = JSON.parse(await readFile(new URL('../example-backend-profile.json', import.meta.url)));
+    for (const entry of profile.preview.filter(e => e.expect === 'exec')) {
+      labs['preview/' + entry.name] = entry.return;
+      expectedOutput['preview/' + entry.name] = entry.stdout;
+    }
+    if (galleryCandidate) {
+      for (const [name, value, stdout = ''] of galleryCases) {
+        labs['preview/' + name] = value;
+        expectedOutput['preview/' + name] = stdout;
+      }
+    }
+    // Only the deployed digest has the old package-selector limitation.
+    const digest = candidate ? createHash('sha256').update(candidate).digest('hex') : receipt.compiler_sha256;
+    const denied = new Set(digest === 'eefe7eb262cce5cbc855651e30ff475d84036dbee23b2afe11b104c62019940c'
+      ? ['preview/use-using-with', 'preview/with-scoped-deadlines'] : []);
+    let executions = 0;
+    for (const [name, expected] of Object.entries(labs)) {
+      const source = await readFile(resolve(root, 'examples', name + '.atto'), 'utf8');
+      // Keep the exact source for Play, including the two inputs whose package
+      // selectors only the deployed project compiler must reject.
+      playCases.push({name, source, expected, stdout: expectedOutput[name] ?? ''});
+      await editSource('file-0', source);
+      assert.equal(await js("document.querySelector('#project-output').textContent"), '', name);
+      await js("document.querySelector('#run-project').click()");
+      await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", name);
+      if (denied.has(name)) {
+        assert.equal(await js("document.querySelector('#project-status').dataset.state"), 'error', name);
+        assert.match(await js("document.querySelector('#project-output').textContent"), /^E_UNSUPPORTED: explicit package selector/, name);
+        continue;
+      }
+      executions++;
+      assert.equal(await js("document.querySelector('#project-output').textContent"), (expectedOutput[name] ?? '') + 'main() → ' + expected, name);
+      if (name === 'patterns/abstract-factory') {
+        const compact = source.replace('return height(true, 2);', 'return height(false, 2);');
+        await editSource('file-0', compact);
+        await js("document.querySelector('#run-project').click()");
+        await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", 'compact controls');
+        assert.equal(await js("document.querySelector('#project-output').textContent"), 'main() → 64');
+      }
+    }
+    await editSource('file-0', starter);
+    assert.equal(playCases.length, Object.keys(labs).length);
+    assert.equal(executions, playCases.length - denied.size);
+    console.log('PASS: Create executed ' + executions + ' Play examples and checked ' + denied.size + ' expected diagnostics');
     assert.equal(await js(`(() => {
       const files = [...document.querySelectorAll('[data-project-file]')];
       for (const file of files) {
@@ -526,28 +611,136 @@ try {
   assert.equal(await js("document.querySelector('#file-6').value"),helper);
   assert.equal(await js("document.querySelector('#file-6').previousElementSibling.querySelector('.tok-comment').textContent"),'// café 😀');
   assert.equal(await js("document.querySelector('#project-status').dataset.state"),'unchecked');
-  for (let index = 9; index < 16; index++) {
+  // Rename, move and delete: imports that target the file are rewritten.
+  const renameTo = (from, to) => js(`(() => {
+    const editor = [...document.querySelectorAll('[data-project-file]')].find(e => e.dataset.projectFile === ${JSON.stringify(from)});
+    const panel = editor.closest('article');
+    panel.querySelector('.file-path').value = ${JSON.stringify(to)};
+    panel.querySelector('.rename-file').click();
+    return document.querySelector('#project-file-status').textContent;
+  })()`);
+  const paths = () => js("[...document.querySelectorAll('[data-project-file]')].map(e => e.dataset.projectFile)");
+  const runSeven = async label => {
+    if (!expectProject) return;
+    if (await js("document.querySelector('#run-project').disabled")) {
+      await js("document.querySelector('#check-project').click()");
+      await until("document.querySelector('#project-status').dataset.state==='ready'", label + ' (capability)');
+      await js("(() => { const p = document.querySelector('#project-profile'); p.value = 'direct'; p.dispatchEvent(new Event('change')); })()");
+    }
+    await js("document.querySelector('#run-project').click()");
+    await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", label);
+    assert.equal(await js("document.querySelector('#project-output').textContent"),'main() → 7', label);
+  };
+  assert.match(await renameTo('src/offset.atto','lib/util/offset.atto'),/updated imports in 1 file/);
+  assert.match(await js("document.querySelector('#file-0').value"),/from "\.\/lib\/util\/offset\.atto"/);
+  assert.equal(await js("document.querySelector('#file-6').dataset.projectFile"),'lib/util/offset.atto');
+  assert.equal(await js("document.querySelector('label[for=\"file-6\"]').textContent"),'lib/util/offset.atto');
+  await runSeven('run after renaming an imported file');
+  assert.match(await renameTo('main.atto','app/main.atto'),/Renamed main\.atto to app\/main\.atto/);
+  assert.match(await js("document.querySelector('#file-0').value"),/from "\.\.\/lib\/util\/offset\.atto"/);
+  await runSeven('run after moving the entry file');
+  assert.match(await renameTo('data.atto','EXTRA.atto'),/conflicts/);
+  assert.match(await renameTo('data.atto','../data.atto'),/project-relative/);
+  assert.ok((await paths()).includes('data.atto'));
+  assert.equal(await js("document.querySelector('#file-0').closest('article').querySelector('.delete-file').disabled"),true);
+  const deleted = await js(`(() => {
+    const confirm = window.confirm; let asked = '';
+    try {
+      window.confirm = text => { asked = text; return true; };
+      [...document.querySelectorAll('[data-project-file]')].find(e => e.dataset.projectFile === 'extra.atto')
+        .closest('article').querySelector('.delete-file').click();
+    } finally { window.confirm = confirm; }
+    return asked;
+  })()`);
+  assert.equal(deleted,'Delete extra.atto?');
+  assert.equal((await paths()).length,8);
+  assert.ok(!(await paths()).includes('extra.atto'));
+  assert.deepEqual(await js("[...document.querySelectorAll('[data-project-file]')].map(e => e.id)"),
+    Array.from({length: 8}, (_, i) => 'file-' + i));
+  await runSeven('run after deleting a file');
+  // Deleting a file that is still imported names its importers.
+  const warned = await js(`(() => {
+    const confirm = window.confirm; let asked = '';
+    try {
+      window.confirm = text => { asked = text; return false; };
+      document.querySelector('#file-6').closest('article').querySelector('.delete-file').click();
+    } finally { window.confirm = confirm; }
+    return asked;
+  })()`);
+  assert.equal(await js("document.querySelector('#file-6').dataset.projectFile"),'lib/util/offset.atto');
+  assert.match(warned,/Still imported by: app\/main\.atto/);
+  assert.equal((await paths()).length,8);
+  // The renamed layout survives Save and reload.
+  await js("document.querySelector('#save-project').click()");
+  await until("document.querySelector('#project-file-status').textContent==='Saved in this browser.'", 'save renamed layout');
+  const renamedLayout = await paths();
+  await send('Page.reload');
+  await until("document.querySelector('#project-file-status').textContent.includes('Restored')",'restore renamed layout');
+  assert.deepEqual(await paths(), renamedLayout);
+  assert.match(await js("document.querySelector('#file-0').value"),/from "\.\.\/lib\/util\/offset\.atto"/);
+  console.log('PASS: rename, move and delete rewrite imports, keep ids ordered, run, and restore');
+  for (let index = 8; index < 16; index++) {
     assert.equal(await addProjectFile(`file${index}.atto`,'pub fnc value(): int { return 0; }'),true);
   }
   assert.equal(await js("document.querySelectorAll('[data-project-file]').length"),16);
   assert.equal(await js("document.querySelector('#add-project-file').disabled"),true);
   console.log('PASS: original and new editors highlight, nine files compile, ZIP contains every file, Save restores the draft, and sixteen files fit');
-  if (expectBrowserConstructs) {
+  if (expectAllImportKinds) {
+    const runAll = async label => {
+      await js("document.querySelector('#run-project').click()");
+      await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", label);
+      assert.equal(await js("document.querySelector('#project-status').dataset.state"), 'success',
+        label + ': ' + await js("document.querySelector('#project-output').textContent"));
+      assert.equal(await js("document.querySelector('#project-output').textContent"), 'main() → 42', label);
+    };
+    await js("document.querySelector('#check-project').click()");
+    await until("document.querySelector('#project-status').dataset.state==='ready'", 'capability before all import kinds');
+    assert.equal(await js("document.querySelector('#load-all-kinds').disabled"), false);
+    assert.equal(await replaceExample('#load-all-kinds', true), true);
+    assert.equal(await js("document.querySelector('#project-profile').value"), 'package');
+    assert.deepEqual(await paths(), ['main.atto', 'math.atto', 'lib/lib.atto', 'shapes/point.atto']);
+    await runAll('all import kinds example');
+    assert.match(await renameTo('lib/lib.atto', 'modules/core/lib.atto'), /updated imports in 1 file/);
+    assert.match(await renameTo('shapes/point.atto', 'point.atto'), /updated imports in 1 file/);
+    assert.match(await js("document.querySelector('#file-0').value"), /from "\.\/modules\/core\/lib\.atto"[\s\S]*from "\.\/point\.atto"/);
+    await runAll('all import kinds after moving providers');
+    await js("(() => { const f = document.querySelector('#file-0'); f.value = f.value.replace('import fnc double as twice', 'import fnc add as twice'); f.dispatchEvent(new Event('input')); })()");
+    await js("document.querySelector('#run-project').click()");
+    await until("document.querySelector('#project-status').dataset.state==='error'", 'private fnc selection rejected');
+    assert.match(await js("document.querySelector('#project-output').textContent"), /E_PRIVATE/);
+    console.log('PASS: module, namespace, fnc and class imports run in one program, before and after moving providers');
+  }
+  if (expectBrowserConstructs || playCases.length) {
     const nav = await send('Page.navigate', {url: `http://127.0.0.1:${serverPort}/play/`});
     assert.ok(!nav.errorText, nav.errorText);
     await until("document.querySelector('#status')?.textContent === 'Ready' && document.querySelector('#source')?.value.length > 0", 'single-file playground');
-    for (const [name, source] of browserConstructs) {
+    if (playCases.length) {
+      for (const {name, source, expected, stdout} of playCases) {
+        await editSource('source', source);
+        await js("document.querySelector('#run').click()");
+        await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && !document.querySelector('#run').disabled", name);
+        assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
+        const output = await js("document.querySelector('#output').textContent");
+        const footer = /\n\nCompiled [1-9]\d* bytes of Wasm · \d+ ms(?: · \d+ actors? in one tenant worker)?(?: · OresVM (?:carrier thread|event-loop driver \(page not cross-origin isolated\)))?$/;
+        assert.match(output, footer, name);
+        assert.equal(output.replace(footer, ''), stdout + 'main() → ' + expected, name);
+      }
+      console.log('PASS: Play executed ' + playCases.length + ' catalog examples with exact output');
+    }
+    for (const [name, source] of expectBrowserConstructs ? browserConstructs : []) {
       await editSource('source', source);
       await js("document.querySelector('#run').click()");
       await until("['success','error'].includes(document.querySelector('#summary')?.dataset.kind) && document.querySelector('#run')?.disabled === false", name);
       assert.equal(await js("document.querySelector('#summary').dataset.kind"), 'success', name);
       assert.match(await js("document.querySelector('#output').textContent"), /main\(\) → 42/, name);
     }
-    console.log('PASS: new language constructs execute in the single-file playground');
+    if (expectBrowserConstructs) console.log('PASS: new language constructs execute in the single-file playground');
   }
 } finally {
   try{ws?.close();}catch{}
-  if (chrome.exitCode === null) {
+  // Chrome helpers can inherit stderr and keep Node alive after the browser exits.
+  chrome.stderr.destroy();
+  if (chrome.exitCode === null && chrome.signalCode === null) {
     const closed = new Promise(resolve => chrome.once('close', resolve));
     chrome.kill('SIGKILL');
     await timeout(closed, 2500, 'Chrome shutdown').catch(() => {});

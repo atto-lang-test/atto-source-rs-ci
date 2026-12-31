@@ -13,7 +13,7 @@ end
 fnc sum_x(Array<Particle, layout=soa> particles): float {
   let float total = 0.0;
   for p in particles do
-    total = total + p.x;
+    set total <- total + p.x;
   end
   return total;
 }

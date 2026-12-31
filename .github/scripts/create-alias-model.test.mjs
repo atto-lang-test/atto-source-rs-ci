@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import { classifyCreateAlias } from './audit-live-playground.mjs';
 
 function verify(classify) {
-  const origin='https://atto-lang.github.io';
+  const origin='https://atto-lang.org';
   const aliases=['/play/create','/play?create','/play/'];
   const statuses=[200,201,204,301,302,303,307,308,400,404,500,NaN,200.5,'200',undefined];
-  const locations=[null,'/play/create/',origin+'/play/create/','/play/?create','/play/?create=',origin+'/play/?create',origin+'/play/?create=','/play/','/play/create/?create','//atto-lang.github.io/play/?create','https://other.example/play/?create',origin+'/play/?create&run=1','/play/?create=0','/play/?create#code='];
+  const locations=[null,'/play/create/',origin+'/play/create/','/play/?create','/play/?create=',origin+'/play/?create',origin+'/play/?create=','/play/','/play/create/?create','//atto-lang.org/play/?create','https://other.example/play/?create',origin+'/play/?create&run=1','/play/?create=0','/play/?create#code='];
   const mimes=['text/html','text/plain','application/javascript','',undefined];
   let checked=0,html=0,redirect=0,rejected=0;
   for(const a of aliases)for(const s of statuses)for(const r of [true,false,undefined])for(const l of locations)for(const m of mimes){
     // Independent exact literal table; the oracle never uses the implementation's target array.
-    const allowedProject=l==='/play/create/'||l==='https://atto-lang.github.io/play/create/';
-    const allowedCustom=l==='/play/?create'||l==='/play/?create='||l==='https://atto-lang.github.io/play/?create'||l==='https://atto-lang.github.io/play/?create=';
+    const allowedProject=l==='/play/create/'||l==='https://atto-lang.org/play/create/';
+    const allowedCustom=l==='/play/?create'||l==='/play/?create='||l==='https://atto-lang.org/play/?create'||l==='https://atto-lang.org/play/?create=';
     const known=a==='/play/create'||a==='/play?create';
     let expected='reject';
     if(r!==true&&known){

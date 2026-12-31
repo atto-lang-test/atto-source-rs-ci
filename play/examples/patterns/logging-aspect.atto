@@ -1,12 +1,13 @@
-// DESIGN PATTERN — unverified teaching example
-// Logging aspect: Explicit before/after wrapper illustrates logging advice; no native aspect weaving claimed.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Logging aspect — Log the start and end of a parcel weighing operation while preserving its result.
+// Two stdio calls surround a typed conversion. The wrapper returns the weight in grams.
+// Expect 3000. Try replacing `logged(3)` with `logged(2)` to get 2000.
 
-fnc core(): int { return 42; }
-fnc logged(): int {
+fnc grams(int kg): int { return kg * 1000; }
+fnc logged(int kilos): int {
   stdio.println("begin");
-  const result = core();
+  val result = grams(kilos);
   stdio.println("end");
   return result;
 }
-pub fnc main(): int { return logged(); }
+pub fnc main(): int { return logged(3); }

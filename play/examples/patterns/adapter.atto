@@ -1,14 +1,19 @@
-// DESIGN PATTERN — unverified teaching example
-// Adapter: Translate an existing service into a client's expected interface.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Adapter — Convert a legacy meter reading in tenths of a degree into whole degrees, rounding positive values.
+// The adapter accepts a concrete meter. Integer division follows a half-unit adjustment.
+// Expect 24. Try replacing `Meter(236)` with `Meter(234)` to get 23.
 
-define class Legacy as
-  pub cents(): int { return 4200; }
+define class Meter as
+  pub final int tenths;
+  constructor(int tenths) { self.tenths = tenths; }
 end
 define class Adapter as
-  pub dollars(): int {
-    const legacy = new Legacy();
-    return legacy.cents() / 100;
+  pub degrees(Meter meter): int {
+    guard meter.tenths >= 0 { return -1; }
+    return (meter.tenths + 5) / 10;
   }
 end
-pub fnc main(): int { const adapter = new Adapter(); return adapter.dollars(); }
+pub fnc main(): int {
+  val adapter = new Adapter();
+  return adapter.degrees(new Meter(236));
+}

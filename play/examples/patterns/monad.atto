@@ -1,14 +1,15 @@
-// DESIGN PATTERN — unverified teaching example
-// Monad (Option bind): Sequence dependent computations with short-circuiting absence.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Monad (Option bind) — Check a positive balance and then check that it stays positive after a withdrawal.
+// The second Option depends on the first unwrapped value. A match handles either failure.
+// Expect 15. Try replacing `compute(35)` with `compute(20)` to get -1.
 
 fnc positive(int n): Option<int> {
-  if n > 0 { return Some(n); }
+  if n > 0 { return Some(n); } fi
   return None;
 }
 fnc compute(int n): Option<int> {
   val a: int = positive(n)?;
-  val b: int = positive(a * 2)?;
+  val b: int = positive(a - 20)?;
   return Some(b);
 }
 pub fnc main(): int {
@@ -16,7 +17,7 @@ pub fnc main(): int {
     on Some(value) -> { return -2; }
     on None -> { }
   end
-  match compute(21) over
+  match compute(35) over
     on Some(value) -> { return value; }
     on None -> { return -1; }
   end

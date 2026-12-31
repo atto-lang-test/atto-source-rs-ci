@@ -21,8 +21,8 @@ test('ifnot/unless/guard preview is registered once and remains diagnostic-only'
   ]);
   assert.match(source, /^\/\/ SYNTAX PREVIEW — NOT browser-lowered\./);
   for (const fragment of [
-    'do ifnot ready then',
-    'do unless authorized then',
+    'ifnot ready do',
+    'unless authorized do',
     'ifnot value >= 0 {',
     'unless value < 100 {',
     'guard value > 0 {',
@@ -56,7 +56,7 @@ test('ifnot/unless/guard preview is registered once and remains diagnostic-only'
 
 
 test('independent negated heads fail closed in the exact SHA-pinned Rust/Wasm compiler', async t => {
-  // Do not infer that one rejected gallery program proves all six independent
+  // Do not infer that one rejected gallery program proves all eight independent
   // conditional spellings are unsupported. Test each real compiler path.
   const [bytes, receipt] = await Promise.all([
     readFile(new URL('../public/atto_compiler.wasm', import.meta.url)),
@@ -68,6 +68,8 @@ test('independent negated heads fail closed in the exact SHA-pinned Rust/Wasm co
   const compiler = await createCompiler(bytes);
   const recovery = 'pub fnc main(): int { return 42; }';
   const probes = [
+    ['ifnot do', 'pub fnc main(): int { ifnot false do return 7; fi return 42; }'],
+    ['unless do', 'pub fnc main(): int { unless false do return 7; fi return 42; }'],
     ['do ifnot', 'pub fnc main(): int { do ifnot false then return 7; fi return 42; }'],
     ['do unless', 'pub fnc main(): int { do unless false then return 7; fi return 42; }'],
     ['braced ifnot', 'pub fnc main(): int { ifnot false { return 7; } return 42; }'],

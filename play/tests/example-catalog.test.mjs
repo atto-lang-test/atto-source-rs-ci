@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
 const root = new URL('../', import.meta.url);
@@ -14,7 +14,7 @@ const header = (name, source) => EXEC.has(name)
   : assert.match(source, /^\/\/ (?:PREVIEW ONLY:|SYNTAX PREVIEW)/, name);
 const registeredCount = (app, name) => JSON.parse(
   app.match(/const PREVIEW_EXAMPLES = new Set\((\[[^\n]+\])\)/)[1]).filter(x => x === 'preview/' + name).length;
-const previews = ["binary-data","bitwise","pointers","pipe-rpipe","functional-pipelines","channel-operators","collections","supervisor-boundaries","nested-actors","http-fs","permissions","actor-isolation","annotations","ownership","typed-messages","error-propagation","pattern-collections","concurrency","boolean-operators","generators","async-iterators","tasks-async","match-values","fib-match","match-types-is","use-using-with","with-scoped-deadlines","with-refined-integers","with-refined-strings","where-generic-future","where-type-bounds","modules","namespaces","contract-class-struct","contract-actor","contract-module","contract-static-class","contract-namespace","actor-receiver-methods","stdio-channels","traits-interfaces","diamond-inheritance","diamond-override-annotation","classes-deferred-final","data-shapes","effects","lexical-scope-pure","suspends","nio-reactor","mutex-locks","mutable-state","state-containers","borrow-checking","borrow-arc-send-atomic-box","dyn-interfaces","box-ownership","arc-sharing","sends-capabilities","atomic-ordering","weak-pin-lifetimes","borrow-typed","borrow-lifetimes","borrow-mut","borrow-disjoint-fields","borrow-nll-control-flow","borrow-method-effects","borrow-actor-state-projections","borrow-actor-named-receivers","borrow-suspension","sendable-serializable","freeze-share","copy-deep-copy","shared-rwlock","guard","ifnot-unless-guard","lambdas","lambdas-advanced","closures-functors","routine","callable-body-styles","visibility-modifiers","function-pipeline","actor-pipeline","supervisor-mailbox","trap","trap-result","defer-recover","result-option","result-option-end","channel-bounded","channel-probe","channel-unbounded","rx-observable","rx-interop","annotations-override","result-patterns-typed","typed-actor-messaging","unary-actor-replies","caret-return","conditional-return","optional-omittable","susp-shorthand","timers-sleep","symbols","generic-defaults","collection-factories","local-mutability","sealed-classes","typeof-operator","ffi-aot","error-traits","enum-methods","lambda-delimiters","generic-inference-ascription","typed-match-select","static-select-plans","dynamic-select-plans","package-namespace-imports","return-first-signatures","operator-spellings","checked-arithmetic-division","actor-pipeline-bang-aliases","actor-lifecycle-ready","actor-pipe-without-ready","data-oriented-layouts","pkg-import-forms","core-alloc-stdlib","collections-inline-literals","collection-literal-shapes","immutable-vector-const","immutable-vector-updates","immutable-vector-rebinding","immutable-list","immutable-map-set","immutable-collection-pipelines","struct-record-pair-entry","browser-websocket-client","javascript-package-interop","result-question-mark","exception-unwind-hooks","typed-supervisor-notices","ownership-bang-operators","tenantvm-capability-boundaries","async-select-cancellation","gpu-simd-collections","copy-doublebang-flat-guest","return-first-arrow-guest","lambda-delimiters-guest","collection-layout-soa-guest","collection-layout-aos-guest","collection-layout-aosoa-guest","caret-return-guest","result-guard-guest","nested-option-result-guest","borrow-nll-copy-guest"];
+const previews = ["binary-data","bitwise","pointers","pipe-rpipe","functional-pipelines","channel-operators","collections","supervisor-boundaries","nested-actors","http-fs","permissions","actor-isolation","annotations","ownership","typed-messages","error-propagation","pattern-collections","concurrency","boolean-operators","generators","async-iterators","tasks-async","match-values","fib-match","match-types-is","use-using-with","with-scoped-deadlines","with-refined-integers","with-refined-strings","where-generic-future","where-type-bounds","modules","namespaces","contract-class-struct","contract-actor","contract-module","contract-static-class","contract-namespace","actor-receiver-methods","stdio-channels","traits-interfaces","diamond-inheritance","diamond-override-annotation","classes-deferred-final","data-shapes","effects","lexical-scope-pure","suspends","nio-reactor","mutex-locks","mutable-state","state-containers","borrow-checking","borrow-arc-send-atomic-box","dyn-interfaces","box-ownership","arc-sharing","sends-capabilities","atomic-ordering","weak-pin-lifetimes","borrow-typed","borrow-lifetimes","borrow-mut","borrow-disjoint-fields","borrow-nll-control-flow","borrow-method-effects","borrow-actor-state-projections","borrow-actor-named-receivers","borrow-suspension","sendable-serializable","freeze-share","copy-deep-copy","shared-rwlock","guard","ifnot-unless-guard","lambdas","lambdas-advanced","closures-functors","routine","callable-body-styles","visibility-modifiers","function-pipeline","actor-pipeline","supervisor-mailbox","trap","trap-result","defer-recover","result-option","result-option-end","channel-bounded","channel-probe","channel-unbounded","rx-observable","rx-interop","annotations-override","result-explicit-capture","result-patterns-typed","typed-actor-messaging","unary-actor-replies","caret-return","conditional-return","optional-omittable","susp-shorthand","timers-sleep","symbols","generic-defaults","collection-factories","local-mutability","sealed-classes","typeof-operator","ffi-aot","error-traits","enum-methods","lambda-delimiters","generic-inference-ascription","typed-match-select","static-select-plans","dynamic-select-plans","package-namespace-imports","return-first-signatures","operator-spellings","checked-arithmetic-division","actor-pipeline-bang-aliases","actor-lifecycle-ready","actor-pipe-without-ready","data-oriented-layouts","pkg-import-forms","core-alloc-stdlib","collections-inline-literals","collection-literal-shapes","immutable-vector-const","immutable-vector-updates","immutable-vector-rebinding","immutable-list","immutable-map-set","immutable-collection-pipelines","struct-record-pair-entry","browser-websocket-client","javascript-package-interop","result-question-mark","exception-unwind-hooks","typed-supervisor-notices","ownership-bang-operators","tenantvm-capability-boundaries","async-select-cancellation","gpu-simd-collections","copy-doublebang-flat-guest","return-first-arrow-guest","lambda-delimiters-guest","collection-layout-soa-guest","collection-layout-aos-guest","collection-layout-aosoa-guest","caret-return-guest","result-guard-guest","nested-option-result-guest","borrow-nll-copy-guest"];
 test('every preview dropdown option has a safe .atto source and a clear warning', async () => {
   const html = await read('index.html');
   const app = await read('src/app.js');
@@ -168,8 +168,8 @@ test('generator preview requires explicit *gen and runs in the browser', async (
   assert.match(source, /yield 0;/);
   assert.match(source, /yield\* count_to\(limit\);/);
   assert.doesNotMatch(source, /yield \* count_to/);
-  assert.match(source, /for value in count_with_zero\(4\) do/);
-  assert.match(source, /stdio\.println\(sum\); \/\/ 10/);
+  assert.match(source, /for value in count_with_zero\(12\) do/);
+  assert.match(source, /stdio\.println\(found\); \/\/ 10/);
 });
 
 test('alternate Result/Option functions preserve semantics and optional ::', async () => {
@@ -196,7 +196,7 @@ test('actor-pipeline preview demonstrates both actor routing spellings', async (
     assert.match(source, new RegExp('define actor ' + actor + ' as\\n  receive\\(ActorMail<int> mail\\): void'));
   }
   assert.match(source, /emit\(mail\.value \+ 1\)/);
-  assert.match(source, /if mail\.value > 0 then emit\(mail\.value\); fi/);
+  assert.match(source, /if mail\.value > 0 do emit\(mail\.value\); fi/);
   assert.match(source, /stdio\.println\(mail\.value\)/);
   const symbolic = 'val pipelineResultOne = spawn Parse() | spawn Validate() | spawn Sink();';
   const keyword = 'val pipelineResultTwo = spawn Parse() pipe spawn Validate() pipe spawn Sink();';
@@ -871,4 +871,71 @@ test('shipped class/interface and module subsets fail closed on genuine invalid 
     assert.deepEqual(recovered.wasm, publishedClassBytes,
       name + ': invalid input changed subsequent accepted Wasm bytes');
   }
+});
+
+test('Play examples use explicit local rebinding and imperative do', async () => {
+  const files = await readdir(new URL('examples/', root), {recursive: true});
+  for (const file of files.filter(name => name.endsWith('.atto'))) {
+    const source = (await read('examples/' + file)).replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, ' ');
+    // Field writes, named arguments and declaration initializers are separate syntax.
+    assert.doesNotMatch(source, /(?:^|[;{}]|\b(?:do|else)\b)\s*[a-zA-Z_]\w*\s*(?:=(?![=>])|[-+*/]=)/m, file);
+    assert.doesNotMatch(source, /(?:^|[;{}]|\belse\b)\s*(?:if|elif|unless|ifnot)\b[^;{}]*?\bthen\b/m, file);
+  }
+});
+// A syntax floor complements the behavioral exercises. Exclude comments,
+// strings and the entry point so a description cannot stand in for code.
+const forms = {
+  helper: /\bfnc\s+(?!main\b)\w+\s*\(/,
+  branch: /\b(if|unless|ifnot)\b/,
+  guard: /\bguard\b/,
+  match: /\bmatch\b/,
+  boolean: /&&|\|\|/,
+  comparison: /\b(eq|neq)\b|==|!=|>=|<=/,
+  arithmetic: / [*+/-] /,
+  shift: />>>|<<</,
+  mask: /\^\^| [&|] /,
+  loop: /\b(for|while|loop)\b/,
+  update: /<-|\+=|\brebind\b/,
+  closure: /\|[\w ,]*\|\s*:/,
+  generator: /\byield\b/,
+  type: /\bdefine (class|record|struct|enum|actor)\b/,
+  contract: /\b(implements|interface)\b/,
+  field: /\bself\./,
+  construct: /\bnew |constructor\(/,
+  method: /\.\w+\(/,
+  index: /\[\d+\]/,
+  layout: /\blayout\s*=/,
+  ownership: /\b(borrow|copy|take|freeze|share)!/,
+  propagation: /\w\?/,
+  variant: /\b(Some|None|Ok|Err)\b/,
+  task: /\b(await|spawn|suspends)\b/,
+  quantity: /\bunits in\b/,
+  refinement: /\bwhere\b/,
+  pointer: /\brt (ref|deref)\b/,
+  release: /\brt unref\b|\bdrop!/,
+  metadata: /@\w+/,
+  generic: /\b[A-Z]\w*<\w+/,
+  namespace: /\bnamespace\b/,
+  imports: /\bimport\b/,
+  channel: /\b(writech|readch)\b/,
+  selection: /\bselect</,
+};
+function syntax(source) {
+  const code = source.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+  return Object.keys(forms).filter(key => forms[key].test(code));
+}
+
+test('each picker example combines at least two language forms', async () => {
+  const html = await read('index.html');
+  const picker = html.match(/<select id="example">([\s\S]*?)<\/select>/);
+  assert.ok(picker);
+  const options = [...picker[1].matchAll(/<option value="([a-z0-9/-]+)"/g)];
+  for (const [, name] of options) {
+    const source = await read('examples/' + name + '.atto');
+    const found = syntax(source);
+    assert.ok(found.length >= 2, name + ' only uses ' + found.join(', '));
+  }
+  const sources = (await readdir(new URL('examples/', root), {recursive: true}))
+    .filter(path => path.endsWith('.atto')).map(path => path.slice(0, -5));
+  assert.deepEqual(options.map(([, name]) => name).sort(), sources.sort());
 });

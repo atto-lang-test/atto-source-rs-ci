@@ -1,9 +1,20 @@
-// DESIGN PATTERN — unverified teaching example
-// Continuation / CPS: Make the remaining computation explicit using a continuation callable.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Continuation / CPS — Price two tickets, then pass the subtotal to a completion object that adds a booking fee.
+// A typed next parameter receives an object with a final field. The last operation delegates to resume.
+// Expect 37. Try replacing `Finish(3)` with `Finish(5)` to get 39.
 
-fnc compute(int n, fnc(int) => int next): int { return next(n * 2); }
+// compute hands its intermediate result to the continuation in tail position.
+define class Finish as
+  final int offset;
+  constructor(int offset) { self.offset = offset; }
+  pub resume(int n): int { return n + self.offset; }
+end
+
+fnc compute(int n, Finish next): int {
+  return next.resume(n * 2);
+}
+
 pub fnc main(): int {
-  val finish = |n| : int -> n + 2;
-  return compute(20, finish);
+  val finish = new Finish(3);
+  return compute(17, finish);
 }

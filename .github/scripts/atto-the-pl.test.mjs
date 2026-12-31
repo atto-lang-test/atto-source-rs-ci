@@ -11,7 +11,7 @@ test('Atto the PL has a standalone discoverable and allowlisted route',()=>{
   assert.ok(PUBLICATION_ASSETS.includes('atto-the-pl/index.html'));
   assert.match(home,/href="\.\/atto-the-pl\/">AttoPL<\/a>/);
   assert.doesNotMatch(home,/mascot-title|Read Atto's story|programmable llama/i);
-  assert.match(page,/<link rel="canonical" href="https:\/\/atto-lang.github.io\/atto-the-pl\/">/);
+  assert.match(page,/<link rel="canonical" href="https:\/\/atto-lang.org\/atto-the-pl\/">/);
   assert.match(page,/<h1 id="llama-title">AttoPL <em>🦙<\/em><\/h1>/);
   assert.match(page,/<title>AttoPL 🦙/);
   assert.match(page,/<p class="llama-subtitle">Atto the PL — The Programmable Llama<\/p>/);
@@ -36,7 +36,7 @@ test('mascot page is static, accessible, branded and uses approved local assets'
   assert.match(page,/href="\/assets\/site.css"/);
   assert.match(page,/aria-current="page"/);
   assert.doesNotMatch(page,/<script\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript\s*:/i);
-  assert.doesNotMatch(page,/<link[^>]+href="https?:\/\/(?!atto-lang.github.io\/atto-the-pl\/)/i);
+  assert.doesNotMatch(page,/<link[^>]+href="https?:\/\/(?!atto-lang.org\/atto-the-pl\/)/i);
   assert.match(css,/\.llama-hero\{display:grid/);
   assert.match(css,/\.llama-hero h1\{font-size:clamp\(56px,8vw,98px\)/);
   assert.match(css,/\.llama-quote\{/);

@@ -6,7 +6,7 @@ permalink: /whitepapers/STATUS.html
 
 # White-paper publication status
 
-**Candidate snapshot:** 2026-12-10 · Series 0.6 · Deployment not yet verified; historical receipt below is for series 0.4.
+**Candidate snapshot:** 2026-12-28 · Series 0.7 · Deployment not yet verified; historical receipt below is for series 0.4.
 
 | Paper | Status | Evidence boundary |
 |---|---|---|
@@ -81,6 +81,7 @@ permalink: /whitepapers/STATUS.html
 
 | 69 Rapid Deployment Through Hot-Swappable Actors | Candidate (design) | `atto deploy` design: prior art, base-plus-manifest composition, compatibility checks, canary routing, handover and code retirement; no implementation or benchmark claim |
 | 70 What AttoLang Can Learn from Par: Linear Sessions and Protocol-Typed Actors | Candidate (design) | Proposed linear sessions, duality and scoped progress; no implementation, proof or conformance claim |
+| 71 The Actor Boundary Law: Isolation as the Build System | Candidate (design) | Proposed actor-scoped compilation, compositional verification and live-upgrade identity; no compiler, proof-cache, benchmark, security or backend-qualification claim |
 
 ## Evidence labels
 
@@ -96,7 +97,7 @@ permalink: /whitepapers/STATUS.html
 
 ## Explicit non-claims
 
-This publication does not assert that every AttoLang feature is implemented in every compiler, that zero-GC execution has been achieved end to end, that durable actor lifecycle and hot upgrades are complete, that all tenant-isolation controls are production-certified, or that Java/GraalVM, LLVM, .NET NativeAOT, Wasm, and Forge/Cranelift have full semantic parity.
+This publication does not assert that every AttoLang feature is implemented in every compiler, that zero-GC execution has been achieved end to end, that durable actor lifecycle and hot upgrades are complete, that actor-scoped incremental compilation or compositional proof caching is implemented, that all tenant-isolation controls are production-certified, or that Java/GraalVM, LLVM, .NET NativeAOT, Wasm, and Forge/Cranelift have full semantic parity.
 
 It also does not assert that Web Workers are an operating-system sandbox or that the public playground compiler implements the full language.
 
@@ -108,7 +109,7 @@ The eleven foundational technical papers embed a source-controlled SVG architect
 
 ## Publication and validation receipt
 
-The series is live at [atto-lang.github.io/whitepapers/](https://atto-lang.github.io/whitepapers/). Its initial eleven-paper deployment used commit `28625f0021b003487f02297bf11f8b8d79482e8f`, tree `8cc1783197c1057af931a411aa368caf0185da58`. The post-merge validation and Pages deployment runs are linked in the [editorial audit](AUDIT.md).
+The series is live at [atto-lang.org/whitepapers/](https://atto-lang.org/whitepapers/). Its initial eleven-paper deployment used commit `28625f0021b003487f02297bf11f8b8d79482e8f`, tree `8cc1783197c1057af931a411aa368caf0185da58`. The post-merge validation and Pages deployment runs are linked in the [editorial audit](AUDIT.md).
 
 A public paper is not thereby a backend-conformance result. Feature-level claims require separate source, guest execution, and conformance receipts.
 

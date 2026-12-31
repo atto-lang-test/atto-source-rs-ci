@@ -7,7 +7,7 @@ const html=read('comparisons/index.html'), css=read('comparisons/comparisons.css
 const profile=JSON.parse(read('play/example-backend-profile.json'));
 test('canonical comparator is discoverable and static',()=>{
   assert.match(read('index.html'),/href="\.\/comparisons\/">Compare languages/);
-  assert.match(html,/rel="canonical" href="https:\/\/atto-lang\.github\.io\/comparisons\/"/);
+  assert.match(html,/rel="canonical" href="https:\/\/atto-lang\.org\/comparisons\/"/);
   assert.match(html,/default-src 'none'/);
   assert.doesNotMatch(html,/<script\b|<iframe\b|<object\b|<embed\b|<[^>]+\bon[a-z]+\s*=|javascript\s*:/i);
   assert.doesNotMatch(css,/@import\b|url\s*\(/i);

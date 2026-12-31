@@ -9,7 +9,7 @@
 // raise, panic and cancellation bypass trap.
 
 fnc checked_id(int id): Result<int, String> {
-  if id < 0 then
+  if id < 0 do
     return Err("id must be nonnegative");
   fi
   return Ok(id);
@@ -17,7 +17,7 @@ fnc checked_id(int id): Result<int, String> {
 
 // A genuine exception, unlike Err(...), must become None at the caller.
 fnc checked_or_throw(int id): Result<int, String> {
-  if id eq 13 then
+  if id eq 13 do
     throw Error("unexpected id");
   fi
   return checked_id(id);

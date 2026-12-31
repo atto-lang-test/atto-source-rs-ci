@@ -158,6 +158,12 @@ try {
   assert.ok(initialGuide.cards.length >= 34);
   assert.deepEqual(initialGuide.cards, initialGuide.chips);
   assert.equal(new Set(initialGuide.cards.map(c=>c.id)).size, initialGuide.cards.length);
+  await guideSearch('linkage');
+  const linkageGuide = await guideView();
+  assert.deepEqual(linkageGuide.cards, linkageGuide.chips);
+  assert.ok(linkageGuide.cards.some(c=>c.id==='linkage'&&!c.hidden));
+  await js("document.querySelector('.contrib-chip a[href=\"#linkage\"]').click()");
+  assert.equal((await guideView()).query,'');
   await guideSearch('  ReCoRd   delimiter  ');
   const filteredGuide = await guideView();
   assert.deepEqual(filteredGuide.cards, filteredGuide.chips);
@@ -1069,11 +1075,32 @@ try {
   assert.ok(!(await view()).output.includes('main() →'));
   for (const [id,marker] of [['observer','define interface Observer'],['command','define class AddCommand'],['visitor','define interface Visitor']]) {
     await example('patterns/'+id);
-    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'preview');
+    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
     assert.ok((await view()).source.includes(marker), id);
   }
+  const cases = JSON.parse(await readFile(new URL('./lab-cases.json', import.meta.url)));
+  const patterns = JSON.parse(await readFile(new URL('../pattern-catalog.json', import.meta.url)));
+  for (const entry of patterns.groups.flatMap(group => group.patterns)) {
+    cases['patterns/' + entry.id] = entry.expected;
+  }
+  for (const [name, expected] of Object.entries(cases)) {
+    await example(name);
+    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
+    await run('success', 'main() → ' + expected);
+  }
+  const programs = JSON.parse(await readFile(new URL('./program-cases.json', import.meta.url)));
+  for (const [name, expected] of Object.entries(programs)) {
+    await example(name);
+    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
+    await run('success', expected.stdout + 'main() → ' + expected.return);
+  }
+  ok(Object.keys(programs).length + ' algorithm programs print and return their exact results');
   await example('patterns/command');
   await run('success','main() → 42');
+  assert.match(await js("document.querySelector('#example-support').textContent"), /try the edit/);
+  const adjustment = (await view()).source.replace('amount: 2\n', 'amount: 5\n');
+  await source(adjustment);
+  await run('success','main() → 45');
   ok('manual design-pattern selection executes real Wasm and deep links cannot autorun');
 
   // Exercise every dropdown preview, including caller-side trap and Result/Option.
@@ -1117,6 +1144,9 @@ try {
     }, name + ': Execute success');
     assert.ok(executed.output.startsWith(expected.stdout + 'main() → ' + expected.return + '\n'),
       name + ': exact stdout and return in the tenant Worker; got ' + JSON.stringify(executed.output));
+    if (name === 'preview/result-guard-guest') {
+      assert.match(await js("document.querySelector('#example-support').textContent"), /Err\.\(-> message\)/);
+    }
     if (name === 'preview/result-option-end') {
       assert.match(current.source, /^fnc validate_port\(int port\) -> Result<int, string>\n/m);
       assert.match(current.source, /^fnc optional_port\(bool present\) -> Option<int> ::\n/m);
@@ -1738,7 +1768,9 @@ try {
   console.log('PASS: '+passed+' real-browser E2E scenarios');
 } finally {
   try {socket?.close();}catch{}
-  if(chrome&&chrome.exitCode===null){
+  // A Chrome helper can keep the inherited pipe open after the browser exits.
+  chrome?.stderr?.destroy();
+  if(chrome && chrome.exitCode === null && chrome.signalCode === null){
     const closed=new Promise(resolve=>chrome.once('close',resolve));
     chrome.kill('SIGKILL');
     await deadline(closed,3000).catch(()=>{});

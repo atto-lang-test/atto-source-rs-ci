@@ -189,7 +189,6 @@ fn invalid_default_order_fails_closed_for_braced_and_over_end_selects() {
     }
 }
 
-
 #[test]
 fn awaited_typed_select_over_owns_initializer_and_statement_ends() {
     let source = r#"pub susp fnc run() -> int {

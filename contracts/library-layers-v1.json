@@ -967,7 +967,9 @@
       "path": "stdlib/std/observable.atto",
       "layer": "std",
       "imports": [
-        "stdlib/std/stream.atto"
+        "stdlib/std/stream.atto",
+        "stdlib/std/time.atto",
+        "stdlib/std/timer.atto"
       ],
       "capabilities": [
         "allocator",
@@ -1018,6 +1020,19 @@
       "imports": [],
       "capabilities": [
         "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/std/timer.atto",
+      "layer": "std",
+      "imports": [
+        "stdlib/std/stream.atto",
+        "stdlib/std/time.atto"
+      ],
+      "capabilities": [
+        "allocator",
+        "host.scheduler"
       ],
       "execution": "NOT_EXECUTED"
     },

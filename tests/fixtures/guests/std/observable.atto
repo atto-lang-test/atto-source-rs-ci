@@ -113,5 +113,29 @@ pub susp fnc main(): int {
   // An operator's failure is a failed signal, and it repeats.
   val broken = cold.map<int>(refuse_two).subscribe();
   if kind(await broken.next_signal()) != 1 || kind(await broken.next_signal()) != 4 || kind(await broken.next_signal()) != 4; do return 18; fi
+
+  // Timed operators. The gaps are wide so that a slow machine changes nothing.
+  let mut observable.Subject<int> typed = new observable.Subject<int>(same);
+  val calm = typed.reliable(9);
+  val brisk = typed.reliable(9);
+  let Future<int> settled = task {
+    val o = observable.from_ch<int>(calm.values).debounce(time.milliseconds(300).unwrap());
+    return await o.subscribe().values().fold<int>(0, digits);
+  };
+  let Future<int> first_only = task {
+    val o = observable.from_ch<int>(brisk.values).throttle(time.seconds(30).unwrap());
+    return await o.subscribe().values().fold<int>(0, digits);
+  };
+  val t1 = await typed.emit(1);
+  val t2 = await typed.emit(2);
+  await sleep(1200);
+  val t3 = await typed.emit(3);
+  val t4 = await typed.emit(4);
+  typed.complete();
+  if await settled != 24; do return 19; fi
+  if await first_only != 1; do return 20; fi
+  if await cold.skip(1).subscribe().values().fold<int>(0, digits) != 2; do return 22; fi
+  // through() takes any stream pipeline.
+  if await cold.through<int>(|stream.Stream<int> s| -> s.map<int>(|int x| -> x + 1)).subscribe().values().fold<int>(0, digits) != 23; do return 21; fi
   return 42;
 }

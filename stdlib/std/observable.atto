@@ -1,7 +1,7 @@
 // std/observable: values pushed to zero or more subscribers.
 //
-// Written in Atto over std/stream, Channel and Future. A backend that runs
-// std/stream needs no other runtime code for this unit.
+// Written in Atto over std/stream, std/timer, Channel and Future. A backend that
+// runs those needs no other runtime code for this unit.
 //
 // An Observable is a factory: each subscribe() opens an independent
 // Observation. Operators are lazy and run once per subscription. A Subject is
@@ -20,8 +20,9 @@
 //   read in place, and it takes one later item. A Subject's feed is not affected.
 // - A cancelled or failed emit() may already have reached some subscribers.
 // - An error is passed on by message, as a new Error.
-// - There are no timers here, so no debounce or throttle.
 import module stream from "atto.std/stream";
+import module time from "atto.std/time";
+import module timer from "atto.std/timer";
 
 define module observable as
   define pub class Observation<T> as
@@ -146,6 +147,18 @@ define module observable as
     }
     pub fnc skip(int count): Observable<T> {
       return through_observable<T, T>(self, |stream.Stream<T> s| -> s.skip(count));
+    }
+    // Only the last value of a burst, once `quiet` has passed without another.
+    pub fnc debounce(time.Duration quiet): Observable<T> {
+      val int quiet_ns = quiet.nanos;
+      return through_observable<T, T>(self,
+          |stream.Stream<T> s| -> timer.debounce<T>(s, time.nanoseconds(quiet_ns).unwrap()));
+    }
+    // The first value, then none of those that follow it within `period`.
+    pub fnc throttle(time.Duration period): Observable<T> {
+      val int period_ns = period.nanos;
+      return through_observable<T, T>(self,
+          |stream.Stream<T> s| -> timer.throttle<T>(s, time.nanoseconds(period_ns).unwrap()));
     }
   end
 

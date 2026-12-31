@@ -362,6 +362,7 @@ struct Parser {
     targets: Vec<TypeSyntax>,
     named_signature: bool,
     elided_borrow_result: bool,
+    in_constructor: bool,
 }
 impl Parser {
     fn new(source: &str) -> Result<Self, String> {
@@ -372,6 +373,7 @@ impl Parser {
             targets: Vec::new(),
             named_signature: false,
             elided_borrow_result: false,
+            in_constructor: false,
         })
     }
     fn peek(&self) -> &str {
@@ -1246,7 +1248,14 @@ impl Parser {
                 self.need("=")?;
                 let value = self.expr(0, 0)?;
                 self.need(";")?;
-                Stmt::InitField(field, value)
+                // Only a constructor initializes. Elsewhere this is an ordinary
+                // write, with the ownership and actor state rules of `set`.
+                if self.in_constructor {
+                    Stmt::InitField(field, value)
+                } else {
+                    let place = Expr::Member(Box::new(Expr::Name("self".into())), field);
+                    Stmt::Set(place, value)
+                }
             } else if self.peek() == "set"
                 || (self
                     .tokens
@@ -1576,7 +1585,9 @@ impl Parser {
                 }
                 let (params, _) = self.parameters(false)?;
                 self.need("{")?;
+                self.in_constructor = true;
                 let body = self.statements(&["}"], 0)?;
+                self.in_constructor = false;
                 self.need("}")?;
                 constructor = Some(RawConstructor {
                     public: member_public,
@@ -7833,6 +7844,9 @@ impl Checker<'_> {
         }
         Ok((result, returned))
     }
+    /// Lowers a constructor. `self` exists only once every field has a value;
+    /// from then on statements may read it and call its methods. A statement
+    /// before that point, such as an argument check, cannot name it.
     fn constructor_body(
         &mut self,
         scope: &mut Scope,
@@ -7872,10 +7886,33 @@ impl Checker<'_> {
                 body.push(Instruction::Let(local, value));
             }
         }
+        let mut object = None;
         for (at, stmt) in self.signature.body.iter().enumerate() {
             self.temporary_loans.clear();
             self.temporary_field_loans.clear();
             self.temporary_exclusive.clear();
+            let last = at + 1 == self.signature.body.len();
+            if object.is_none()
+                && !matches!(stmt, Stmt::InitField(..))
+                && !(last && matches!(stmt, Stmt::Return(None)))
+                && let Some(values) = initialized
+                    .iter()
+                    .map(|local| local.map(Value::Local))
+                    .collect::<Option<Vec<_>>>()
+            {
+                let mut place = Scope::new();
+                let local = self.bind(
+                    &mut place,
+                    "$object".into(),
+                    Ty::Class(class),
+                    Access::Own,
+                    BindingFlavor::MutableValue,
+                    None,
+                )?;
+                scope.extend(place.remove("$object").map(|own| ("self".into(), own)));
+                body.push(Instruction::Let(local, Value::New(class, mask, values)));
+                object = Some(local);
+            }
             match stmt {
                 Stmt::InitField(name, value) => {
                     let (index, field) = fields
@@ -7904,23 +7941,26 @@ impl Checker<'_> {
                     initialized[index] = Some(local);
                     body.push(Instruction::Let(local, value));
                 }
-                Stmt::Let(..) | Stmt::Eval(..) => {
-                    let (mut prefix, returned) =
-                        self.statements(scope, std::slice::from_ref(stmt))?;
-                    if returned {
-                        return Err(error(
-                            "constructor cannot return before field initialization",
-                        ));
-                    }
-                    body.append(&mut prefix);
+                Stmt::Return(None) if last => {}
+                _ if mail::contains_return(std::slice::from_ref(stmt)) => {
+                    return Err(error("a constructor can return only at its end"));
                 }
-                Stmt::Return(None) if at + 1 == self.signature.body.len() => {}
                 _ => {
-                    return Err(error(
-                        "constructor requires straight-line complete field initialization",
-                    ));
+                    let (mut code, terminates) =
+                        self.statements(scope, std::slice::from_ref(stmt))?;
+                    if terminates {
+                        return Err(error("constructor never completes"));
+                    }
+                    body.append(&mut code);
                 }
             }
+        }
+        if let Some(local) = object {
+            if scope["self"].moved || !scope["self"].moved_fields.is_empty() {
+                return Err(error("constructor gives away the object it returns"));
+            }
+            body.push(Instruction::Return(Some(Value::Local(local))));
+            return Ok(body);
         }
         let values = initialized
             .into_iter()

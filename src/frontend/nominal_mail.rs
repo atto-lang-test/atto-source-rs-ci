@@ -956,7 +956,7 @@ pub(crate) const SEND_ERROR_SCHEMA: i64 = (1 << 25) + 9;
 pub(super) const RESULT_OK: i64 = 11;
 pub(super) const RESULT_ERR: i64 = 12;
 
-fn contains_return(body: &[Stmt]) -> bool {
+pub(super) fn contains_return(body: &[Stmt]) -> bool {
     body.iter().any(|statement| match statement {
         Stmt::Return(_) => true,
         Stmt::For(_, _, _, body) | Stmt::ForEach(_, _, body) | Stmt::Loop(body) => {

@@ -1,0 +1,27 @@
+name: "conformance fixtures 180 and 181 on native LLVM, 20 runs each"
+on: [push]
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { repository: atto-lang/atto-source.llvm, ref: "e038697acb0f51598bc9d04f02431f7564d8124b", path: llvm, persist-credentials: false }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { repository: atto-lang/atto-platform-conformance, ref: "fd200e164b72cdfe34608c0c56bc83c9cd9b55dc", path: conf, persist-credentials: false }
+      - run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq clang binutils >/dev/null
+          (cd llvm && cargo build --quiet --release --bin atto-llvm)
+          git -C llvm rev-parse HEAD 'HEAD^{tree}'; git -C conf rev-parse HEAD
+          rustc --version; clang --version | head -1
+          for f in 180-two-types-state 181-same-type-separate-state; do
+            src=conf/fixtures/actors/pass/$f.atto
+            echo "SOURCE $f $(git -C conf rev-parse HEAD:fixtures/actors/pass/$f.atto)"
+            (cd llvm && ./target/release/atto-llvm ../$src -o ../$f.exe)
+            readelf -h $f.exe | grep -q 'Class:[[:space:]]*ELF64'
+            sed -n 's|^// expect-stdout: ||p' $src | sort > want
+            for i in $(seq 1 20); do timeout 10s ./$f.exe > out 2> err; test ! -s err; sort out | cmp - want; done
+            echo "PASS $f runs=20 sha256=$(sha256sum $f.exe | cut -c1-64)"
+          done

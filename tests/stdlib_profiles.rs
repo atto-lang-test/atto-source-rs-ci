@@ -727,12 +727,32 @@ fn selector_rule_rejects_paths_dotted_and_mismatched_forms() {
     }
 }
 
+/// Public functions and methods. A method is `pub mtd (receiver) name(`, or
+/// `pub name(` inside a class. A class that a module does not export has none.
 fn declared_functions(source: &str) -> BTreeSet<String> {
+    let in_module = declared_module(source).is_some();
+    let mut private_class: Option<usize> = None;
     source
         .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("pub fnc "))
-        .filter_map(|rest| rest.split('(').next())
-        .map(|name| name.trim().to_string())
+        .filter(|line| {
+            let indent = line.len() - line.trim_start().len();
+            if in_module && line.trim_start().starts_with("define class ") {
+                private_class = Some(indent);
+            }
+            let hidden = private_class.is_some();
+            if line.trim() == "end" && private_class == Some(indent) {
+                private_class = None;
+            }
+            !hidden
+        })
+        .filter_map(|line| line.trim_start().strip_prefix("pub "))
+        .filter_map(|rest| match rest.strip_prefix("mtd (") {
+            Some(method) => method.split_once(')').map(|(_, name)| name),
+            None => Some(rest.trim_start_matches("static ").trim_start_matches("fnc ")),
+        })
+        .filter_map(|rest| rest.split_once('(').map(|(name, _)| name))
+        .map(|name| name.split('<').next().unwrap_or(name).trim().to_string())
+        .filter(|name| name != "constructor" && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect()
 }
 
@@ -771,8 +791,9 @@ fn guest_fixtures_call_every_public_function() {
         assert!(!public.is_empty(), "{unit}: no public function found");
         let module = declared_module(&sources[0]);
         for name in &public {
-            let qualified = format!("{}.{name}(", module.unwrap_or(&unit));
-            let called = guest.contains(&qualified)
+            // Through a module, a value or a class.
+            let called = guest.contains(&format!(".{name}("))
+                || guest.contains(&format!(".{name}<"))
                 || (module.is_none() && guest.contains(&format!("{name}(")));
             if !called {
                 uncalled.push(format!("{unit}.{name}"));
@@ -797,4 +818,16 @@ fn declared_module_reads_the_name_in_the_source() {
 fn declared_functions_reads_only_public_functions() {
     let found = declared_functions("  pub fnc a(): int {\nfnc b(): int {\npub fnc c(int x): int {");
     assert_eq!(found.into_iter().collect::<Vec<_>>(), ["a", "c"]);
+    let methods = declared_functions(concat!(
+        "pub mtd (mut self: Vec<T>) push(take! T item) -> void {\n",
+        "  pub static fnc open(int id): X {\n  pub append(mut self)(int v): bool {\n",
+        "  pub constructor(int n) {\n  pub val int kind;\n  pub define class E as\n",
+        "pub fnc boxed<T>(take! T value) -> OwnedBox<T> {\nprivate hidden(): int {",
+    ));
+    assert_eq!(methods.into_iter().collect::<Vec<_>>(), ["append", "boxed", "open", "push"]);
+    let hidden = declared_functions(concat!(
+        "define module m as\n  define class Block as\n    pub token(): int { return 1; }\n  end\n",
+        "  pub define class Heap as\n    pub size(): int { return 1; }\n  end\nend\n",
+    ));
+    assert_eq!(hidden.into_iter().collect::<Vec<_>>(), ["size"]);
 }

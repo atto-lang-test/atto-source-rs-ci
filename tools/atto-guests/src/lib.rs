@@ -161,23 +161,41 @@ fn staged_name(unit: &str) -> String {
     format!("{}.atto", unit.replace('/', "__"))
 }
 
+fn declares_module(source: &str) -> bool {
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("pub ")
+            .unwrap_or(line)
+            .starts_with("define module ")
+    })
+}
+
 /// Rewrites `"atto.<unit>"` imports to files staged next to the program.
-fn localize(source: &str) -> (String, Vec<String>) {
+///
+/// `import module` may only name a module that the file declares (atto-spec
+/// language/static-imports-v2.md). Compilers relax that for their built-in
+/// units but not for ordinary files, so a unit without a module is imported as
+/// a namespace here.
+fn localize(root: &Path, source: &str) -> Result<(String, Vec<String>), String> {
     let mut imports = Vec::new();
     let mut out = String::with_capacity(source.len());
     for line in source.split_inclusive('\n') {
         match import_target(line) {
             Some(unit) => {
-                out.push_str(&line.replace(
+                let mut local = line.replace(
                     &format!("\"atto.{unit}\""),
                     &format!("\"./{}\"", staged_name(unit)),
-                ));
+                );
+                if !declares_module(&read(&unit_path(root, unit))?) {
+                    local = local.replacen("import module ", "import namespace ", 1);
+                }
+                out.push_str(&local);
                 imports.push(unit.to_string());
             }
             None => out.push_str(line),
         }
     }
-    (out, imports)
+    Ok((out, imports))
 }
 
 fn digest(parts: &[&[u8]]) -> String {
@@ -212,7 +230,7 @@ pub struct Program {
 pub fn compose(root: &Path, unit: &str, guest: &Path) -> Result<Program, String> {
     let source = read(&unit_path(root, unit))?;
     let guest = read(guest)?;
-    let (main, first) = localize(&source);
+    let (main, first) = localize(root, &source)?;
     let mut imports = BTreeMap::new();
     let mut originals = BTreeMap::new();
     let mut pending = first;
@@ -221,7 +239,7 @@ pub fn compose(root: &Path, unit: &str, guest: &Path) -> Result<Program, String>
             continue;
         }
         let text = read(&unit_path(root, &next))?;
-        let (local, more) = localize(&text);
+        let (local, more) = localize(root, &text)?;
         imports.insert(staged_name(&next), local);
         originals.insert(next, text);
         pending.extend(more);

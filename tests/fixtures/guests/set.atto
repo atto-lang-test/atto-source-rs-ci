@@ -55,6 +55,13 @@ pub fnc main(): int {
   let BoundedIntSet either = a.union(borrow! b);
   let BoundedIntSet only = a.difference(borrow! b);
   if both.len() + either.len() != a.len() + b.len() || only.len() != 2 || only.contains(3) do return 5; fi
+  // The result covers the larger of the two domains, from either side.
+  let mut BoundedIntSet wide = bounded_int_set(9);
+  wide.insert(3); wide.insert(8);
+  let BoundedIntSet apart = a.symmetric_difference_across_domains(borrow! wide);
+  if apart.capacity() != 9 || apart.len() != 3 || !apart.contains(1) || !apart.contains(5) || !apart.contains(8) do return 30; fi
+  let BoundedIntSet again = wide.symmetric_difference_across_domains(borrow! a);
+  if again.capacity() != 9 || !again.same_members(borrow! apart) do return 31; fi
   if !both.is_subset_of(borrow! a) || !a.is_subset_of(borrow! either) || a.is_subset_of(borrow! b) do return 6; fi
   if !a.has_overlap(borrow! b) || a.same_members(borrow! b) do return 7; fi
   if !a.subtract_from(borrow! b) || !a.same_members(borrow! only) || a.has_overlap(borrow! b) do return 8; fi

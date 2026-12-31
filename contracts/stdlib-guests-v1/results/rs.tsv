@@ -1,17 +1,34 @@
 # compiler revision: b8165c18cfde8c228055ed41d8ddda09f5ed29d5
 unit	status	detail	source	guest
 actor/actor_heap	rejected	main.atto: 7:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	0cda5b634040a20f	5d5dade8e46a6efc
+actor/code_lease	rejected	main.atto: 55:1: E_UNSUPPORTED: mutable class mtd receivers require a verified mutable-self ownership ABI	4c67ff64352fca9f	f8e0b4407e80f659
+actor/deployment	rejected	main.atto: 74:5: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	680771de22f69809	46170696d6c3bc32
 actor/perf_ids	pass		1a13765868717adb	3da112ebf461b275
+actor/policy	pass		df47d0510ee38fbb	4167889977167d47
 alloc/allocator	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	505064074be67940	89844d10e59462e9
 alloc/arc	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	2555845130ca1481	3a3fc314be2c5a6e
+alloc/arena	rejected	main.atto: 3:1: E_SYNTAX: expected 'from' in import	c7111295f7080bd8	1ee31b6ac2858321
+alloc/bounds	pass		ce7c526c96187170	85b75c556c38a1d1
+alloc/box	rejected	main.atto: 17:7: E_UNSUPPORTED: generic methods or nested generic functions are not supported by the browser compiler	229c879730d63b1a	5f999c6c88a2717c
+alloc/dense_index	pass		2d0aa78fa96add50	f34fad4ef1c5f039
 alloc/deque	rejected	main.atto: 4:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ffabc3650b70284d	458074cc323f9043
 alloc/drop	rejected	main.atto: 6:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	4115ec6f80b1c7a0	a64b85317a31575e
 alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
 alloc/linked_list	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	64484bd587c657ea	209f03fd73e98236
+alloc/perf_trace_buffer	rejected	main.atto: 8:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	abe7e32a59c4b57d	24cee99db5bf1a4f
+alloc/policy/arena_lifecycle	pass		e0b2941ef3158cd3	2ab2beffcbbdf695
+alloc/policy/vec	rejected	main.atto: 9:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	7c182624a62dc494	01bbd0acbb96d528
 alloc/pool	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	a75ebc687f04558e	07a27b09ee702410
+alloc/reactive	pass		a8eb923e60467156	6aebdaf176dd1ccf
 alloc/region	rejected	main.atto: 38:18: E_UNSUPPORTED: fields without an initializer (only 'final' supports checked deferred assignment) is not supported by the browser compiler yet	57d16911373c3f97	fde1ba4053b04d60
-alloc/set	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	99cb286ab41ce2df	e9e1df081cf70a4c
+alloc/secure	rejected	main.atto: 8:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	e6e767c225fbe313	c9054ff0928738f6
+alloc/set	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	99cb286ab41ce2df	0a2f9032216b5a73
 alloc/slab	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ba1896a7999f30df	3537be3768d1b4c4
+alloc/small_ascii_builder	rejected	main.atto: 7:14: E_UNSUPPORTED: mutable inline self receiver needs ownership proof is not supported by the browser compiler yet	346b7fe7c2a74060	8cbc859c848ae6ff
+alloc/stats	rejected	main.atto: 18:27: E_UNSUPPORTED: fields without an initializer (only 'final' supports checked deferred assignment) is not supported by the browser compiler yet	ed6e43c08225411b	07d6c184a04be571
+alloc/task	rejected	main.atto: 33:23: E_UNSUPPORTED: fields without an initializer (only 'final' supports checked deferred assignment) is not supported by the browser compiler yet	4edfc9d313a5a953	6bb52d6f9dd309fd
+alloc/text_convert	rejected	main.atto: 7:46: E_SYNTAX: expected ')', found 'value'	de91f41a452c6795	54bd0888523dbffc
+alloc/text_fmt	rejected	main.atto: 15:18: E_UNSUPPORTED: 'arr' expressions is not supported by the browser compiler yet	37af3c29c04dc3fd	f32aa76af764d16f
 alloc/vec	rejected	main.atto: 4:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	952292521875da97	66c806ba9ed7abb7
 alloc/weak	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	f34773494f75c1dd	1cf087f17df4733f
 core/arena_plan	pass		b45b6b17b04ba081	00f5b62bb67ba3a0

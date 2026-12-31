@@ -1,4 +1,4 @@
-# compiler revision: 287b09770c037b33745a728e1a7a55912cbf7972
+# compiler revision: 4ec54772a9346ef5135be23f600d3b447515e532
 unit	status	detail	source	guest
 actor/actor_heap	pass		b9ad1fb5e9820787	4d1e7b1455eccfd4
 actor/code_lease	pass		4c67ff64352fca9f	f8e0b4407e80f659
@@ -26,7 +26,7 @@ alloc/region	pass		57d16911373c3f97	fde1ba4053b04d60
 alloc/secure	pass		e6e767c225fbe313	4500aac09f437909
 alloc/set	pass		a68f7ba32bb3adb7	0a2f9032216b5a73
 alloc/slab	pass		c29c5cf916f3fe5c	479375ee2e202578
-alloc/small_ascii_builder	pass		4fab8a0dc79fe5ce	87d26ee04a4d0bf4
+alloc/small_ascii_builder	pass		7011aa3dd7ef90cb	e19e70d982e01712
 alloc/stats	pass		ed6e43c08225411b	07d6c184a04be571
 alloc/task	pass		4edfc9d313a5a953	6bb52d6f9dd309fd
 alloc/text_convert	pass		584d2891e12d4cc6	54bd0888523dbffc
@@ -93,3 +93,4 @@ core/unicode	pass		201ce4f9059cd9a3	86729d15f34958c2
 core/utf8_width_v1	pass		f4f054c5d63628c7	4332cfed900702c6
 core/zorde	pass		b5321401a10fdb19	de6f0187a2717cd8
 std/log	pass		38cdcd6d69432c19	873564817a4d5b17
+std/policy/io	pass		b89c09dc22f1d38a	5f82b75a234ffcaa

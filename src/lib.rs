@@ -85,6 +85,7 @@ pub mod parametric_bundle;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod interface_header;
 pub mod coverage_export;
 /// Compile-time admission of actor hot upgrades (CBC21 HU02, HU03).
 pub mod actor_state_manifest_v1;
@@ -560,6 +561,21 @@ pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &st
     let program = typed.ok_or_else(|| index_scalar_cfg::denied("specialized lowering has no CFG receipt"))?;
     let report = index_scalar_cfg::emit_audit(&program, source, unit, selected, &bytes)?;
     Ok((bytes, report))
+}
+
+/// Check a closed source that may declare no `main` and return its typed
+/// program. This is the `--check --index` library path; no artifact is returned.
+pub(crate) fn check_library_program(source: &str) -> Result<check::TProgram, Diagnostic> {
+    let denied = |message| Diagnostic::new(Pos { line: 1, col: 1 }, "E_HEADER_UNIT", message);
+    if library::expand(source)? != source {
+        return Err(denied("a unit that imports another library has no generated interface yet"));
+    }
+    index_export::begin_check_only();
+    let mut typed = None;
+    let checked = compile_inner_mode(source, None, false, false, Some(&mut typed));
+    index_export::finish();
+    checked?;
+    typed.ok_or_else(|| denied("this language profile has no checked program to describe"))
 }
 
 /// Diagnostic census from the same checked program used for ordinary Wasm.

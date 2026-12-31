@@ -11,3 +11,16 @@ alloc/region	rejected	main.atto: 38:18: E_UNSUPPORTED: fields without an initial
 alloc/set	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	99cb286ab41ce2df	e9e1df081cf70a4c
 alloc/slab	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ba1896a7999f30df	3537be3768d1b4c4
 alloc/weak	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	f34773494f75c1dd	1cf087f17df4733f
+core/deploy_route	pass		c5b164a62ff2f02c	88df93561737a8e1
+core/fmt	pass		7899f3b3c74e95a7	864eb6715b07acf7
+core/index_bounds	pass		71a1203e0eef4975	7ac296aa829d535f
+core/random_philox	rejected	main.atto: 11:53: E_UNSUPPORTED: checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering	ffbd81e7a170dc72	756cf2446a3ea8e9
+core/shard_route	pass		4ff847538297a388	5dae66b686639e82
+core/time_index_partition	pass		f83373b361a1e7c5	6d4c3ea2ccdfe091
+core/time_index_rank4	pass		6ec1d81804d6f856	4e37fa405d42cc1f
+core/time_index_segment_range	pass		6c2d274b95ad2417	eba2160c025097f5
+core/time_index_storage_sizing	pass		784d1ac9786d065f	9b6b890434bbed0b
+core/time_index_strided_storage	pass		73179fb359aa447c	7c4d20c54a74c3d1
+core/time_index_tree_coordinates	pass		2256db23149fe38a	212c35d00d7a708b
+core/timeseries_bounds	pass		995df7df7b19f3d2	2917358150751905
+core/unicode	pass		6562fa6682308c8e	86729d15f34958c2

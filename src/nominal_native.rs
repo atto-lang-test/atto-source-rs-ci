@@ -34,7 +34,10 @@ use generic_actor::{GenericActorImports, TaskImports};
 #[path = "nominal_actor_v2_native.rs"]
 mod actor_v2;
 use crate::nominal_frontend::ActorValueLayout;
+#[path = "nominal_mail_native.rs"]
+mod mail;
 use actor_v2::{AccessIds, ChannelProbeImports, LayoutData, PipeImports, V2Imports};
+use mail::MailImports;
 
 const I64: cranelift_codegen::ir::Type = types::I64;
 const I32: cranelift_codegen::ir::Type = types::I32;
@@ -178,6 +181,7 @@ struct Imports<T> {
     pipe: Option<PipeImports<T>>,
     channel_probe: Option<ChannelProbeImports<T>>,
     nio: Option<NioImports<T>>,
+    mail: Option<MailImports<T>>,
 }
 impl Imports<FuncId> {
     fn declare(
@@ -242,7 +246,7 @@ impl Imports<FuncId> {
         let generic_actor = program
             .actors
             .iter()
-            .any(|actor| actor.generic.is_some() || actor.pipe.is_some())
+            .any(|actor| actor.generic.is_some() || actor.pipe.is_some() || actor.mail.is_some())
             .then(|| GenericActorImports::declare(module))
             .transpose()?;
         let v2 = (program
@@ -266,6 +270,9 @@ impl Imports<FuncId> {
         let nio = program
             .uses_nio
             .then(|| NioImports::declare(module))
+            .transpose()?;
+        let mail = (!program.mail_actors.is_empty())
+            .then(|| MailImports::declare(module))
             .transpose()?;
         let task = (!program.tasks.is_empty())
             .then(|| TaskImports::declare(module))
@@ -365,6 +372,7 @@ impl Imports<FuncId> {
             pipe,
             channel_probe,
             nio,
+            mail,
         })
     }
     fn references(
@@ -385,6 +393,7 @@ impl Imports<FuncId> {
             .channel_probe
             .map(|probe| probe.references(module, ctx));
         let nio = self.nio.as_ref().map(|nio| nio.references(module, ctx));
+        let mail = self.mail.map(|mail| mail.references(module, ctx));
         let mut reference = |id| module.declare_func_in_func(id, &mut ctx.func);
         Imports {
             http,
@@ -395,6 +404,7 @@ impl Imports<FuncId> {
             pipe,
             channel_probe,
             nio,
+            mail,
             begin: reference(self.begin),
             end: reference(self.end),
             new: reference(self.new),
@@ -2569,6 +2579,9 @@ pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
     }
     if hosted {
         http_program::emit_entries(&mut module, &imports, &graph, program, &texts)?;
+        if !program.mail_actors.is_empty() {
+            mail::emit_descriptors(&mut module, &graph, program)?;
+        }
     } else {
         emit_wrapper(
             &mut module,

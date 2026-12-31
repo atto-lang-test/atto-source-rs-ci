@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Compile, link and run the general actor programs in tests/fixtures/mail-actors-v1.
+
+Rejected programs must fail in the compiler. The runtime comes from the
+atto-source.llvm checkout that holds --native-builder."""
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+PROGRAMS = Path(__file__).resolve().parent / "fixtures/mail-actors-v1"
+LONG = "abcdefghijklmnopqrstuvwxyz0123456789-é"
+# name: (exit code, lines in order, or a tuple in any order when actors may interleave)
+EXPECTED = {
+    "attached-state": (0, ["1", "3"]),
+    "bounded-mailbox": (0, ["refused some"]),
+    "critical-read-write": (0, ("5", "7")),
+    "many-actors": (0, ["full"] * 100),
+    "methods-and-fifo": (0, ["0", "1", "2", "3"]),
+    "out-of-line-methods": (0, ("2", "4")),
+    "output-keeps-turn": (0, [letter + str(i) for i in range(40) for letter in "abcd"]),
+    "overlapping-receives": (0, ["start 300", "start 150", "start 20", "end 20 done 1", "end 150 done 2", "end 300 done 3"]),
+    "private-heaps": (0, ("a19:a", "b19:b")),
+    "references-and-union-mail": (0, ("number:1#0", "two:0#1", "number:3#2", "boss done")),
+    "restart-budget": (2, []),
+    # main reports the closed mailbox while the actor is still working.
+    "restart-stored-state": (0, ("on_start", "on_start", "101", "saw 1", "106", "saw 5", "tear_down",
+                                 "CLOSED: actor Counter is stopping", "TERMINATED: actor Counter has ended")),
+    "serial-receives": (0, ["start 300", "end 300 done 1", "start 150", "end 150 done 2", "start 20", "end 20 done 3"]),
+    "spawn-inside-actor": (0, ["true"]),
+    "start-hooks-and-methods": (0, ["ready", "spawned", "small -1", "tens 121", "large 178"]),
+    "supervised-children": (0, ("started", "360")),
+    "text-state": (0, ["ab", LONG, LONG]),
+}
+REJECTED = {
+    "actor-message-mismatch": "type mismatch", "actor-ref-state-access": "field receiver",
+    "bare-receive-type": "receive signature", "critical-read-mutation": "exclusive critical-write loan",
+    "critical-state-escape": "unbound name s", "critical-suspension": "outside a critical state loan",
+    "direct-state-in-mtd": "unbound name self", "direct-state-in-receive": "constructor-only",
+    "immutable-critical-write": "lacks the declared effect", "mtd-duplicate": "E_DUPLICATE",
+    "nested-critical": "cannot nest", "state-never-initialized": "E_INIT",
+    "state-without-using": "lacks the declared effect", "unlinked-forward": "E_UNLINKED",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", default="cranelift", choices=("cranelift", "llvm"))
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--compiler", required=True, type=Path)
+    parser.add_argument("--native-builder", required=True, type=Path,
+                        help="build-native-source-cli.sh from the native runtime")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--carriers", default="2,4,10")
+    parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args()
+    found = {kind: {path.stem for path in (PROGRAMS / kind).glob("*.atto")} for kind in ("pass", "reject")}
+    assert found == {"pass": set(EXPECTED), "reject": set(REJECTED)}, "program list and expectations differ"
+    with tempfile.TemporaryDirectory(prefix="atto-mail-actors-") as raw:
+        work = Path(raw).resolve()
+
+        def compile(source, name):
+            obj = work / f"{name}.o"
+            if args.backend == "cranelift":
+                result = subprocess.run([args.compiler, "emit-hosted-nominal-object-v1", source], capture_output=True)
+                obj.write_bytes(result.stdout)
+                return result.returncode, result.stderr.decode(), obj
+            module = work / f"{name}.ll"
+            result = subprocess.run([args.compiler, "--emit-nominal-llvm-v1", source, "-o", module],
+                                    capture_output=True, text=True)
+            if result.returncode == 0:
+                subprocess.run([args.cc, "-Wno-override-module", "-O2", "-c", module, "-o", obj], check=True)
+            return result.returncode, result.stderr, obj
+
+        def reject(name):
+            code, text, _ = compile(PROGRAMS / "reject" / f"{name}.atto", name)
+            assert code != 0, f"{name}: compiler accepted an invalid program"
+            assert REJECTED[name] in text, f"{name}: {text}"
+
+        def build(name):
+            code, text, obj = compile(PROGRAMS / "pass" / f"{name}.atto", name)
+            assert code == 0, f"{name}: {text}"
+            subprocess.run(["bash", args.native_builder, obj, work / name], check=True, stdout=subprocess.DEVNULL,
+                           env={**os.environ, "SANITIZE": "1" if args.sanitize else "0"})
+
+        def run(case):
+            name, carriers = case
+            code, lines = EXPECTED[name]
+            result = subprocess.run([work / name / "native-cli", "--carriers", carriers, "--"],
+                                    capture_output=True, text=True, timeout=120)
+            actual = result.stdout.splitlines()
+            matches = sorted(actual) == sorted(lines) if isinstance(lines, tuple) else actual == lines
+            assert result.returncode == code and matches, \
+                f"{name} on {carriers} carriers: exit {result.returncode}\n{result.stdout}\n{result.stderr}"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            list(pool.map(reject, REJECTED))
+            list(pool.map(build, EXPECTED))
+            cases = [(name, carriers) for name in EXPECTED for carriers in args.carriers.split(",")]
+            list(pool.map(run, cases * args.rounds))
+    print(f"ATTO_NATIVE_MAIL_ACTORS_PASS backend={args.backend} programs={len(EXPECTED)} rejected={len(REJECTED)} "
+          f"carriers={args.carriers} rounds={args.rounds} sanitized={int(args.sanitize)}")
+
+
+if __name__ == "__main__":
+    main()

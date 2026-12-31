@@ -343,23 +343,210 @@ fn write_files(
         // immediately before its write. In particular, refuse if a path or one
         // of its parent directories was replaced by a symlink after preflight.
         revalidate_write_target(&path, &original)?;
-        write_atomically(&path, &formatted)?;
+        write_atomically(&path, &original, &formatted)?;
         println!("formatted {}", path.display());
     }
 
     Ok(ExitCode::SUCCESS)
 }
 
+/// Linux directory descriptors that cannot be redirected by a later path
+/// change. Each component is opened relative to its parent without following
+/// symlinks, and the replacement never resolves the full path again.
+#[cfg(target_os = "linux")]
+mod pinned_directory {
+    use super::*;
+    use std::ffi::{CString, OsStr, c_char, c_int};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    const O_RDONLY: c_int = 0;
+    const O_WRONLY: c_int = 1;
+    const O_CREAT: c_int = 0o100;
+    const O_EXCL: c_int = 0o200;
+    const O_NONBLOCK: c_int = 0o4000;
+    const O_CLOEXEC: c_int = 0o2000000;
+
+    // These two flags have different values per architecture. A wrong value
+    // would silently follow symlinks, so an unlisted architecture must not
+    // build rather than guess.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x"
+    ))]
+    const DIRECTORY_AND_NOFOLLOW: (c_int, c_int) = (0o200000, 0o400000);
+    #[cfg(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))]
+    const DIRECTORY_AND_NOFOLLOW: (c_int, c_int) = (0o40000, 0o100000);
+    const O_DIRECTORY: c_int = DIRECTORY_AND_NOFOLLOW.0;
+    const O_NOFOLLOW: c_int = DIRECTORY_AND_NOFOLLOW.1;
+
+    unsafe extern "C" {
+        fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
+        fn renameat(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+        ) -> c_int;
+        fn unlinkat(dirfd: c_int, pathname: *const c_char, flags: c_int) -> c_int;
+        fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
+    }
+
+    fn checked_name(name: &OsStr) -> io::Result<CString> {
+        CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "embedded NUL in name"))
+    }
+
+    fn check(result: c_int) -> io::Result<c_int> {
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn open_relative(dir: &fs::File, name: &OsStr, flags: c_int) -> io::Result<fs::File> {
+        let name = checked_name(name)?;
+        let mode: std::ffi::c_uint = 0o600;
+        // SAFETY: name is NUL-terminated, dir is a live descriptor, and mode
+        // is only read when flags contain O_CREAT.
+        let fd = check(unsafe {
+            openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                flags | O_NOFOLLOW | O_CLOEXEC,
+                mode,
+            )
+        })?;
+        // SAFETY: a successful openat returned a new descriptor we now own.
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+
+    pub(super) fn open_parent(path: &Path) -> io::Result<fs::File> {
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let mut dir = fs::File::open(if parent.is_absolute() { "/" } else { "." })?;
+        for component in parent.components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => {
+                    dir = open_relative(&dir, name, O_RDONLY | O_DIRECTORY)?;
+                }
+                Component::ParentDir | Component::Prefix(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "unsafe parent directory component in write path: {}",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(dir)
+    }
+
+    /// Check the source through the pinned directory and return its mode.
+    fn confirm_source(
+        dir: &fs::File,
+        name: &OsStr,
+        original: &str,
+    ) -> Result<fs::Permissions, Box<dyn std::error::Error>> {
+        let mut source = open_relative(dir, name, O_RDONLY | O_NONBLOCK)?;
+        let metadata = source.metadata()?;
+        let mode = metadata.permissions().mode();
+        if !metadata.is_file() || mode & 0o7000 != 0 {
+            return Err("refusing source replaced by a special file".into());
+        }
+        // SAFETY: a null list with size zero only asks for the byte count.
+        let attributes = unsafe { flistxattr(source.as_raw_fd(), std::ptr::null_mut(), 0) };
+        if attributes < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        if attributes != 0 {
+            return Err("refusing source with extended attributes or ACLs".into());
+        }
+        let mut current = Vec::new();
+        source.read_to_end(&mut current)?;
+        if current != original.as_bytes() {
+            return Err("refusing source changed before replacement".into());
+        }
+        Ok(fs::Permissions::from_mode(mode & 0o777))
+    }
+
+    pub(super) fn replace(
+        path: &Path,
+        original: &str,
+        formatted: &str,
+        staging: &OsStr,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let name = path.file_name().ok_or("write target has no file name")?;
+        let dir = open_parent(path)?;
+        let mut staged = open_relative(&dir, staging, O_WRONLY | O_CREAT | O_EXCL)?;
+        let staging = checked_name(staging)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            staged.write_all(formatted.as_bytes())?;
+            staged.set_permissions(confirm_source(&dir, name, original)?)?;
+            let target = checked_name(name)?;
+            // SAFETY: the descriptor is live and both names are
+            // NUL-terminated and relative to it.
+            check(unsafe {
+                renameat(
+                    dir.as_raw_fd(),
+                    staging.as_ptr(),
+                    dir.as_raw_fd(),
+                    target.as_ptr(),
+                )
+            })?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // SAFETY: as above. Failure leaves only our own staging file.
+            let _ = unsafe { unlinkat(dir.as_raw_fd(), staging.as_ptr(), 0) };
+        }
+        result
+    }
+}
+
 /// Replace `path` via a private same-directory temporary file and rename,
 /// so hard-linked siblings are untouched and a short write cannot truncate
 /// the source. Ordinary mode bits are copied to the replacement.
-fn write_atomically(path: &Path, formatted: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+fn write_atomically(
+    path: &Path,
+    original: &str,
+    formatted: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let staging = parent.join(format!(".oresfmt-{}-{nonce}.tmp", std::process::id()));
+    let staging = format!(".oresfmt-{}-{nonce}.tmp", std::process::id());
+    #[cfg(target_os = "linux")]
+    return pinned_directory::replace(path, original, formatted, staging.as_ref());
+    #[cfg(not(target_os = "linux"))]
+    {
+        // `revalidate_write_target` has just compared the original bytes.
+        let _ = original;
+        replace_by_path(path, formatted, &staging)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn replace_by_path(
+    path: &Path,
+    formatted: &str,
+    staging: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let staging = parent.join(staging);
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         fs::write(&staging, formatted)?;
         #[cfg(unix)]
@@ -379,6 +566,9 @@ fn write_atomically(path: &Path, formatted: &str) -> Result<(), Box<dyn std::err
 
 fn revalidate_write_target(path: &Path, original: &str) -> Result<(), Box<dyn std::error::Error>> {
     reject_symlinked_ancestors(path)?;
+    // Refuse a path that cannot be pinned before anything is written.
+    #[cfg(target_os = "linux")]
+    pinned_directory::open_parent(path)?;
 
     let metadata = fs::symlink_metadata(path)
         .map_err(|err| format!("cannot re-inspect write target {}: {err}", path.display()))?;

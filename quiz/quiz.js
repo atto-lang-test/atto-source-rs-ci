@@ -122,13 +122,15 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An actor also supervises children. Which state belongs in its actor heap?",
-    correct: ["Its own application state"],
-    alternatives: ["Every child’s mutable state", "The runtime’s registry of this supervisor’s children"],
-    hint: "Separate the actor’s two roles.",
-    explanation: "An actor can supervise other actors. Its heap follows from its actor role, while the runtime maintains supervision records.",
-    diagram: `- **Actor** → _handles mail_ → own heap
-- **Supervisor** → _tracks children_ → control plane`
+    prompt: "The Orders actor supervises two child actors, Payment and Shipping. Which data belongs in the Orders actor’s private heap?",
+    correct: ["Orders’ own application data, such as its list of pending orders"],
+    alternatives: ["Payment’s private payment records and Shipping’s private delivery records", "The Atto runtime’s registry of child actors supervised by Orders"],
+    hint: "Does the authority to restart a child actor also give Orders access to that actor’s private data?",
+    explanation: "Orders keeps its pending orders in its own heap. Payment and Shipping each have a separate private heap. Orders can supervise and restart those child actors without owning their data. The Atto runtime keeps the record of which actors Orders supervises.",
+    diagram: `- **Orders actor** → _stores pending orders_ → Orders heap
+- **Payment actor** → _stores payment records_ → Payment heap
+- **Shipping actor** → _stores delivery records_ → Shipping heap
+- **Atto runtime** → _tracks who supervises whom_ → child registry`
   },
   {
     level: "Easy",

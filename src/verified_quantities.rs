@@ -31,6 +31,8 @@ impl Unit {
 pub(crate) enum ArithmeticFailure { Overflow, DivisionByZero }
 pub(crate) type Outcome = Result<i64, ArithmeticFailure>;
 // Closed expressions are checked but are not admitted by either typed compiler entry.
+// One short-lived value per compile, so the size difference costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Lowered { Closed, Typed(crate::check::TProgram) }
 #[derive(Clone)]
 struct Value { unit: Unit, number: Outcome }

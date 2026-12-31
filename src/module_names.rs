@@ -12,7 +12,7 @@ use crate::lexer::{Tok, Token};
 type R<T> = Result<T, Diagnostic>;
 pub(crate) const MAX_COMPONENTS: usize = 8;
 
-fn word<'a>(tokens: &'a [Token], at: usize) -> Option<&'a str> {
+fn word(tokens: &[Token], at: usize) -> Option<&str> {
     match tokens.get(at).map(|t| &t.tok) {
         Some(Tok::Ident(name)) => Some(name),
         _ => None,

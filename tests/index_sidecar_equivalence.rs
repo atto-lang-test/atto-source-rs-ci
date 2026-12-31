@@ -315,3 +315,24 @@ fn library_mode_checks_every_body_and_stays_out_of_other_modes() {
     }
     assert!(!root.join("lib.wasm").exists());
 }
+
+#[test]
+fn a_library_cannot_name_the_entry_it_was_given() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    for source in [
+        "fnc f() -> void { main(); }\n",
+        "fnc f() -> void { main(1); }\n",
+        "fnc f() -> int { let g = main; return 0; }\n",
+        "pub susp fnc f(): void { await main(); return; }\n",
+    ] {
+        let (out, facts) = check_index(root, source);
+        assert_eq!(out.status.code(), Some(1), "accepted {source}{facts:?}");
+        assert!(facts.len() == 1 && facts[0].contains("\"outcome\":\"rejected\"")
+            && facts[0].contains("E_UNBOUND") && facts[0].contains("unknown name 'main'"), "{facts:?}");
+    }
+    // A program that declares main may still call it.
+    let (out, facts) = check_index(root, "fnc main() -> int { return 0; }\nfnc f() -> int { return main(); }\n");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!facts[0].contains("library"));
+}

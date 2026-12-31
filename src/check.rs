@@ -2265,7 +2265,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     receives::settle(&mut g, &marked);
     let g = g;
 
-    let main = match g.sigs.get(&("main".to_string(), 0)) {
+    // Only a check-only index run can add LIBRARY_ENTRY, and only without a main.
+    let main = match g.sigs.get(&("main".to_string(), 0))
+        .or_else(|| g.sigs.get(&(crate::index_export::LIBRARY_ENTRY.to_string(), 0))) {
         Some((i, _, ret)) => {
             if !matches!(ret, Type::Int | Type::Void) {
                 return Err(Diagnostic::new(
@@ -2773,7 +2775,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         Some(ArithErrors::Records(packed))
     };
-    let mut globals = globals;
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,

@@ -149,7 +149,7 @@ test('bounded and exact growth, shrink and direct decimal formatting', () => {
 test('hosted adapter checks capacity before staging and exports only committed bytes', () => {
   const adapter = source('std/string_builder').replace(/^import .*$/gm, '')
     .replaceAll('buffer.ByteBuffer', 'byte_region.ByteRegion')
-    .replaceAll('StringBuilder ', '').replaceAll(' throws Error', '');
+    .replaceAll('string_builder.', '').replaceAll('StringBuilder ', '').replaceAll(' throws Error', '');
   const api = runInNewContext(project(source('core/byte_bounds') + adapter +
     '\n({write_buffer,append_buffer})'), {ByteRegion});
   const b = new Builder(0, 2);

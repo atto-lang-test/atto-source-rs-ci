@@ -7,7 +7,7 @@ fnc list(int a, int b, int c, int d): Array<int> {
   made.add(b);
   made.add(c);
   made.add(d);
-  return made;
+  return take! made;
 }
 
 // first * 1000 + last * 10 + size, or -1 for Err.
@@ -31,7 +31,7 @@ fnc index(Result<int, String> made): int {
 fnc repeated(int count): Array<int> {
   let mut Array<int> made = new Array<int>();
   for (let int i = 0; i < count; set i <- i + 1) do made.add(3); done
-  return made;
+  return take! made;
 }
 
 pub fnc main(): int {

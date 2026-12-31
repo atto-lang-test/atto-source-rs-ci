@@ -24,7 +24,7 @@ fnc point(int id, String name, bool sealed): reflect.TypeInfo {
   let bool x = made.add_field(reflect.field_info("x", 1));
   let bool y = made.add_field(reflect.field_info("y", 3));
   if sealed do let bool done_now = made.seal(); fi
-  return made;
+  return take! made;
 }
 
 pub fnc main(): int {

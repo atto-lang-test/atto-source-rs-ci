@@ -45,7 +45,7 @@ define module reflect as
       self.kind = kind;
     }
 
-    pub add_field(mut self)(FieldInfo field): bool {
+    pub add_field(mut self)(take! FieldInfo field): bool {
       if self.sealed || self.fields.size >= 128; do
         return false;
       fi
@@ -56,7 +56,7 @@ define module reflect as
         fi
         set i <- i + 1;
       done
-      self.fields.add(field);
+      self.fields.add(take! field);
       return true;
     }
 
@@ -114,7 +114,7 @@ define module reflect as
     let mut Array<TypeInfo> known = new Array<TypeInfo>();
     let mut bool sealed = false;
 
-    pub add_type(mut self)(TypeInfo info): bool {
+    pub add_type(mut self)(take! TypeInfo info): bool {
       if self.sealed || !info.is_sealed() || self.known.size >= 256; do
         return false;
       fi
@@ -126,7 +126,7 @@ define module reflect as
         fi
         set i <- i + 1;
       done
-      self.known.add(info);
+      self.known.add(take! info);
       return true;
     }
 

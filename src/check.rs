@@ -3941,7 +3941,10 @@ fn body_check_with_return_origin(
     if traced {
         let mut trace = crate::borrow_export::FnTrace::new();
         for (i, (_, t, _)) in named.iter().enumerate() {
-            trace.init(i as u32, is_copy_scalar(*t), pos);
+            match receives::lent(g, index, i) {
+                Some(writes) => trace.lent_parameter(i as u32, writes, pos),
+                None => trace.init(i as u32, is_copy_scalar(*t), pos),
+            }
         }
         cx.trace = Some(trace);
     }
@@ -5222,7 +5225,7 @@ impl<'a> FnCx<'a> {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // Canonically the operand reads come first, then the write.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, *pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, *pos); }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -6280,7 +6283,7 @@ impl<'a> FnCx<'a> {
                     if !loan.mutable {
                         let slot = local.slot;
                         if let Some(tr) = self.trace.as_mut() {
-                            tr.field_write(slot, Some(loan.owner), pos);
+                            tr.field_write(slot, true, pos);
                         }
                         return Err(Diagnostic::new(pos, "E_BORROW", "shared borrow cannot mutate a field"));
                     }
@@ -6316,7 +6319,7 @@ impl<'a> FnCx<'a> {
                     let checked = self.consume_expected(value, fty)?;
                     if checked.ty != fty { return Err(type_err(value.pos, "borrowed field assignment type mismatch")); }
                     if let Some(tr) = self.trace.as_mut() {
-                        tr.field_write(slot, Some(loan.owner), pos);
+                        tr.field_write(slot, true, pos);
                     }
                     return Ok(TStmt::FieldSet { obj: TE { e: TExpr::Local(slot), ty: Type::Class(c) },
                         offset, ty: fty, value: checked });
@@ -6335,7 +6338,7 @@ impl<'a> FnCx<'a> {
                         "cannot mutate a field through a readonly borrowed handle"));
                 }
                 if self.moved.contains_key(&slot) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
@@ -6343,7 +6346,7 @@ impl<'a> FnCx<'a> {
                 // Keep specific borrow diagnostics ahead of write authority checks.
                 if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
                     // Export the attempted write before the rejection (#968).
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
@@ -6393,14 +6396,14 @@ impl<'a> FnCx<'a> {
                 }
                 if self.loans.values().any(|loan| loan.owner == slot &&
                     (loan.field.is_none() || loan.field == Some(offset))) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active loan"));
                 }
                 let checked = self.consume_expected(value, fty)?;
                 // RHS may execute nested calls and take! the owner, or
                 // introduce an overlapping loan. Revalidate AFTER effects.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                 if self.moved.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "class field assignment RHS moved its owner"));

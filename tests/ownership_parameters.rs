@@ -206,3 +206,13 @@ fnc countdown(rebind P p, mut P to, int n): int { to.v = p.v; if n == 0 { return
     // A parameter that is both kept and written directly has no working mode yet.
     fails("fnc both(mut P p, rebind P q): P { p.v = q.v; return p; }", "return 0;", "E_OWNERSHIP");
 }
+
+/// An error that has nothing to do with the parameter used to be reported as a
+/// wrong write to it.
+#[test]
+fn a_marked_parameter_does_not_hide_another_error() {
+    let body = "val a = new P(); return f(borrow! a);";
+    fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val b = take! a; return a.v; }", body, "E_MOVED");
+    fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val r = borrow! a; val b = take! a; return r.v; }", body, "E_BORROW");
+    fails("fnc f(mut P p): int { p.v = 1; return missing; }", body, "E_UNBOUND");
+}

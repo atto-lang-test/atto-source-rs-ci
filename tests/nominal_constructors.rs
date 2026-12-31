@@ -137,3 +137,42 @@ fn assignment_in_a_method_keeps_the_rules_of_set() {
         }
     }
 }
+
+#[test]
+fn a_constructor_may_replace_the_default_of_a_let_field() {
+    let class = |fields: &str, body: &str| {
+        format!(
+            "define class C as {fields} pub constructor(int n) {{ {body} }} end
+             pub fnc main(): int {{ val c = new C(6); return c.a * 10 + c.b; }}"
+        )
+    };
+    let fields = "pub let int a = 1; pub let int b = 2;";
+    for (fields, body, result) in [
+        (fields, "self.a = n;", 62),
+        (fields, "if n > 5 do self.b = n; fi", 16),
+        (fields, "if n > 6 do self.b = n; fi", 12),
+        (fields, "self.a = n; self.a = self.a + 1;", 72),
+        // Before `self` exists, because `b` has no value yet.
+        (
+            "pub let int a = 1; pub val int b;",
+            "self.a = n; self.b = 3;",
+            63,
+        ),
+        (
+            "pub let int a = 1; pub val int b;",
+            "self.b = 3; self.a = n;",
+            63,
+        ),
+    ] {
+        assert_eq!(run(&class(fields, body)), Some(result), "{fields} {body}");
+    }
+    for fields in [
+        "pub val int a = 1; pub let int b = 2;",
+        "pub final int a = 1; pub let int b = 2;",
+    ] {
+        let error = compile(&class(fields, "self.a = n;")).expect_err(fields);
+        assert!(error.contains("initialized twice"), "{fields}\n{error}");
+        let nested = compile(&class(fields, "if n > 1 do self.a = n; fi")).expect_err(fields);
+        assert!(nested.contains("constructor-only"), "{fields}\n{nested}");
+    }
+}

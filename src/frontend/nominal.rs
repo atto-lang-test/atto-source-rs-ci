@@ -1893,7 +1893,7 @@ impl Parser {
         let mut enums = Vec::new();
         let mut actors: Vec<RawActor> = Vec::new();
         let mut functions = Vec::new();
-        // Out-of-line actor parts bind to their actor once the unit is read.
+        // Parts declared outside their owner bind to it once the unit is read.
         let mut declared = Vec::new();
         let mut attached = Vec::new();
         let mut methods = Vec::new();
@@ -1915,7 +1915,7 @@ impl Parser {
                 declared.push(self.name()?);
                 self.need(";")?;
             } else if self.eat("mtd") {
-                methods.push(self.actor_method()?);
+                methods.push(self.outside_method(public)?);
             } else if self.eat("define") {
                 public |= self.eat("pub");
                 if self.eat("state") {
@@ -1990,12 +1990,17 @@ impl Parser {
                 mail::add_actor_field(&mut actor.fields, field)?;
             }
         }
-        for (name, method, effects) in methods {
-            let actor = actors
-                .iter_mut()
-                .find(|actor| actor.name == name)
-                .ok_or_else(|| unknown(&name))?;
-            mail::add_actor_member(&mut actor.members, method, effects)?;
+        for method in methods {
+            if let Some(class) = classes.iter_mut().find(|class| class.name == method.owner) {
+                method.add_to_class(class)?;
+            } else if let Some(actor) = actors.iter_mut().find(|actor| actor.name == method.owner) {
+                method.add_to_actor(actor)?;
+            } else {
+                return Err(error(format!(
+                    "E_UNLINKED: unknown class or actor {}",
+                    method.owner
+                )));
+            }
         }
         let uses_http = self
             .tokens
@@ -7676,8 +7681,16 @@ impl Checker<'_> {
                     });
                     returned = true;
                 }
-                Stmt::InitField(_, _) => {
-                    return Err(error("direct field initialization is constructor-only"));
+                Stmt::InitField(field, value) => {
+                    // Once `self` exists, a `let` field that has a default is
+                    // an ordinary mutable field.
+                    if !(scope.contains_key("self") && self.has_mutable_default(field)) {
+                        return Err(error("direct field initialization is constructor-only"));
+                    }
+                    let place = Expr::Member(Box::new(Expr::Name("self".into())), field.clone());
+                    let (mut code, _) =
+                        self.statements(scope, &[Stmt::Set(place, value.clone())])?;
+                    result.append(&mut code);
                 }
                 Stmt::Return(value) => {
                     if !self.state_taken.is_empty() {
@@ -7863,6 +7876,16 @@ impl Checker<'_> {
         }
         Ok((result, returned))
     }
+    /// `let T field = e;`: the one kind of initialized field that a constructor
+    /// may assign again (atto-spec class-field-binding-defaults-v2).
+    fn has_mutable_default(&self, name: &str) -> bool {
+        self.signature.owner.is_some_and(|class| {
+            self.declarations.classes[class]
+                .fields
+                .iter()
+                .any(|field| field.name == name && field.mutable && field.init.is_some())
+        })
+    }
     /// Lowers a constructor. `self` exists only once every field has a value;
     /// from then on statements may read it and call its methods. A statement
     /// before that point, such as an argument check, cannot name it.
@@ -7912,7 +7935,6 @@ impl Checker<'_> {
             self.temporary_exclusive.clear();
             let last = at + 1 == self.signature.body.len();
             if object.is_none()
-                && !matches!(stmt, Stmt::InitField(..))
                 && !(last && matches!(stmt, Stmt::Return(None)))
                 && let Some(values) = initialized
                     .iter()
@@ -7940,7 +7962,21 @@ impl Checker<'_> {
                         .find(|(_, field)| &field.name == name)
                         .ok_or_else(|| error("unknown constructor field"))?;
                     if initialized[index].is_some() {
-                        return Err(error("constructor field initialized twice"));
+                        if !self.has_mutable_default(name) {
+                            return Err(error("constructor field initialized twice"));
+                        }
+                        if object.is_some() {
+                            let (mut code, _) =
+                                self.statements(scope, std::slice::from_ref(stmt))?;
+                            body.append(&mut code);
+                            continue;
+                        }
+                        if field.ty.owner() {
+                            return Err(error(
+                                "a constructor can replace an owned default only once every field has a value",
+                            ));
+                        }
+                        scope.remove(&format!("$field{index}"));
                     }
                     let value = self
                         .expression_expected(scope, value, Some(field.ty))?

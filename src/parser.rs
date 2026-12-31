@@ -4001,6 +4001,49 @@ impl Parser {
         if self.is_word("structural") {
             return Err(unsupported(pos, "structural parameters"));
         }
+        let receives = self.receiving_modifiers()?;
+        let (mut param, writes) = self.parse_unmarked_param(allow_omittable && receives.is_none())?;
+        if writes && receives.is_some_and(|r| r.writes) {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
+        }
+        let receives = if writes { Some(Receives { rebind: receives.is_some(), writes }) } else { receives };
+        if let Some(marker) = receives {
+            if param.mutable {
+                return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
+            }
+            // Every closed profile that refuses a rebindable formal refuses this too.
+            param.mutable = marker.rebind;
+            param.receives = Some(marker);
+        }
+        Ok(param)
+    }
+
+    /// `mut`, `rebind` or `rebind mut` in front of a parameter. `rebind` stays
+    /// usable as a type or parameter name: `(rebind x)`, `(rebind: int)`.
+    fn receiving_modifiers(&mut self) -> R<Option<Receives>> {
+        let pos = self.pos();
+        let rebind = self.is_word("rebind") && match self.peek_at(1) {
+            Tok::Ident(_) => !matches!(self.peek_at(2),
+                Tok::Comma | Tok::RParen | Tok::Question | Tok::Assign),
+            Tok::LParen | Tok::LBracket => true,
+            _ => false,
+        };
+        if rebind { self.advance(); }
+        let writes = self.eat_word("mut");
+        if writes && self.is_word("mut") || rebind && self.is_word("rebind") && self.word_at(1).is_some() {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate parameter modifier"));
+        }
+        let operator = matches!(self.word_at(0),
+            Some("take" | "move" | "borrow" | "share" | "copy")) && *self.peek_at(1) == Tok::Bang;
+        if operator {
+            return Err(Diagnostic::new(pos, "E_SIGNATURE",
+                "ownership operators belong to call sites; mark the parameter 'mut' or 'rebind'"));
+        }
+        Ok((rebind || writes).then_some(Receives { rebind, writes }))
+    }
+
+    /// The parameter, and whether a name-first `x: mut T` marks it.
+    fn parse_unmarked_param(&mut self, allow_omittable: bool) -> R<(Param, bool)> {
         let name_first = matches!(self.peek(), Tok::Ident(_))
             && (*self.peek_at(1) == Tok::Colon
                 || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
@@ -4008,15 +4051,17 @@ impl Parser {
             let (name, pos) = self.ident("a parameter name")?;
             let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
+            let writes = self.eat_word("mut");
             let ty = self.parse_type_in_context(false, true)?;
             let mutable = self.eat_word("mut");
-            return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
+            return self.finish_param(name, ty, mutable, omittable, allow_omittable && !writes, pos)
+                .map(|param| (param, writes));
         }
         let ty = self.parse_type_in_context(false, true)?;
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
         let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
-        self.finish_param(name, ty, mutable, omittable, allow_omittable, pos)
+        self.finish_param(name, ty, mutable, omittable, allow_omittable, pos).map(|param| (param, false))
     }
 
     // Keep '?' tokens separate from propagation and ternary. Only adjacent
@@ -4094,7 +4139,7 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
                 "omittable scalar requires a supported explicit default"));
         }
-        Ok(Param { name, ty, mutable, omittable, none_default, omission_default, pos })
+        Ok(Param { name, ty, mutable, omittable, none_default, omission_default, receives: None, pos })
     }
 
     // ----------------------------------------------------------- statements

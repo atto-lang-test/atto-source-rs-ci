@@ -197,7 +197,7 @@ impl Parser {
                 pos,
                 mutable: false,
                 omittable: false,
-                none_default: None,
+                none_default: None, receives: None,
                 omission_default: None,
             })
             .collect();

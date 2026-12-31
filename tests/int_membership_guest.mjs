@@ -7,6 +7,8 @@ import {join} from 'node:path';
 const attoc = process.env.ATTOC || 'target/release/attoc';
 const program = (subject, arms) => 'pub fnc main(): int { return match ' + subject + ' over ' + arms + ' end; }';
 const pass = [
+  // A block arm that returns may sit beside value arms.
+  'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
   'const Pattern[] ps = [on 5, is int]; '+program('7','in ps -> 42'),
   'const Pattern[] ps = [on 5, is int]; '+program('5','in ps -> 42'),
   'const Pattern[] ps = [on 5, is int]; '+program('5','in ps when false -> 0, on _ -> 42'),
@@ -178,7 +180,6 @@ fail.push(...[
   'pub fnc main(): int { return match<bool> 5 over on 5 -> true, _ -> false end; }',
   'pub fnc main(): int { return match<int> 5 over on 5 -> 42, _ -> false end; }',
   'pub fnc main(): int { return match<float> 5 over on 5 -> 42, _ -> 0 end; }',
-  'pub fnc main(): int { return match<int> 5 over on 5 -> { return 42; } _ -> 0 end; }',
   'pub fnc main(): int { return match<void> 5 over _ -> 42 end; }'
 ]);
 pass.push(...[

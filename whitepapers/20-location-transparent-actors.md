@@ -27,6 +27,14 @@ Route by logical identity and activation epoch. Distinguish local moves, remote 
 
 A client sends a reservation command to an actor by logical identity. It might be colocated today and moved to another host tomorrow. The client can retain the command contract, but local mailbox acceptance and remote delivery are not interchangeable promises. A delayed reply after a relocation must be associated with the original operation identity.
 
+## How existing systems handle location transparency
+
+- **Erlang** makes a remote process ID behave like a local one: `Pid ! Msg` works across nodes. Messages between two processes arrive in order, but they are lost if the connection drops. Code that works locally can fail remotely, because messages are copied and connections can partition.
+- **Akka remoting (Artery)** and **Akka Cluster** keep `ActorRef` location-transparent, with at-most-once delivery. The documentation is explicit that location transparency does not mean failure transparency.
+- **Orleans** and **Dapr** go further with virtual actors: callers never see an address at all, and the runtime routes by identity.
+- **Cap'n Proto RPC** treats remote references as object capabilities. *Promise pipelining* lets a caller send a message to the result of a call that has not returned yet, which saves round trips. This is a useful model for Atto's capability-bearing references.
+- **The classic warning.** Waldo et al., *A Note on Distributed Computing* (Sun Labs, 1994), argued that hiding the difference between local and remote calls fails. Latency, partial failure, memory access and concurrency all differ between the two. Atto's design follows that warning: references are uniform, but delivery outcomes, timeouts and serialisability stay visible in the types.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

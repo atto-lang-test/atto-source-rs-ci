@@ -27,6 +27,14 @@ Use a documented guest ABI, bounded message transport and explicit host capabili
 
 In a browser playground, a user supplies source text to a browser-hosted compiler. The compiler may emit a separate WebAssembly guest module for supported programs. A successful compiler invocation is not itself guest execution; the emitted module must be instantiated and its observable output checked. Browser services such as fetch and storage require explicitly mediated capabilities.
 
+## Browser platform facts this design depends on
+
+- **WebAssembly 3.0** (announced September 2025) standardised several features: 64-bit memories (memory64), multiple memories, garbage-collected structs and arrays (WasmGC), typed function references, tail calls and exception handling (`exnref`). Wasm32 linear memory is limited to 4 GiB. Kotlin/Wasm and Dart already compile to WasmGC. Atto's linear-memory actor heaps need none of these features, but suspension and exceptions could use them.
+- **Suspension.** Plain Wasm cannot pause a call stack. *JavaScript Promise Integration* (JSPI) lets a Wasm export suspend on a JavaScript promise and resume later. It shipped in Chrome 137 (May 2025), and Mozilla announced the intent to ship it in Firefox. Without JSPI, or a compiler transformation such as Binaryen's Asyncify, resumable guest suspension is not available.
+- **Workers and transfer.** `postMessage` copies data with the structured-clone algorithm, unless an `ArrayBuffer` is listed as *transferable*. Transferring detaches the sender's buffer (its length becomes 0), which is the platform's own move semantics. `SharedArrayBuffer` requires a cross-origin-isolated page (COOP/COEP headers).
+- **Memory growth.** When a non-shared `WebAssembly.Memory` grows, its old `ArrayBuffer` is detached and every typed-array view over it becomes zero-length. For a shared memory the old buffer is not detached, but it keeps its old length. Either way, a host adapter must re-read `memory.buffer` after any call that may grow memory.
+- **Isolation.** A Worker is a separate event loop and global scope in the same browser process and the same origin. It is not an OS process, and it is not a security boundary against code from the same origin. Terminating a Worker is the only way to stop a synchronous runaway loop.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |
@@ -66,7 +74,7 @@ The pinned document describes a tenant Worker with separate WebAssembly instance
 
 A synchronous runaway invocation can force termination of its Worker, affecting other actors sharing that Worker. Compiler-managed suspended continuations would need separately qualified lifetime, stack bounds and resumption behavior. A Worker boundary does not automatically implement an actor mailbox, and an asynchronous JavaScript wrapper cannot make unsupported guest suspension semantics correct.
 
-Consider an adapter retaining a typed view of Wasm linear memory across an operation that can grow memory. The old view may be detached or otherwise cease to represent the intended current range depending on memory type and host behavior. Reacquire and validate the view under the actual memory contract; never use a stale range as proof of validity. For offset O, length L and current memory size B, establish O ≤ B and L ≤ B − O before access. Also validate encoding, schema and resource budget where appropriate.
+Consider an adapter retaining a typed view of Wasm linear memory across an operation that can grow memory. If the memory is not shared, growth detaches the old `ArrayBuffer` and the view becomes zero-length. If it is shared, the old buffer stays attached but keeps its old length, so it no longer covers the whole memory. Reacquire and validate the view under the actual memory contract; never use a stale range as proof of validity. For offset O, length L and current memory size B, establish O ≤ B and L ≤ B − O before access. Also validate encoding, schema and resource budget where appropriate.
 
 ## Cancellation and transport qualification
 

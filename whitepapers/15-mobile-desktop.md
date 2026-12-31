@@ -27,6 +27,15 @@ Keep actor-owned domain state separate from native UI adapters; model lifecycle 
 
 A desktop or mobile application uses a portable actor to maintain document state. The platform adapter receives user input, presents UI state and coordinates storage under the operating system's lifecycle rules. Rendering, file permissions, background execution and signing remain target concerns. The language should not imply that a shared application core makes every native integration portable.
 
+## How cross-platform apps share logic today
+
+- **Kotlin Multiplatform** shares business logic in Kotlin across Android, iOS and desktop. Each platform keeps its native UI or uses Compose Multiplatform, which has been stable on iOS since May 2025. This is the closest precedent for an Atto core with native adapters.
+- **Flutter** compiles Dart ahead of time to native code and draws its own widgets with its own renderer (Impeller). The UI is shared, and the platform look and feel is emulated.
+- **React Native**'s current architecture uses JSI to call native code synchronously from JavaScript, and Fabric for native views. Logic stays in a JavaScript engine (Hermes).
+- **Tauri** shares a Rust core and draws its UI in the system webview. **Electron** bundles Chromium and Node.js. Both draw their UI with web technology, which this paper does not require.
+- **Lifecycle limits are strict.** On iOS an app gets a short window to finish work after it moves to the background (`beginBackgroundTask`). It is then suspended and may be terminated without notice. On Android, Doze and app standby restrict background work, `WorkManager` schedules deferrable jobs, and the system can kill the process and restore it from saved state. Pending durable work must therefore be persisted, not held in memory.
+- **No downloaded code on iOS.** App Store Review Guideline 2.5.2 forbids apps from downloading or executing code that changes their features. iOS also does not let third-party apps create executable memory, so they cannot JIT. In-process actor replacement ([Paper 69](69-rapid-actor-deployment.html)) is therefore not available on iOS; updates go through the store.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

@@ -27,6 +27,14 @@ Use versioned events, expected sequence numbers, idempotency keys and a transact
 
 An order actor accepts a placement command, records OrderPlaced, then publishes an event to a read projection. The command may complete before the projection has caught up. If a projection crashes halfway through processing, it resumes at a durable position and applies events idempotently. The read API must not promise freshness it cannot deliver.
 
+## How event-sourcing systems work in practice
+
+- **Optimistic concurrency on the stream.** KurrentDB (formerly EventStoreDB), Marten on PostgreSQL and Akka Persistence all append with an *expected version*. A conflicting writer gets a version error, so its events are never silently interleaved. This is the same check as the paper's expected-sequence rule.
+- **Kafka is not an event store per aggregate.** Kafka offers idempotent producers, on by default since Kafka 3.0, and transactions that are exactly-once *within Kafka*. It does not offer a per-key expected-version append, so two writers for the same aggregate need external coordination.
+- **The transactional outbox** is usually implemented by writing outbox rows in the same database transaction as the state change. Change-data capture then publishes them, for example with Debezium's outbox event router. Delivery to consumers is at least once, so consumers deduplicate by event ID.
+- **Snapshots** are an optimisation in all of these systems. Akka Persistence, for example, restores the latest snapshot and replays the events after it.
+- **Schema evolution.** Upcasting, which converts old events when they are read, is the standard technique in Axon and KurrentDB clients. Greg Young's *Versioning in an Event Sourced System* documents the trade-offs between upcasting, weak schemas and copy-transform migrations.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

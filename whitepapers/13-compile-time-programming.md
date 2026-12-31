@@ -27,6 +27,16 @@ Specify hygiene, expansion limits, stable diagnostics and deterministic speciali
 
 Consider a generic fixed-size buffer whose element type and capacity are compile-time arguments. The compiler validates both before specializing a representation. A generated expression must still pass the ordinary type and ownership checker. A compile-time program that attempts unbounded recursion or unavailable I/O should fail with a diagnostic rather than silently extending compiler authority.
 
+## How other languages do compile-time programming
+
+- **C++ templates** are instantiated per type argument (monomorphisation). `constexpr`/`consteval` functions run at compile time under the language's constant-evaluation rules, and C++26 adds static reflection (P2996) for generating code from types. Template errors are reported after substitution, which is why concepts (C++20) were added to check constraints up front.
+- **Rust** monomorphises generics and checks trait bounds before instantiation. `macro_rules!` macros are partially hygienic. Procedural macros are ordinary compiled Rust code with no sandbox: they can read files or call the network during a build, which is a known supply-chain risk.
+- **Zig** runs ordinary Zig code at compile time (`comptime`). It stops runaway evaluation with a branch quota: 1,000 backward branches by default, raised with `@setEvalBranchQuota`. That is an explicit compile-time budget of the kind this paper proposes.
+- **Go** (since 1.18) does not fully monomorphise. It generates one copy of generic code per *GC shape* (types with the same memory layout class) and passes a dictionary for the rest. This trades some speed for smaller binaries and faster builds.
+- **Swift** compiles generics once, passing *witness tables* (dictionaries of type operations), and specialises as an optimisation when the types are known. This is how Swift keeps generic code ABI-stable across library versions.
+
+These designs differ on three choices: when constraints are checked, how instances are shared, and whether compile-time code may touch the outside world. Atto's direction is checked constraints, deterministic specialisation keyed by resolved identity, and compile-time code without ambient I/O.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

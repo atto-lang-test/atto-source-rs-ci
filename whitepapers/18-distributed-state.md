@@ -27,6 +27,15 @@ Choose consistency per data domain. Strongly consistent writes require a qualifi
 
 An account actor owns a balance and an operation ledger. A request debits an amount under a unique operation ID. A follower may serve a stale read under an explicit contract, but it must not independently accept another debit unless a replication or authority protocol permits it. A lost acknowledgement is reconciled against the ledger.
 
+## How production systems provide consistency and fencing
+
+- **Consensus stores.** etcd and Consul use Raft. Spanner uses Paxos groups plus TrueTime, and it waits out clock uncertainty before acknowledging a commit, which gives externally consistent transactions. CockroachDB uses Raft per range and serializable isolation by default. An Atto actor would rely on one of these qualified consensus or transactional stores; the actor runtime should not reimplement them.
+- **Fencing tokens.** ZooKeeper's transaction ID (`zxid`) and etcd's revision number increase monotonically and can be passed to storage as fencing tokens. Martin Kleppmann's analysis of distributed locks shows why a lease without a token is unsafe: a paused process can wake up after its lease expired and still write.
+- **Conditional writes.** DynamoDB condition expressions, Cassandra lightweight transactions (Paxos per partition) and SQL `UPDATE ... WHERE version = ?` all implement the expected-version check that this paper's worked example relies on.
+- **Membership changes** have their own protocol. Raft changes membership one server at a time, or uses *joint consensus* for arbitrary changes, because the majorities of two different configurations need not intersect.
+- **CRDTs** are used in Riak, in Redis Enterprise active-active databases, and in local-first libraries such as Automerge and Yjs. They guarantee convergence, not business invariants. Bounded counters and escrow techniques exist for invariants such as "balance ≥ 0".
+- **Jepsen** has repeatedly found real databases violating their documented guarantees under partitions and clock faults. This is why the paper insists on checking captured histories rather than trusting a store's documentation.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

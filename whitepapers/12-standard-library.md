@@ -27,6 +27,16 @@ Separate pure algorithms from host capabilities; require bounded resource semant
 
 A portable application parses a configuration value, transforms a collection and sends the result to an actor. These operations should use documented portable core contracts. Reading a file, creating a socket or accessing browser storage instead depends on target capabilities. The proposed library should make the difference visible in types, error contracts and capability requirements.
 
+## How other languages structure their standard libraries
+
+- **Rust** splits its library into `core` (no allocation, no OS), `alloc` (heap collections) and `std` (threads, files, networking). A `#![no_std]` crate can run on bare metal with only `core`. That layering is the clearest precedent for separating pure algorithms from host capabilities.
+- **Go** ships a large standard library with everything included (an HTTP server, TLS, JSON) and a strong compatibility promise (Go 1 compatibility). Portability comes from build tags and `GOOS`/`GOARCH` files, not from capability types.
+- **WASI** (WebAssembly System Interface) makes host access capability-based. A component gets only the handles it is given, such as a pre-opened directory or a socket, and interfaces are described in WIT. WASI 0.2 (January 2024) introduced the component-model interfaces. Atto's Wasm targets would map library capabilities onto these.
+- **Swift** treats `String` as a sequence of extended grapheme clusters, so `"é".count` is 1 whether it is stored precomposed (U+00E9) or decomposed (`e` + U+0301). Rust and Go index strings by byte. The choice changes observable results, which is why Atto must specify it per API.
+- **Java** collections throw on misuse at runtime (`ConcurrentModificationException`, or `UnsupportedOperationException` for immutable views). Atto aims to reject the equivalent cases at compile time where the type system allows.
+
+Atto's plan is a shared standard library, written in Atto itself in atto-common-source and organised as `core`, `alloc` and `std`. Every backend compiles it, and host adapters are kept separate. The deployment modules are an early example: `stdlib/core/deploy_route.atto`, `canary_control.atto` and `deploy_receipt.atto` run as compiled guest code and are checked against the same test vectors on several backends ([Paper 69](69-rapid-actor-deployment.html)).
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

@@ -61,6 +61,16 @@ For formal methods, express mailbox bounds and epoch fencing as inductive invari
 
 A theatre hosts logical actor identities on multiple workers and machines. A placement controller receives desired deployment records, reconciles live capacity, and asks hosts to activate eligible actors. The actor runtime remains responsible for local admission, ownership and execution. A controller restart must not silently create a second writer for an existing logical actor.
 
+## How existing actor platforms structure distributed applications
+
+- **Erlang/OTP** packages code as *applications*, each with its own supervision tree, and combines them into a *release*. *Distributed applications* can fail over to another node and later *take over* back. Node membership has no built-in partition handling, which is left to the operator or to libraries.
+- **Akka Cluster** provides gossip membership and a Split Brain Resolver that chooses which side of a partition survives. Cluster Sharding places entities by ID, and Cluster Singleton runs one actor per cluster ([Paper 62](62-vs-akka.html)).
+- **Orleans** hides placement entirely behind virtual actors: grains activate on demand wherever placement puts them ([Paper 64](64-vs-orleans.html)).
+- **Dapr actors** bring virtual actors to any language through a sidecar. A placement service maps actor IDs to hosts, and calls are turn-based. Idle actors are deactivated, after 60 minutes by default. Timers and durable *reminders* are separate features.
+- **Service Fabric Reliable Actors** (Azure) combine virtual actors with replicated, partitioned state stored next to the actor.
+
+All of these separate *who an actor is* from *where it runs*. They differ in where authority lives during a partition. Akka resolves it by downing nodes, Orleans with storage-level optimistic concurrency, and Service Fabric with replica quorums. Theatre makes that choice explicit through generation fencing at the committing resource.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

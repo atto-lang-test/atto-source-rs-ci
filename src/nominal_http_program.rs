@@ -853,15 +853,25 @@ impl RootLower<'_, '_, '_> {
                 self.cli_mixed_select(streams, arms, *result, *option)
             }
             Guest::TrapAwait(schema, awaited) => self.trap_task(*schema, awaited),
+            Guest::Call(function, args) if self.inlined_value(*function) => {
+                self.inline_suspend(*function, args)
+            }
             _ => self.lower.expression(value),
         }
+    }
+    /// A helper that prints runs inside the root, which owns the output wait.
+    fn inlined_value(&self, function: usize) -> bool {
+        self.program.uses_cli
+            && self.lower.prepared_outputs[function].is_none()
+            && self.inline_offsets.contains_key(&function)
+            && !self.program.functions[function].suspends
     }
     fn inline_suspend(&mut self, index: usize, args: &[Guest]) -> Result<Value, String> {
         if self.inline_active.contains(&index) {
             return Err("E_CLI_RECURSIVE_SUSPENDING_HELPER".into());
         }
         let function = &self.program.functions[index];
-        if !function.suspends || args.len() != function.parameters {
+        if !(function.suspends || self.inlined_value(index)) || args.len() != function.parameters {
             return Err("E_CLI_SUSPENDING_HELPER_SIGNATURE".into());
         }
         let mut values = Vec::new();
@@ -1494,6 +1504,16 @@ impl RootLower<'_, '_, '_> {
     fn statements(&mut self, code: &[Instruction]) -> Result<bool, String> {
         for (position, instruction) in code.iter().enumerate() {
             match instruction {
+                Instruction::Let(index, value @ Guest::Call(function, _))
+                | Instruction::Set(index, value @ Guest::Call(function, _))
+                    if self.inlined_value(*function) =>
+                {
+                    let value = self.root_value(value)?;
+                    self.lower.store_local(*index, value)?;
+                }
+                Instruction::Eval(Guest::Call(function, args)) if self.inlined_value(*function) => {
+                    self.inline_suspend(*function, args)?;
+                }
                 Instruction::Let(
                     index,
                     value @ (Guest::CliMixedSelect(..) | Guest::TrapAwait(..)),
@@ -2283,7 +2303,9 @@ fn emit_root_retire(
 
 fn local_reads(expression: &Guest, reads: &mut BTreeSet<usize>) {
     match expression {
-        Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
+        Guest::StateGuard(body, value)
+        | Guest::ActorInline(body, value)
+        | Guest::Block(body, value) => {
             local_reads(value, reads);
             statement_reads(body, reads);
         }
@@ -2620,6 +2642,8 @@ impl ActorLower<'_, '_, '_> {
             Ty::Int
                 | Ty::Bool
                 | Ty::Text
+                | Ty::Enum(_)
+                | Ty::Data(_)
                 | Ty::HttpExchange
                 | Ty::HttpRequest
                 | Ty::ActorMailString
@@ -3714,7 +3738,9 @@ fn http_expression_ops(value: &Guest, ops: &mut BTreeSet<HttpOp>) {
                 http_expression_ops(value, ops);
             }
         }
-        Guest::StateGuard(body, value) | Guest::ActorInline(body, value) => {
+        Guest::StateGuard(body, value)
+        | Guest::ActorInline(body, value)
+        | Guest::Block(body, value) => {
             http_statement_ops(body, ops);
             http_expression_ops(value, ops);
         }

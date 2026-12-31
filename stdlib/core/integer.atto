@@ -4,13 +4,13 @@ define module integer as
   // Truncated quotient, or -1 unless divisor > 0.
   fnc quotient_positive(int value, int divisor): int {
     if divisor <= 0 do return -1; fi
-    return value / divisor;
+    return Integer.div_trunc(value, divisor);
   }
 
   // Quotient rounded toward negative infinity. None unless divisor > 0.
   pub fnc floor_div(int value, int divisor): Option<int> {
     if divisor <= 0 do return None; fi
-    val int quotient = value / divisor;
+    val int quotient = Integer.div_trunc(value, divisor);
     if value < 0 && quotient * divisor != value do return Some(quotient - 1); fi
     return Some(quotient);
   }
@@ -18,7 +18,7 @@ define module integer as
   // Quotient rounded toward positive infinity. None unless divisor > 0.
   pub fnc ceil_div(int value, int divisor): Option<int> {
     if divisor <= 0 do return None; fi
-    val int quotient = value / divisor;
+    val int quotient = Integer.div_trunc(value, divisor);
     if value > 0 && quotient * divisor != value do return Some(quotient + 1); fi
     return Some(quotient);
   }
@@ -26,7 +26,7 @@ define module integer as
   // Remainder in 0 .. divisor - 1, or -1 unless divisor > 0.
   pub fnc floor_mod(int value, int divisor): int {
     if divisor <= 0 do return -1; fi
-    val int rest = value - (value / divisor) * divisor;
+    val int rest = value - Integer.div_trunc(value, divisor) * divisor;
     if rest < 0 do return rest + divisor; fi
     return rest;
   }
@@ -66,11 +66,11 @@ define module integer as
     while bit > 0 do
       if rest >= root + bit do
         set rest <- rest - root - bit;
-        set root <- root / 2 + bit;
+        set root <- Integer.div_trunc(root, 2) + bit;
       else
-        set root <- root / 2;
+        set root <- Integer.div_trunc(root, 2);
       fi
-      set bit <- bit / 4;
+      set bit <- Integer.div_trunc(bit, 4);
     done
     return root;
   }
@@ -83,9 +83,9 @@ define module integer as
       set low <- b;
       set high <- a;
     fi
-    if low >= 0 || high < 0 do return low + (high - low) / 2; fi
+    if low >= 0 || high < 0 do return low + Integer.div_trunc(high - low, 2); fi
     val int sum = low + high;
-    val int half = sum / 2;
+    val int half = Integer.div_trunc(sum, 2);
     if sum < 0 && half * 2 != sum do return half - 1; fi
     return half;
   }

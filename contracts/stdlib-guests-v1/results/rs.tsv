@@ -5,6 +5,7 @@ alloc/allocator	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a r
 alloc/arc	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	2555845130ca1481	3a3fc314be2c5a6e
 alloc/deque	rejected	main.atto: 4:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ffabc3650b70284d	458074cc323f9043
 alloc/drop	rejected	main.atto: 6:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	4115ec6f80b1c7a0	a64b85317a31575e
+alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
 alloc/linked_list	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	64484bd587c657ea	209f03fd73e98236
 alloc/pool	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	a75ebc687f04558e	07a27b09ee702410
 alloc/region	rejected	main.atto: 38:18: E_UNSUPPORTED: fields without an initializer (only 'final' supports checked deferred assignment) is not supported by the browser compiler yet	57d16911373c3f97	fde1ba4053b04d60
@@ -13,15 +14,19 @@ alloc/slab	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations 
 alloc/vec	rejected	main.atto: 4:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	952292521875da97	66c806ba9ed7abb7
 alloc/weak	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	f34773494f75c1dd	1cf087f17df4733f
 core/ascii	pass		fe83b6df871f7b1b	234456582ac6434e
-core/bits	pass		28c49b2f333f3dd6	5cfde1b26ccf722e
+core/bits	pass		ed5beca1b1bd14cb	5cfde1b26ccf722e
 core/deploy_route	pass		c5b164a62ff2f02c	88df93561737a8e1
 core/fmt	pass		7899f3b3c74e95a7	864eb6715b07acf7
 core/hash	pass		b0942164f89e277a	6fdc3ffffd6a170a
 core/index_bounds	pass		71a1203e0eef4975	7ac296aa829d535f
-core/integer	pass		a924bf369f4fcbc2	943f6546b7218638
+core/integer	pass		60e0235e2bad9da6	943f6546b7218638
 core/math	pass		89d4f17b54183cf5	00a2dcdecd6de2cc
+core/policy/mem	pass		20d7795a59457437	ba15c80d88240f34
+core/ptr	pass		a644acad62cf9a10	a761b337b67b8497
 core/random_philox	rejected	main.atto: 11:53: E_UNSUPPORTED: checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering	ffbd81e7a170dc72	756cf2446a3ea8e9
+core/random_range	pass		253a206f96518260	aed4905b9478732d
 core/shard_route	pass		4ff847538297a388	5dae66b686639e82
+core/time_index_aligned_layout	pass		f76cfa671cd35613	4fff283806a37678
 core/time_index_partition	pass		f83373b361a1e7c5	6d4c3ea2ccdfe091
 core/time_index_rank4	pass		6ec1d81804d6f856	4e37fa405d42cc1f
 core/time_index_segment_range	pass		6c2d274b95ad2417	eba2160c025097f5

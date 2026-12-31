@@ -11,7 +11,7 @@ const files = new Map(await Promise.all(ASSETS.map(async name =>
 // Publication HTML built from Jekyll is synthesized for unit fixtures, while
 // real checked-in CSS, SVGs, and PNGs are loaded by their exact bytes.
 for (const name of PUBLICATION_ASSETS) {
-  const bytes = name.endsWith('.html') && name !== 'index.html' && name !== 'whitepapers/index.html'
+  const bytes = name.endsWith('.html') && name !== 'index.html' && name !== 'quiz/index.html' && name !== 'whitepapers/index.html'
     ? Buffer.from('<!doctype html><html><head><title>Jekyll fixture</title></head><body>Reviewed '+name+'</body></html>')
     : await readFile(new URL('../../'+name,import.meta.url));
   files.set('/'+name,bytes);

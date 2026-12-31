@@ -1,12 +1,12 @@
-// DESIGN PATTERN — unverified teaching example
-// Unit of Work: Stage related changes, then commit them together in a bounded model.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Unit of Work — Stage two inventory reservations and apply both only if stock covers the whole request.
+// Guards validate each reservation. A local binding holds the staged balance until commit.
+// Expect 7. Try replacing `commit(20, 8, 5)` with `commit(20, 8, 13)` to get 20.
 
-fnc commit(int old, int first, int second, bool valid): int {
-  if valid { return old + first + second; } fi
-  return old;
+fnc commit(int stock, int first, int second): int {
+  guard first >= 0 && first <= stock { return stock; }
+  val staged = stock - first;
+  guard second >= 0 && second <= staged { return stock; }
+  return staged - second;
 }
-pub fnc main(): int {
-  if commit(20, 10, 12, false) eq 20 { return commit(20, 10, 12, true); } fi
-  return -1;
-}
+pub fnc main(): int { return commit(20, 8, 5); }

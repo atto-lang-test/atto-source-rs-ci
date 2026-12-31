@@ -17,16 +17,33 @@ function verify(x){
   assert.equal(x.schema,'atto.comparator.parity-candidates.v1');
   assert.equal(x.source.repository,'atto-lang/atto-lang.github.io');
   assert.match(x.source.commit,sha);assert.match(x.source.tree,sha);
-  assert.equal(x.source.commit,'d22099e2868c4c119de59f4a0fb8b754be7fd6dd');
-  assert.equal(x.source.tree,'cb38659cbfa1820c00f9c8726275968c99b60784');
-  assert.equal(x.source.profile_blob,blob(historicalProfileBytes));
-  assert.deepEqual(profile.preview.filter(p=>p.expect==='exec'),historicalProfile.preview.filter(p=>p.expect==='exec'),'live executable profile must match pinned historical corpus');
+  assert.equal(x.source.commit,'6312c4e0b0f9db3deb86bb613a8a1b3614aa827a');
+  assert.equal(x.source.tree,'a03a89016f73c7a916e68132b80436d2787409b8');
+  assert.equal(x.source.profile_blob,'89e828bef7a62bc98202ecd8109165d2fe8c399e');
+  assert.equal(x.source.profile_blob,blob(read('play/example-backend-profile.json')));
+  assert.equal(blob(historicalProfileBytes),'6b46b728aca62a0ba882c2f89b4545886b384141');
+  const prior = historicalProfile.preview.filter(p=>p.expect==='exec');
+  const live = profile.preview.filter(p=>p.expect==='exec');
+  assert.equal(live.length,64);
+  assert.deepEqual(live.filter(p=>prior.some(old=>old.name===p.name)),prior,
+    'preserve every historical executable oracle when extending the corpus');
   assert.deepEqual(x.browser_compiler,{source_head:receipt.source_head,source_tree:receipt.source_tree,compiler_sha256:receipt.compiler_sha256,target:receipt.target});
   assert.deepEqual(x.backends.map(b=>b.id).sort(),names);
   for(const b of x.backends){assert.equal(b.repository,b.id==='wasm'?'atto-lang/atto-runtime.wasm':'atto-lang/atto-source.'+b.id);assert.match(b.commit,sha);assert.match(b.tree,sha);assert.equal(b.observation,'NOT_VERIFIED_FOR_CORPUS');assert.ok(b.profile&&b.requirement);}
   const expected=profile.preview.filter(p=>p.expect==='exec');
   assert.deepEqual(x.cases.map(c=>c.name),expected.map(p=>p.name));
-  for(const [i,c] of x.cases.entries()){assert.equal(c.path,'play/examples/preview/'+c.name+'.atto');assert.equal(c.blob,blob(read(c.path)));assert.equal(c.return,expected[i].return);assert.equal(c.stdout,expected[i].stdout);}
+  for(const [i,c] of x.cases.entries()){assert.equal(c.path,'play/examples/preview/'+c.name+'.atto');
+    const live=read(c.path);
+    if(c.name==='boolean-operators'){
+      // Preserve the historical source pin and allow only the reviewed comment correction.
+      const original=read('.github/fixtures/comparator-boolean-d22099e2868c.atto');
+      assert.equal(blob(original),'2cfde7a4413bb576e2f60f1552a1c3b6623e2af2');
+      assert.equal(live.toString(),original.toString().replace(
+        '// The ^^ token remains reserved by Atto; use Xor(a,b) for executable XOR.',
+        '// Integer ^^ is bitwise XOR in the target contract. Use Xor(a,b) for bool.'));
+    }
+    assert.equal(c.blob,blob(live));
+    assert.equal(c.return,expected[i].return);assert.equal(c.stdout,expected[i].stdout);}
 }
 test('parity corpus pins exact positive source blobs and all eleven backend identities without certifying execution',()=>verify(m));
 test('reject missing/duplicate backends, changed source, wrong stdout and fabricated parity',()=>{

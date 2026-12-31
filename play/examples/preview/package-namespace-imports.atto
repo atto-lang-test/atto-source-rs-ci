@@ -1,21 +1,14 @@
-// SYNTAX PREVIEW — NOT browser-lowered as a full language contract.
-// Package imports bind a namespace, not every export in the current scope.
-// The implicit name is the final valid segment of the package path.
-// An explicit alias is mandatory for invalid or ambiguous implicit names.
-// Imports expose only declared public exports, with no ambient capabilities.
-// Spec: https://github.com/atto-lang/atto-spec/pull/150
-// Spec: https://github.com/atto-lang/atto-spec/pull/108
+// SYNTAX PREVIEW — NOT browser-lowered. Compare two zero-filled regions.
+// The alloc namespace owns construction. The std namespace compares bytes.
+// Based on fixtures/core-alloc-std-v2/06-std-bytes-equal.atto.
+import namespace byte_region from alloc.byte_region;
+import namespace byte_ops from std.byte_ops;
 
-import pkg 'std.math';
-import pkg 'std.time' as clock;
-
-pub fnc main(): int {
-  val root = math.sqrt(49);
-  stdio.println(root);
-  return 0;
+pub fnc main(): int throws Error {
+  val left = byte_region.ByteRegion.allocate_zeroed(3);
+  val right = byte_region.ByteRegion.allocate_zeroed(3);
+  val same = byte_ops.bytes_equal(left, right);
+  return if same then 1 else 0 fi;
 }
-
-// Equivalent qualified binding: import * as math from pkg 'std.math';
-// INVALID: importing two packages that implicitly bind the same namespace.
-// INVALID: import pkg 'scope/hyphen-name'; // needs an explicit alias
-// INVALID: access to non-public exports through either import spelling.
+// Try allocating four bytes on the right to change the comparison.
+// INVALID: bytes_equal(left, right) without a namespace qualifier.

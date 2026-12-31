@@ -1,13 +1,16 @@
-// DESIGN PATTERN — unverified teaching example
-// Singleton: One explicitly scoped configuration instance, passed to clients; no unsafe process-global state.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Singleton — Share one configuration across two clients in main. The scope controls the lifetime, with no global uniqueness guarantee.
+// A final field holds the retry limit. Both calls read the same instance through self.
+// Expect 12. Try replacing `Config(3)` with `Config(5)` to get 20.
 
 define class Config as
-  int value: 42
-  pub read(): int { return self.value; }
+  final int retries;
+  constructor(int retries) { self.retries = retries; }
+  pub budget(int requests): int { return requests * self.retries; }
 end
-fnc client(Config config): int { return config.read(); }
 pub fnc main(): int {
-  const config = new Config();
-  return client(config);
+  val config = new Config(3);
+  val foreground = config.budget(1);
+  val background = config.budget(3);
+  return foreground + background;
 }

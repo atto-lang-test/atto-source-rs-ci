@@ -11,11 +11,11 @@ pub fnc main(): int {
   let Cell rebind_only = new Cell();
   let mut Cell writable_rebindable = new Cell();
   writable.value = 2;
-  rebind_only = new Cell();
+  set rebind_only <- new Cell();
   writable_rebindable.value = 3;
-  writable_rebindable = new Cell();
+  set writable_rebindable <- new Cell();
   return writable.value;
 }
 // INVALID: frozen.value = 4; // no mut.
-// INVALID: writable = new Cell(); // val is not rebindable.
+// INVALID: set writable <- new Cell(); // val is not rebindable.
 // INVALID: writable_rebindable.fixed = 4; // final.

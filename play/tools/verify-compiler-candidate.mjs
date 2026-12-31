@@ -374,7 +374,7 @@ pub fnc main(): int {
     reject('pure-transitive-effect-forbidden',
       'fnc log(int x): int { stdio.println(x); return x; } pure fnc bad(int x): int { return log(x); } pub fnc main(): int { return bad(42); }', 'E_PURE');
     reject('pure-dead-branch-effect-forbidden',
-      'pure fnc bad(): int { if false then stdio.println(1); fi return 42; } pub fnc main(): int { return bad(); }', 'E_PURE');
+      'pure fnc bad(): int { if false do stdio.println(1); fi return 42; } pub fnc main(): int { return bad(); }', 'E_PURE');
     reject('pure-heap-concat-forbidden',
       'pure fnc bad(string x): string { return x + "!"; } pub fnc main(): int { stdio.println(bad("x")); return 0; }', 'E_PURE');
     reject('mutable-closure-capture-forbidden',
@@ -401,7 +401,7 @@ pub fnc main(): int {
   if (profile === 'typed-ordinary-throw-trap') {
     // A normal Result.Err remains a value under Some, never a trapped None.
     const checked = `fnc checked_id(int id): Result<int,string> {
-  if id < 0 then return Err("invalid"); fi
+  if id < 0 do return Err("invalid"); fi
   return Ok(id);
 }
 `;

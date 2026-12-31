@@ -1,17 +1,19 @@
-// SYNTAX PREVIEW — NOT browser-lowered; typed select requires guest proof.
-// Exactly one waiting arm wins; timeout and cancellation release resources.
-// Borrow lifetimes crossing await/select require explicit pin/ownership proof.
-susp fnc first_or_timeout(Channel<int> queue): int {
-  return select<int> over
-    on readch queue -> 42,
-    on timeout(100ms) -> 0,
-  end;
+// SYNTAX PREVIEW — NOT browser-lowered. Race a work queue against cancellation.
+// A winning read supplies the job size. Cancellation wins with a distinct result.
+// The losing read must release its registration without consuming an item.
+pub susp fnc nextJob(Channel<int> queue, Channel<bool> cancelled): int {
+  return await select<int> {
+    when readch queue: int size -> size,
+    when readch cancelled: bool signal -> -1
+  };
 }
 
-pub fnc main(): int {
-  // Suspended select is deliberately not executed from this preview.
-  return 0;
+pub susp fnc main(): Result<int, IoError> using io, suspend {
+  val queue = new Channel<int>(1)?;
+  val cancelled = new Channel<bool>(1)?;
+  // Replace the send with (cancelled << true)? to exercise cancellation.
+  (queue << 12)?;
+  return Ok(nextJob(queue, cancelled));
 }
-// INVALID: resolving one queue item in two winning arms.
-// INVALID: borrow! mut across cancellation without a lifetime proof.
-// INVALID: stale timer callbacks touching retired actor generations.
+// INVALID: consuming both channel items after selecting one winner.
+// INVALID: leaving a pending registration alive after cancellation.

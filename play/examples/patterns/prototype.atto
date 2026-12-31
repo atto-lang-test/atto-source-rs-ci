@@ -1,17 +1,18 @@
-// DESIGN PATTERN — unverified teaching example
-// Prototype: Copy a configured flat object before making independent changes through an exclusive loan.
-// Intended return: 42. Pinned browser compiler support is not yet established for this revision.
+// DESIGN PATTERN — pinned browser guest
+// Prototype — Clone a print preset and increase its copy count without changing the original.
+// copy!! creates independent state. A mutable loan edits the clone before the guard checks isolation.
+// Expect 6. Try replacing `writer.copies = 6` with `writer.copies = 9` to get 9.
 
 define class Prototype as
-  pub let int value = 40;
+  pub let int copies = 2;
 end
 pub fnc main(): int {
   let original = new Prototype();
-  let clone = copy!! original;
+  let mut clone = copy!! original;
   block {
     val writer = borrow! mut clone;
-    writer.value = 42;
+    writer.copies = 6;
   }
-  guard original.value eq 40 { return -1; }
-  return clone.value;
+  guard original.copies eq 2 { return -1; }
+  return clone.copies;
 }

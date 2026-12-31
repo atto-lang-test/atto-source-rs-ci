@@ -1,11 +1,12 @@
-// DESIGN PATTERN — unverified teaching example
-// Currying / partial application: Fix one argument in a local closure before supplying the other.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Currying / partial application — Partially apply an hourly rate to price two shifts. The closure remains local.
+// A one-argument lambda captures the rate. A guard compares it with the two-argument function.
+// Expect 144. Try replacing `hourly = 18` with `hourly = 20` to get 160.
 
-fnc multiply(int a, int b): int { return a * b; }
+fnc wages(int rate, int hours): int { return rate * hours; }
 pub fnc main(): int {
-  // Pinned compiler supports only nonescaping direct closures here.
-  val factor = 6;
-  val times_six = |n| : int -> multiply(factor, n);
-  return times_six(7);
+  val hourly = 18;
+  val shift = |hours| : int -> hourly * hours;
+  guard shift(1) eq wages(hourly, 1) { return -1; }
+  return shift(3) + shift(5);
 }

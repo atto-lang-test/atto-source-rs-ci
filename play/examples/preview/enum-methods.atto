@@ -8,7 +8,7 @@ define enum Status as
 end
 pub fnc main(): int {
   val state = Status.Stopped;
-  if state.is_terminal() then return 42; fi
+  if state.is_terminal() do return 42; fi
   return 0;
 }
 // INVALID: unknown enum variant treated like string.

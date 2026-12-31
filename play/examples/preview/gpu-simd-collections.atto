@@ -9,7 +9,7 @@ end
 
 fnc sum_mass(Array<Particle, layout=soa> items): float {
   let float total = 0.0;
-  for p in items do total = total + p.mass; end
+  for p in items do set total <- total + p.mass; end
   return total;
 }
 

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { ASSETS, PUBLICATION_ASSETS, maxAssetBytes } from './package-playground.mjs';
 
-export const PUBLIC_ORIGIN = 'https://atto-lang.github.io';
+export const PUBLIC_ORIGIN = 'https://atto-lang.org';
 export const FORBIDDEN = Object.freeze([
   '/play/tests/actor-event-loop-progress.test.mjs',
   '/play/tests/dyn-owned-candidate.test.mjs',
@@ -50,6 +50,9 @@ export const FORBIDDEN = Object.freeze([
   '/play/tests/canonical-arithmetic-parity-preview.test.mjs',
   '/play/tests/standalone-function-calls-guest.test.mjs',
   '/play/tests/pointer-showcase-regression.test.mjs',
+  '/play/tests/browser-labs.test.mjs',
+  '/play/tests/lab-cases.json',
+  '/play/tests/borrow-range-cases.json',
   '/play/tests/design-patterns.test.mjs',
   '/play/tests/editor-themes.test.mjs',
   '/play/tests/design-pattern-catalog.test.mjs',

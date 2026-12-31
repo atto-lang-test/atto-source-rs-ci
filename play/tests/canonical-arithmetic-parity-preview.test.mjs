@@ -9,7 +9,7 @@ import { createCompiler } from '../src/compiler.js';
 const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 
-test('canonical arithmetic preview is discoverable but cannot masquerade as executed guest parity', async () => {
+test('checked division runs with a proven divisor in both editor APIs', async () => {
   const [source, html, app, profileText, release, canonicalTrap, legacyTrap] = await Promise.all([
     read('examples/preview/checked-arithmetic-division.atto'),
     read('index.html'), read('src/app.js'), read('example-backend-profile.json'),
@@ -20,30 +20,44 @@ test('canonical arithmetic preview is discoverable but cannot masquerade as exec
   const profile = JSON.parse(profileText);
   const key = 'checked-arithmetic-division';
   assert.equal(profile.preview.filter(p => p.name === key).length, 1);
-  assert.deepEqual(profile.preview.find(p => p.name === key), {name: key, expect: 'preview-only'});
+  assert.deepEqual(profile.preview.find(p => p.name === key), {name: key, expect: 'exec', return: '42', stdout: ''});
   const registered = JSON.parse(app.match(/const PREVIEW_EXAMPLES = new Set\((\[[^\n]+\])\)/)[1]);
   const executable = JSON.parse(app.match(/const EXECUTABLE_PREVIEWS = new Set\((\[[^\n]+\])\)/)[1]);
   assert.equal(registered.filter(p => p === 'preview/' + key).length, 1);
-  assert.ok(!executable.includes('preview/' + key), 'do not promote compiler-unverified preview');
+  assert.ok(executable.includes('preview/' + key));
   assert.equal(html.split('value="preview/' + key + '"').length - 1, 1);
   assert.equal(release.split("'examples/preview/" + key + ".atto'").length - 1, 1);
-  assert.match(source, /^\/\/ SYNTAX PREVIEW — NOT browser-lowered/);
-  assert.match(source, /fnc quotient\(int numerator, int denominator\): int/);
-  assert.match(source, /return numerator \/ denominator;/);
-  assert.match(source, /return \(numerator \+ 1\) \/ denominator;/);
-  assert.match(source, /val positive: int = quotient\(5, 2\)/);
-  assert.match(source, /val negative: int = quotient\(-5, 2\)/);
+  assert.match(source, /^\/\/ LANGUAGE PREVIEW — compiles and runs/);
+  assert.match(source, /return numerator \/ 2;/);
+  assert.match(source, /return \(numerator \+ 1\) \/ 2;/);
+  assert.match(source, /val positive: int = half\(5\)/);
+  assert.match(source, /val negative: int = half\(-5\)/);
+  const compiler = await createCompiler(await readFile(new URL('public/atto_compiler.wasm', root)));
+  for (const compile of [s => compiler.compile(s), s => compiler.compileProject([['main.atto', s]])]) {
+    // Even safe call sites cannot stand in for a proof about a general divisor.
+    for (const expr of ['numerator', '(numerator + 1)']) {
+      const unsafe = 'fnc quotient(int numerator, int denominator): int { return ' + expr +
+        ' / denominator; } pub fnc main(): int { return quotient(-5, 2); }';
+      const result = compile(unsafe);
+      assert.equal(result.ok, false);
+      assert.equal(Object.hasOwn(result, 'wasm'), false);
+      assert.match(result.diagnostics[0].message, /^E_UNSUPPORTED: checked integer division/);
+    }
+    const guest = compile(source);
+    assert.equal(guest.ok, true, JSON.stringify(guest.diagnostics));
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(guest.wasm)).exports.main(), 42n);
+  }
   assert.match(source, /12 \^\^ 10/);
   assert.match(source, /1 <<< 63/);
   assert.match(source, /Xor\(true, false\)/);
-  assert.match(source, /\^ 42;/);
+  assert.match(source, /\^ checked;/);
   for (const negative of ['explicit floating operands', 'checked fault',
     '0..63', 'Boolean XOR', 'NEVER infix XOR', 'not shift']) {
     assert.ok(source.includes(negative), negative);
   }
   assert.match(canonicalTrap, /trap checked_id\(5\)/);
   assert.equal(createHash('sha1').update('blob ' + Buffer.byteLength(legacyTrap) + '\0').update(legacyTrap).digest('hex'),
-    'd58da3fb80e726daee2f66a87191d367d122d23a', 'preserve historical legacy trap source identity');
+    '0dba8a3913bbe57c498b851e5934cc29a691d89c', 'pin the updated trap example with imperative do');
   assert.match(legacyTrap, /trap expression.*Option<T>/);
   assert.match(app, /Legacy pinned-compiler demonstration: trap returns Option here/);
 });

@@ -14,15 +14,15 @@ Language documentation, learning material, and public ecosystem navigation.
 
 ## Atto the PL — the AttoPL mascot
 
-[Atto the PL](https://atto-lang.github.io/atto-the-pl/) is a playful story about Atto, the programmable llama from Lima who loves “llambdas.” AttoPL is an alternate, informal name for AttoLang, not a separate implementation. The mascot page is a static, locally styled, allowlisted publishing asset; its route is checked by the reviewed Pages release and live audit.
+[Atto the PL](https://atto-lang.org/atto-the-pl/) is a playful story about Atto, the programmable llama from Lima who loves “llambdas.” AttoPL is an alternate, informal name for AttoLang, not a separate implementation. The mascot page is a static, locally styled, allowlisted publishing asset; its route is checked by the reviewed Pages release and live audit.
 
 ## Technical papers
 
-The [AttoLang Technical Papers](https://atto-lang.github.io/whitepapers/) provide versioned technical explanations of language design, compiler architecture, memory ownership, actor concurrency, and portable AOT. Each paper separates documented implementation evidence from design goals and planned capabilities.
+The [AttoLang Technical Papers](https://atto-lang.org/whitepapers/) provide versioned technical explanations of language design, compiler architecture, memory ownership, actor concurrency, and portable AOT. Each paper separates documented implementation evidence from design goals and planned capabilities.
 
 ## Logos
 
-The [wordmark gallery](https://atto-lang.github.io/logos/) publishes 16 typeface and palette pairings in square and landscape PNG, plus the classic outline marks from [atto-static-assets](https://github.com/atto-lang/atto-static-assets). Every gallery image is pinned by exact bytes and dimensions in the reviewed release allowlist.
+The [wordmark gallery](https://atto-lang.org/logos/) publishes 16 typeface and palette pairings in square and landscape PNG, plus the classic outline marks from [atto-static-assets](https://github.com/atto-lang/atto-static-assets). Every gallery image is pinned by exact bytes and dimensions in the reviewed release allowlist.
 
 ## Development and validation
 
@@ -42,7 +42,7 @@ The homepage includes a keyboard-accessible repository guide linking the languag
 
 ## Interactive browser playground
 
-The static route /play/ is implemented on the main branch and is published at [AttoLang Playground](https://atto-lang.github.io/play/). It ships a real browser-hosted Wasm compiler and a separate compiled guest Wasm module. It compiles a documented AttoLang subset; do not advertise full compiler parity. The public route includes Node WebAssembly guest tests and real Chromium browser tests.
+The static route /play/ is implemented on the main branch and is published at [AttoLang Playground](https://atto-lang.org/play/). It ships a real browser-hosted Wasm compiler and a separate compiled guest Wasm module. It compiles a documented AttoLang subset; do not advertise full compiler parity. The public route includes Node WebAssembly guest tests and real Chromium browser tests.
 
 The [playground compiler contract](play/docs/COMPILER_CONTRACT.md) describes the supported subset, compiler and guest ABIs, actor worker behavior, and security constraints.
 
@@ -74,7 +74,7 @@ The /play/ picker includes 68 separately selectable teaching examples, including
 
 The `/play/showcase/` gallery is release-gated, not a substitute for compiler support. Only entries with `expect: "exec"` and independently checked return/stdout oracles in `play/example-backend-profile.json` may advertise browser execution. A preview that does not compile and execute actual Atto-generated WebAssembly must remain visibly marked **syntax only**; never simulate success in JavaScript. Navigation links with `?example=preview/<slug>&run=1` must load only allowlisted executable examples. Unrecognized slugs, advanced syntax-only examples, and arbitrary `#code` shares must never trigger autorun.
 
-Prior to publishing a new compiler or showcase, require the exact commit's Node + real Chromium guest tests, the production artifact allowlist and staged-site checks, an independently approved compiler digest, an enforced reviewed-branch and Actions-only Pages policy, and a manually approved deployment followed by the live HTTPS audit. Successful pull-request CI alone does **not** mean the changes are deployed on `atto-lang.github.io`; validate the public route independently. These browser oracles prove neither Java nor native LLVM/.NET/Forge backend parity.
+Prior to publishing a new compiler or showcase, require the exact commit's Node + real Chromium guest tests, the production artifact allowlist and staged-site checks, an independently approved compiler digest, an enforced reviewed-branch and Actions-only Pages policy, and a manually approved deployment followed by the live HTTPS audit. Successful pull-request CI alone does **not** mean the changes are deployed on `atto-lang.org`; validate the public route independently. These browser oracles prove neither Java nor native LLVM/.NET/Forge backend parity.
 
 ### Node-only local preview server
 

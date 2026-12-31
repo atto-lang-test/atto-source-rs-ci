@@ -1,11 +1,11 @@
 {
   "schema": "atto.comparator.parity-candidates.v1",
-  "snapshot_date": "2026-12-12",
+  "snapshot_date": "2026-12-30",
   "source": {
     "repository": "atto-lang/atto-lang.github.io",
-    "commit": "d22099e2868c4c119de59f4a0fb8b754be7fd6dd",
-    "tree": "cb38659cbfa1820c00f9c8726275968c99b60784",
-    "profile_blob": "6b46b728aca62a0ba882c2f89b4545886b384141"
+    "commit": "6312c4e0b0f9db3deb86bb613a8a1b3614aa827a",
+    "tree": "a03a89016f73c7a916e68132b80436d2787409b8",
+    "profile_blob": "89e828bef7a62bc98202ecd8109165d2fe8c399e"
   },
   "browser_compiler": {
     "source_head": "b66761aa5fa12b1b2fd11194641a936b194d1b4c",
@@ -116,6 +116,13 @@
   ],
   "cases": [
     {
+      "name": "binary-data",
+      "path": "play/examples/preview/binary-data.atto",
+      "blob": "7d7fd6460740feb21ae4d9b06182cb7e63bfbfe4",
+      "return": "2018915346",
+      "stdout": ""
+    },
+    {
       "name": "bitwise",
       "path": "play/examples/preview/bitwise.atto",
       "blob": "c30dec3df3dc71146dd139e50269ada90cda5e41",
@@ -137,16 +144,44 @@
       "stdout": ""
     },
     {
+      "name": "actor-isolation",
+      "path": "play/examples/preview/actor-isolation.atto",
+      "blob": "c28ad5ae29fad8fbbb39cf68daadd48b1d19a4e2",
+      "return": "0",
+      "stdout": "1\n10\n3\n30\n"
+    },
+    {
+      "name": "ownership",
+      "path": "play/examples/preview/ownership.atto",
+      "blob": "15d9dda8538079981c42b09f4e5bf85d5fbf3b53",
+      "return": "3",
+      "stdout": ""
+    },
+    {
+      "name": "typed-messages",
+      "path": "play/examples/preview/typed-messages.atto",
+      "blob": "8acbf5e6a4317cdbed999dec938530b87538be35",
+      "return": "0",
+      "stdout": "on\noff\n"
+    },
+    {
+      "name": "error-propagation",
+      "path": "play/examples/preview/error-propagation.atto",
+      "blob": "7089ca0d123f6c7e7108acbd33ffdc2881a333bb",
+      "return": "42",
+      "stdout": "invalid digit\n"
+    },
+    {
       "name": "boolean-operators",
       "path": "play/examples/preview/boolean-operators.atto",
-      "blob": "2cfde7a4413bb576e2f60f1552a1c3b6623e2af2",
+      "blob": "8e346b0ce24fcc78edf7f32e64649cff5603c275",
       "return": "0",
       "stdout": "false\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n"
     },
     {
       "name": "generators",
       "path": "play/examples/preview/generators.atto",
-      "blob": "b2344c8e4fbfefb84a0fa8522b281b0ca1c2acea",
+      "blob": "ce5b2624776a98b2291e7767d26393b5f6bb3a4e",
       "return": "10",
       "stdout": "10\n"
     },
@@ -174,7 +209,7 @@
     {
       "name": "match-types-is",
       "path": "play/examples/preview/match-types-is.atto",
-      "blob": "329bb4fc233415e22edcc1366bf9ea479c6e7de3",
+      "blob": "0c23c36e7a1c44ee3fbde6215c70b00bbb310857",
       "return": "0",
       "stdout": "positive integer\n"
     },
@@ -189,6 +224,20 @@
       "name": "with-scoped-deadlines",
       "path": "play/examples/preview/with-scoped-deadlines.atto",
       "blob": "f72e55b1eab60e1dd5ef8f49ae0a8adeb97fe81a",
+      "return": "0",
+      "stdout": ""
+    },
+    {
+      "name": "with-refined-integers",
+      "path": "play/examples/preview/with-refined-integers.atto",
+      "blob": "5d91a1dea7995166f4810ff283c83f55b21faa19",
+      "return": "42",
+      "stdout": ""
+    },
+    {
+      "name": "with-refined-strings",
+      "path": "play/examples/preview/with-refined-strings.atto",
+      "blob": "af729c21aa4d0361d93035db9bd1e3ffad7d2d66",
       "return": "0",
       "stdout": ""
     },
@@ -251,16 +300,30 @@
     {
       "name": "borrow-checking",
       "path": "play/examples/preview/borrow-checking.atto",
-      "blob": "d626ba9f6a2ebfa15873f124145cc4b101bedaaf",
+      "blob": "4c90fa8ca0cd2956df37fd3aa33661797b8e64cc",
       "return": "63",
       "stdout": "84\n43\n"
     },
     {
       "name": "borrow-suspension",
       "path": "play/examples/preview/borrow-suspension.atto",
-      "blob": "1f0d3e61b073e6824925f15b4a8145a8b8574c59",
+      "blob": "55f2b2b1b55dd62a9fad32e169c58e7b0adb4aa1",
       "return": "43",
       "stdout": ""
+    },
+    {
+      "name": "freeze-share",
+      "path": "play/examples/preview/freeze-share.atto",
+      "blob": "857e6c39e66b1724317421ab5f4e3ef83bffa9bc",
+      "return": "8080",
+      "stdout": "9000\n"
+    },
+    {
+      "name": "copy-deep-copy",
+      "path": "play/examples/preview/copy-deep-copy.atto",
+      "blob": "ad099d8d3e08c0514968e994b38e9e2d005d1970",
+      "return": "42",
+      "stdout": "original\ndifferent\n"
     },
     {
       "name": "guard",
@@ -314,7 +377,7 @@
     {
       "name": "trap",
       "path": "play/examples/preview/trap.atto",
-      "blob": "d58da3fb80e726daee2f66a87191d367d122d23a",
+      "blob": "0dba8a3913bbe57c498b851e5934cc29a691d89c",
       "return": "7",
       "stdout": "5\nid must be nonnegative\nan ordinary throw was caught\n"
     },
@@ -328,21 +391,28 @@
     {
       "name": "result-option",
       "path": "play/examples/preview/result-option.atto",
-      "blob": "f85d61802b1fb0ecea4c187bfac1080f2f45d080",
+      "blob": "110c51663eb85678b6bae74fc0f1f032360d4573",
       "return": "0",
       "stdout": "8080\n"
     },
     {
       "name": "result-option-end",
       "path": "play/examples/preview/result-option-end.atto",
-      "blob": "76b3f91f27711be7c77a6b23ee0a3ef937631d73",
+      "blob": "73e016c97c38a8358072e23bce772cc40b43925a",
       "return": "0",
       "stdout": "8080\n"
     },
     {
+      "name": "typed-actor-messaging",
+      "path": "play/examples/preview/typed-actor-messaging.atto",
+      "blob": "144edf532c16fca9652bfabffcebc2fc7ac8d9b0",
+      "return": "0",
+      "stdout": "-40\n32\n212\n"
+    },
+    {
       "name": "caret-return",
       "path": "play/examples/preview/caret-return.atto",
-      "blob": "54aa26052eb2396eccc285b650f675d48db0e5ec",
+      "blob": "8e91c6796a3ff6f394d9e4b94cff2024d657c0dd",
       "return": "42",
       "stdout": ""
     },
@@ -368,6 +438,13 @@
       "stdout": ""
     },
     {
+      "name": "typeof-operator",
+      "path": "play/examples/preview/typeof-operator.atto",
+      "blob": "eef11f21f959142af0c25d90891a9c9bea231489",
+      "return": "42",
+      "stdout": ""
+    },
+    {
       "name": "generic-inference-ascription",
       "path": "play/examples/preview/generic-inference-ascription.atto",
       "blob": "dccf7a47932c3be80b518a7b23c9e8eea1d0d1c5",
@@ -382,9 +459,23 @@
       "stdout": "Atto\n"
     },
     {
+      "name": "checked-arithmetic-division",
+      "path": "play/examples/preview/checked-arithmetic-division.atto",
+      "blob": "5f9121c228fbc7b38b159c9de808aa97add721e7",
+      "return": "42",
+      "stdout": ""
+    },
+    {
+      "name": "core-alloc-stdlib",
+      "path": "play/examples/preview/core-alloc-stdlib.atto",
+      "blob": "1700ea546e17b6782dfcb0783e9bef108a5b7329",
+      "return": "9",
+      "stdout": ""
+    },
+    {
       "name": "result-question-mark",
       "path": "play/examples/preview/result-question-mark.atto",
-      "blob": "4ae9334f73cbaf74ae7b35a6a826bee8c8f8d065",
+      "blob": "c00505558cbb7f09526299233b5f97340ab6d774",
       "return": "42",
       "stdout": "rejected\n42\nabsent\n13\n"
     },
@@ -396,9 +487,16 @@
       "stdout": "finally\ncleanup\n"
     },
     {
+      "name": "ownership-bang-operators",
+      "path": "play/examples/preview/ownership-bang-operators.atto",
+      "blob": "4d7a23067cf6d5f87f3fd0c45750ff703f0aca5d",
+      "return": "19",
+      "stdout": "AdaAda\nLin\nGrace\n"
+    },
+    {
       "name": "copy-doublebang-flat-guest",
       "path": "play/examples/preview/copy-doublebang-flat-guest.atto",
-      "blob": "2ce2bba703c37fc6fad8aaccc831d58aef41ece0",
+      "blob": "6c92adbef39f225c10496a2a472356d1f7d227a6",
       "return": "42",
       "stdout": ""
     },
@@ -440,7 +538,7 @@
     {
       "name": "caret-return-guest",
       "path": "play/examples/preview/caret-return-guest.atto",
-      "blob": "549937b67a9a732a213b114b83934a1697ce141b",
+      "blob": "5b1adfd0186cec13bc8958970fb0535f7a61eb6f",
       "return": "42",
       "stdout": ""
     },
@@ -461,7 +559,7 @@
     {
       "name": "borrow-nll-copy-guest",
       "path": "play/examples/preview/borrow-nll-copy-guest.atto",
-      "blob": "b1bfff7a336bc7a64b650334ada5f7d40499641c",
+      "blob": "016e8cfe7d8ff68fff6ce203902b5ecf6ea72218",
       "return": "42",
       "stdout": ""
     }

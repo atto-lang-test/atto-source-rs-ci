@@ -8,11 +8,11 @@ const read = name => readFile(new URL('../examples/preview/' + name + '.atto', i
 const required = {
   'annotations-override': ['@Override', 'pub describe()', 'INVALID:'],
   'result-patterns-typed': ['match<int>', 'Err(error) when', 'on Err()', 'on Ok(value) when', 'on Ok(_)', 'exhaustiveness'],
-  'typed-actor-messaging': ['receives int', 'sends string', 'ActorMail<int>', 'CONTROL', 'INVALID:'],
+  'typed-actor-messaging': ['receives int', 'sends never', 'thermometer.send(-40)', 'ActorMail<int>', 'CONTROL', 'INVALID:'],
   'unary-actor-replies': ['unary http actor', 'respond_with(response)', 'send_back(response)', 'INVALID:'],
-  'channel-operators': ['<< writes', '>> reads', 'c << 42', '(c >>)'],
+  'channel-operators': ['<< writes', '>> reads', 'match c << 42', '(c >>)', 'Result<Option<int>, IoError>', 'on Err(error)', 'match new Channel<int>'],
   'caret-return': ['guard x > 0', '^ Err(', '^ Ok(', 'INVALID:'],
-  'optional-omittable': ['string? name?', 'greet()', 'greet("Atto")', 'INVALID:'],
+  'optional-omittable': ['string? name?', 'name is omitted', 'greet()', 'greet(None)', 'greet(Some("Atto"))', 'INVALID:'],
   'susp-shorthand': ['susp fnc', 'suspends fnc', 'susp |x|', 'INVALID:'],
   'timers-sleep': ['await sleeper(100ms)', 'sleep_blocking(100ms)', 'INVALID:'],
   symbols: ['#ready', '#running', 'Symbol state', 'INVALID:'],
@@ -20,14 +20,14 @@ const required = {
   'collection-factories': ['List.of(', 'Tuple.of(', 'Map.of(', 'Pair.of(', 'Entry.of(', 'Array.of('],
   'local-mutability': ['val mut Cell', 'let mut Cell', 'final int fixed', 'INVALID:'],
   'sealed-classes': ['sealed class', 'non-sealed class', 'INVALID:'],
-  'typeof-operator': ['typeof value', 'typeof! value', 'under review'],
+  'typeof-operator': ['typeof value', 'typeof! value', 'typeof flag'],
   'ffi-aot': ['external fnc', 'ABI', 'AOT', 'INVALID:'],
   'error-traits': ['Throwable', 'Raisable', 'Panicable', 'extends Error', 'INHERIT', 'throws(', 'raises(', 'panics(', 'Fake implements Throwable'],
   'enum-methods': ['define enum', 'is_terminal()', 'INVALID:'],
 };
 
 // Each executable example has an exact guest oracle in the browser profile.
-const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return']);
+const executable = new Set(['susp-shorthand', 'timers-sleep', 'caret-return', 'typeof-operator', 'typed-actor-messaging']);
 
 test('expanded language previews are explicitly unverified and contain documented negative cases', async () => {
   for (const [name, tokens] of Object.entries(required)) {

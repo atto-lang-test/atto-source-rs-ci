@@ -1,12 +1,22 @@
-// DESIGN PATTERN — unverified teaching example
-// Factory Method: Creator delegates construction to a specialized creator.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Factory Method — Create a shipping label with a service-specific transit time.
+// The factory method constructs a product. The client asks that object for its arrival day.
+// Expect 9. Try replacing `dispatch(7)` with `dispatch(10)` to get 12.
 
-define interface Creator as
-  mtd create(): int;
+define class Label as
+  final int transit;
+  constructor(int transit) { self.transit = transit; }
+  pub arrival(int day): int { return day + self.transit; }
 end
-define class AnswerCreator implements Creator as
-  pub create(): int { return 42; }
+define interface Carrier as
+  mtd create(): Label;
 end
-fnc use_creator(Creator creator): int { return creator.create(); }
-pub fnc main(): int { return use_creator(new AnswerCreator()); }
+define class Express implements Carrier as
+  pub create(): Label { return new Label(2); }
+end
+fnc dispatch(int day): int {
+  val creator = new Express();
+  val label = creator.create();
+  return label.arrival(day);
+}
+pub fnc main(): int { return dispatch(7); }

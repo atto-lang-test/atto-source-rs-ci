@@ -109,7 +109,7 @@ The eleven foundational technical papers embed a source-controlled SVG architect
 
 ## Publication and validation receipt
 
-The series is live at [atto-lang.github.io/whitepapers/](https://atto-lang.github.io/whitepapers/). Its initial eleven-paper deployment used commit `28625f0021b003487f02297bf11f8b8d79482e8f`, tree `8cc1783197c1057af931a411aa368caf0185da58`. The post-merge validation and Pages deployment runs are linked in the [editorial audit](AUDIT.md).
+The series is live at [atto-lang.org/whitepapers/](https://atto-lang.org/whitepapers/). Its initial eleven-paper deployment used commit `28625f0021b003487f02297bf11f8b8d79482e8f`, tree `8cc1783197c1057af931a411aa368caf0185da58`. The post-merge validation and Pages deployment runs are linked in the [editorial audit](AUDIT.md).
 
 A public paper is not thereby a backend-conformance result. Feature-level claims require separate source, guest execution, and conformance receipts.
 

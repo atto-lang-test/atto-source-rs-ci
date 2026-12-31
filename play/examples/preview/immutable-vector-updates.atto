@@ -1,5 +1,5 @@
 // SYNTAX PREVIEW — NOT browser-lowered by the pinned public compiler.
-// Bounded scalar copy-producing guest proof: atto-source.rs #493 (not merged).
+// Bounded scalar copy-producing guest proof: atto-source.rs #493.
 // appended/updated return NEW values; neither mutates the original Vector.
 // Structural sharing and arbitrary-length runtime updates are future work.
 pub fnc main(): int {

@@ -48,7 +48,7 @@ define class Foo extends Error as end
 fnc int <- checked_double_begin(int value)
 raises Foo
 begin
-  if value > 3 then
+  if value > 3 do
     raise! new Foo();
   fi
   return value * 2;
@@ -56,7 +56,7 @@ end
 
 fnc int <- checked_double_colon(int value)
 raises Foo ::
-  if value > 3 then
+  if value > 3 do
     raise! new Foo();
   fi
   return value * 2;
@@ -67,13 +67,13 @@ end
 int• bullet_answer(string raw_answer, bool storage_online)
 raises StorageUnavailableError, throws EmptyAnswerError, AnswerFormatError
 begin
-  if raw_answer == "" then
+  if raw_answer == "" do
     throw new EmptyAnswerError("answer must not be empty");
   fi
-  if raw_answer != "42" then
+  if raw_answer != "42" do
     throw new AnswerFormatError("answer must be the decimal text 42");
   fi
-  if !storage_online then
+  if !storage_online do
     raise new StorageUnavailableError("answer storage is offline");
   fi
   return 42;
@@ -84,13 +84,13 @@ end
 fnc int <- arrow_answer(bool permitted, bool timed_out, bool quota_available)
 throws PermissionDeniedError raises RequestTimeoutError, QuotaExceededError
 begin
-  if !permitted then
+  if !permitted do
     throw new PermissionDeniedError("caller cannot read the answer");
   fi
-  if timed_out then
+  if timed_out do
     raise new RequestTimeoutError("answer request exceeded its deadline");
   fi
-  if !quota_available then
+  if !quota_available do
     raise new QuotaExceededError("answer service quota exhausted");
   fi
   return 42;

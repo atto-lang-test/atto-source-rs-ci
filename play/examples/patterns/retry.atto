@@ -1,12 +1,11 @@
-// DESIGN PATTERN — unverified teaching example
-// Bounded retry: Retry a failed operation with a fixed attempt budget; no timing or network claim.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Bounded retry — Calculate total scheduled delay before the third attempt succeeds. No timer runs in this model.
+// A recursive call doubles the delay. The budget check reports exhaustion before another attempt.
+// Expect 30. Try replacing `retry(3, 10, 0)` with `retry(2, 10, 0)` to get -1.
 
-fnc attempt(int n): int { if n < 2 { return -1; } fi return 42; }
-fnc retry(int n, int remaining): int {
-  if remaining eq 0 { return -1; } fi
-  const result = attempt(n);
-  if result eq -1 { return retry(n + 1, remaining - 1); } fi
-  return result;
+fnc retry(int remaining, int delay, int elapsed): int {
+  guard remaining > 0 { return -1; }
+  if elapsed >= 30 do return elapsed; fi
+  return retry(remaining - 1, delay * 2, elapsed + delay);
 }
-pub fnc main(): int { return retry(0, 3); }
+pub fnc main(): int { return retry(3, 10, 0); }

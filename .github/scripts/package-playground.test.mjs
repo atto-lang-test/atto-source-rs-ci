@@ -45,6 +45,11 @@ test('publishes only reviewed assets with a digest manifest', async t => {
 
   const manifest = JSON.parse(await readFile(join(f.outputRoot,'_site/release-manifest.json'),'utf8'));
   assert.deepEqual(manifest,r);
+  for (const file of ['index.html','quiz.js','quiz.css','actor-execution.svg','tenant-security.svg','rebind.svg']) {
+    const path = 'quiz/' + file;
+    assert.ok(Object.hasOwn(manifest.assets, path));
+    assert.deepEqual(await readFile(join(f.outputRoot,'_site',path)), await readFile(new URL('../../'+path,import.meta.url)));
+  }
   await assert.rejects(readFile(join(f.outputRoot,'_site/play/private-notes')),/ENOENT/);
   assert.ok(Object.hasOwn(r.assets, 'whitepapers/11-async-programming-and-structured-concurrency.html'));
   assert.ok(Object.hasOwn(r.assets, 'whitepapers/assets/11-structured-concurrency.svg'));

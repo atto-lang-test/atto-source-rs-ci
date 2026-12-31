@@ -3,7 +3,7 @@ define actor Worker receives int sends int as
   susp receive(ActorMail<int> mail): void {
     // A panic bypasses the worker's normal message handler.
     // The supervisor receives a priority CONTROL notice.
-    if mail.value eq 0 then panic new Error("worker failed"); fi
+    if mail.value eq 0 do panic new Error("worker failed"); fi
   }
 end
 pub susp fnc main(): int {

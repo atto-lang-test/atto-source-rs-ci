@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Thirty-three executable AttoLang showcase programs, compiled and run as WebAssembly in your browser.">
+  <meta name="description" content="64 executable AttoLang showcase programs, compiled and run as WebAssembly in your browser.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="theme-color" content="#0b1020">
   <title>Executable Showcase · AttoLang</title>
@@ -21,7 +21,7 @@
     <div class="intro showcase-intro">
       <div class="eyebrow"><span class="pulse"></span> REAL RUST COMPILER · REAL WASM GUESTS</div>
       <h1>Code that <em>actually runs.</em></h1>
-      <p>These <strong>47 language programs</strong> compile with the exact SHA-pinned Atto Rust/Wasm browser compiler. Choose Compile &amp; execute to load the unchanged Atto source and run the generated guest WebAssembly in a disposable Worker. The output shown here is the expected test oracle, not a prerecorded execution.</p>
+      <p>These <strong>64 language programs</strong> compile with the exact SHA-pinned Atto Rust/Wasm browser compiler. Choose Compile &amp; execute to load the unchanged Atto source and run the generated guest WebAssembly in a disposable Worker. The output shown here is the expected test oracle, not a prerecorded execution.</p>
       <p class="showcase-caveat">This showcase is limited to the pinned browser compiler. It does not establish Java, LLVM, .NET or other backend parity. Unsupported design previews remain separately labeled in the playground and never generate a fake guest.</p>
     </div>
     <section class="showcase-section" aria-labelledby="group-1">
@@ -98,6 +98,90 @@
     <section class="showcase-section" aria-labelledby="group-2">
       <div class="showcase-section-head"><h2 id="group-2">Types, modules &amp; ownership</h2><p>Compiled contracts for types, traits, modules, lexical scope and ownership.</p></div>
       <div class="showcase-grid">
+        <article class="showcase-card">
+          <h3>Validate decimal digits before combining them</h3>
+          <p class="showcase-oracle">Expected main() → <code>42</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/with-refined-integers" href="../?example=preview%2Fwith-refined-integers&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/with-refined-integers.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Check UTF-8 length and ASCII rules</h3>
+          <p class="showcase-oracle">Expected main() → <code>0</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/with-refined-strings" href="../?example=preview%2Fwith-refined-strings&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/with-refined-strings.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Convert temperatures in a typed mailbox</h3>
+          <p class="showcase-oracle">Expected main() → <code>0</code></p>
+          <p class="showcase-output"><span>STDOUT</span> -40 ↵ 32 ↵ 212</p>
+          <div class="showcase-actions"><a data-example="preview/typed-actor-messaging" href="../?example=preview%2Ftyped-actor-messaging&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/typed-actor-messaging.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Divide signed integers with checked arithmetic</h3>
+          <p class="showcase-oracle">Expected main() → <code>42</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/checked-arithmetic-division" href="../?example=preview%2Fchecked-arithmetic-division&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/checked-arithmetic-division.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Keep two actor counters independent</h3>
+          <p class="showcase-oracle">Expected main() → <code>0</code></p>
+          <p class="showcase-output"><span>STDOUT</span> 1 ↵ 10 ↵ 3 ↵ 30</p>
+          <div class="showcase-actions"><a data-example="preview/actor-isolation" href="../?example=preview%2Factor-isolation&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/actor-isolation.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Send boolean messages to an indicator</h3>
+          <p class="showcase-oracle">Expected main() → <code>0</code></p>
+          <p class="showcase-output"><span>STDOUT</span> on ↵ off</p>
+          <div class="showcase-actions"><a data-example="preview/typed-messages" href="../?example=preview%2Ftyped-messages&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/typed-messages.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Reverse a header with core byte lanes</h3>
+          <p class="showcase-oracle">Expected main() → <code>2018915346</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/binary-data" href="../?example=preview%2Fbinary-data&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/binary-data.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Borrow a parcel before handing it off</h3>
+          <p class="showcase-oracle">Expected main() → <code>3</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/ownership" href="../?example=preview%2Fownership&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/ownership.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Propagate a digit error with ?</h3>
+          <p class="showcase-oracle">Expected main() → <code>42</code></p>
+          <p class="showcase-output"><span>STDOUT</span> invalid digit</p>
+          <div class="showcase-actions"><a data-example="preview/error-propagation" href="../?example=preview%2Ferror-propagation&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/error-propagation.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Copy a scalar and clone a flat object</h3>
+          <p class="showcase-oracle">Expected main() → <code>42</code></p>
+          <p class="showcase-output"><span>STDOUT</span> original ↵ different</p>
+          <div class="showcase-actions"><a data-example="preview/copy-deep-copy" href="../?example=preview%2Fcopy-deep-copy&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/copy-deep-copy.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Freeze and share a port snapshot</h3>
+          <p class="showcase-oracle">Expected main() → <code>8080</code></p>
+          <p class="showcase-output"><span>STDOUT</span> 9000</p>
+          <div class="showcase-actions"><a data-example="preview/freeze-share" href="../?example=preview%2Ffreeze-share&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/freeze-share.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Borrow, clone and move a profile</h3>
+          <p class="showcase-oracle">Expected main() → <code>19</code></p>
+          <p class="showcase-output"><span>STDOUT</span> AdaAda ↵ Lin ↵ Grace</p>
+          <div class="showcase-actions"><a data-example="preview/ownership-bang-operators" href="../?example=preview%2Fownership-bang-operators&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/ownership-bang-operators.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Static return types with typeof</h3>
+          <p class="showcase-oracle">Expected main() → <code>42</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/typeof-operator" href="../?example=preview%2Ftypeof-operator&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/typeof-operator.atto">View Atto source</a></div>
+        </article>
+        <article class="showcase-card">
+          <h3>Check an upload with core, alloc and std</h3>
+          <p class="showcase-oracle">Expected main() → <code>9</code></p>
+          <p class="showcase-output"><span>STDOUT</span> No output</p>
+          <div class="showcase-actions"><a data-example="preview/core-alloc-stdlib" href="../?example=preview%2Fcore-alloc-stdlib&amp;run=1">Compile &amp; execute</a><a href="../examples/preview/core-alloc-stdlib.atto">View Atto source</a></div>
+        </article>
         <article class="showcase-card">
           <h3>Bitwise integer masks and shifts</h3>
           <p class="showcase-oracle">Expected main() → <code>188</code></p>

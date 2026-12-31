@@ -1,7 +1,12 @@
-// DESIGN PATTERN — unverified teaching example
-// Extension: Add a secondary operation around an unchanged core result.
-// Intended return: 42. Pinned browser compiler support is not yet established.
+// DESIGN PATTERN — pinned browser guest
+// Extension — Add a weekend premium to a base hourly wage without changing payroll calculation.
+// A wrapper stores the base pay. A boolean parameter enables the extra half rate.
+// Expect 120. Try replacing `pay(4, true)` with `pay(4, false)` to get 80.
 
-fnc core(int n): int { return n * 2; }
-fnc extended(int n): int { const result = core(n); return result + 2; }
-pub fnc main(): int { return extended(20); }
+fnc basePay(int hours): int { return hours * 20; }
+fnc pay(int hours, bool weekend): int {
+  val base = basePay(hours);
+  if weekend do return base + base / 2; fi
+  return base;
+}
+pub fnc main(): int { return pay(4, true); }

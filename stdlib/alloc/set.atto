@@ -102,27 +102,27 @@ define pub class BoundedIntSet as
         if !result.insert(i) do throw! new Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
-    return result;
+    return take! result;
   }
 
   pub union(borrow! BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 0);
-    return result;
+    return take! result;
   }
 
   pub intersection(borrow! BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 1);
-    return result;
+    return take! result;
   }
 
   pub difference(borrow! BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 2);
-    return result;
+    return take! result;
   }
 
   pub symmetric_difference_across_domains(borrow! BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 3);
-    return result;
+    return take! result;
   }
 
   // All binary operations require identical domains; a mismatch causes no
@@ -191,7 +191,7 @@ define pub class BoundedIntSet as
         if !result.insert(i) do throw! new Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
-    return result;
+    return take! result;
   }
 
   pub is_subset_of(borrow! BoundedIntSet other): bool {
@@ -331,7 +331,7 @@ define pub class IntHashSet as
       fi
     done
     if result.len() neq required do throw! new Error("alloc/set: inconsistent hash set cardinality"); fi
-    return result;
+    return take! result;
   }
 
   // Retain at least the greater input capacity when possible, but never

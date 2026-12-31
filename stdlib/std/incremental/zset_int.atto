@@ -7,7 +7,7 @@
 import module zset_weights from "atto.std/zset_weights";
 
 define module zset_int as
-  pub fnc apply_batch(borrow Array<int> base, borrow Array<int> delta,
+  pub fnc apply_batch(Array<int> base, Array<int> delta,
       int max_keys): Result<Array<int>, String> {
     if max_keys < 0 || max_keys > 4096; do
       return Err("zset invalid output key budget");
@@ -87,6 +87,6 @@ define module zset_int as
     done
     // Error exits must release local output by ownership-based cleanup.
     // Only success transfers the independently owned collection to caller.
-    return Ok(rt take output);
+    return Ok(take! output);
   }
 end

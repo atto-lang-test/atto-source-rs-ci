@@ -20,6 +20,7 @@ on:
       - 'contracts/stdlib-profiles-v1/**'
       - 'contracts/library-layers-v1.json'
       - 'tests/stdlib_profiles.rs'
+      - 'tests/stdlib_ownership_spelling.rs'
       - 'tools/atto-stdlib/**'
       - 'tools/atto-guests/**'
       - 'contracts/stdlib-guests-v1/**'
@@ -74,6 +75,10 @@ jobs:
         run: |
           rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/atto-stdlib-profiles
           /tmp/atto-stdlib-profiles
+      - name: Ownership words in shared sources (Rust, host-only, NOT Atto guest)
+        run: |
+          rustc --edition=2021 --test -D warnings tests/stdlib_ownership_spelling.rs -o /tmp/atto-ownership-spelling
+          /tmp/atto-ownership-spelling
       - name: Profile-aware vendoring and immutable source lock regressions
         run: |
           set -euo pipefail

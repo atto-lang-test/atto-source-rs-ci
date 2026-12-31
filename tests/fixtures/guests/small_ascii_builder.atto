@@ -6,7 +6,7 @@ pub fnc main(): int {
   if text.byte_len() != 0 || text.byte_at(0) != -1 do return 2; fi
   if text.append(-1) || text.append(128) || text.byte_len() != 0 do return 3; fi
   // Zero bytes count, at the start as well as in the middle, and 127 is the largest value.
-  val octets = arr[0, 127, 65, 0, 1, 126, 0];
+  val Array<int> octets = [0, 127, 65, 0, 1, 126, 0];
   for (let int index = 0; index < 7; set index <- index + 1) do
     if !text.append(octets.get(index)) || text.byte_len() != index + 1 do return 4; fi
     for (let int at = 0; at <= index; set at <- at + 1) do

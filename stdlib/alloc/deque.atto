@@ -94,7 +94,7 @@ define module deque as
           next.add(0);
         fi
       }
-      self.data = next;
+      self.data = take! next;
       self.head = 0;
       self.limit = new_capacity;
       return true;

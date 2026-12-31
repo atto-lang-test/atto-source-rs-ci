@@ -4,7 +4,7 @@ import module byte_region from "atto.alloc/byte_region";
 import module byte_bounds from "atto.core/byte_bounds";
 import module string_builder from "atto.alloc/string_builder";
 
-pub fnc write_buffer(borrow string_builder.StringBuilder src, borrow mut buffer.ByteBuffer dest, int offset) -> int throws Error {
+pub fnc write_buffer(string_builder.StringBuilder src, mut buffer.ByteBuffer dest, int offset) -> int throws Error {
   val int count = src.byte_len();
   if byte_bounds.byte_range_valid(dest.length(), offset, count) == false do
     throw BufferBoundsError("short output buffer");
@@ -19,7 +19,7 @@ pub fnc write_buffer(borrow string_builder.StringBuilder src, borrow mut buffer.
 
 // ByteBuffer keeps its region private. Stage only the requested slice until
 // the public buffer ABI offers a checked, scoped read loan.
-pub fnc append_buffer(borrow mut string_builder.StringBuilder dest, borrow buffer.ByteBuffer src, int offset, int count) -> void throws Error {
+pub fnc append_buffer(mut string_builder.StringBuilder dest, buffer.ByteBuffer src, int offset, int count) -> void throws Error {
   if byte_bounds.byte_range_valid(src.length(), offset, count) == false do
     throw BufferBoundsError("invalid buffer slice");
   fi

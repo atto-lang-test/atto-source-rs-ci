@@ -24,9 +24,10 @@ pub fnc main(): int {
   if twin_second.slot != other.slot || twin_second.generation != other.generation do return 11; fi
   if slots.contains(borrow! twin_second) || twin.contains(borrow! other) do return 12; fi
   if slots.replace(borrow! twin_second, 123) || slots.remove(borrow! twin_second).is_ok() do return 13; fi
-  let slab.Handle forged = new slab.Handle(new slab.OwnerToken(), 17, other.slot, other.generation);
+  let slab.Handle forged = new slab.Handle(share! new slab.OwnerToken(), 17, other.slot, other.generation);
   if slots.contains(borrow! forged) || slots.read(borrow! forged).is_ok() do return 14; fi
-  if forged.matches_owner(new slab.OwnerToken()) do return 15; fi
+  val Shared<slab.OwnerToken> stranger = share! new slab.OwnerToken();
+  if forged.matches_owner(borrow! stranger) do return 15; fi
   if twin.read(borrow! twin_first).unwrap() != 3 || slots.read(borrow! other).unwrap() != 12 do return 16; fi
   slots.clear();
   if slots.size() != 0 || slots.contains(borrow! again) || slots.contains(borrow! other) do return 17; fi

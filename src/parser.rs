@@ -6722,6 +6722,10 @@ impl Parser {
                 !arms.is_empty()
                     && arms.iter_mut().all(|(_, branch)| Self::ascribe_typed_match_arm(branch, ty))
                     && Self::ascribe_typed_match_arm(other, ty),
+            // A nested value match: every arm returns its own checked value.
+            Stmt::Match { arms, .. } =>
+                !arms.is_empty()
+                    && arms.iter_mut().all(|arm| Self::ascribe_typed_match_arm(&mut arm.body, ty)),
             _ => false,
         }
     }
@@ -6749,18 +6753,64 @@ impl Parser {
         }
     }
 
+    /// An optional static result clause of one value arm, before its arrow:
+    /// `: T`, `(: T)` or `(=> T)`. It is checked exactly and never converts.
+    fn parse_match_arm_result(&mut self) -> R<Option<Type>> {
+        let grouped = self.at_grouped_result_clause();
+        if grouped {
+            self.advance();
+            self.advance();
+        } else if !self.eat(&Tok::Colon) {
+            return Ok(None);
+        }
+        let ty = self.parse_match_result_type()?;
+        if grouped { self.expect(Tok::RParen, "')' after arm result clause")?; }
+        Ok(Some(ty))
+    }
+
+    /// No call or grouped expression can start with `:` or `=>`.
+    fn at_grouped_result_clause(&self) -> bool {
+        *self.peek() == Tok::LParen && matches!(self.peek_at(1), Tok::Colon | Tok::FatArrow)
+    }
+
+    fn parse_match_result_type(&mut self) -> R<Type> {
+        let at = self.pos();
+        let ty = self.parse_type()?;
+        if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+            return Err(unsupported(at, "typed match result outside primitive profile"));
+        }
+        Ok(ty)
+    }
+
+    /// Each arm has at most one result clause, wherever it is written.
+    fn set_match_arm_result(&self, current: &mut Option<Type>, next: Option<Type>) -> R<()> {
+        if next.is_some() && current.is_some() {
+            return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate value arm result annotation"));
+        }
+        if next.is_some() { *current = next; }
+        Ok(())
+    }
+
+    /// `-> <T> value` and `-> value as <T>`.
+    fn parse_match_arm_angle_result(&mut self, trailing: bool) -> R<Option<Type>> {
+        let here = if trailing { self.is_word("as") && *self.peek_at(1) == Tok::Lt }
+            else { *self.peek() == Tok::Lt };
+        if !here { return Ok(None); }
+        if trailing { self.advance(); }
+        self.advance();
+        let ty = self.parse_match_result_type()?;
+        self.expect(Tok::Gt, "'>' after arm result type")?;
+        Ok(Some(ty))
+    }
+
     fn parse_return_match(&mut self, pos: Pos, callable: bool) -> R<Stmt> {
         let switch = self.eat_word("switch");
         if !switch { self.expect_word("match")?; }
         // Restricted return-position typed match: use the existing exact,
         // non-converting type ascription on every value arm.
         let result_type = if self.eat(&Tok::Lt) {
-            let at = self.pos();
-            let ty = self.parse_type()?;
+            let ty = self.parse_match_result_type()?;
             self.expect(Tok::Gt, "'>' after match result type")?;
-            if !matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
-                return Err(unsupported(at, "typed match result outside primitive profile"));
-            }
             Some(ty)
         } else { None };
         if switch && result_type.is_none() {
@@ -6841,32 +6891,47 @@ impl Parser {
             // The guard sees a pattern binding only after that pattern
             // matches. A guarded catch-all does not prove exhaustiveness.
             // The existing match type checker enforces these properties.
+            let mut arm_result = self.parse_match_arm_result()?;
             let guard = if self.eat_word("when") {
                 if constraint.is_some() {
                     return Err(unsupported(self.pos(), "additional guard on constrained payload capture"));
                 }
-                Some(self.parse_expr()?)
+                // An outer ':' after the guard starts the arm's result clause.
+                let saved = std::mem::replace(&mut self.ascription_colon, false);
+                let guard = self.parse_expr();
+                self.ascription_colon = saved;
+                Some(guard?)
             } else { constraint };
+            let after_guard = self.parse_match_arm_result()?;
+            self.set_match_arm_result(&mut arm_result, after_guard)?;
             self.expect(Tok::Arrow, "'->' in a return match arm")?;
+            let after_arrow = self.parse_match_arm_angle_result(false)?;
+            self.set_match_arm_result(&mut arm_result, after_arrow)?;
             let braced = *self.peek() == Tok::LBrace;
             let body = if braced {
                 let mut body = self.parse_block()?;
-                if let Some(ty) = result_type {
+                let trailing = self.parse_match_arm_angle_result(true)?;
+                self.set_match_arm_result(&mut arm_result, trailing)?;
+                // The arm's own type is checked first, then the header's.
+                for ty in [arm_result, result_type].into_iter().flatten() {
                     if !Self::ascribe_typed_match_arm(&mut body, ty) {
                         return Err(Diagnostic::new(apos, "E_RETURN",
                             "braced typed match arm must produce a value on every admitted normal path"));
                     }
-                } else if !(if callable { Self::return_match_arm_has_result(&body) }
+                }
+                if arm_result.is_none() && result_type.is_none() && !(if callable { Self::return_match_arm_has_result(&body) }
                     else { guard_failure_exits(&body) }) {
                     return Err(Diagnostic::new(apos, "E_RETURN",
                         "braced return match arm must produce a value on every normal path"));
                 }
                 body
             } else {
-                let value = self.parse_expr()?;
-                let value = if let Some(ty) = result_type {
-                    Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos }
-                } else { value };
+                let mut value = self.parse_expr_with_result_boundary(true)?;
+                let trailing = self.parse_match_arm_angle_result(true)?;
+                self.set_match_arm_result(&mut arm_result, trailing)?;
+                for ty in [arm_result, result_type].into_iter().flatten() {
+                    value = Expr { kind: ExprKind::Ascribe(Box::new(value), ty, false), pos: apos };
+                }
                 vec![Stmt::Return(Some(value), apos)]
             };
             intervals.push(interval);
@@ -6876,6 +6941,9 @@ impl Parser {
                 body,
                 pos: apos,
             });
+            if self.is_word("as") && *self.peek_at(1) == Tok::Lt {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX", "duplicate value arm result annotation"));
+            }
             // Expression arms require comma separators. Braced arms are
             // self-delimiting, including before another 'on' or 'default'.
             // A trailing comma is permitted in either form.
@@ -7586,7 +7654,7 @@ impl Parser {
                 }
                 "None" => {
                     self.advance();
-                    if *self.peek() == Tok::LParen {
+                    if *self.peek() == Tok::LParen && !self.at_grouped_result_clause() {
                         return Err(Diagnostic::new(self.pos(), "E_ARITY",
                             "None is a zero-payload variant; write 'on None'"));
                     }
@@ -9172,7 +9240,7 @@ impl Parser {
         let mut e = self.parse_primary()?;
         loop {
             match self.peek() {
-                Tok::LParen => {
+                Tok::LParen if !self.at_grouped_result_clause() => {
                     let name = match &e.kind {
                         ExprKind::Var(n) => n.clone(),
                         _ => return Err(unsupported(self.pos(), "calling a computed value")),
@@ -9182,7 +9250,7 @@ impl Parser {
                         kind: ExprKind::Call(name, args),
                         pos,
                     };
-                    if matches!(self.peek(), Tok::LParen) {
+                    if matches!(self.peek(), Tok::LParen) && !self.at_grouped_result_clause() {
                         return Err(unsupported(self.pos(), "calling a computed value"));
                     }
                 }
@@ -9241,7 +9309,7 @@ impl Parser {
                     self.advance();
                     self.grow(1)?;
                     *chain += 1;
-                    if *self.peek() == Tok::LParen {
+                    if *self.peek() == Tok::LParen && !self.at_grouped_result_clause() {
                         let args = if member == "apply" && self.immediate_apply_tuple_ahead(1) {
                             self.advance();
                             self.parse_immediate_apply_tuple()?

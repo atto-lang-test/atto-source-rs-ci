@@ -14,8 +14,11 @@ PROGRAMS = Path(__file__).resolve().parent / "fixtures/mail-actors-v1"
 LONG = "abcdefghijklmnopqrstuvwxyz0123456789-é"
 # name: (exit code, lines in order, or a tuple in any order when actors may interleave)
 EXPECTED = {
+    "attached-initializer": (0, ["1"]),
     "attached-state": (0, ["1", "3"]),
     "bounded-mailbox": (0, ["refused some"]),
+    "cancelled-requests": (0, ["still serving"]),
+    "cancelled-record-requests": (0, ["still serving"]),
     "critical-read-write": (0, ("5", "7")),
     "many-actors": (0, ["full"] * 100),
     "methods-and-fifo": (0, ["0", "1", "2", "3"]),
@@ -84,7 +87,8 @@ def main():
             code, text, obj = compile(PROGRAMS / "pass" / f"{name}.atto", name)
             assert code == 0, f"{name}: {text}"
             subprocess.run(["bash", args.native_builder, obj, work / name], check=True, stdout=subprocess.DEVNULL,
-                           env={**os.environ, "SANITIZE": "1" if args.sanitize else "0"})
+                           env={**os.environ, "SANITIZE": "1" if args.sanitize else "0",
+                                "ATTO_RUNTIME_OBJECTS": str(work / "runtime")})
 
         def run(case):
             name, carriers = case
@@ -98,7 +102,9 @@ def main():
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             list(pool.map(reject, REJECTED))
-            list(pool.map(build, EXPECTED))
+            names = list(EXPECTED)
+            build(names[0])  # compiles the shared runtime objects
+            list(pool.map(build, names[1:]))
             cases = [(name, carriers) for name in EXPECTED for carriers in args.carriers.split(",")]
             list(pool.map(run, cases * args.rounds))
     print(f"ATTO_NATIVE_MAIL_ACTORS_PASS backend={args.backend} programs={len(EXPECTED)} rejected={len(REJECTED)} "

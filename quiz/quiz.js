@@ -332,13 +332,20 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which tasks become simpler when each actor owns its heap?",
-    correct: ["Tracking mutable aliases within an actor", "Reclaiming private memory at retirement"],
-    alternatives: ["Reclaiming another live actor’s allocations", "Validating a remote message’s wire format"],
-    hint: "What can the runtime discard when one incarnation ends?",
-    explanation: "Keeping mutable references local narrows ownership analysis and lets the runtime reclaim an actor’s private allocations together.",
-    diagram: `- **Actor A** → _retire safely_ → release heap A
-- **Actor B** → _continue_ → retain heap B`
+    prompt: "An Atto store creates a Cart actor for each shopper. Each Cart actor keeps its list of items in its own private heap. How does that help the compiler and runtime manage memory?",
+    correct: [
+      "The compiler can check for conflicting writes to one cart’s list without searching other actors’ heaps for references to that list",
+      "Once a Cart actor has safely stopped and cleanup is complete, the runtime can release its whole heap while other carts keep running"
+    ],
+    alternatives: [
+      "The runtime can clear the entire Cart heap after each message because the handler has finished",
+      "Two handlers in the same Cart actor can safely update the same list at the same time without coordinating their writes"
+    ],
+    hint: "After Cart handles AddItem, what needs to survive until the next message? Which handlers can still change that list?",
+    explanation: "A private heap keeps other actors from changing Cart’s list directly. The compiler still has to check for conflicting access inside Cart, where two handlers might try to update the same list. The list must survive between messages so the shopper can keep adding items. Once Cart shuts down safely, the runtime can release its heap without waiting for other shoppers to finish.",
+    diagram: `- **AddItem finishes** → _keep the cart alive_ → items remain for the next message
+- **Two handlers in one cart** → _both update the list_ → writes need coordination
+- **One cart shuts down** → _finish cleanup_ → release only that cart’s heap`
   },
   {
     level: "Easy",

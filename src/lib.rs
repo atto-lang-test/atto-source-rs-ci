@@ -1855,9 +1855,13 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // counters. Generator and task bodies have separate IR with no probes (or
     // index facts), so admitting them would silently hide whole functions.
     if coverage_export::enabled() && (output != WasmOutput::Plain || javascript
-        || !typed.generators.is_empty() || !typed.tasks.is_empty()
-        || typed.task_main || coverage_export::emission_plan(typed.globals.len()).is_none()) {
+        || !typed.generators.is_empty() || !typed.tasks.is_empty() || typed.task_main) {
         return Err(coverage_unsupported());
+    }
+    // Not a limit of the profile: say so, or the bug reads as "unsupported".
+    if coverage_export::enabled() && coverage_export::emission_plan(typed.globals.len()).is_none() {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_INVENTORY",
+            "the compiler's own coverage sites are inconsistent for this program (compiler bug); nothing was emitted"));
     }
     coverage_export::admit();
     let mut bytes = match output {

@@ -6,8 +6,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// A record store that aborts on a wrong handle, type, shape or field, and the
-/// text calls that a program without text still opens and closes.
+/// A record store that aborts on a wrong handle, type, shape or field, a small
+/// array store, and the text calls that a program without text still opens and
+/// closes.
 const HOST: &str = r#"
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,35 @@ int64_t ores_string_concat(void) { abort(); }
 int64_t ores_string_equal(int64_t left, int64_t right) { return texts[left - 1][0] == texts[right - 1][0]; }
 int64_t ores_string_starts_with(void) { abort(); }
 int64_t ores_string_replace_literal(void) { abort(); }
+static int64_t arrays[64][64], sizes[64], arrays_used;
+static int64_t array(int64_t handle) {
+    if (handle < 1 || handle > arrays_used) abort();
+    return handle - 1;
+}
+int32_t oreslang_int_array_try_region_open(void **region) { static int one; *region = &one; return 0; }
+void oreslang_int_array_region_close(void *region) { (void)region; }
+int32_t oreslang_int_array_try_new(void *region, int64_t *out) {
+    (void)region;
+    if (arrays_used == 64) abort();
+    *out = ++arrays_used; return 0;
+}
+int32_t oreslang_int_array_try_add(void *region, int64_t handle, int64_t value) {
+    int64_t at = array(handle); (void)region;
+    if (sizes[at] == 64) abort();
+    arrays[at][sizes[at]++] = value; return 0;
+}
+int64_t oreslang_int_array_length(void *region, int64_t handle) { (void)region; return sizes[array(handle)]; }
+int32_t oreslang_int_array_try_get_copy(void *region, int64_t handle, int64_t index, int64_t *out) {
+    int64_t at = array(handle); (void)region;
+    if (index < 0 || index >= sizes[at]) return 0;
+    *out = arrays[at][index]; return 1;
+}
+void oreslang_int_array_set(void *region, int64_t handle, int64_t index, int64_t value) {
+    int64_t at = array(handle); (void)region;
+    if (index < 0 || index >= sizes[at]) abort();
+    arrays[at][index] = value;
+}
+void oreslang_int_array_drop(void *region, int64_t handle) { (void)region; array(handle); }
 int32_t oreslang_nominal_entry_v1(int64_t *);
 int main(void) {
     int64_t value = -77;
@@ -75,7 +105,7 @@ int main(void) {
 fn scratch() -> std::path::PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let directory = std::env::temp_dir().join(format!(
-        "atto-option-match-{}-{}",
+        "atto-nominal-guest-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

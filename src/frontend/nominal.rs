@@ -125,9 +125,11 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
             }
         } else if source[at..].starts_with(">>>") || source[at..].starts_with("<<<") {
             at += 3;
-        } else if ["->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>", "^^"]
-            .iter()
-            .any(|op| source[at..].starts_with(op))
+        } else if [
+            "->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>", "^^",
+        ]
+        .iter()
+        .any(|op| source[at..].starts_with(op))
         {
             at += 2;
         } else if b"(){}[]:;,<>.+-*/!?=^|&#~".contains(&bytes[at]) {
@@ -2732,7 +2734,12 @@ impl Declarations {
     /// An `Option` or `Result` holding only plain values. Its record never
     /// changes after construction, so any number of names may share it.
     fn copy_sum(&self, ty: Ty) -> bool {
-        let copy = |ty: Ty| matches!(ty, Ty::Int | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_));
+        let copy = |ty: Ty| {
+            matches!(
+                ty,
+                Ty::Int | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+            )
+        };
         match ty {
             Ty::Option(index) => copy(self.option_types.borrow()[index]),
             Ty::Result(index) => {
@@ -4774,6 +4781,18 @@ impl Checker<'_> {
                 ),
             ));
         }
+        if let (Expr::List(items), Some(ty @ Ty::Array(kind))) = (expr, expected) {
+            let element = self.declarations.array_element(kind);
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(
+                    self.expression_expected(scope, item, Some(element))?
+                        .expect(element, element.owner())?,
+                );
+            }
+            self.uses_arrays = true;
+            return Ok(TypedValue::owned(ty, Value::ArrayNew(values)));
+        }
         if let Expr::Match(result, subject, arms) = expr {
             let result = match result {
                 Some(ty) => Some(self.declarations.resolve_type(self.signature.unit, ty)?),
@@ -5241,7 +5260,7 @@ impl Checker<'_> {
             Expr::TryChannelWrite(channel, value) => {
                 return self.cli_try_channel_write(scope, channel, value);
             }
-            Expr::List(_) => return Err(error("contextual descriptor list required")),
+            Expr::List(_) => return Err(error("a list literal needs a declared Array type here")),
             Expr::Lambda(..) | Expr::NamedArg(..) | Expr::Symbol(..) => {
                 return Err(error("contextual stream factory argument required"));
             }
@@ -7109,7 +7128,7 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| Self::expression_may_use(argument, name))
             }
-            Expr::New(_, arguments) => arguments
+            Expr::New(_, arguments) | Expr::List(arguments) => arguments
                 .iter()
                 .any(|argument| Self::expression_may_use(argument, name)),
             Expr::Choose(condition, yes, no) => [condition, yes, no]

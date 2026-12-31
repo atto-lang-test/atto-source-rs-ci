@@ -24,6 +24,9 @@ int main(void) {
     return 0;
 }
 C
+# Text to code points lives in its own file in newer runtimes.
+codec=$runtime/NativeStringArrayCodec.c
+[ -f "$codec" ] || codec=
 ${CC:-cc} -O1 -pthread -I "$runtime/.." -I "$runtime/../.." "$work/host.c" "$work/guest.o" \
     "$runtime/NativeRecordRegion.c" "$runtime/NativeIntArrayRegion.c" \
-    "$runtime/NativeStringRegion.c" -o "$3"
+    "$runtime/NativeStringRegion.c" ${codec:+"$codec"} -o "$3"

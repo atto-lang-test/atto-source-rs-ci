@@ -264,6 +264,23 @@ pub(crate) struct RegistryProvider {
     pub function_tokens: Vec<Token>,
 }
 
+/// Whether every top-level `define` in a file declares a constant.
+pub(crate) fn defines_only_constants(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    tokens.iter().enumerate().all(|(i, t)| {
+        match &t.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth = depth.saturating_sub(1),
+            Tok::Ident(s) if depth == 0 && s == "define" => {
+                let next = if word(tokens, i + 1, "pub") { i + 2 } else { i + 1 };
+                return word(tokens, next, "const");
+            }
+            _ => {}
+        }
+        true
+    })
+}
+
 /// Select the mixed-provider lane only when a top-level define is present.
 /// The existing direct-function lane retains its original behavior otherwise.
 pub(crate) fn registry_provider(tokens: &[Token], start: usize) -> R<Option<RegistryProvider>> {

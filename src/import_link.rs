@@ -427,7 +427,13 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             let lexed = lexer::lex(&text)?;
             reject_forged_names(&lexed)?;
             let normalized = crate::namespace::normalize(&lexed, Some(&imp.path))?;
-            let (toks, constants) = match crate::const_import_link::registry_provider(&normalized, 0)? {
+            // Any other definition keeps the direct-function check and its diagnostics.
+            let provider = if crate::const_import_link::defines_only_constants(&normalized) {
+                crate::const_import_link::registry_provider(&normalized, 0)?
+            } else {
+                None
+            };
+            let (toks, constants) = match provider {
                 Some(provider) => (provider.function_tokens, provider.literals.into_iter()
                     .map(|(name, (public, _))| (name, public)).collect()),
                 None => (imported_function_tokens(&normalized, &imp.path)?, BTreeMap::new()),

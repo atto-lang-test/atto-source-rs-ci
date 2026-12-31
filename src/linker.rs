@@ -843,7 +843,7 @@ fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_pac
         return Err(err(
             imp.pos,
             "E_VISIBILITY",
-            "pub[pkg] module cannot be imported by a different package",
+            "a module that is not public cannot be imported by a different package",
         ));
     }
     Ok(())
@@ -955,10 +955,8 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
     visibility_lower::resolve_exports_with_modules(&mut visible.exports, &parsed, &lowered.modules)?;
     let module = &lowered.modules[0];
     let allowed = visible.exports.iter().find(|e| e.name == imp.name);
-    let exported = allowed.is_some() || module.inline_public;
-    if !exported {
-        return Err(err(imp.pos, "E_VISIBILITY", "imported module is not exported"));
-    }
+    // A module that is neither `pub` nor exported belongs to its package, like
+    // `pub[pkg]`: another file of the package may import it.
     let public = module.inline_public || allowed.is_some_and(|e| e.visibility == visibility_lower::Visibility::Public);
     check_import_visibility(imp, public, dependency.package, entry_package)?;
     let cache_key = unit_memo::module_key(&hdr.body, &imp.name);

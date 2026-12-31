@@ -44,6 +44,9 @@ fn range(e: &Expr, env: &Env) -> Result<Range, String> {
             .copied()
             .ok_or_else(|| "unvalidated i32 name".into()),
         Expr::Call { .. } => Err("guarded i32 calls unsupported".into()),
+        Expr::Bool(_) | Expr::Equals(_, _) | Expr::Conditional { .. } => {
+            Err("guarded i32 typed conditional expressions unsupported".into())
+        }
         Expr::Negate(x) => {
             let a = range(x, env)?;
             Range::checked(-a.hi, -a.lo)

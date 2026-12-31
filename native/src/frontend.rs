@@ -44,6 +44,13 @@ pub struct Local {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Integer(i64),
+    Bool(bool),
+    Equals(Box<Expr>, Box<Expr>),
+    Conditional {
+        condition: Box<Expr>,
+        when_true: Box<Expr>,
+        when_false: Box<Expr>,
+    },
     Name(String),
     Call { name: String, args: Vec<Expr> },
     Add(Box<Expr>, Box<Expr>),
@@ -114,6 +121,10 @@ enum Kind {
     ReturnFirstBullet,
     #[token(".")]
     Dot,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
     #[token("const")]
     Const,
     #[token("val")]
@@ -138,8 +149,12 @@ enum Kind {
     Semicolon,
     #[token(":")]
     Colon,
+    #[token("==")]
+    EqualEqual,
     #[token("=")]
     Equals,
+    #[token("?")]
+    Question,
     #[token(",")]
     Comma,
     #[token("+")]
@@ -286,6 +301,7 @@ pub const MAX_PAREN_NESTING: usize = 64;
 /// Bound recursive primary parsing and left-associated AST depth.
 pub const MAX_PRIMARY_DEPTH: usize = 128;
 pub const MAX_INFIX_OPERATORS: usize = 256;
+pub const MAX_EXPRESSION_DEPTH: usize = 96;
 
 /// Execution-domain words reserved by every Oreslang backend (Java and LLVM
 /// reject them as identifiers too).
@@ -594,6 +610,7 @@ fn parse_scalar(
         guarded,
         explicit_ssa,
         guard: None,
+        expression_depth: 0,
     };
     let mut functions = Vec::new();
     let mut directives = Vec::new();
@@ -666,6 +683,7 @@ struct Parser {
     guarded: bool,
     explicit_ssa: bool,
     guard: Option<Guard>,
+    expression_depth: usize,
 }
 impl Parser {
     fn peek(&self) -> Option<Kind> {
@@ -1184,6 +1202,20 @@ impl Parser {
                 Self::ssa_reads(b, current, offset)?;
             }
             Expr::Negate(a) => Self::ssa_reads(a, current, offset)?,
+            Expr::Bool(_) => {}
+            Expr::Equals(a, b) => {
+                Self::ssa_reads(a, current, offset)?;
+                Self::ssa_reads(b, current, offset)?;
+            }
+            Expr::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                Self::ssa_reads(condition, current, offset)?;
+                Self::ssa_reads(when_true, current, offset)?;
+                Self::ssa_reads(when_false, current, offset)?;
+            }
         }
         Ok(())
     }
@@ -1307,6 +1339,42 @@ impl Parser {
         Ok(())
     }
     fn expression(&mut self) -> Result<Expr, ParseError> {
+        if self.expression_depth >= MAX_EXPRESSION_DEPTH {
+            return Err(ParseError {
+                offset: self.pos(),
+                class: "resource_limit",
+                message: "nested expression depth exceeds prototype limit".into(),
+            });
+        }
+        self.expression_depth += 1;
+        let result = self.conditional();
+        self.expression_depth -= 1;
+        result
+    }
+    fn conditional(&mut self) -> Result<Expr, ParseError> {
+        let condition = self.equality()?;
+        if self.peek() != Some(Kind::Question) {
+            return Ok(condition);
+        }
+        self.expect(Kind::Question)?;
+        let when_true = self.expression()?;
+        self.expect(Kind::Colon)?;
+        let when_false = self.expression()?;
+        Ok(Expr::Conditional {
+            condition: Box::new(condition),
+            when_true: Box::new(when_true),
+            when_false: Box::new(when_false),
+        })
+    }
+    fn equality(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.sum()?;
+        while self.peek() == Some(Kind::EqualEqual) {
+            self.expect(Kind::EqualEqual)?;
+            lhs = Expr::Equals(Box::new(lhs), Box::new(self.sum()?));
+        }
+        Ok(lhs)
+    }
+    fn sum(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.product()?;
         loop {
             lhs = match self.peek() {
@@ -1357,6 +1425,14 @@ impl Parser {
             Some(Kind::Plus) => {
                 self.expect(Kind::Plus)?;
                 self.primary()
+            }
+            Some(Kind::True) => {
+                self.expect(Kind::True)?;
+                Ok(Expr::Bool(true))
+            }
+            Some(Kind::False) => {
+                self.expect(Kind::False)?;
+                Ok(Expr::Bool(false))
             }
             Some(Kind::Number) => {
                 let t = self.expect(Kind::Number)?;
@@ -1465,6 +1541,20 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ternary_lexer_unicode_line_comments_do_not_hide_block_comments() {
+        for sep in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+            let valid = format!(
+                "// inert{sep}/* false ? bad : bad */\n\
+                 fnc main():int{{return true ? 42 : 7;}}"
+            );
+            let parsed = parse(&valid).expect("comment boundary is lexically inert");
+            assert!(matches!(parsed.functions[0].expression, Expr::Conditional { .. }));
+            let unclosed = format!("// inert{sep}/* unclosed");
+            assert_eq!(parse(&unclosed).unwrap_err().class, "unterminated_comment");
+        }
+    }
     #[test]
     fn rejects_excessive_parenthesis_nesting_before_recursive_descent() {
         let expression = format!(

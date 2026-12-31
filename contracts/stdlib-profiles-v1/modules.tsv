@@ -133,6 +133,7 @@ stdlib/std/policy/io.atto	std	classes,mutable_receivers,collections_closures	gen
 stdlib/std/quic.atto	std	int64_exact	general
 stdlib/std/reactive.atto	std	-	general
 stdlib/std/reflect.atto	std	classes,mutable_receivers,collections_closures	general
+stdlib/std/stream.atto	std	classes,collections_closures	general
 stdlib/std/stream_watermarks.atto	std	-	general
 stdlib/std/string_builder.atto	std	exceptions,module_imports	general
 stdlib/std/test_assert.atto	std	classes	general

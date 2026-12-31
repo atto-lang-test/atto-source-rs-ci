@@ -94,5 +94,10 @@ pub susp fnc main(): int {
   };
   if await stream.from_ch(long).filter(|int x| -> x == 1).fold(0, |int n, int x| -> n + x) != 3000; do return 14; fi
   await producer;
+  // The pieces a custom source is made of.
+  val one = await stream.ready<stream.Step<int>>(stream.yielded<int>(5));
+  if one.ended || one.item.unwrap_or(0) != 5; do return 15; fi
+  val stop_here = stream.ended<int>();
+  if !stop_here.ended || stop_here.item.is_some(); do return 16; fi
   return 42;
 }

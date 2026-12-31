@@ -20,6 +20,11 @@ test('evaluator fails closed on overflow, unknown syntax, bad rebinding and hidd
   assert.equal(unit.hidden, undefined);
   assert.throws(() => evaluate('pub fnc f(): int { spawn x; return 1; }'));
   assert.throws(() => evaluate('pub fnc f(): int { return 1 % 2; }'), /unsupported source/);
+  const { div } = evaluate('pub fnc div(int a, int b): int { return Integer.div_trunc(a, b); }');
+  for (const [a, b, want] of [[7, 2, 3n], [-7, 2, -3n], [7, -2, -3n], [MIN, 1, MIN]]) assert.equal(div(a, b), want);
+  assert.throws(() => div(1, 0), RangeError);
+  assert.throws(() => div(MIN, -1), /i64 overflow/);
+  assert.throws(() => evaluate('pub fnc f(): int { return Integer.div_trunc(1); }').f(), /needs two ints/);
   assert.throws(() => evaluate('pub fnc f(): int { val int x = 1; set x <- 2; return x; }').f(), /cannot rebind/);
 });
 

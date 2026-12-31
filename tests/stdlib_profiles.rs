@@ -736,6 +736,11 @@ fn declared_functions(source: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The name after `define module`, which is not always the file name.
+fn declared_module(source: &str) -> Option<&str> {
+    source.lines().find_map(|line| line.trim().strip_prefix("define module ")?.split_whitespace().next())
+}
+
 /// A guest calls every public function of its unit, so a new export cannot
 /// ship without an executable check. This test never runs the guest.
 #[test]
@@ -764,10 +769,11 @@ fn guest_fixtures_call_every_public_function() {
         let unit = path.file_stem().and_then(|s| s.to_str()).expect("unit name").to_string();
         let public = declared_functions(&sources[0]);
         assert!(!public.is_empty(), "{unit}: no public function found");
+        let module = declared_module(&sources[0]);
         for name in &public {
-            let qualified = format!("{unit}.{name}(");
+            let qualified = format!("{}.{name}(", module.unwrap_or(&unit));
             let called = guest.contains(&qualified)
-                || (!sources[0].contains("define module") && guest.contains(&format!("{name}(")));
+                || (module.is_none() && guest.contains(&format!("{name}(")));
             if !called {
                 uncalled.push(format!("{unit}.{name}"));
             }
@@ -779,6 +785,12 @@ fn guest_fixtures_call_every_public_function() {
     for unit in ["ascii", "bits", "hash", "integer", "log", "math", "vec"] {
         assert!(seen.contains(unit), "{unit}: guest fixture is missing");
     }
+}
+
+#[test]
+fn declared_module_reads_the_name_in_the_source() {
+    assert_eq!(declared_module("// x\ndefine module ProcessPolicy as\n"), Some("ProcessPolicy"));
+    assert_eq!(declared_module("pub fnc a(): int {"), None);
 }
 
 #[test]

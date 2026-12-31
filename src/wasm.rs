@@ -910,7 +910,7 @@ impl Emit<'_> {
                 BinOp::Gt => 0x64,
                 BinOp::Le => 0x65,
                 BinOp::Ge => 0x66,
-                BinOp::And | BinOp::Or |
+                BinOp::And | BinOp::Or | BinOp::Xor |
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr =>
                     unreachable!("bitwise operations require int"),
@@ -929,6 +929,7 @@ impl Emit<'_> {
             BinOp::LShr => self.checked_shift_opcode(0x88),
             BinOp::And => self.op(0x71), // i32.and
             BinOp::Or => self.op(0x72),  // i32.or
+            BinOp::Xor => self.op(0x73), // i32.xor
             BinOp::Lt => self.op(0x53),
             BinOp::Le => self.op(0x57),
             BinOp::Gt => self.op(0x55),

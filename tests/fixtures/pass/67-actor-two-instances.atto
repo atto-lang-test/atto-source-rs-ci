@@ -4,7 +4,7 @@
 // expect-exit: 0
 // expect-stdout: 1
 // expect-stdout: 2
-define actor A as
+define serial actor A as
     let int base = 0;
     receive(ActorMail<int> mail): void {
         self.base = self.base + mail.value;

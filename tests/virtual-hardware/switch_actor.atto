@@ -5,7 +5,7 @@
 // do not map untrusted frames directly to negative commands.
 // Output -1 = trap/drop, -2 = policy flood candidate, 2 = known egress.
 // Actual flood recipients must pass independent link/VLAN checks.
-define actor VirtualSwitch as
+define serial actor VirtualSwitch as
     let int learned_mac = 0;
     let int learned_port = -1;
     let int age = 0;

@@ -608,6 +608,9 @@ struct ClassInfo {
 
 struct ActorInfo {
     name: String,
+    kind: ActorKind,
+    /// Declared with `state { ... }`.
+    sealed: bool,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
@@ -937,6 +940,18 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
         }
         t => t,
     })
+}
+
+/// A state field may be named directly only where one message is handled at a
+/// time. Every other actor may have several receives in flight, and a field
+/// declared in `state { ... }` is sealed in any actor.
+fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
+    let way_out = if actor.kind == ActorKind::Serial { String::new() } else {
+        format!(", or handle one message at a time with 'define serial actor {}'", actor.name)
+    };
+    Diagnostic::new(pos, "E_SEALED", format!(
+        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }}){way_out}",
+        actor.name))
 }
 
 fn isolation(pos: Pos, actor: &str, what: &str, name: &str) -> Diagnostic {
@@ -2199,6 +2214,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         actors.push(ActorInfo {
             name: a.name.clone(),
+            kind: a.kind,
+            sealed: a.sealed,
             fields,
             methods,
             receive_idx,
@@ -3983,6 +4000,8 @@ fn state_write_ast(body: &[Stmt]) -> bool {
                 ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => {},
                 ExprKind::Var(name) if name != "s" => {},
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
+                ExprKind::Member(base, field) if field == "value"
+                    && matches!(&base.kind, ExprKind::Var(mail) if mail != "s") => {},
                 ExprKind::Unary(_, a) => todo.push((a.as_ref(), depth + 1)),
                 ExprKind::Binary(_, a, b) => {
                     todo.push((b.as_ref(), depth + 1));
@@ -5141,6 +5160,18 @@ impl<'a> FnCx<'a> {
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
+            }
+            // A guard holds no lock: the runtime runs one turn of an actor at a
+            // time, and the body has no call, suspension, loop or nested guard.
+            Stmt::StateWrite { body, pos } if matches!(self.owner, Owner::Actor { .. }) => {
+                if self.state_write_scope || self.state_read_scope || !state_write_ast(body) {
+                    return Err(Diagnostic::new(*pos, "E_STATE_BORROW",
+                        "critical-write requires non-nested pure state assignments"));
+                }
+                self.state_write_scope = true;
+                let checked = self.scoped(body);
+                self.state_write_scope = false;
+                TStmt::Block(checked?)
             }
             Stmt::StateWrite { body, pos } => {
                 let receiver = match self.owner {
@@ -6377,6 +6408,9 @@ impl<'a> FnCx<'a> {
                         ))
                     }
                 };
+                if !self.state_write_scope && (actor.sealed || actor.kind != ActorKind::Serial) {
+                    return Err(sealed_actor_state(actor, field, pos));
+                }
                 let (global, fty, mode) = (f.slot, f.ty, f.mode);
                 if mode != FieldMode::ActorState {
                     return Err(Diagnostic::new(
@@ -7605,6 +7639,16 @@ impl<'a> FnCx<'a> {
             ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),
             ExprKind::Call(name, args) => self.call(name, args, pos)?,
+            ExprKind::StateRead(field) if matches!(self.owner, Owner::Actor { .. }) => {
+                if self.state_read_scope || self.state_write_scope {
+                    return Err(Diagnostic::new(pos, "E_STATE_BORROW",
+                        "protected state read cannot nest with another active lease"));
+                }
+                self.state_read_scope = true;
+                let checked = self.member(&Expr { kind: ExprKind::SelfRef, pos }, field, pos);
+                self.state_read_scope = false;
+                checked?
+            }
             ExprKind::StateRead(field) => {
                 let c = match self.owner {
                     Owner::Class { c, ctor: false, is_static: false }
@@ -8063,7 +8107,10 @@ impl<'a> FnCx<'a> {
                 }
                 Owner::Actor { a } => {
                     let actor = &self.g.actors[a as usize];
+                    let guarded = self.state_read_scope || self.state_write_scope;
                     return match actor.fields.iter().find(|f| f.name == name) {
+                        Some(_) if !guarded && (actor.sealed || actor.kind != ActorKind::Serial) =>
+                            Err(sealed_actor_state(actor, name, pos)),
                         Some(f) => Ok(TE {
                             e: TExpr::GlobalGet(f.slot),
                             ty: f.ty,

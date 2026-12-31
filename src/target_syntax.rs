@@ -874,7 +874,9 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: Langu
                     }
                     out.state_owners.push(owner);
                 }
-            } else if c.word() == Some("actor") {
+            } else if c.word() == Some("actor") || (c.word() == Some("serial") &&
+                c.toks.get(c.i + 1).is_some_and(|tok|
+                    matches!(&tok.tok, Tok::Ident(kind) if kind == "actor"))) {
                 let actor = c.definition(c.i - 1)?;
                 if out.definitions.iter().any(|other| other.name == actor.name) ||
                     out.classes.iter().any(|n| n == &actor.name) ||

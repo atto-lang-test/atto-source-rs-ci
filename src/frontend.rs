@@ -1,8 +1,6 @@
 // Fail-closed, bounded subset of Oreslang. Not a general Oreslang parser.
 #[path = "frontend/attached_scalar_values.rs"]
 pub(crate) mod attached_scalar_values;
-#[path = "frontend/unary_session.rs"]
-mod unary_session;
 #[path = "closed_option.rs"]
 mod closed_option;
 #[path = "ordered_scalar_helpers.rs"]
@@ -11,6 +9,8 @@ mod ordered_scalar_helpers;
 mod quantity_scalar;
 #[path = "quoted_source.rs"]
 mod quoted_source;
+#[path = "frontend/unary_session.rs"]
+mod unary_session;
 // Generated subset of atto-common-source diagnostics.rs
 const E_BANG_KEYWORD_WHITESPACE: &str = "E_BANG_KEYWORD_WHITESPACE";
 const E_REMOVED_RT_FAIL: &str = "E_REMOVED_RT_FAIL";
@@ -363,6 +363,8 @@ struct NamedAggregate {
     fields: std::collections::BTreeMap<String, (bool, i64)>,
 }
 
+type ScalarBinding = (String, Option<i64>, usize);
+
 pub(crate) struct Parser<'a> {
     input: &'a str,
     pos: usize,
@@ -377,7 +379,7 @@ pub(crate) struct Parser<'a> {
     closed_option_profile: bool,
     reusable_slot_profile: bool,
     point_placement_profile: bool,
-    bindings: Vec<(String, Option<i64>, usize)>,
+    bindings: Vec<ScalarBinding>,
     local_initializers: Vec<Expr>,
     named_aggregate_types: std::collections::BTreeMap<String, NamedAggregate>,
     named_aggregate_locals: std::collections::BTreeMap<String, NamedAggregate>,
@@ -453,6 +455,7 @@ type LexicalFailure = (&'static str, std::ops::Range<usize>);
 
 /// Only report a token when the ordinary scalar frontend rejects with the
 /// same failure. Never infer a position from prose or a later rejected token.
+#[allow(dead_code)] // The public host diagnostics API shares this private CLI frontend.
 pub fn diagnostic_lexical_failure(input: &str) -> Option<(&'static str, std::ops::Range<usize>)> {
     let rejected = parse(input).err()?;
     let mut parser = Parser::before_first_token(input, false).ok()?;
@@ -598,8 +601,11 @@ impl<'a> Parser<'a> {
         self.advance_observed(grouped_initializer, &mut None)
     }
 
-    fn advance_observed(&mut self, grouped_initializer: bool,
-                        failure: &mut Option<LexicalFailure>) -> Result<(), String> {
+    fn advance_observed(
+        &mut self,
+        grouped_initializer: bool,
+        failure: &mut Option<LexicalFailure>,
+    ) -> Result<(), String> {
         let previous_end = self.pos;
         let b = self.input.as_bytes();
         let preceded_by_sync = self.current == Token::Word("sync");
@@ -939,7 +945,8 @@ impl<'a> Parser<'a> {
                     | Token::Word("stop")
                     | Token::Word("ActorRef")
                     | Token::Word("ActorId" | "Supervisor" | "SupervisorId" | "SupervisorRef")
-            ) || (!self.protocol_client && self.current == Token::Word("spawn")) {
+            ) || (!self.protocol_client && self.current == Token::Word("spawn"))
+            {
                 return Err(
                     "actor and supervisor capabilities are unsupported in Cranelift stage-0".into(),
                 );
@@ -1219,7 +1226,7 @@ impl<'a> Parser<'a> {
         self.node(Expr::InlineTask(Box::new(body)))
     }
 
-    fn scalar_captures(&mut self) -> Result<(Vec<Expr>, Vec<(String, Option<i64>, usize)>), String> {
+    fn scalar_captures(&mut self) -> Result<(Vec<Expr>, Vec<ScalarBinding>), String> {
         let mut captures = Vec::new();
         let mut bindings = Vec::new();
         for (index, name) in self.parameters.clone().into_iter().enumerate() {
@@ -1264,7 +1271,10 @@ impl<'a> Parser<'a> {
                     self.expect(Token::Word("int"))?;
                     let name = self.name()?;
                     if is_java_v1_reserved_parameter_name(&name)
-                        || matches!(name.as_str(), "true" | "false" | "int" | "bool" | "main" | "ifnot" | "unless")
+                        || matches!(
+                            name.as_str(),
+                            "true" | "false" | "int" | "bool" | "main" | "ifnot" | "unless"
+                        )
                         || self.bindings.iter().any(|(key, _, _)| key == &name)
                     {
                         return Err("E_VALUE_ARM: invalid or duplicate local".into());
@@ -1272,7 +1282,8 @@ impl<'a> Parser<'a> {
                     self.expect(Token::Punct(b'='))?;
                     let init = self.expr(0, depth + 1)?;
                     self.expect(Token::Punct(b';'))?;
-                    self.bindings.push((name, None, captures.len() + prefix.len()));
+                    self.bindings
+                        .push((name, None, captures.len() + prefix.len()));
                     prefix.push(init);
                     continue;
                 }
@@ -1307,7 +1318,11 @@ impl<'a> Parser<'a> {
             self.expect(Token::Punct(b'='))?;
         }
         let rhs = self.expr(0, depth + 1)?;
-        self.node(Expr::Compare(op + u8::from(inclusive), Box::new(lhs), Box::new(rhs)))
+        self.node(Expr::Compare(
+            op + u8::from(inclusive),
+            Box::new(lhs),
+            Box::new(rhs),
+        ))
     }
 
     fn value_chain(&mut self, depth: usize) -> Result<Expr, String> {
@@ -1328,13 +1343,17 @@ impl<'a> Parser<'a> {
             };
             self.expect(Token::Word("then"))?;
             arms.push((test, self.value_arm(depth + 1)?));
-            if !self.take(Token::Word("elif"))? { break; }
+            if !self.take(Token::Word("elif"))? {
+                break;
+            }
         }
         self.expect(Token::Word("else"))?;
         let mut tail = self.value_arm(depth + 1)?;
         self.expect(Token::Word("fi"))?;
         for (index, (test, mut yes)) in arms.into_iter().enumerate().rev() {
-            if inverted && index == 0 { std::mem::swap(&mut yes, &mut tail); }
+            if inverted && index == 0 {
+                std::mem::swap(&mut yes, &mut tail);
+            }
             tail = self.node(Expr::Choose(Box::new(test), Box::new(yes), Box::new(tail)))?;
         }
         Ok(tail)
@@ -2259,7 +2278,8 @@ impl<'a> Parser<'a> {
         if depth > MAX_DEPTH {
             return Err("expression depth budget exceeded".into());
         }
-        if !self.strict_fixed_arrays && !self.attached_scalar_values
+        if !self.strict_fixed_arrays
+            && !self.attached_scalar_values
             && matches!(self.current, Token::Word("if" | "ifnot" | "unless"))
         {
             let previous = std::mem::replace(&mut self.value_region, true);
@@ -3203,22 +3223,28 @@ impl<'a> Parser<'a> {
                     return Err("E_VALUE_ARM: too many branches".into());
                 }
                 let condition = match self.current {
-                    Token::Word("true" | "false") | Token::UnicodeNot | Token::Punct(b'(') =>
-                        self.ordinary_bool_expr(&locals, 0)?,
-                    Token::Word(key) if locals.contains_key(key) =>
-                        self.ordinary_bool_expr(&locals, 0)?,
+                    Token::Word("true" | "false") | Token::UnicodeNot | Token::Punct(b'(') => {
+                        self.ordinary_bool_expr(&locals, 0)?
+                    }
+                    Token::Word(key) if locals.contains_key(key) => {
+                        self.ordinary_bool_expr(&locals, 0)?
+                    }
                     _ => {
                         let lhs = self.expr(0, 0)?;
                         self.scalar_comparison(lhs, 0)?
                     }
                 };
-                if arms.is_empty() && self.current == Token::Word("do") { marker = "do"; }
+                if arms.is_empty() && self.current == Token::Word("do") {
+                    marker = "do";
+                }
                 self.expect(Token::Word(marker))?;
                 self.expect(Token::Word("return"))?;
                 let yes = self.expr(0, 0)?;
                 self.expect(Token::Punct(b';'))?;
                 arms.push((condition, yes));
-                if !self.take(Token::Word("elif"))? { break; }
+                if !self.take(Token::Word("elif"))? {
+                    break;
+                }
             }
             self.expect(Token::Word("else"))?;
             if marker == "do" && !self.newline_before_current {
@@ -3823,7 +3849,10 @@ impl<'a> Parser<'a> {
             let tasks_before = self.task_count;
             let was_ternary = std::mem::replace(&mut self.conditional_ternary, true);
             let mut initializer = self.expr(0, 0)?;
-            if matches!(self.current, Token::Punct(b'<' | b'>') | Token::Word("eq" | "neq")) {
+            if matches!(
+                self.current,
+                Token::Punct(b'<' | b'>') | Token::Word("eq" | "neq")
+            ) {
                 let condition = self.scalar_comparison(initializer, 0)?;
                 self.expect(Token::Punct(b'?'))?;
                 if self.task_count != tasks_before {
@@ -3834,7 +3863,11 @@ impl<'a> Parser<'a> {
                 self.expect(Token::Punct(b':'))?;
                 let no = self.expr(0, 0)?;
                 self.value_region = previous;
-                initializer = self.node(Expr::Choose(Box::new(condition), Box::new(yes), Box::new(no)))?;
+                initializer = self.node(Expr::Choose(
+                    Box::new(condition),
+                    Box::new(yes),
+                    Box::new(no),
+                ))?;
             }
             self.conditional_ternary = was_ternary;
             self.expect(Token::Punct(b';'))?;

@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count>=180&&count===questions.length,'question count');
+ check(count>=184&&count===questions.length,'question count');
  check(document.querySelector('#welcome > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
  check(new Set(questions.map(q=>q.prompt)).size===count,'unique questions');
  check(!$('welcome').hidden && $('game').hidden,'welcome before play');
@@ -27,13 +27,16 @@ try {
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  check(questions.filter(q=>q.correct.length>1).length>=100,'multiple-answer coverage');
  check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
- for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3]]){
+ for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3],
+  ['A server checks 100 delivery prices',2],['Checkout starts a task to save a receipt',2],
+  ['Checkout needs the current cart total',3],['A payment request arrives',3]]){
   const q=questions.find(q=>q.prompt.startsWith(prefix));
   check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
  }
  const rootQuestion=questions.find(q=>q.prompt.includes('first top-level supervisor'));
  check(rootQuestion?.correct.some(answer=>answer.includes('runtime creates the root') && answer.includes('request to register Orders')),'lazy root creation trigger');
  for(const q of questions){
+  check(!/(^|[^a-z])(?:worker|carrier)s?(?! (?:threads?|processes|process|actors?)(?![a-z]))(?![a-z])/i.test(JSON.stringify(q)),'identify the thread, process or actor in '+q.prompt);
   const choices=[...q.correct,...q.alternatives];
   check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);
   check(choices.every(x=>x.trim()) && new Set(choices).size===choices.length,'unique choices for '+q.prompt);

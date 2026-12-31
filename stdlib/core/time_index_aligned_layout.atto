@@ -20,7 +20,7 @@ pub fnc time_layout_stride(int size, int alignment) -> Option<int> {
 // divisor > 0 at every call; the check lets a compiler prove it.
 fnc positive_quotient(int value, int divisor): int {
   if divisor <= 0 do return 0; fi
-  return value / divisor;
+  return Integer.div_trunc(value, divisor);
 }
 
 pub fnc time_layout_storage_bytes(int count, int size, int alignment, int budget) -> Option<int> {

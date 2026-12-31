@@ -34,7 +34,7 @@ define module bits as
     let mut int rest = x;
     let mut int count = 0;
     while rest > 0 do
-      set rest <- rest / 2;
+      set rest <- Integer.div_trunc(rest, 2);
       set count <- count + 1;
     done
     return count;
@@ -48,7 +48,7 @@ define module bits as
     let mut int rest = x;
     let mut int count = 0;
     while (rest & 1) == 0 do
-      set rest <- rest / 2;
+      set rest <- Integer.div_trunc(rest, 2);
       set count <- count + 1;
     done
     return count;
@@ -76,7 +76,7 @@ define module bits as
     if count < 0 || count > 31 do return -1; fi
     // Below 2^63: x is under 2^32 and the factor is at most 2^31.
     val int wide = x * power_of_two(count);
-    val int high = wide / 4294967296;
+    val int high = Integer.div_trunc(wide, 4294967296);
     return wide - high * 4294967296 + high;
   }
 

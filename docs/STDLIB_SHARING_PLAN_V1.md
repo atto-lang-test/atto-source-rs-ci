@@ -259,9 +259,9 @@ None of them imports anything. What changed on the way:
 
 - Local updates, imperative branches and borrows use the canonical spellings
   (`set x <- e`, `if c do`, `borrow!`).
-- `allocator` divides with `/`. It had its own division loop because
-  `int / int` once gave a float on Java. atto-spec (numeric semantics v1)
-  says it gives an `int`, truncated toward zero.
+- `allocator` keeps its own integer division loop. The language owner said on
+  2026-12-31 that `int / int` gives a floating-point value. atto-spec
+  still says `int` (decision 2026-12-22).
 
 The units need `define module` or namespaces, classes and mutable receivers.
 Several backends do not compile those yet, so only atto-source.java runs these

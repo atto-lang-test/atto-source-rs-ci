@@ -191,6 +191,18 @@ fn run() -> Result<(), String> {
         std::fs::File::create_new(output)
             .and_then(|mut file| file.write_all(report.as_bytes()))
             .map_err(|err| err.to_string())?;
+        // Keep a report that covers only part of the source distinguishable
+        // from a complete one without reading every row.
+        let partial = report
+            .lines()
+            .filter(|row| row.contains("\"mirUnavailable\":"))
+            .count();
+        if partial != 0 {
+            eprintln!(
+                "partial borrow report: {partial} of {} functions have no ownership graph",
+                report.lines().count()
+            );
+        }
         return Ok(());
     }
     if mode == "emit-actor-bundle-v1" {

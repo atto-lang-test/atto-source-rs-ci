@@ -41,11 +41,11 @@ test('String stages writes and admits only valid UTF-8 scalars',()=>{
  const s=source('string');
  assert.match(s,/fnc append_encoded_scalar_unchecked\(/);
  assert.doesNotMatch(s,/pub fnc append_encoded_scalar_unchecked/);
- assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(self\.bytes\)/);
+ assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(borrow! self\.bytes\)/);
  assert.match(s,/n > 9223372036854775807 - width/);
  const a=s.indexOf('let mut Array<int> staged = new Array<int>()');
  const b=s.indexOf('append_encoded_scalar_unchecked(borrow! mut staged, scalar)');
- const c=s.indexOf('self.bytes = take! staged');
+ const c=s.indexOf('set self.bytes <- take! staged');
  assert.ok(a>=0 && a<b && b<c,'buffer commit must occur after staged encoding');
  assert.match(s,/a == 224 && \(b < 160 \|\| b > 191\)/);
  assert.match(s,/a == 237 && \(b < 128 \|\| b > 159\)/);
@@ -95,8 +95,8 @@ test('owned storage and UTF-8 loop state explicitly declare mutability',()=>{
  assert.match(b,/\blet mut Option<T> slot = None;/);
  assert.doesNotMatch(b,/\blet Option<T> slot = None;/);
  for(const [name,count] of [['i',3],['count',1],['width',1]]) {
-  const mutable=new RegExp('\\blet mut int '+name+' = [01];','g');
-  const immutable=new RegExp('\\blet int '+name+' = [01];','g');
+  const mutable=new RegExp('\\blet int '+name+' = [01];','g');
+  const immutable=new RegExp('\\bval int '+name+' = [01];','g');
   assert.equal([...s.matchAll(mutable)].length,count,name+' mutable declaration count');
   assert.equal([...s.matchAll(immutable)].length,0,name+' must not be immutable');
  }

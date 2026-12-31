@@ -44,6 +44,7 @@ const MAX_ARGUMENTS: usize = 128;
 const MAX_FUNCTIONS: usize = 512;
 const MAX_CLASSES: usize = 512;
 const MAX_LOCALS: usize = 256;
+const MAX_FILE_MODULES: usize = 64;
 
 fn error(detail: impl std::fmt::Display) -> String {
     format!("E_NOMINAL_SOURCE: {detail}")
@@ -122,14 +123,16 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
             while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b'_') {
                 at += 1;
             }
-        } else if source[at..].starts_with(">>>") {
+        } else if source[at..].starts_with(">>>") || source[at..].starts_with("<<<") {
             at += 3;
-        } else if ["->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>"]
-            .iter()
-            .any(|op| source[at..].starts_with(op))
+        } else if [
+            "->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>", "^^",
+        ]
+        .iter()
+        .any(|op| source[at..].starts_with(op))
         {
             at += 2;
-        } else if b"(){}[]:;,<>.+-*/!?=^|&#".contains(&bytes[at]) {
+        } else if b"(){}[]:;,<>.+-*/!?=^|&#~".contains(&bytes[at]) {
             at += 1;
         } else {
             return Err(error(format!("unexpected lexical token at byte {at}")));
@@ -323,6 +326,8 @@ enum Stmt {
 struct RawUnit {
     namespace: Option<String>,
     module: Option<(String, bool)>,
+    // Modules declared inside the program's own file, in source order.
+    file_modules: Vec<RawUnit>,
     classes: Vec<RawClass>,
     interfaces: Vec<RawInterface>,
     actors: Vec<RawActor>,
@@ -334,6 +339,24 @@ struct RawUnit {
     provider: Option<cli::Provider>,
     uses_http: bool,
 }
+/// Passed as the precedence, reads one operand and stops at any binary operator.
+/// It is below every operator rank, so it is never a rank plus one.
+const OPERAND: u8 = 8;
+/// Binary operator ranks, loosest first (atto-spec bitwise-and-stream-operators-v1).
+fn binary_rank(op: &str) -> Option<u8> {
+    Some(match op {
+        "||" | "or" | "|>" | "pipe" => 10,
+        "&&" | "and" => 11,
+        "^^" => 12,
+        "&" => 13,
+        "==" | "!=" | "eq" | "neq" | "is" => 14,
+        "<" | "<=" | ">" | ">=" => 15,
+        "<<<" | ">>>" | "ashr" => 16,
+        "+" | "-" => 17,
+        "*" | "/" => 18,
+        _ => return None,
+    })
+}
 struct Parser {
     tokens: Vec<String>,
     at: usize,
@@ -341,6 +364,7 @@ struct Parser {
     targets: Vec<TypeSyntax>,
     named_signature: bool,
     elided_borrow_result: bool,
+    in_constructor: bool,
 }
 impl Parser {
     fn new(source: &str) -> Result<Self, String> {
@@ -351,6 +375,7 @@ impl Parser {
             targets: Vec::new(),
             named_signature: false,
             elided_borrow_result: false,
+            in_constructor: false,
         })
     }
     fn peek(&self) -> &str {
@@ -935,6 +960,7 @@ impl Parser {
             self.peek(),
             "!" | "not"
                 | "-"
+                | "~"
                 | "share!"
                 | "take!"
                 | "copy!"
@@ -951,7 +977,7 @@ impl Parser {
             if op == "borrow!" && self.eat("mut") {
                 op = "borrow! mut".into();
             }
-            Expr::Prefix(op, Box::new(self.expr(8, depth + 1)?))
+            Expr::Prefix(op, Box::new(self.expr(OPERAND, depth + 1)?))
         } else if self.eat("true") {
             Expr::Bool(true)
         } else if self.eat("false") {
@@ -1048,17 +1074,10 @@ impl Parser {
                 value = Expr::Choose(Box::new(value), Box::new(yes), Box::new(no));
                 continue;
             }
-            let level = match self.peek() {
-                "||" | "or" | "|>" | "pipe" => 1,
-                "&&" | "and" => 2,
-                "==" | "!=" | "eq" | "neq" | "is" => 3,
-                "<" | "<=" | ">" | ">=" => 4,
-                "&" | ">>>" => 5,
-                "+" | "-" => 6,
-                "*" | "/" => 7,
-                _ => break,
+            let Some(level) = binary_rank(self.peek()) else {
+                break;
             };
-            if level < precedence {
+            if precedence == OPERAND || level < precedence {
                 break;
             }
             let op = self.peek().to_owned();
@@ -1068,9 +1087,29 @@ impl Parser {
         }
         Ok(value)
     }
+    /// `do`, or `; do`. A semicolon can only be followed by `do`.
+    fn block_do(&mut self) -> Result<bool, String> {
+        if self.eat(";") {
+            self.need("do")?;
+            return Ok(true);
+        }
+        Ok(self.eat("do"))
+    }
+    /// The body of a `for`: `do … done` or `{ … }`.
+    fn loop_body(&mut self, depth: usize) -> Result<Vec<Stmt>, String> {
+        let end = if self.eat("do") {
+            "done"
+        } else {
+            self.need("{")?;
+            "}"
+        };
+        let body = self.statements(&[end], depth + 1)?;
+        self.need(end)?;
+        Ok(body)
+    }
     fn branch(&mut self, depth: usize) -> Result<Stmt, String> {
         let condition = self.expr(0, 0)?;
-        if self.eat("do") {
+        if self.block_do()? {
             let yes = self.statements(&["elif", "else", "fi"], depth + 1)?;
             let no = if self.eat("elif") {
                 vec![self.branch(depth + 1)?]
@@ -1147,7 +1186,7 @@ impl Parser {
     fn set_statement(&mut self) -> Result<Stmt, String> {
         // `x = e` and `x++` mean `set x <- e` and `set x++`.
         let arrow = self.eat("set");
-        let target = self.expr(8, 0)?;
+        let target = self.expr(OPERAND, 0)?;
         let value = if self.eat("++") {
             Expr::Binary("+".into(), Box::new(target.clone()), Box::new(Expr::Int(1)))
         } else {
@@ -1169,10 +1208,7 @@ impl Parser {
             self.need("of")?;
             let array = self.expr(0, 0)?;
             self.need(")")?;
-            self.need("{")?;
-            let body = self.statements(&["}"], depth + 1)?;
-            self.need("}")?;
-            return Ok(Stmt::ForEach(name, array, body));
+            return Ok(Stmt::ForEach(name, array, self.loop_body(depth)?));
         }
         let init = self.binding_decl()?;
         self.need(";")?;
@@ -1180,9 +1216,7 @@ impl Parser {
         self.need(";")?;
         let step = self.set_statement()?;
         self.need(")")?;
-        self.need("{")?;
-        let body = self.statements(&["}"], depth + 1)?;
-        self.need("}")?;
+        let body = self.loop_body(depth)?;
         Ok(Stmt::For(Box::new(init), condition, Box::new(step), body))
     }
     fn statements(&mut self, terminators: &[&str], depth: usize) -> Result<Vec<Stmt>, String> {
@@ -1216,7 +1250,14 @@ impl Parser {
                 self.need("=")?;
                 let value = self.expr(0, 0)?;
                 self.need(";")?;
-                Stmt::InitField(field, value)
+                // Only a constructor initializes. Elsewhere this is an ordinary
+                // write, with the ownership and actor state rules of `set`.
+                if self.in_constructor {
+                    Stmt::InitField(field, value)
+                } else {
+                    let place = Expr::Member(Box::new(Expr::Name("self".into())), field);
+                    Stmt::Set(place, value)
+                }
             } else if self.peek() == "set"
                 || (self
                     .tokens
@@ -1233,7 +1274,9 @@ impl Parser {
                 self.for_statement(depth)?
             } else if self.eat("while") {
                 let condition = self.expr(0, 0)?;
-                self.need("do")?;
+                if !self.block_do()? {
+                    self.need("do")?;
+                }
                 let body = self.statements(&["done"], depth + 1)?;
                 self.need("done")?;
                 let mut loop_body = vec![Stmt::If(
@@ -1504,6 +1547,9 @@ impl Parser {
         let mut constructor = None;
         while !self.eat("end") {
             let member_public = self.eat("pub");
+            if !member_public {
+                self.eat("private");
+            }
             if matches!(self.peek(), "val" | "final" | "let") {
                 let mutable = self.eat("let");
                 let permits_mut = mutable || self.eat("val");
@@ -1541,7 +1587,9 @@ impl Parser {
                 }
                 let (params, _) = self.parameters(false)?;
                 self.need("{")?;
+                self.in_constructor = true;
                 let body = self.statements(&["}"], 0)?;
+                self.in_constructor = false;
                 self.need("}")?;
                 constructor = Some(RawConstructor {
                     public: member_public,
@@ -1807,6 +1855,16 @@ impl Parser {
         Ok((read, write))
     }
     fn unit(mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
+        let unit = self.unit_body(module, allow_library)?;
+        self.need("<eof>")?;
+        Ok(unit)
+    }
+    fn at_module(&self) -> bool {
+        let word = |offset| self.tokens.get(self.at + offset).map(String::as_str);
+        word(0) == Some("define")
+            && (word(1) == Some("module") || (word(1) == Some("pub") && word(2) == Some("module")))
+    }
+    fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
         let namespace_header = if self.eat("use") {
             self.need("namespace")?;
             true
@@ -1820,21 +1878,12 @@ impl Parser {
         } else {
             None
         };
-        let library_module = allow_library
-            && self.peek() == "define"
-            && (self
-                .tokens
-                .get(self.at + 1)
-                .is_some_and(|word| word == "module")
-                || (self
-                    .tokens
-                    .get(self.at + 1)
-                    .is_some_and(|word| word == "pub")
-                    && self
-                        .tokens
-                        .get(self.at + 2)
-                        .is_some_and(|word| word == "module")));
-        let module = if module || library_module {
+        let module = if module {
+            if !self.at_module() {
+                return Err(error(
+                    "an imported module file must start with its module; import a file without one as a namespace",
+                ));
+            }
             self.need("define")?;
             let public = self.eat("pub");
             self.need("module")?;
@@ -1849,19 +1898,29 @@ impl Parser {
         let mut enums = Vec::new();
         let mut actors: Vec<RawActor> = Vec::new();
         let mut functions = Vec::new();
-        // Out-of-line actor parts bind to their actor once the unit is read.
+        // Parts declared outside their owner bind to it once the unit is read.
         let mut declared = Vec::new();
         let mut attached = Vec::new();
         let mut methods = Vec::new();
+        let mut file_modules: Vec<RawUnit> = Vec::new();
         let terminator = if module.is_some() { "end" } else { "<eof>" };
         while self.peek() != terminator {
+            if module.is_none() && self.at_module() {
+                if file_modules.len() == MAX_FILE_MODULES {
+                    return Err(error("file module limit"));
+                }
+                let outer = std::mem::take(&mut self.targets);
+                file_modules.push(self.unit_body(true, false)?);
+                self.targets = outer;
+                continue;
+            }
             let mut public = self.eat("pub");
             if self.eat("declare") {
                 self.need("actor")?;
                 declared.push(self.name()?);
                 self.need(";")?;
             } else if self.eat("mtd") {
-                methods.push(self.actor_method()?);
+                methods.push(self.outside_method(public)?);
             } else if self.eat("define") {
                 public |= self.eat("pub");
                 if self.eat("state") {
@@ -1921,7 +1980,6 @@ impl Parser {
         if module.is_some() {
             self.need("end")?;
         }
-        self.need("<eof>")?;
         for name in declared {
             if !actors.iter().any(|actor| actor.name == name) {
                 return Err(error(format!("E_UNLINKED: actor {name} is never defined")));
@@ -1937,27 +1995,46 @@ impl Parser {
                 mail::add_actor_field(&mut actor.fields, field)?;
             }
         }
-        for (name, method, effects) in methods {
-            let actor = actors
-                .iter_mut()
-                .find(|actor| actor.name == name)
-                .ok_or_else(|| unknown(&name))?;
-            mail::add_actor_member(&mut actor.members, method, effects)?;
+        for method in methods {
+            if let Some(class) = classes.iter_mut().find(|class| class.name == method.owner) {
+                method.add_to_class(class)?;
+            } else if let Some(actor) = actors.iter_mut().find(|actor| actor.name == method.owner) {
+                method.add_to_actor(actor)?;
+            } else {
+                return Err(error(format!(
+                    "E_UNLINKED: unknown class or actor {}",
+                    method.owner
+                )));
+            }
         }
         let uses_http = self
             .tokens
             .iter()
             .any(|token| matches!(token.as_str(), "http" | "HttpHandler" | "HttpRequest"));
+        // A file holding one module and nothing else is that module's library.
+        if allow_library
+            && file_modules.len() == 1
+            && classes.is_empty()
+            && enums.is_empty()
+            && interfaces.is_empty()
+            && actors.is_empty()
+            && functions.is_empty()
+        {
+            let mut library = file_modules.remove(0);
+            library.namespace = namespace;
+            return Ok(library);
+        }
         Ok(RawUnit {
             uses_http,
             namespace,
             module,
+            file_modules,
             classes,
             interfaces,
             actors,
             functions,
             enums,
-            targets: self.targets,
+            targets: std::mem::take(&mut self.targets),
             imports: HashMap::new(),
             provider: None,
         })
@@ -1971,8 +2048,21 @@ struct ModuleGraph {
     libraries: HashMap<String, usize>,
 }
 impl ModuleGraph {
+    /// Adds the program's file and the modules declared in it. A file module
+    /// sees the file's imports and the modules written before it.
+    fn add_root(&mut self, mut root: RawUnit) -> usize {
+        for mut module in std::mem::take(&mut root.file_modules) {
+            module.imports = root.imports.clone();
+            let name = module.module.as_ref().map(|(name, _)| name.clone());
+            root.imports
+                .extend(name.map(|name| (name, self.units.len())));
+            self.units.push(module);
+        }
+        self.units.push(root);
+        self.units.len() - 1
+    }
     fn imported(&mut self, unit: &LinkedUnit) -> Result<usize, String> {
-        if unit.kind != LinkedImportKind::Module {
+        if unit.kind == LinkedImportKind::Function {
             return Err(error("nominal module imports only"));
         }
         if unit.compiler_owned {
@@ -2004,7 +2094,8 @@ impl ModuleGraph {
             Self::validate_export(&self.units[index], unit)?;
             return Ok(index);
         }
-        let mut parsed = Parser::new(&unit.source)?.unit(true, false)?;
+        let module = unit.kind == LinkedImportKind::Module;
+        let mut parsed = Parser::new(&unit.source)?.unit(module, false)?;
         Self::validate_export(&parsed, unit)?;
         parsed.imports = self.imports(&unit.imports)?;
         let index = self.units.len();
@@ -2012,7 +2103,43 @@ impl ModuleGraph {
         self.paths.insert(path.clone(), index);
         Ok(index)
     }
+    /// A namespace import binds one file, so no other file of the program may
+    /// add to that file's namespace (atto-spec package-sources-and-authority-v1).
+    fn check_whole_namespaces(&self, root: usize) -> Result<(), String> {
+        for (index, unit) in self.units.iter().enumerate() {
+            if index == root || unit.module.is_some() {
+                continue;
+            }
+            if let Some(name) = &unit.namespace
+                && self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .any(|(other, unit)| other != index && unit.namespace.as_ref() == Some(name))
+            {
+                return Err(error(format!(
+                    "E_NAMESPACE_PARTIAL: more than one file adds to namespace {name}"
+                )));
+            }
+        }
+        Ok(())
+    }
     fn validate_export(parsed: &RawUnit, unit: &LinkedUnit) -> Result<(), String> {
+        if unit.kind == LinkedImportKind::Namespace {
+            if parsed.module.is_some() || !parsed.file_modules.is_empty() {
+                return Err(error(
+                    "a file that declares modules cannot be imported as a namespace yet",
+                ));
+            }
+            // A file without a header has no name of its own.
+            return match &parsed.namespace {
+                Some(name) if *name != unit.exported_name => Err(error(format!(
+                    "E_NAMESPACE: the file declares namespace {name}, not {}",
+                    unit.exported_name
+                ))),
+                _ => Ok(()),
+            };
+        }
         if parsed.module.as_ref().is_none_or(|(name, public)| {
             name != &unit.exported_name || (!public && !unit.compiler_owned)
         }) {
@@ -2203,8 +2330,15 @@ pub(crate) enum Binary {
     Sub,
     Mul,
     Div,
+    /// Truncating remainder; the sign follows the dividend.
+    Rem,
+    /// Euclidean modulus; never negative.
+    Mod,
     BitAnd,
+    BitXor,
+    ShiftLeft,
     LogicalShiftRight,
+    ArithmeticShiftRight,
     Eq,
     Ne,
     Lt,
@@ -2642,6 +2776,24 @@ impl Declarations {
                 Ok(if success { ok } else { err })
             }
             _ => Err(error("sum payload type does not match variant")),
+        }
+    }
+    /// An `Option` or `Result` holding only plain values. Its record never
+    /// changes after construction, so any number of names may share it.
+    fn copy_sum(&self, ty: Ty) -> bool {
+        let copy = |ty: Ty| {
+            matches!(
+                ty,
+                Ty::Int | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_)
+            )
+        };
+        match ty {
+            Ty::Option(index) => copy(self.option_types.borrow()[index]),
+            Ty::Result(index) => {
+                let (ok, err) = self.result_types.borrow()[index];
+                copy(ok) && copy(err)
+            }
+            _ => false,
         }
     }
     fn future_type(&self, payload: Ty) -> Ty {
@@ -4676,6 +4828,18 @@ impl Checker<'_> {
                 ),
             ));
         }
+        if let (Expr::List(items), Some(ty @ Ty::Array(kind))) = (expr, expected) {
+            let element = self.declarations.array_element(kind);
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(
+                    self.expression_expected(scope, item, Some(element))?
+                        .expect(element, element.owner())?,
+                );
+            }
+            self.uses_arrays = true;
+            return Ok(TypedValue::owned(ty, Value::ArrayNew(values)));
+        }
         if let Expr::Match(result, subject, arms) = expr {
             let result = match result {
                 Some(ty) => Some(self.declarations.resolve_type(self.signature.unit, ty)?),
@@ -5143,7 +5307,7 @@ impl Checker<'_> {
             Expr::TryChannelWrite(channel, value) => {
                 return self.cli_try_channel_write(scope, channel, value);
             }
-            Expr::List(_) => return Err(error("contextual descriptor list required")),
+            Expr::List(_) => return Err(error("a list literal needs a declared Array type here")),
             Expr::Lambda(..) | Expr::NamedArg(..) | Expr::Symbol(..) => {
                 return Err(error("contextual stream factory argument required"));
             }
@@ -5705,6 +5869,14 @@ impl Checker<'_> {
                         Box::new(self.expression(scope, operand)?.expect(Ty::Int, false)?),
                     ),
                 ),
+                "~" => TypedValue::plain(
+                    Ty::Int,
+                    Value::Binary(
+                        Binary::BitXor,
+                        Box::new(self.expression(scope, operand)?.expect(Ty::Int, false)?),
+                        Box::new(Value::Int(-1)),
+                    ),
+                ),
                 _ => return Err(error("mutable loan or unsupported prefix")),
             },
             Expr::Binary(op, left, right) => {
@@ -5767,7 +5939,10 @@ impl Checker<'_> {
                     ("*", Ty::Int) => (Binary::Mul, Ty::Int),
                     ("/", Ty::Int) => (Binary::Div, Ty::Int),
                     ("&", Ty::Int) => (Binary::BitAnd, Ty::Int),
+                    ("^^", Ty::Int) => (Binary::BitXor, Ty::Int),
+                    ("<<<", Ty::Int) => (Binary::ShiftLeft, Ty::Int),
                     (">>>", Ty::Int) => (Binary::LogicalShiftRight, Ty::Int),
+                    ("ashr", Ty::Int) => (Binary::ArithmeticShiftRight, Ty::Int),
                     ("<", Ty::Int) => (Binary::Lt, Ty::Bool),
                     ("<=", Ty::Int) => (Binary::Le, Ty::Bool),
                     (">", Ty::Int) => (Binary::Gt, Ty::Bool),
@@ -6080,6 +6255,32 @@ impl Checker<'_> {
                 if matches!(receiver.as_ref(), Expr::Name(alias) if self.declarations.units[unit].imports.get(alias).is_some_and(|id|self.declarations.units[*id].provider == Some(cli::Provider::HttpClient)))
                 {
                     return self.http_client_global(scope, name, args);
+                }
+                if matches!(receiver.as_ref(), Expr::Name(module) if module == "Integer")
+                    && !scope.contains_key("Integer")
+                    && !self.declarations.units[unit]
+                        .imports
+                        .contains_key("Integer")
+                    && !self
+                        .declarations
+                        .class_names
+                        .contains_key(&(unit, "Integer".into()))
+                {
+                    let op = match name.as_str() {
+                        "div_trunc" => Binary::Div,
+                        "rem" => Binary::Rem,
+                        "mod" => Binary::Mod,
+                        _ => return Err(error(format!("unsupported Integer.{name}"))),
+                    };
+                    let [left, right] = args else {
+                        return Err(error(format!("Integer.{name} takes two arguments")));
+                    };
+                    let left = self.expression(scope, left)?.expect(Ty::Int, false)?;
+                    let right = self.expression(scope, right)?.expect(Ty::Int, false)?;
+                    return Ok(TypedValue::plain(
+                        Ty::Int,
+                        Value::Binary(op, Box::new(left), Box::new(right)),
+                    ));
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "http") {
                     return self.http_global(scope, name, args);
@@ -6974,7 +7175,7 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| Self::expression_may_use(argument, name))
             }
-            Expr::New(_, arguments) => arguments
+            Expr::New(_, arguments) | Expr::List(arguments) => arguments
                 .iter()
                 .any(|argument| Self::expression_may_use(argument, name)),
             Expr::Choose(condition, yes, no) => [condition, yes, no]
@@ -7522,8 +7723,16 @@ impl Checker<'_> {
                     });
                     returned = true;
                 }
-                Stmt::InitField(_, _) => {
-                    return Err(error("direct field initialization is constructor-only"));
+                Stmt::InitField(field, value) => {
+                    // Once `self` exists, a `let` field that has a default is
+                    // an ordinary mutable field.
+                    if !(scope.contains_key("self") && self.has_mutable_default(field)) {
+                        return Err(error("direct field initialization is constructor-only"));
+                    }
+                    let place = Expr::Member(Box::new(Expr::Name("self".into())), field.clone());
+                    let (mut code, _) =
+                        self.statements(scope, &[Stmt::Set(place, value.clone())])?;
+                    result.append(&mut code);
                 }
                 Stmt::Return(value) => {
                     if !self.state_taken.is_empty() {
@@ -7534,10 +7743,17 @@ impl Checker<'_> {
                             let contract = self.signature.named_lifetime.as_ref().unwrap();
                             Some(self.named_lifetime_return(scope, value, contract)?)
                         }
-                        Some(value) => Some(
-                            self.expression_expected(scope, value, Some(self.signature.result))?
-                                .expect(self.signature.result, true)?,
-                        ),
+                        Some(value) => {
+                            let value = self.expression_expected(
+                                scope,
+                                value,
+                                Some(self.signature.result),
+                            )?;
+                            Some(
+                                self.share_copy_sum(value)
+                                    .expect(self.signature.result, true)?,
+                            )
+                        }
                         None if self.signature.result == Ty::Void => None,
                         None => return Err(error("missing return value")),
                     };
@@ -7702,6 +7918,19 @@ impl Checker<'_> {
         }
         Ok((result, returned))
     }
+    /// `let T field = e;`: the one kind of initialized field that a constructor
+    /// may assign again (atto-spec class-field-binding-defaults-v2).
+    fn has_mutable_default(&self, name: &str) -> bool {
+        self.signature.owner.is_some_and(|class| {
+            self.declarations.classes[class]
+                .fields
+                .iter()
+                .any(|field| field.name == name && field.mutable && field.init.is_some())
+        })
+    }
+    /// Lowers a constructor. `self` exists only once every field has a value;
+    /// from then on statements may read it and call its methods. A statement
+    /// before that point, such as an argument check, cannot name it.
     fn constructor_body(
         &mut self,
         scope: &mut Scope,
@@ -7741,10 +7970,32 @@ impl Checker<'_> {
                 body.push(Instruction::Let(local, value));
             }
         }
+        let mut object = None;
         for (at, stmt) in self.signature.body.iter().enumerate() {
             self.temporary_loans.clear();
             self.temporary_field_loans.clear();
             self.temporary_exclusive.clear();
+            let last = at + 1 == self.signature.body.len();
+            if object.is_none()
+                && !(last && matches!(stmt, Stmt::Return(None)))
+                && let Some(values) = initialized
+                    .iter()
+                    .map(|local| local.map(Value::Local))
+                    .collect::<Option<Vec<_>>>()
+            {
+                let mut place = Scope::new();
+                let local = self.bind(
+                    &mut place,
+                    "$object".into(),
+                    Ty::Class(class),
+                    Access::Own,
+                    BindingFlavor::MutableValue,
+                    None,
+                )?;
+                scope.extend(place.remove("$object").map(|own| ("self".into(), own)));
+                body.push(Instruction::Let(local, Value::New(class, mask, values)));
+                object = Some(local);
+            }
             match stmt {
                 Stmt::InitField(name, value) => {
                     let (index, field) = fields
@@ -7753,7 +8004,21 @@ impl Checker<'_> {
                         .find(|(_, field)| &field.name == name)
                         .ok_or_else(|| error("unknown constructor field"))?;
                     if initialized[index].is_some() {
-                        return Err(error("constructor field initialized twice"));
+                        if !self.has_mutable_default(name) {
+                            return Err(error("constructor field initialized twice"));
+                        }
+                        if object.is_some() {
+                            let (mut code, _) =
+                                self.statements(scope, std::slice::from_ref(stmt))?;
+                            body.append(&mut code);
+                            continue;
+                        }
+                        if field.ty.owner() {
+                            return Err(error(
+                                "a constructor can replace an owned default only once every field has a value",
+                            ));
+                        }
+                        scope.remove(&format!("$field{index}"));
                     }
                     let value = self
                         .expression_expected(scope, value, Some(field.ty))?
@@ -7773,23 +8038,26 @@ impl Checker<'_> {
                     initialized[index] = Some(local);
                     body.push(Instruction::Let(local, value));
                 }
-                Stmt::Let(..) | Stmt::Eval(..) => {
-                    let (mut prefix, returned) =
-                        self.statements(scope, std::slice::from_ref(stmt))?;
-                    if returned {
-                        return Err(error(
-                            "constructor cannot return before field initialization",
-                        ));
-                    }
-                    body.append(&mut prefix);
+                Stmt::Return(None) if last => {}
+                _ if mail::contains_return(std::slice::from_ref(stmt)) => {
+                    return Err(error("a constructor can return only at its end"));
                 }
-                Stmt::Return(None) if at + 1 == self.signature.body.len() => {}
                 _ => {
-                    return Err(error(
-                        "constructor requires straight-line complete field initialization",
-                    ));
+                    let (mut code, terminates) =
+                        self.statements(scope, std::slice::from_ref(stmt))?;
+                    if terminates {
+                        return Err(error("constructor never completes"));
+                    }
+                    body.append(&mut code);
                 }
             }
+        }
+        if let Some(local) = object {
+            if scope["self"].moved || !scope["self"].moved_fields.is_empty() {
+                return Err(error("constructor gives away the object it returns"));
+            }
+            body.push(Instruction::Return(Some(Value::Local(local))));
+            return Ok(body);
         }
         let values = initialized
             .into_iter()
@@ -7871,13 +8139,22 @@ fn checked(
         && root.interfaces.is_empty()
         && root.actors.is_empty()
         && root.functions.is_empty()
+        && root.file_modules.is_empty()
     {
         return Err(error("source library has no declarations"));
     }
     targets::wrap_result_main(&mut root);
     root.imports = graph.imports(imports)?;
-    let root_id = graph.units.len();
-    graph.units.push(root);
+    let mut names: HashSet<&str> = root.imports.keys().map(String::as_str).collect();
+    for module in &root.file_modules {
+        if let Some((name, _)) = &module.module
+            && !names.insert(name)
+        {
+            return Err(error("duplicate module binding"));
+        }
+    }
+    let root_id = graph.add_root(root);
+    graph.check_whole_namespaces(root_id)?;
     let declarations = Declarations::build(graph.units)?;
     let entry = if library_module {
         None

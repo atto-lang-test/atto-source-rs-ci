@@ -17,8 +17,8 @@ function verify(x){
   assert.equal(x.schema,'atto.comparator.parity-candidates.v1');
   assert.equal(x.source.repository,'atto-lang/atto-lang.github.io');
   assert.match(x.source.commit,sha);assert.match(x.source.tree,sha);
-  assert.equal(x.source.commit,'6312c4e0b0f9db3deb86bb613a8a1b3614aa827a');
-  assert.equal(x.source.tree,'a03a89016f73c7a916e68132b80436d2787409b8');
+  assert.equal(x.source.commit,'a8372e67a409afb5808b183b1d3c31abb18b56b5');
+  assert.equal(x.source.tree,'62a6ae2ab4a5c0be23bf71bff368a9ec816816a2');
   assert.equal(x.source.profile_blob,'89e828bef7a62bc98202ecd8109165d2fe8c399e');
   assert.equal(x.source.profile_blob,blob(read('play/example-backend-profile.json')));
   assert.equal(blob(historicalProfileBytes),'6b46b728aca62a0ba882c2f89b4545886b384141');

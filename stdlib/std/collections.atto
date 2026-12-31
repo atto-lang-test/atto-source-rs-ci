@@ -38,7 +38,7 @@ define module collections as
     let int low = 0;
     let int high = values.size;
     while low < high; do
-      val int mid = low + (high - low) / 2;
+      val int mid = low + Integer.div_trunc(high - low, 2);
       if values.get(mid) < needle; do
         set low <- mid + 1;
       else

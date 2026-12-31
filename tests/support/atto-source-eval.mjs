@@ -242,11 +242,12 @@ export function evaluate(source, {modules = {}, onCodepoints = () => {}} = {}) {
     None: new Tagged('None'),
     String: {from_codepoints: a => a.items.every(c => c >= 0n && c <= 0x10ffffn && (c < 0xd800n || c > 0xdfffn))
       ? new Tagged('Ok', a.items.map(c => String.fromCodePoint(Number(c))).join('')) : new Tagged('Err', 'invalid scalar')},
-    // BigInt division truncates toward zero and throws on a zero divisor.
-    Integer: {div_trunc: (...args) => {
-      if (args.length !== 2 || args.some(a => typeof a !== 'bigint')) throw new Error('Integer.div_trunc needs two ints');
-      return i64(args[0] / args[1]);
-    }},
+    // BigInt division truncates toward zero, the remainder keeps the sign of the dividend,
+    // and both throw on a zero divisor.
+    Integer: Object.fromEntries([['div_trunc', (a, b) => a / b], ['rem', (a, b) => a % b]].map(([name, apply]) => [name, (...args) => {
+      if (args.length !== 2 || args.some(a => typeof a !== 'bigint')) throw new Error(`Integer.${name} needs two ints`);
+      return i64(apply(...args));
+    }])),
   }).map(([k, value]) => [k, {value, fixed: true}]));
   for (const {local, from} of unit.imports) {
     if (!Object.hasOwn(modules, from)) throw new Error(`unresolved import ${from}`);

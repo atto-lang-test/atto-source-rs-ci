@@ -37,16 +37,14 @@ define module http_wire as
   }
 
   pub fnc parse_head(String raw): Result<RequestHead, String> {
-    if !raw.ends_with("\r\n\r\n") do
-      return Err("incomplete HTTP request head");
-    fi
     // An embedded bare CR or LF is never valid, even if CRLFCRLF is present.
     val lines = raw.split_literal("\r\n");
+    // A head that ends in CRLFCRLF leaves two empty parts at the end.
+    if lines.size < 3 || lines.get(lines.size - 1) neq "" || lines.get(lines.size - 2) neq "" do
+      return Err("incomplete HTTP request head");
+    fi
     if lines.size < 4 || lines.size > 8 do
       return Err("header count out of bounds");
-    fi
-    if lines.get(lines.size - 1) neq "" || lines.get(lines.size - 2) neq "" do
-      return Err("invalid HTTP header terminator");
     fi
 
     val request_parts = lines.get(0).split_literal(" ");

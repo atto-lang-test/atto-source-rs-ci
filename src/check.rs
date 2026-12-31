@@ -7233,31 +7233,7 @@ impl<'a> FnCx<'a> {
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
                     if *op == BinOp::Div {
-                        // Same proof boundary as the LLVM bundled frontend.
-                        // Never substitute a terminal Wasm trap for a guest
-                        // ordinary error on an unproven divisor.
-                        // A small closed, effect-free typed expression is
-                        // as safe as a literal when every intermediate
-                        // operation is checked. This does not fold the
-                        // executable expression or grant dynamic division.
-                        let safe = match proven_closed_i64(&b, &mut 64) {
-                            Some(0) => false,
-                            None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
-                            Some(-1) => proven_closed_i64(&a, &mut 64)
-                                .is_some_and(|n| n != i64::MIN),
-                            Some(_) => true,
-                        };
-                        if !safe {
-                            // Both operands have already been checked for
-                            // types, names and ownership. An unreachable arm
-                            // cannot execute this division. Do not emit a
-                            // target trap or relax the live proof boundary.
-                            if self.dead_division_arm {
-                                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
-                            }
-                            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
-                        }
+                        return self.checked_int_division(a, b, pos);
                     }
                 } else {
                     // Java binary numeric promotion: an int operand widens to float.
@@ -8115,32 +8091,61 @@ impl<'a> FnCx<'a> {
             && class.ctor_params.iter().all(|t| scalar(*t))
     }
 
+    /// Truncating i64 division, shared by int `/` and `Integer.div_trunc`.
+    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
+    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A small closed, effect-free typed expression is as safe as a literal
+    /// when every intermediate operation is checked. This does not fold the
+    /// executable expression or grant dynamic division.
+    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+        let safe = match proven_closed_i64(&b, &mut 64) {
+            Some(0) => false,
+            None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
+            Some(-1) => proven_closed_i64(&a, &mut 64).is_some_and(|n| n != i64::MIN),
+            Some(_) => true,
+        };
+        if !safe {
+            // Both operands have already been checked for types, names and
+            // ownership. An unreachable arm cannot execute this division. Do
+            // not emit a target trap or relax the live proof boundary.
+            if self.dead_division_arm {
+                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+            }
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+        }
+        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+    }
+
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // The sealed named integer operations are not infix operators or
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
-        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod" | "div_trunc") {
             if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
                 || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
                 || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
                 || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
                 || self.g.type_names.iter().any(|(n, _)| n == "Integer")
                 || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
-                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer intrinsic is shadowed"));
             }
             if matches!(self.owner, Owner::FieldInit { .. }) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named integer operation in a field initializer"));
             }
             self.arity(name, 2, args.len(), pos)?;
             let left = self.value(&args[0])?;
             if left.ty != Type::Int {
-                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+                return Err(type_err(args[0].pos, format!("Integer.{name} requires exact int operands")));
             }
             let right = self.value(&args[1])?;
             if right.ty != Type::Int {
-                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+                return Err(type_err(args[1].pos, format!("Integer.{name} requires exact int operands")));
             }
             if let Some(tr) = self.trace.as_mut() {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            if name == "div_trunc" {
+                return self.checked_int_division(left, right, pos);
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });

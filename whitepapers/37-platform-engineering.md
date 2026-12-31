@@ -27,6 +27,16 @@ Expose actor lifecycle, bounded queues, restart reasons, memory budgets and cont
 
 A platform team operates a fleet containing a low-latency request actor, a batch processor and a tenant-specific background task. Each has different resource and availability requirements. Deployment and orchestration policies need to distinguish these workloads rather than treating all actors as identical processes. The infrastructure remains responsible for OS, network and storage isolation.
 
+## What platform teams already rely on
+
+- **Error budgets.** Google's SRE practice sets an availability objective, such as 99.9%, and treats the remainder (about 43 minutes a month) as a budget. Releases slow down when the budget is spent.
+- **DORA metrics** measure delivery performance with deployment frequency, lead time for changes, change failure rate and time to restore service.
+- **OpenTelemetry** is the vendor-neutral standard for traces, metrics and logs, with the OTLP wire protocol and semantic conventions for attribute names.
+- **Internal developer portals** such as Backstage (CNCF) keep a catalogue of services, owners and runbooks.
+- **Live introspection on the BEAM.** Erlang operators attach a remote shell to a running node and inspect processes with tools such as `recon` and `observer`. This is the closest precedent for asking a running Atto process about its actors.
+
+Atto's contribution for platform teams is to make the actor, not the process, the unit that is deployed, observed and charged ([Papers 38](38-actor-orchestration.html), [39](39-actor-observability.html) and [42](42-resource-accounting.html)).
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

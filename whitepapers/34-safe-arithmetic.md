@@ -27,6 +27,16 @@ Use widened or checked reasoning for bounds and prove transformation equivalence
 
 A signed integer addition near its maximum representable value must follow the language's specified arithmetic contract. A compiler may lower a checked addition to a target instruction and an overflow test, but it cannot silently replace it with wrapping or undefined host behavior. Both success and failure outcomes need the same interpretation in optimized and unoptimized guest code.
 
+## How other languages define arithmetic
+
+- **Rust** panics on integer overflow in debug builds and wraps in release builds unless `overflow-checks` is enabled. Explicit methods (`checked_add`, `wrapping_add`, `saturating_add`, `overflowing_add`) choose a behaviour per operation.
+- **Swift** traps on overflow by default; the `&+` family of operators wraps. **C#** wraps by default and traps inside `checked` blocks. **Java** always wraps `int` and `long`, with `Math.addExact` for checked arithmetic. **WebAssembly** integer operations always wrap, and integer division by zero traps.
+- **C and LLVM.** Signed overflow is undefined behaviour in C. LLVM IR represents this with `nsw`/`nuw` flags that produce a *poison* value on overflow, which lets the optimiser assume overflow does not happen. A front end for a language with defined overflow must not set those flags.
+- **Checking the optimiser.** Alive2 checks LLVM optimisations for correctness, and it has found many miscompilations. Csmith (PLDI 2011) found hundreds of bugs in GCC and LLVM by generating random C programs without undefined behaviour and comparing compilers.
+- **Why it matters.** Ariane 5 flight 501 (1996) was lost when converting a 64-bit floating-point value to a 16-bit signed integer overflowed in software reused from Ariane 4.
+
+Atto defines overflow per operation (checked by default, with explicit wrapping and saturating forms) and checks shift amounts against 0..63. The checked-arithmetic examples run with identical host references on Java (#3550), Rust (#1880) and LLVM (#2120), and 12 verification-condition certificates are checked independently.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

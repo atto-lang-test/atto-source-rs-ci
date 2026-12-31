@@ -27,6 +27,16 @@ Bound mailbox and downstream capacity; park or reject producers under documented
 
 An actor processes 500 operations per second in a hypothetical steady-state workload while clients offer a burst of 1,000 per second. A finite mailbox fills unless demand is reduced or capacity increases. A queue limit bounds waiting work, not service latency by itself. The admission policy must return a clear outcome and preserve ownership on both accepted and rejected sends.
 
+## How other systems apply backpressure
+
+- **Reactive Streams** (adopted in Java 9 as `java.util.concurrent.Flow`) makes demand explicit: a subscriber calls `request(n)`, and a publisher may send at most n items.
+- **Transport flow control.** TCP's receive window, HTTP/2's per-stream and per-connection windows (65,535 bytes initially) and QUIC's stream and connection limits all stop a sender until the receiver grants credit. gRPC inherits HTTP/2 flow control.
+- **Actor runtimes differ.** Go channels have a fixed capacity and block the sender when full. Erlang mailboxes are unbounded, so overload shows up as memory growth. Akka offers bounded mailboxes and Akka Streams for demand-driven flow. Pony mutes an actor that sends to an overloaded receiver.
+- **Adaptive concurrency.** Envoy's adaptive concurrency filter and Netflix's `concurrency-limits` library adjust the number of in-flight requests from measured latency, using algorithms derived from TCP congestion control.
+- **Retry budgets** cap the extra load that retries can add ([Paper 21](21-fault-tolerance.html)).
+
+Atto admits mail into bounded mailboxes, and a full mailbox gives the sender a typed refusal instead of blocking a scheduler thread. Supervisor CONTROL messages have their own capacity, so overload cannot block recovery.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

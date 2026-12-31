@@ -27,6 +27,16 @@ Expose bounded per-actor and aggregate metrics, logical trace identity and lifec
 
 An order request crosses an order actor, inventory actor and a remote fulfillment adapter. A trace should show admission, queue residence, execution and downstream wait for the same operation. Metrics aggregate outcomes by stable dimensions, while trace events retain finer identities under a sampling and retention policy. Payload fields are not automatically safe to log.
 
+## How production runtimes expose telemetry
+
+- **OpenTelemetry SDKs** export spans through a batch span processor that buffers up to 2,048 spans by default and drops spans when the buffer is full rather than blocking the application. Dropped-span counts should be exported as a metric.
+- **W3C Trace Context** defines the `traceparent` header (trace ID, parent span ID, flags), which carries a trace across process and vendor boundaries.
+- **Cardinality.** Prometheus stores one time series per unique label combination. Labelling metrics with user IDs or actor IDs creates millions of series and is the most common cause of monitoring outages. Per-entity detail belongs in traces or logs.
+- **Per-process introspection.** The BEAM's `erlang:process_info/2` returns a process's message-queue length, reductions and memory. Java Flight Recorder records events continuously with about 1% overhead in its default configuration. Go exposes `runtime/metrics`.
+- **eBPF profilers** (Parca, Pyroscope, Datadog and the OpenTelemetry eBPF profiler) sample stacks of every process from the kernel without instrumenting the application.
+
+Atto's per-actor telemetry follows these limits: bounded buffers that drop and count, low-cardinality metric labels, and actor identity in traces rather than metric labels.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

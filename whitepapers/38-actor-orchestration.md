@@ -27,6 +27,22 @@ Supervisors can admit, drain and relocate logical actors within process and clus
 
 A deployment specifies 32 keyed actor partitions with a maximum mailbox budget and two permissible host pools. The controller places partitions according to eligibility, then reconciles failed or overloaded placements. Scaling from 32 to 64 partitions is not merely doubling replicas: key ownership, state handover and routing must be specified.
 
+## How existing systems place and move work
+
+- **Kafka** assigns keys to partitions with murmur2 hash modulo the partition count, so adding partitions remaps keys and breaks per-key ordering for existing data. Consumer-group rebalancing moves partitions between consumers; cooperative (incremental) rebalancing avoids stopping every consumer.
+- **CockroachDB** splits ranges at 512 MiB by default and rebalances replicas by load and disk use.
+- **Akka Cluster Sharding** places entities in shards (a hash of the entity ID modulo a fixed shard count) and moves whole shards between nodes. The shard count cannot change while the cluster runs.
+- **Orleans** places grains on activation (random by default, with other strategies available) and can rebalance activations by deactivating them.
+- **Kubernetes** places pods, not work inside a pod. The Horizontal Pod Autoscaler adds pods by metrics, and moving work means starting new pods and draining old ones.
+
+The common lesson is to hash into a fixed number of shards, move shards rather than keys, and fence each move with an epoch.
+
+## Current Atto implementation state
+
+- Keyed sharding: `stdlib/core/shard_route.atto` (atto-common-source #485) maps a key to a shard with a SHA-256 digest reduced without division. It runs compiled on LLVM, Java, .NET and Rust against the same 156 vectors. Java has a keyed actor table with shard moves fenced by epoch (java #4070).
+- Same-process deployment of a new actor version, with canaries, automatic control and receipts, is merged on LLVM, Java and .NET ([Paper 69](69-rapid-actor-deployment.html)).
+- Not implemented: moving shards between processes, durable shard tables, and an orchestration command.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

@@ -27,6 +27,15 @@ Compare a common typed corpus, normalized facts, diagnostics and guest outputs; 
 
 Consider a checked arithmetic expression lowered to a backend-specific intermediate form. The source has a defined value or failure outcome. Translation validation compares the candidate with a reference under explicit assumptions, including the overflow case. This is narrower than proving the entire compiler and must disclose which transformations and inputs are covered.
 
+## How translation validation is done in practice
+
+- **The idea.** Pnueli, Siegel and Singerman (*Translation Validation*, TACAS 1998) proposed checking each compiler run rather than proving the compiler: after compiling, a validator proves that this output implements this input.
+- **CompCert**, the formally verified C compiler, uses verified validators for some passes (such as register allocation and instruction scheduling) instead of verifying the pass itself. A validator is often far simpler than the pass it checks.
+- **Alive2** validates LLVM optimisations and is run on LLVM's own unit tests, where it has found many bugs.
+- **Differential testing.** Csmith and YARPGen generate random programs and compare the outputs of different compilers and optimisation levels. This finds bugs, but it cannot find a bug that all compilers share, for example one in a shared front end or a shared misreading of the specification.
+
+Atto's multi-backend evidence is differential. The same `.atto` programs and golden files run on each backend: the actor-heap goldens v1–v3 are byte-identical across LLVM, Rust, .NET and Java, and AttoIndex's parity check compares the semantic facts each compiler emits. Agreement between backends is evidence of consistency, not of correctness against the specification.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

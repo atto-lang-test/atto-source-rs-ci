@@ -27,6 +27,15 @@ Track owned memory, queued bytes, execution time and external resources. Shared 
 
 A host serves many tenant actors. One actor performs frequent CPU-intensive turns, another retains a large state, and a third creates substantial network traffic. Charging or throttling them by actor count alone would be misleading. Resource measurements need an attribution policy, explicit shared overhead and a distinction between limits, usage and actual provider cost.
 
+## How resources are accounted for today
+
+- **cgroups v2** charge memory to the cgroup that first touches a page, including page cache. A file read by one service is charged to it even if another service later uses the cached pages. Per-actor accounting inside one process has the same first-touch problem for shared data.
+- **Cost allocation.** OpenCost (CNCF) and FinOps practice allocate cluster cost to namespaces and labels from requests and measured usage. Shared and idle cost must be spread by an explicit rule.
+- **Per-task counters inside runtimes.** The BEAM counts *reductions* (roughly function calls) per process and exposes memory per process. The JVM's `ThreadMXBean` reports CPU time and allocated bytes per thread. Go has no per-goroutine accounting.
+- **Serverless billing.** Lambda bills by memory size and duration in 1 ms increments, while Cloudflare Workers bill by CPU time. These are two different definitions of "cost" for the same work.
+
+Atto can attribute CPU time per turn and heap bytes per actor heap precisely. Shared resources (caches, connections, the scheduler itself) need an explicit allocation rule, as in FinOps.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

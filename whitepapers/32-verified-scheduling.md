@@ -27,6 +27,15 @@ Model task states, queue reservations and generations. Prove single activation a
 
 Two workers observe a ready actor while another producer sends a message. The scheduler must select an execution owner without allowing two incompatible turns at once. If the actor becomes idle, a concurrent enqueue must not lose the wakeup. These are safety obligations; fairness and eventual service additionally depend on scheduler and workload assumptions.
 
+## How schedulers have been verified or systematically tested
+
+- **seL4** has a machine-checked proof (Isabelle/HOL) that its C implementation, including the scheduler, refines its abstract specification. Its proofs include worst-case execution time analysis for some configurations.
+- **Systematic concurrency testing.** Microsoft's CHESS explored thread interleavings by controlling the scheduler, and showed that bounding the number of preemptions finds most bugs. AWS's Shuttle and the Rust crate `loom` apply the same idea to Rust code: loom explores interleavings exhaustively under the C11 memory model, and Shuttle samples them randomly.
+- **jcstress** (OpenJDK) runs small concurrent tests many times on real hardware and reports which outcomes the Java memory model allows, forbids or finds surprising.
+- **TLA+** models of schedulers and work-stealing queues are common in industry and research. They check properties such as "no task is lost" and, with fairness assumptions, "every task eventually runs".
+
+Fairness is the property most often stated loosely. A scheduler can be safe and still starve an actor forever. Atto's scheduler claims need both a safety property (no lost or duplicated turn) and an explicit fairness assumption.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

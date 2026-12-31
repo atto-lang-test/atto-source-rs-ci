@@ -27,6 +27,15 @@ Track owner identity, generation, borrow exclusivity and outlives constraints; r
 
 Suppose a local buffer is moved into an actor mailbox. The sender must not subsequently read or destroy that buffer as owner. A rejected send needs a defined ownership outcome rather than silently losing the buffer. A borrow created before transfer must not remain usable if the transfer invalidates its rights. This example requires both static and runtime obligations.
 
+## How ownership and borrowing have been verified elsewhere
+
+- **RustBelt** (Jung et al., POPL 2018) proved in Coq/Iris that Rust's type system is sound, and that a set of standard-library types using `unsafe` code (such as `Arc`, `Mutex` and `Cell`) keep that soundness.
+- **Stacked Borrows** (POPL 2020) and its successor **Tree Borrows** (PLDI 2025) define which aliasing patterns `unsafe` Rust may use. The Miri interpreter checks programs against them at run time.
+- **Polonius** is a reformulation of Rust's borrow checker as Datalog-style rules over loans and program points. It accepts some correct programs that the current checker rejects, and it is being integrated into rustc.
+- **Verifiers for Rust code** build on ownership to make proofs simpler: Prusti (Viper), Creusot (Why3), Verus (SMT) and Kani (bounded model checking with CBMC, used by AWS on Firecracker and s2n-quic).
+
+For Atto, the borrow rules are checked by a separate harness, atto-borrow-checker.rs, which runs a shared conformance corpus against each backend's checker. Its planner classifies the fields of an actor state upgrade (carry, initialise, drop, needs a handler), and the native heap migration that executes the plan is llvm #2146.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

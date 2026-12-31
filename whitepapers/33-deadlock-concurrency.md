@@ -27,6 +27,16 @@ Track lock order, wait dependencies and suspension effects; specify timeouts and
 
 An order actor waits for an inventory actor to confirm a reservation. The inventory actor in turn waits for a response from the order actor. Even if both are type-safe and use isolated state, this dependency cycle can prevent progress. The design needs protocols that avoid or resolve such cycles without treating timeout as proof that no effect occurred.
 
+## How other systems detect or prevent deadlock
+
+- **Go** reports `fatal error: all goroutines are asleep - deadlock!` only when *every* goroutine is blocked. A partial deadlock, where some goroutines are still running, is not detected.
+- **Erlang** has no deadlock detector. A `gen_server:call` to itself fails immediately with `calling_self`, and every call has a timeout (5 s by default), so a cycle of calls turns into timeouts and crashes, not a hang.
+- **Orleans** grains are non-reentrant by default. A call cycle between grains waits until the call times out (30 s by default) unless the grain is marked reentrant.
+- **Lock-order checking.** Linux's lockdep records the order in which lock classes are taken and reports a possible deadlock the first time an inverted order is seen, without needing the deadlock to happen. Java exposes `ThreadMXBean.findDeadlockedThreads()` for monitors and `java.util.concurrent` locks.
+- **Prevention by design.** Pony has no blocking operations, so actors cannot deadlock by waiting. Session types, as in Par, can guarantee deadlock freedom for protocols whose communication topology is a tree.
+
+Atto does not claim global deadlock freedom. Its design makes call cycles detectable (bounded waits, typed request/reply) and makes deadlock freedom a property of specific protocols that meet the topology conditions.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

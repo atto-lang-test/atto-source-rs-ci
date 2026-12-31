@@ -27,6 +27,16 @@ Use supervised queue consumers, explicit delivery leases, deadlines and idempote
 
 A tenant-specific actor receives occasional requests and holds a small durable state. Keeping every actor resident wastes memory; activating on demand can introduce cold-start latency. Passivation must wait for or reconcile outstanding work, while a subsequent activation must restore the correct state and acquire authority before admitting new commands.
 
+## How serverless platforms run code today
+
+- **AWS Lambda** runs a function for at most 15 minutes, with 128 MB to 10,240 MB of memory, and bills per millisecond. Cold starts are reduced by SnapStart (restoring a snapshot of an initialised runtime, for Java, Python and .NET) or by provisioned concurrency.
+- **Firecracker**, the microVM monitor behind Lambda and Fargate, starts a microVM in about 125 ms and keeps the overhead per microVM to a few megabytes.
+- **Cloudflare Durable Objects** give each object a single-threaded instance with its own storage. With the WebSocket Hibernation API, an idle object can be evicted from memory while its connections stay open, and it is re-created when a message arrives, so idle time is not billed.
+- **Azure Durable Entities** are actor-like objects with state, built on Durable Functions and their event-sourced replay.
+- **Knative Serving** scales containers on Kubernetes down to zero and back on request.
+
+Long-lived actors fit serverless platforms where an actor's state can be hibernated and its activation is cheap. Atto's design goal is that an idle actor costs only its stored state.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

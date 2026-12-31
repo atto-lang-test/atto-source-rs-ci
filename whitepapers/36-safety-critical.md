@@ -27,6 +27,16 @@ Use explicit resource limits, typed errors and independently checked invariants 
 
 Consider a controller that receives sensor readings, checks their validity and decides whether to command an actuator. Its safety requirements must name unacceptable outcomes, environmental assumptions and response deadlines. Ownership and checked arithmetic may reduce certain implementation hazards, but the complete controller still requires timing, hardware, integration and safety-case evidence.
 
+## Which standards apply and what they require
+
+- **Avionics.** DO-178C sets software objectives by design assurance level (A to E). Its supplements cover tool qualification (DO-330), model-based development (DO-331), object-oriented technology (DO-332) and formal methods (DO-333). A compiler whose output is not otherwise verified must be qualified as a tool.
+- **Automotive.** ISO 26262 grades risk from ASIL A to ASIL D and requires tool confidence levels for compilers.
+- **Industrial, rail and medical.** IEC 61508 (SIL 1–4), EN 50128 for railway software (now EN 50716) and IEC 62304 for medical device software define the equivalent processes.
+- **Coding standards.** MISRA C:2023 restricts C to a subset with predictable behaviour; teams enforce it with static analysers.
+- **Qualified toolchains exist for Rust.** Ferrocene was qualified in 2023 for ISO 26262 ASIL D and IEC 61508 SIL 4, and later for IEC 62304. SPARK/Ada and AbsInt's aiT (worst-case execution time analysis) are long-standing certified tools.
+
+Atto is not qualified under any of these standards. The paper describes what qualification would require; it does not claim that it has been done.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

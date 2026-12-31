@@ -248,9 +248,41 @@ Still local to Java, on purpose: policies that mirror one Java host class
 `task_parallel_policy`, `region_policy`, `admission_deadline_policy`,
 `http_response_phase_policy`, `actor_result_policy`).
 
-Blocked: about 4,700 lines (`alloc/{set,map,linked_list,bitset,allocator}`,
-`path_lexical`, `http`, `telemetry` and others) use `rt fail`, which
-atto-spec removed. They can move after atto-source.java#3941 converts them.
+atto-source.java#3941 has since replaced `rt fail` with `throw! new Error`,
+so the larger Java sources can move too.
+
+### Wave 4, first part: Java's bounded collections and allocator policies
+
+Eleven units came from atto-source.java:
+`alloc/{set,allocator,drop,linked_list,slab,actor_heap,pool,deque,arc,weak,region}`.
+None of them imports anything. What changed on the way:
+
+- Local updates, imperative branches and borrows use the canonical spellings
+  (`set x <- e`, `if c do`, `borrow!`).
+- `allocator` divides with `/`. It had its own division loop because
+  `int / int` once gave a float on Java. atto-spec (numeric semantics v1)
+  says it gives an `int`, truncated toward zero.
+
+The units need `define module` or namespaces, classes and mutable receivers.
+Several backends do not compile those yet, so only atto-source.java runs these
+units today.
+
+Where atto-source.llvm also has a copy, Java's was chosen, because it passes
+handles by borrow. LLVM keeps its own copies until these compile there,
+because replacing them changes behaviour or names:
+
+- `slab`, `pool`, `deque`, `arc`, `weak`: 13 to 23 token lines differed.
+- `actor_heap`: 71 token lines differed, mostly field names.
+- `linked_list`: same structure, different private names throughout.
+- `region`: different public function names (`region_quiescent` against
+  `quiescent`).
+
+Not moved, because the copies compete and one has to be picked first:
+
+- `map`: LLVM uses hash buckets; Java scans linearly.
+- `bitset`: Java stores 63 bits per word to avoid shifts.
+- `heap`: different public function names.
+- `aligned`: Java divides by repeated doubling; LLVM uses shifts.
 
 ### Measured effect
 

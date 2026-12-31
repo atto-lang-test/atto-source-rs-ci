@@ -1,0 +1,288 @@
+//! Drives the runner with a stand-in compiler, so every outcome is covered
+//! without a real AttoLang compiler.
+
+use atto_guests::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(files: &[(&str, &str)]) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("atto guests test {} {id}", std::process::id()));
+        let tree = Self(root);
+        for (name, text) in files {
+            tree.write(name, text);
+        }
+        tree
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn guest(name: &str) -> String {
+    format!("{GUESTS}/{name}.atto")
+}
+
+/// The stand-in reads directives from the program: `REJECT`, `EXIT n`, `PRINT text`, `HANG`.
+const FAKE: &str = r#"
+src="$2"
+if [ "$1" = check ]; then
+  if grep -q REJECT "$src"; then echo "noise"; echo "$src:3:1: E_NOPE: not supported" >&2; exit 1; fi
+  exit 0
+fi
+if grep -q HANG "$src"; then exec sleep 30; fi
+sed -n 's/^PRINT //p' "$src"
+exit "$(sed -n 's/^EXIT //p' "$src")"
+"#;
+
+fn run(tree: &Tree, witness_is_exit: bool, limit: Duration) -> BTreeMap<String, Row> {
+    tree.write("fake.sh", FAKE);
+    let backend = Backend {
+        compile: "{compiler} check {src}".into(),
+        run: "{compiler} run {src}".into(),
+        witness_is_exit,
+    };
+    let compiler = [
+        "sh".to_string(),
+        tree.0.join("fake.sh").display().to_string(),
+    ];
+    let work = tree.0.join("work");
+    let job = Job {
+        root: &tree.0,
+        backend: &backend,
+        compiler: &compiler,
+        runner: &[],
+        limit,
+        work: &work,
+    };
+    let rows = job.run_all(&guests(&tree.0).unwrap(), 3).unwrap();
+    rows.into_iter()
+        .map(|row| (row.unit.clone(), row))
+        .collect()
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+#[test]
+fn every_outcome_is_told_apart() {
+    let mut files = Vec::new();
+    let cases = [
+        ("ok", "EXIT 42"),
+        ("wrong", "EXIT 7"),
+        ("trap", "PRINT Error: overflow\nEXIT 1"),
+        ("zero", "EXIT 0"),
+        ("refused", "REJECT"),
+    ];
+    let names: Vec<_> = cases
+        .iter()
+        .map(|(n, t)| (format!("stdlib/core/{n}.atto"), guest(n), *t))
+        .collect();
+    for (unit, guest, text) in &names {
+        files.push((unit.as_str(), "unit\n"));
+        files.push((guest.as_str(), *text));
+    }
+    let rows = run(&Tree::new(&files), true, LONG);
+    let got = |name: &str| {
+        let row = &rows[&format!("core/{name}")];
+        (row.status, row.detail.as_str())
+    };
+    assert_eq!(got("ok"), (Status::Pass, ""));
+    assert_eq!(got("wrong"), (Status::Fail, "returned 7"));
+    assert_eq!(got("trap"), (Status::Fail, "Error: overflow"));
+    assert_eq!(got("zero"), (Status::Fail, "returned 0"));
+    // The local folder is stripped, so recorded results name no machine paths.
+    assert_eq!(
+        got("refused"),
+        (Status::Rejected, "main.atto:3:1: E_NOPE: not supported")
+    );
+}
+
+#[test]
+fn a_printed_witness_needs_a_clean_exit() {
+    let files = [
+        ("stdlib/core/a.atto", ""),
+        ("stdlib/core/b.atto", ""),
+        ("stdlib/core/c.atto", ""),
+        (&guest("a"), "PRINT noise\nPRINT 42\nEXIT 0"),
+        (&guest("b"), "PRINT 42\nEXIT 3"),
+        (&guest("c"), "PRINT 1007\nEXIT 0"),
+    ];
+    let rows = run(&Tree::new(&files), false, LONG);
+    assert_eq!(rows["core/a"].status, Status::Pass);
+    assert_eq!(rows["core/b"].status, Status::Fail);
+    assert_eq!(
+        (rows["core/c"].status, rows["core/c"].detail.as_str()),
+        (Status::Fail, "returned 1007")
+    );
+}
+
+#[test]
+fn a_guest_that_hangs_is_stopped() {
+    let tree = Tree::new(&[("stdlib/core/a.atto", ""), (&guest("a"), "HANG")]);
+    let started = std::time::Instant::now();
+    let rows = run(&tree, true, Duration::from_millis(300));
+    assert_eq!(
+        (rows["core/a"].status, rows["core/a"].detail.as_str()),
+        (Status::Timeout, "run")
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn guests_find_their_unit_by_name_or_path() {
+    let tree = Tree::new(&[
+        ("stdlib/alloc/vec.atto", ""),
+        ("stdlib/alloc/policy/vec.atto", ""),
+        ("stdlib/core/reactive.atto", ""),
+        ("stdlib/alloc/reactive.atto", ""),
+        ("stdlib/std/policy/io.atto", ""),
+        (&guest("vec"), ""),
+        (&guest("core/reactive"), ""),
+        (&guest("io"), ""),
+    ]);
+    let found: Vec<_> = guests(&tree.0).unwrap().into_keys().collect();
+    assert_eq!(found, ["alloc/vec", "core/reactive", "std/policy/io"]);
+    tree.write(&guest("reactive"), "");
+    assert!(guests(&tree.0).unwrap_err().contains("share this name"));
+    fs::remove_file(tree.0.join(guest("reactive"))).unwrap();
+    tree.write(&guest("alloc/vec"), "");
+    assert!(guests(&tree.0).unwrap_err().contains("two guests"));
+    fs::remove_file(tree.0.join(guest("alloc/vec"))).unwrap();
+    tree.write(&guest("typo"), "");
+    assert!(guests(&tree.0).unwrap_err().contains("no such unit"));
+}
+
+#[test]
+fn imports_are_staged_and_counted_in_the_digest() {
+    let tree = Tree::new(&[
+        (
+            "stdlib/std/top.atto",
+            "import module mid from \"atto.alloc/mid\";\nbody\n",
+        ),
+        (
+            "stdlib/alloc/mid.atto",
+            "import module low from \"atto.core/a/low\";\n",
+        ),
+        ("stdlib/core/a/low.atto", "low\n"),
+        (&guest("top"), "guest \"atto.core/a/low\"\n"),
+    ]);
+    let compose = || compose(&tree.0, "std/top", &tree.0.join(guest("top"))).unwrap();
+    let before = compose();
+    assert_eq!(
+        before.main,
+        "import module mid from \"./alloc__mid.atto\";\nbody\nguest \"atto.core/a/low\"\n"
+    );
+    assert_eq!(
+        before.imports["alloc__mid.atto"],
+        "import module low from \"./core__a__low.atto\";\n"
+    );
+    assert_eq!(before.imports["core__a__low.atto"], "low\n");
+    tree.write("stdlib/core/a/low.atto", "changed\n");
+    let after = compose();
+    assert_ne!(before.source, after.source);
+    assert_eq!(before.guest, after.guest);
+}
+
+fn row(unit: &str, status: Status) -> (String, Row) {
+    let row = Row {
+        unit: unit.into(),
+        status,
+        detail: "why".into(),
+        source: "s".into(),
+        guest: "g".into(),
+    };
+    (unit.into(), row)
+}
+
+#[test]
+fn only_lost_passes_are_regressions() {
+    let before = BTreeMap::from([
+        row("core/kept", Status::Pass),
+        row("core/lost", Status::Pass),
+        row("core/gone", Status::Pass),
+        row("core/never", Status::Rejected),
+    ]);
+    let after = BTreeMap::from([
+        row("core/kept", Status::Pass),
+        row("core/lost", Status::Fail),
+        row("core/never", Status::Rejected),
+        row("core/new", Status::Fail),
+    ]);
+    assert_eq!(
+        regressions(&before, &after),
+        [
+            "core/gone: passed before, not run now",
+            "core/lost: passed before, now fail (why)"
+        ]
+    );
+    assert!(regressions(&before, &before).is_empty());
+}
+
+#[test]
+fn results_survive_a_round_trip_and_bad_files_are_refused() {
+    let rows = vec![
+        row("core/a", Status::Pass).1,
+        row("core/b", Status::Timeout).1,
+    ];
+    let text = render(&rows, "abc");
+    let back: Vec<_> = parse_results(&text).unwrap().into_values().collect();
+    assert_eq!(back, rows);
+    assert!(parse_results("unit\tstatus\n").is_err());
+    assert!(parse_results(&text.replace("timeout", "maybe")).is_err());
+    assert!(parse_results(&format!("{text}core/a\tpass\t\ts\tg\n")).is_err());
+}
+
+#[test]
+fn paths_with_spaces_stay_one_word() {
+    let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
+    let got = expand(
+        "{compiler} {src} -o {out}",
+        &words("java -cp x"),
+        &[],
+        "/a b/m.atto",
+        "/a b/o",
+    );
+    assert_eq!(got, ["java", "-cp", "x", "/a b/m.atto", "-o", "/a b/o"]);
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn committed_guests_and_results_match_this_repository() {
+    let root = repository();
+    let known = backends(&fs::read_to_string(root.join(BACKENDS)).unwrap()).unwrap();
+    let guests = guests(&root).unwrap();
+    assert!(!guests.is_empty());
+    for entry in fs::read_dir(root.join("contracts/stdlib-guests-v1/results")).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(path.extension().unwrap(), "tsv", "{}", path.display());
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let backend = name.split('-').next().unwrap();
+        assert!(known.contains_key(backend), "{name}: no such backend");
+        for unit in parse_results(&fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .keys()
+        {
+            assert!(guests.contains_key(unit), "{name}: {unit} has no guest");
+        }
+    }
+}

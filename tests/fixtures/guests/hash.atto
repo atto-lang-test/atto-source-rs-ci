@@ -1,6 +1,6 @@
 // Guest vectors for stdlib/core/hash.atto, checked against an independent
 // arbitrary-precision reference. Append this file to the unit, compile, and
-// call main(): 42 is success, 1000 + n names the failing check.
+// call main(): 42 is success, 43 + n names failing check n, 201 or more a golden vector.
 
 pub fnc t_step_byte(int a0, int a1): int {
   return hash.step_byte(a0, a1);
@@ -43,7 +43,7 @@ fnc batch0(): int {
 pub fnc main(): int {
   let mut int bad = 0;
   set bad <- batch0();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   // Golden vectors from atto-platform-conformance core-math-hash-cell-v1.
   if hash.step_byte(17, 42) != 569 do return 201; fi
   if hash.step_byte(569, 7) != 17646 do return 202; fi

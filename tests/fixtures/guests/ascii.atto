@@ -1,6 +1,6 @@
 // Guest vectors for stdlib/core/ascii.atto, checked against an independent
 // arbitrary-precision reference. Append this file to the unit, compile, and
-// call main(): 42 is success, 1000 + n names the failing check.
+// call main(): 42 is success, 43 + n names failing check n.
 
 pub fnc t_is_ascii(int a0): int {
   if ascii.is_ascii(a0) do return 1; fi
@@ -295,10 +295,10 @@ fnc batch200(): int {
 pub fnc main(): int {
   let mut int bad = 0;
   set bad <- batch0();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   set bad <- batch100();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   set bad <- batch200();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   return 42;
 }

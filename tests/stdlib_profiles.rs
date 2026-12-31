@@ -743,15 +743,25 @@ fn guest_fixtures_call_every_public_function() {
     let root = Path::new(".");
     let mut seen = BTreeSet::new();
     let mut uncalled = Vec::new();
-    for entry in fs::read_dir(root.join("tests/fixtures/guests")).expect("guest fixtures") {
-        let path = entry.expect("guest entry").path();
-        let unit = path.file_stem().and_then(|s| s.to_str()).expect("unit name").to_string();
+    let layers = ["core", "alloc", "std", "actor"];
+    let guests = root.join("tests/fixtures/guests");
+    let mut files = BTreeSet::new();
+    stdlib_files(&guests, &guests, &mut files);
+    for file in files {
+        // <name>.atto, or <layer>/<name>.atto when two layers share a name.
+        let path = guests.join(&file);
+        let named = Path::new(&file).with_extension("");
         let guest = fs::read_to_string(&path).expect("guest source");
-        let sources: Vec<String> = ["core", "alloc", "std", "actor"]
-            .iter()
-            .filter_map(|layer| fs::read_to_string(root.join(format!("stdlib/{layer}/{unit}.atto"))).ok())
-            .collect();
-        assert_eq!(sources.len(), 1, "{unit}: a guest names exactly one shared unit");
+        let sources: Vec<String> = if layers.iter().any(|layer| named.starts_with(layer)) {
+            fs::read_to_string(root.join("stdlib").join(&named).with_extension("atto")).into_iter().collect()
+        } else {
+            layers
+                .iter()
+                .filter_map(|layer| fs::read_to_string(root.join("stdlib").join(layer).join(&named).with_extension("atto")).ok())
+                .collect()
+        };
+        assert_eq!(sources.len(), 1, "{}: a guest names exactly one shared unit", named.display());
+        let unit = path.file_stem().and_then(|s| s.to_str()).expect("unit name").to_string();
         let public = declared_functions(&sources[0]);
         assert!(!public.is_empty(), "{unit}: no public function found");
         for name in &public {

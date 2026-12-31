@@ -1,6 +1,6 @@
 // Guest vectors for stdlib/core/integer.atto, checked against an independent
 // arbitrary-precision reference. Append this file to the unit, compile, and
-// call main(): 42 is success, 1000 + n names the failing check.
+// call main(): 42 is success, 43 + n names failing check n.
 
 pub fnc t_floor_div(int a0, int a1): int {
   return match integer.floor_div(a0, a1) over
@@ -142,6 +142,6 @@ fnc batch0(): int {
 pub fnc main(): int {
   let mut int bad = 0;
   set bad <- batch0();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   return 42;
 }

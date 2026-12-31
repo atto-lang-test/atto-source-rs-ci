@@ -1,6 +1,6 @@
 // Guest vectors for stdlib/core/bits.atto, checked against an independent
 // arbitrary-precision reference. Append this file to the unit, compile, and
-// call main(): 42 is success, 1000 + n names the failing check.
+// call main(): 42 is success, 43 + n names failing check n.
 
 pub fnc t_power_of_two(int a0): int {
   return bits.power_of_two(a0);
@@ -173,8 +173,8 @@ fnc batch100(): int {
 pub fnc main(): int {
   let mut int bad = 0;
   set bad <- batch0();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   set bad <- batch100();
-  if bad != 0 do return 1000 + bad; fi
+  if bad != 0 do return 43 + bad; fi
   return 42;
 }

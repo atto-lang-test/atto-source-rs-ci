@@ -1,0 +1,11 @@
+// Guest for stdlib/std/thread.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+pub fnc main(): int {
+  if thread.bound_admissible(0) || !thread.bound_admissible(1) || !thread.bound_admissible(1024) || thread.bound_admissible(1025) || !thread.single_threaded(1) || thread.single_threaded(2) do return 2; fi
+  if !thread.capture_mode_valid(0) || !thread.capture_mode_valid(2) || thread.capture_mode_valid(3) || thread.capture_mode_valid(-1) || !thread.capture_admissible(0) || thread.capture_admissible(1) || thread.capture_admissible(2) || thread.capture_admissible(3) do return 3; fi
+  if !thread.access_mode_valid(1) || thread.access_mode_valid(2) || !thread.access_compatible(0, 0) || thread.access_compatible(0, 1) || thread.access_compatible(1, 0) || thread.access_compatible(1, 1) || thread.access_compatible(0, 2) || thread.access_compatible(-1, 0) do return 4; fi
+  if thread.outstanding(5, 2) != 3 || thread.outstanding(5, 5) != 0 || thread.outstanding(2, 5) != 0 || thread.outstanding(-1, -2) != 0 || thread.outstanding(5, -1) != 0 do return 5; fi
+  if !thread.quiescent(0, 0) || !thread.quiescent(5, 5) || thread.quiescent(5, 4) || thread.quiescent(-1, -1) do return 6; fi
+  return 42;
+}

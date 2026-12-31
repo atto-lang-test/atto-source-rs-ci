@@ -12,7 +12,7 @@ define module UdpStream as
     let int bytes = 0;
     let int dropped = 0;
 
-    pub constructor(int packet_limit, int byte_limit) {
+    constructor(int packet_limit, int byte_limit) {
       self.max_packets = packet_limit;
       self.max_bytes = byte_limit;
     }

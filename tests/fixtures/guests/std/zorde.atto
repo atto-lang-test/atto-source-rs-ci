@@ -7,7 +7,7 @@ fnc list(int a, int b, int c, int d): Array<int> {
   made.add(b);
   made.add(c);
   made.add(d);
-  return made;
+  return take! made;
 }
 
 // The value inside, or -1000 for Err.

@@ -7,7 +7,7 @@ fnc list(int a, int b, int c, int d): Array<int> {
   made.add(b);
   made.add(c);
   made.add(d);
-  return made;
+  return take! made;
 }
 
 // The value inside, or -1000 for Err.
@@ -48,7 +48,7 @@ fnc histogram_refused(Array<int> bounds): bool {
 fnc rising(int count): Array<int> {
   let mut Array<int> bounds = new Array<int>();
   for (let int i = 0; i < count; set i <- i + 1) do bounds.add(i); done
-  return bounds;
+  return take! bounds;
 }
 
 fnc name_of(int length): String {

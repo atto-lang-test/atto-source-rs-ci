@@ -1717,13 +1717,35 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A service starts on one machine and later adds hosts. What does treating local hosting as the first shard imply?",
-    correct: ["Use explicit ownership and routing from the start"],
-    alternatives: ["Use raw local addresses as permanent remote identities", "Assign every host ownership of every actor"],
-    hint: "Which identifier could stay stable after a move?",
-    explanation: "A stable identity and an ownership map let placement evolve without changing what clients address.",
-    diagram: `- **Initial route** → _actor A_ → local host
-- **Updated route** → _actor A_ → remote host`
+    prompt: "An Atto store starts on Host A. Checkout sends AddItem messages to a durable cart actor named Cart-42. Later, the store adds Host B and moves Cart-42’s shard* there. Under Atto’s proposed routing design, how can Checkout keep using Cart-42 without losing saved items or letting both hosts update the cart?",
+    correct: [
+      "Map Cart-42 to a stable shard number from the start, even when Host A owns every shard",
+      "Look up the shard’s current owner to decide whether to deliver AddItem locally or send it over the network",
+      "Block the old owner’s writes and restore the saved cart on Host B before letting it handle new messages",
+      "Have storage check the current owner and ownership version as part of each write, so a late write from Host A fails"
+    ],
+    alternatives: [
+      "Use Cart-42’s memory address on Host A as its permanent address on Host B",
+      "Copy the cart to Host B and let both hosts accept updates until every sender learns the new route"
+    ],
+    hint: "Checkout still knows the name Cart-42. What must the runtime look up to find it? What if Host A tries to save an old copy after Host B has taken over?",
+    explanation: "Suppose Cart-42 maps to shard 7. At first, the placement map says Host A owns shard 7 at version 1. Checkout runs on A, so the runtime delivers AddItem locally.\\n\\nTo move the shard, the cluster records a new ownership version that blocks A from committing more writes. Host B restores the cart from a saved snapshot and replays changes committed since that snapshot. Only then does B start handling new messages.\\n\\nCheckout still addresses Cart-42. The updated map routes its messages to B over the network. A sender might still have an old route, so storage checks ownership in the same operation that saves the change. A delayed write from A using version 1 fails, even if A never learned about the move.\\n\\n* A virtual shard is a group of actor identities that the runtime assigns to a host as a unit. One host can own many shards. Moving shard 7 leaves the other shards on A.",
+    marbles: {
+      title: "Cart-42 stays in shard 7 during the move",
+      lanes: [
+        ["Host A", "Save", "Blocked", "", "Rejected"],
+        ["Host B", "", "Restore", "Ready", "Save"],
+        ["Shard 7", "A v1", "Move", "B v2", "B v2"]
+      ]
+    },
+    diagram: `- **Before the move** → _Cart-42 maps to shard 7_ → local delivery on A
+- **After the move** → _Cart-42 still maps to shard 7_ → network delivery to B
+- **Late write from A** → _storage checks version 1 against 2_ → rejected`,
+    example: `| Actor | Virtual shard | Before | After |
+| --- | --- | --- | --- |
+| Cart-42 | 7 | Host A | Host B |
+| Cart-83 | 7 | Host A | Host B |
+| Cart-19 | 3 | Host A | Host A |`
   },
   {
     level: "Advanced",

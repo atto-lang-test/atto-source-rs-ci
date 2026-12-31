@@ -7,8 +7,8 @@ description: "How atto deploy ships one actor into running processes: what Erlan
 
 # Rapid Deployment Through Hot-Swappable Actors
 
-**Technical Papers · Paper 69 · Version 0.6 · 31 December 2026**  
-**Status:** Partly implemented. `atto deploy` can load, ramp, promote and roll back an actor version in one running LLVM process. The runtime underneath it (versioned code routes, canary cohorts, state migration, automatic canary control and operation receipts) is tested in one process on the LLVM, Java and .NET backends. Building and signing artifacts, rollout across processes and durable receipts are not implemented yet. See [Implementation status](#implementation-status-december-2026). The prior-art sections describe other systems as documented by their maintainers.
+**Technical Papers · Paper 69 · Version 0.7 · 31 December 2026**  
+**Status:** Partly implemented. `atto deploy` can load, ramp, promote and roll back an actor version in one running LLVM process. The runtime underneath it (versioned code routes, canary cohorts, state migration, automatic canary control and operation receipts) is tested in one process on the LLVM, Java and .NET backends. A promoted version can survive a restart. Building and signing artifacts, rollout across processes and durable receipts are not implemented yet. See [Implementation status](#implementation-status-december-2026). The prior-art sections describe other systems as documented by their maintainers.
 
 ## Summary
 
@@ -55,11 +55,19 @@ Every change carries an operation ID and the routing epoch it was based on. If a
 
 The test for this runs 48 actors in one process that keeps its PID throughout. It deploys a good version and promotes it, refuses a partial rollout of a layout change, and rolls back a version that gives wrong answers after it reaches 10% of the actors. It also drops replies on purpose. It checks function only, not speed or load.
 
+A promoted version survives a restart if the host gives the endpoint a private directory (llvm #2693). Staging copies the image there, and promoting records it by SHA-256. The next process starts its actors from that image if the bytes still match. Three rules keep this safe:
+
+- **Crash on start.** Each start is counted before any code of the image runs. After three starts that the host never reports as healthy, the built-in version runs instead.
+- **Ordinary releases win.** A record made on another base build is deleted, so a normal release replaces earlier deploys.
+- **No silent loss.** If the record cannot be written, the promote still happens, but its reply shows that a restart would run something else.
+
+The test kills real processes with `SIGKILL` and restarts them. It does not cover power loss.
+
 Not implemented yet:
 
 - The command form in Section 1, which builds, checks, signs and pushes from a service name. Today the operator supplies a compiled image and its digest.
 - Rollout across more than one process.
-- A promoted version that survives a restart. A restarted process runs its base build again, and its receipts are gone.
+- Receipts and actor state that survive a restart. Only the promoted code does.
 - The control socket on Java and .NET, and the automatic canary controller through the socket.
 - Java Native Image.
 - Compiled .NET actors that crash or restart mid-rollout.

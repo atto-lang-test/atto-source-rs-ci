@@ -390,7 +390,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             locals: vec![Type::Array(0)], body }],
         generators: vec![], tasks: vec![], task_main: false, main: 0, imports: vec![], data: vec![],
         heap: true, globals: vec![], actors: vec![],
-        strings: false, guest_eh: false, raise_tag: false, catch_depth: false,
+        strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
 
@@ -587,7 +587,7 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
         generators:vec![],tasks:vec![],task_main:false,main:1,
         imports:recovery.imports.into_iter().collect(),data:recovery.data,
         heap:true,globals:vec![],actors:vec![],strings:true,
-        guest_eh:true,raise_tag:false,catch_depth:false,
+        guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -731,7 +731,7 @@ fn finish_float_array(p: &mut Parser<'_>, owner: &str, len: usize,
     Ok(TProgram {
         funcs:vec![TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -929,7 +929,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
         data: if dynamic {SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec()} else {vec![]},
         heap: true, globals: vec![], actors: vec![],
-        strings: dynamic, guest_eh: dynamic, raise_tag: false, catch_depth: false,
+        strings: dynamic, guest_eh: dynamic, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
 
@@ -1001,7 +1001,7 @@ fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
         data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),heap:true,globals:vec![],actors:vec![],
-        strings:true,guest_eh:true,raise_tag:false,catch_depth:false,
+        strings:true,guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -1078,7 +1078,7 @@ fn owned_array_return(p:&mut Parser<'_>)->Result<TProgram,Diagnostic>{
             TFunc{name:helper,params:vec![],ret:Type::Array(0),locals:vec![Type::Array(0)],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],data:vec![],
-        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+        heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 

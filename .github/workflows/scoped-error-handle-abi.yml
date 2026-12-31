@@ -35,7 +35,7 @@ jobs:
           test "$(git hash-object src/check.rs)" = 15001de009635a86078af853ae4c2cdb8e2f46e3
           test "$(git hash-object src/wasm.rs)" = 1f895778731671bde1e4908dba04534ea4b301aa
           test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = dd4b72e81412ef5432080dc4245f74d241382f1d
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
           test "$(git hash-object src/ast.rs)" = 4d5d8884b52b2f34fa87df9e3f39c61847f73f2c
           test "$(git hash-object src/check/task_plan.rs)" = 4c05027fecf3112b72ed94fe2399b5536bce7ef2
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = d9feb08bd1996e52da86a2c229683b461fe275e3

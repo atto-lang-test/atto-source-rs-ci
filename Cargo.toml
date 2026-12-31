@@ -3,9 +3,9 @@ name = "oreslang-format"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "The canonical formatter for Oreslang source files"
+description = "The canonical formatter for AttoLang source files"
 license = "MIT"
-repository = "https://github.com/ores-truffle-oreslang/oreslang-format"
+repository = "https://github.com/atto-lang/atto-format.rs"
 keywords = ["oreslang", "formatter", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 

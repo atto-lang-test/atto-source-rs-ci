@@ -4156,6 +4156,12 @@ impl<'a> FnCx<'a> {
     }
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
+    ///
+    /// Lifting this gate for actor methods (or E_ISOLATION for callables
+    /// reached from actors) must also implement atto-spec
+    /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
+    /// runs no `defer`/`finally`. Pinned by
+    /// tests/actor-panic-skips-cleanup-guest.test.mjs.
     fn unwind_frame(&mut self, pos: Pos, what: &str) -> R<()> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",

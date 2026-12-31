@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {createCompiler} from '../src/compiler.js';
 import {guestImports} from '../src/guest.js';
+import {executeProgram} from './program-harness.mjs';
 const path=process.env.ATTO_RUST_WASM_COMPILER;
 assert.ok(path,'candidate compiler path required');
 const bytes=await readFile(path);

@@ -213,6 +213,45 @@ Not hoisted in wave 1, and why:
   methods and explicit `borrow!`; the copies use `pub mtd (Utf8String self)`
   receivers. Adopting it needs a guest run on each compiler.
 
+### Wave 3, first part: Java's generic policies
+
+Ten units came from atto-source.java. Comments changed, and the source moved to
+canonical syntax (`if ... do`, `set ... <-`, `eq`). Logic changed in one unit:
+`std/http_wire` now admits only visible ASCII except `#` in the target, and only
+name, address and port characters in `Host`. The units are
+`core/{arena_plan,capacity_plan,budget_growth_v2,index_bounds,utf8_width_v1,html_text_width_v1}`,
+`alloc/{bounds,dense_index,layout_policy}` and `std/http_wire`. The three
+`alloc` units do not allocate; they return `Result<int, String>`, and the
+guard does not admit `String` in `core`.
+
+`std/http_wire` replaces `library/ores.std/http_wire.atto`, which left the
+`library/` ledger so that this repository holds one copy.
+
+These functions repeat an older `core` function and stay for now:
+
+| Kept | Same meaning as | Why both stay |
+| --- | --- | --- |
+| `utf8_width_v1.scalar_width`, `.is_octet` | `unicode.utf8_scalar_width`, `byte_bounds.byte_u8_valid` | LLVM, Cranelift and .NET embed `core/utf8_width_v1` and import it by name |
+| `capacity_plan.reservation_fits` | `byte_budget.can_fit_bytes`, `reactive.reactive_fits` | .NET guests import it by name, and the LLVM and .NET policy contracts name it |
+| `index_bounds.valid_slice` | `byte_bounds.byte_range_valid` | element ranges and byte ranges; the stride check in `index_bounds` builds on it |
+
+`tests/shared-policy-units.test.mjs` fails if any of these pairs stops agreeing.
+It also runs boundary vectors for all ten units against the source bytes through
+a host evaluator. That is source evidence, not proof that a compiler builds them.
+
+`capacity_plan.next_capacity` returns exactly the requested size once the
+existing capacity passes half of the limit, while `budget_growth_v2.plan` goes
+to the limit. This is Java's original behavior and is kept as is.
+
+Still local to Java, on purpose: policies that mirror one Java host class
+(`cpu_budget_policy`, `source_budget_policy`, `cooperation_policy`,
+`task_parallel_policy`, `region_policy`, `admission_deadline_policy`,
+`http_response_phase_policy`, `actor_result_policy`).
+
+Blocked: about 4,700 lines (`alloc/{set,map,linked_list,bitset,allocator}`,
+`path_lexical`, `http`, `telemetry` and others) use `rt fail`, which
+atto-spec removed. They can move after atto-source.java#3941 converts them.
+
 ### Measured effect
 
 Each compiler's `origin/main` tree was given a lock that pins every wave 1 unit

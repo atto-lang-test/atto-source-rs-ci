@@ -26,6 +26,8 @@ jobs:
           node-version: '22'
       - name: Unit test dependency and import rules with negative mutations
         run: node --test tests/library-layers.test.mjs tests/zorde-core-primitives.test.mjs tests/zorde-borrowed-view-model.test.mjs
+      - name: Run boundary vectors for shared policy units and JSON text objects (host evaluator, not guest execution)
+        run: node --test tests/shared-policy-units.test.mjs tests/json-text-object.test.mjs
       - name: Explore checked promotion transaction and negative mutations
         run: node tests/zorde-promotion-transaction-model.mjs
       - name: Verify original and compact emission profiles

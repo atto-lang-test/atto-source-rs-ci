@@ -61,7 +61,7 @@
   <li><strong>Verification</strong><small>How do we check the rules?</small>Test that an unpaid order stays unpaid even when an authorized caller tries to ship it.</li>
  </ol>
 </figure>
-<figure id="tenant-security-diagram" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and thread pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure>
+<figure id="tenant-security-diagram" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and thread-pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure>
         <figure id="actor-diagram" hidden><img src="actor-execution.svg" alt="Four actor execution modes showing independent messages on thread timelines" width="660" height="760"><figcaption>Each color identifies one distinct message invocation. Repeated colors indicate resumption after suspension. Only this actor’s work is shown.</figcaption>
         </figure>
         <figure id="rebind-diagram" hidden><img src="rebind.svg" alt="Java reference copy, Atto borrowed view, and explicit local rebinding" width="640" height="480"><figcaption>Semantic binding relationships, not guaranteed machine-level pointer operations.</figcaption>

@@ -2,6 +2,7 @@
 
 // Keep each answer key, difficulty and walkthrough with its question when shuffling.
 // Each Markdown list item traces one path. The hint leaves the last step open.
+const invocationNote = "\n\n* A logical invocation stack records one call to an actor’s receive handler, including its arguments, local variables, nested calls and where to resume. If the handler pauses, that information stays with the call even if a different worker thread resumes it.";
 const questions = [
   {
     level: "Easy",
@@ -64,15 +65,15 @@ const questions = [
     prompt: "How does an Atto actor differ from an ordinary instance of a class?",
     correct: [
       "It has its own private heap",
-      "It has its own logical call stack",
+      "Each active call to its receive handler has its own logical invocation stack*",
       "It communicates with other actors by passing messages instead of sharing mutable memory",
-      "It is a unit of concurrency that an M:N scheduler can run on a pool of worker threads"
+      "It is a unit of concurrency that an M:N scheduler can run on a thread-pool"
     ],
     alternatives: ["It needs a dedicated OS thread", "Other actors can directly modify its fields"],
     hint: "When a worker thread switches from one actor to another, what stays with the first actor?",
-    explanation: "An ordinary method runs on the caller’s stack. An Atto actor has its own logical stack and private heap. Other actors send it messages to request changes. M:N means the runtime can schedule many actors across a smaller pool of worker threads.",
+    explanation: "An ordinary method runs on the caller’s stack. An Atto actor has a private heap and a separate stack for each active receive call. Other actors send it messages to request changes. M:N means the runtime can schedule many actors across a smaller thread-pool." + invocationNote,
     diagram: `- **Actor** → _stores state in_ → private heap
-- **Paused actor** → _keeps its place on_ → logical stack
+- **Paused handler** → _keeps its place on_ → its own stack
 - **Sender** → _delivers a message to_ → actor mailbox
 - **Scheduler** → _assigns ready actors to_ → available worker threads`
   },
@@ -96,17 +97,17 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "All shared actors in the same Atto VM use the same worker thread pool. Cart and Checkout are two such actors. If a worker thread runs Cart and then Checkout, what stays private to each actor?",
+    prompt: "All shared actors in the same Atto VM use the same thread-pool. Cart and Checkout are both shared actors. If a worker thread runs Cart and then Checkout, what stays private to each actor?",
     correct: [
       "Each actor’s heap and the mutable data stored in it",
-      "Each actor’s logical call stack, including local variables for a paused handler"
+      "The logical invocation stack* of each active receive call"
     ],
     alternatives: [
       "A dedicated worker thread that only that actor can use",
-      "A separate worker thread pool for each actor"
+      "A separate thread-pool for each actor"
     ],
     hint: "When a worker thread switches from Cart to Checkout, should Checkout be able to read Cart’s shopping list or the local variables of Cart’s paused handler?",
-    explanation: "All shared actors in one Atto VM share its worker thread pool, whether or not they belong to the same ActorGroup. The pool supplies threads to run actor code. Each actor keeps its own heap and logical call stack. Running on a thread that previously ran Cart gives Checkout no access to Cart’s private data.",
+    explanation: "All shared actors in one Atto VM share its thread-pool, whether or not they belong to the same ActorGroup. Each actor has its own heap, and each active receive call has its own stack. Running on a thread that previously ran Cart gives Checkout no access to Cart’s private data." + invocationNote,
     diagram: `- **Cart** → _runs on worker thread 1_ → uses Cart’s heap and stack
 - **Checkout** → _runs next on worker thread 1_ → uses Checkout’s heap and stack`
   },
@@ -136,7 +137,7 @@ const questions = [
     level: "Easy",
     prompt: "A server checks 100 delivery prices at once. One version uses Atto tasks and another uses Rust tasks on the Tokio runtime. What can both versions do while waiting for network replies?",
     correct: [
-      "Run many tasks on a smaller pool of worker threads",
+      "Run many tasks on a smaller thread-pool",
       "Pause a task waiting for an asynchronous read so its worker thread can run another ready task"
     ],
     alternatives: [
@@ -196,7 +197,7 @@ const questions = [
       "Erlang automatically starts a new process for every message in the mailbox"
     ],
     hint: "The second request can arrive in the mailbox while the first is unfinished. What lets the recipient start processing it?",
-    explanation: "Atto can give two active requests separate logical call stacks in one ordinary actor. A serial actor keeps its single receive slot even while waiting. The Erlang loop shown here handles one request at a time. An Erlang developer could instead start another process to handle the bank request and return to the loop sooner.",
+    explanation: "Atto can give two active requests separate logical invocation stacks* in one ordinary actor. A serial actor keeps its single receive slot even while waiting. The Erlang loop shown here handles one request at a time. An Erlang developer could instead start another process to handle the bank request and return to the loop sooner." + invocationNote,
     diagram: `- **Ordinary Atto actor** → _another receive slot available_ → second request may start
 - **Serial Atto actor** → _first handler paused_ → second request stays queued
 - **Erlang loop** → _finish the first request_ → receive the next request`
@@ -230,7 +231,7 @@ const questions = [
   {
     level: "Easy",
     prompt: "Which responsibilities belong to OresVM when one process hosts several tenants?",
-    correct: ["Broker capabilities", "Manage carrier thread pools", "Supervise tenant environments"],
+    correct: ["Broker capabilities", "Manage thread-pools", "Supervise tenant environments"],
     alternatives: ["Own the application data of every actor as one shared heap"],
     hint: "Which services must remain trusted across tenants?",
     explanation: "The runtime root coordinates resources across tenants while each tenant retains its own permissions and private state.",
@@ -294,28 +295,28 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An isolated actor has five independent tasks ready to run. Its private thread pool has two worker threads. Other pools have idle threads. Under Atto’s proposed PoolSize policy, which statements are true?",
+    prompt: "An isolated actor has five independent tasks ready to run. Its private thread-pool has two worker threads. Other thread-pools have idle threads. Under Atto’s proposed PoolSize policy, which statements are true?",
     correct: [
-      "At most two of the actor’s tasks can run at the same time with its current pool",
+      "At most two of the actor’s tasks can run at the same time with its current thread-pool",
       "A tighter actor budget or a global worker thread limit can reduce parallelism further",
-      "If the private pool grows to three eligible worker threads, the actor may run three tasks at once"
+      "If the private thread-pool grows to three eligible worker threads, the actor may run three tasks at once"
     ],
     alternatives: [
       "The main scheduler can lend idle control loop threads to run the remaining tasks",
-      "The actor can borrow idle threads from the shared pool because isolated and shared actors are both trusted",
+      "The actor can borrow idle threads from the shared thread-pool because isolated and shared actors are both trusted",
       "The actor can use an untrusted tenant’s threads while that tenant is idle"
     ],
     hint: "Which threads are allowed to run this actor’s code? Count those threads before considering any other limits.",
-    explanation: "PoolSize uses the current size of the pool assigned to the actor. With two eligible worker threads, two tasks can run while three wait. The main control loop can coordinate work, but its threads cannot run those waiting tasks. Idle threads in other pools stay in their own pools. Actor and global limits can lower the number of tasks that run together.",
+    explanation: "PoolSize uses the current size of the thread-pool assigned to the actor. With two eligible worker threads, two tasks can run while three wait. The main control loop can coordinate work, but its threads cannot run those waiting tasks. Idle threads in other thread-pools stay in their own thread-pools. Actor and global limits can lower the number of tasks that run together.",
     diagram: `- **Five ready tasks** → _two private worker threads_ → at most two running
-- **Other pools** → _idle threads_ → no extra worker threads for this actor
-- **Private pool grows** → _three eligible worker threads_ → up to three running`,
-    example: `| Work | Thread pool | What runs there? |
+- **Other thread-pools** → _idle threads_ → no extra worker threads for this actor
+- **Private thread-pool grows** → _three eligible worker threads_ → up to three running`,
+    example: `| Work | Thread-pool | What runs there? |
 | --- | --- | --- |
-| Main scheduler | Control pool | Runtime coordination and supervision |
-| Shared actors | VM-wide shared pool | Work from trusted shared actors |
-| Isolated actor | Private pool per actor | Only that actor’s work |
-| Untrusted actors | Separate pool per tenant | Work from that tenant’s actors |`
+| Main scheduler | Control thread-pool | Runtime coordination and supervision |
+| Shared actors | VM-wide shared thread-pool | Work from trusted shared actors |
+| Isolated actor | Private thread-pool per actor | Only that actor’s work |
+| Untrusted actors | Separate thread-pool per tenant | Work from that tenant’s actors |`
   },
   {
     level: "Easy",
@@ -374,11 +375,11 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A reply for generation 7 arrives after generation 8 starts. Which check prevents delivery to the replacement?",
-    correct: ["Compare the reply’s generation with the active incarnation"],
+    prompt: "An actor restarts. A reply for its previous incarnation* (generation 7) arrives after generation 8 starts. Which check prevents delivery to the replacement?",
+    correct: ["Compare the reply’s generation number with the actor’s current generation number"],
     alternatives: ["Compare the actor’s logical name", "Compare the sender’s current thread"],
     hint: "Which identifier changes on restart?",
-    explanation: "The logical name survives restart. Fencing distinguishes work created for an earlier lifetime.",
+    explanation: "The actor can keep its name after a restart. The runtime rejects the old reply because generation 7 does not match generation 8.\n\n* An incarnation is one running instance of an actor, from startup until it stops. Restarting the actor creates a new incarnation with a new generation number.",
     diagram: `- **Reply** → _generation 7_ → stale
 - **Live actor** → _generation 8_ → reject old reply`
   },
@@ -386,7 +387,7 @@ const questions = [
     level: "Easy",
     prompt: "Two tenants need separate grants but policy permits co-hosting. Which placement meets that requirement in one process?",
     correct: ["Two TenantVMs under one OresVM"],
-    alternatives: ["Two actors using one tenant grant set", "Two worker thread pools using one tenant identity"],
+    alternatives: ["Two actors using one tenant grant set", "Two thread-pools using one tenant identity"],
     hint: "Which boundary carries a tenant’s permissions?",
     explanation: "A TenantVM is a logical authority boundary. A host can use separate processes when stronger isolation is required.",
     diagram: `- **Process** → _TenantVM A_ → grants A
@@ -756,7 +757,7 @@ const questions = [
     alternatives: ["serial"],
     hint: "Does the word limit overlap or specify where code may run?",
     explanation: "Each actor has one execution domain. Serial execution is a separate concurrency constraint.",
-    diagram: `- **Execution class** → _placement_ → pool or sandbox
+    diagram: `- **Execution class** → _placement_ → thread-pool or sandbox
 - **Serial** → _admission_ → one live receive`
   },
   {
@@ -834,7 +835,7 @@ const questions = [
     prompt: "Which exits should reach the proposed trusted actor retirement path?",
     correct: ["Clean stop", "Deadline cancellation", "Panic"],
     alternatives: ["A temporary pause awaiting I/O"],
-    hint: "Can this incarnation still resume normal work?",
+    hint: "Can the actor still resume its work?",
     explanation: "A trusted reaper handles final cleanup even if the supervisor is unavailable. A suspended invocation still owns live state.",
     diagram: `- **Terminal exit** → _fence generation_ → retire resources
 - **Pending I/O** → _save context_ → resume later`
@@ -905,7 +906,7 @@ const questions = [
     correct: ["Its logical execution identity", "Its saved continuation"],
     alternatives: ["The operating system ID of worker thread A", "The thread-local storage of worker thread A"],
     hint: "Which information belongs to the computation itself?",
-    explanation: "The logical stack records where the task should continue. A task can resume on a different carrier thread.",
+    explanation: "The task keeps its local variables and its place in the code. A task can resume on a different carrier thread.",
     diagram: `- **Worker thread A** → _save locals_ → continuation
 - **Worker thread B** → _restore locals_ → same task`
   },
@@ -925,15 +926,15 @@ const questions = [
     correct: ["Keep most mutations local to its actor", "Limit carrier threads sharing the memory domain"],
     alternatives: ["Replace per-domain locks with one global lock for unrelated heaps", "Route more simultaneous writers to the same critical section"],
     hint: "How many worker threads compete for the same cache lines?",
-    explanation: "Locality and bounded pools reduce competition. Pool sizing is runtime guidance that varies with hardware and backend.",
+    explanation: "Locality and bounded thread-pools reduce competition. Thread-pool sizing is runtime guidance that varies with hardware and backend.",
     diagram: `- **Private state** → _fewer writers_ → less contention
-- **Bounded pool** → _limit contenders_ → less lock pressure`
+- **Bounded thread-pool** → _limit contenders_ → less lock pressure`
   },
   {
     level: "Advanced",
     prompt: "A trusted host starts an untrusted plugin actor. What placement satisfies the proposal?",
     correct: ["A verified tenant sandbox with host-issued admission"],
-    alternatives: ["A private thread pool alone", "A serial actor in the trusted pool"],
+    alternatives: ["A private thread-pool alone", "A serial actor in the trusted thread-pool"],
     hint: "Which boundary enforces access to host resources?",
     explanation: "The code’s trust requirements survive the call from trusted code. Restricting threads alone cannot enforce permissions.",
     diagram: `- **Plugin** → _host validation_ → TenantAdmission
@@ -942,12 +943,12 @@ const questions = [
   {
     level: "Advanced",
     prompt: "How do shared and isolated trusted actors differ in worker thread allocation?",
-    correct: ["Shared actors use a common bounded pool", "An isolated actor gets a private pool subject to quotas"],
-    alternatives: ["Isolated actors share a single private pool with each other", "Shared actors require one thread per actor"],
-    hint: "Draw the pool used by two actors of each class.",
+    correct: ["Shared actors use a common bounded thread-pool", "An isolated actor gets a private thread-pool subject to quotas"],
+    alternatives: ["Isolated actors share a single private thread-pool with each other", "Shared actors require one thread per actor"],
+    hint: "Draw the thread-pool used by two actors of each class.",
     explanation: "Isolation here controls scheduling resources. Both classes remain trusted and subject to worker thread budgets.",
-    diagram: `- **Shared A and B** → _first work_ → common pool
-- **Isolated C** → _first work_ → private pool C`
+    diagram: `- **Shared A and B** → _first work_ → common thread-pool
+- **Isolated C** → _first work_ → private thread-pool C`
   },
   {
     level: "Advanced",
@@ -1258,10 +1259,10 @@ const questions = [
   {
     level: "Easy",
     prompt: "A task in the Checkout actor pauses while waiting for a payment reply. The Atto runtime uses the same worker thread to run another task. Where are Checkout’s order ID and the next step to run saved?",
-    correct: ["In the paused Checkout task’s own logical call stack"],
+    correct: ["In the paused Checkout task’s own logical call stack*"],
     alternatives: ["In thread-local storage tied to the original worker thread", "In the next message in Checkout’s mailbox"],
     hint: "What if the runtime resumes the Checkout task on a different worker thread?",
-    explanation: "The paused task keeps its local values, such as the order ID, and its place in the code. Together they form its continuation. A worker thread runs the task, but the saved state belongs to the task. That lets another eligible worker thread resume Checkout when the payment reply arrives.",
+    explanation: "The paused task keeps its local values, such as the order ID, and its place in the code. Together they form its continuation. A worker thread runs the task, but the saved state belongs to the task. That lets another eligible worker thread resume Checkout when the payment reply arrives.\n\n* A task’s logical call stack tracks its unfinished function calls, their local variables and where each call should return.",
     diagram: `- **Checkout task** → _pauses for payment_ → keeps order ID and next step
 - **Worker thread 1** → _runs another task_ → Checkout remains paused
 - **Worker thread 2** → _resumes Checkout after reply_ → continues with the saved order ID`
@@ -1296,7 +1297,7 @@ const questions = [
       "Never, because a serial actor must handle every message on the same thread"
     ],
     hint: "If AddItem pauses for a database reply, has Cart finished handling that message?",
-    explanation: "Cart is the same actor throughout. The two worker threads belong to the runtime’s thread pool. No child actors are created. A serial actor handles one message at a time, so RemoveItem waits even while AddItem is paused. Once AddItem finishes, either eligible thread can run the next handler. Requiring the same thread every time is a separate rule called thread pinning.",
+    explanation: "Cart is the same actor throughout. The two worker threads belong to the runtime’s thread-pool. No child actors are created. A serial actor handles one message at a time, so RemoveItem waits even while AddItem is paused. Once AddItem finishes, either eligible thread can run the next handler. Requiring the same thread every time is a separate rule called thread pinning.",
     diagram: `- **Cart on thread 1** → _starts AddItem_ → RemoveItem stays queued
 - **Cart waits for a reply** → _AddItem is unfinished_ → RemoveItem still waits
 - **Cart finishes AddItem** → _runtime selects thread 2_ → same Cart starts RemoveItem`,
@@ -1304,13 +1305,13 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A filesystem call may block for seconds. Why move it to a blocking pool?",
+    prompt: "A filesystem call may block for seconds. Why move it to a blocking thread-pool?",
     correct: ["Keep scheduler worker threads available for runnable tasks"],
     alternatives: ["Guarantee cancellation of a running system call", "Turn the blocking API into nonblocking kernel I/O"],
     hint: "What else could the blocked worker thread have executed?",
-    explanation: "A blocking call ties up its thread. A separate pool limits how much unrelated work stalls.",
-    diagram: `- **Blocking pool** → _disk wait_ → worker thread occupied
-- **Scheduler pool** → _ready tasks_ → continue running`
+    explanation: "A blocking call ties up its thread. A separate thread-pool limits how much unrelated work stalls.",
+    diagram: `- **Blocking thread-pool** → _disk wait_ → worker thread occupied
+- **Scheduler thread-pool** → _ready tasks_ → continue running`
   },
   {
     level: "Easy",
@@ -1499,7 +1500,7 @@ const questions = [
     correct: ["They can avoid starting a separate OS process for each tenant", "They can share one copy of process-wide runtime data"],
     alternatives: ["They must combine tenant-private heaps", "Each process necessarily stores a private copy of every instruction"],
     hint: "Which per-process costs could be paid once?",
-    explanation: "One process can maintain common runtime data once. Each untrusted tenant still has its own worker thread pool and private actor heaps. The actual savings depend on the workload.",
+    explanation: "One process can maintain common runtime data once. Each untrusted tenant still has its own thread-pool and private actor heaps. The actual savings depend on the workload.",
     diagram: `- **Many tenants** → _common runtime_ → shared overhead
 - **Each tenant** → _private state_ → remaining cost`
   },
@@ -1718,7 +1719,7 @@ const questions = [
     level: "Intermediate",
     prompt: "Why retain distinct fnc, mtd and routine contracts in compiler metadata?",
     correct: ["Callers need the applicable execution and effect rules"],
-    alternatives: ["The declaration alone fixes the native calling convention on every platform", "Different callable forms always require separate worker thread pools"],
+    alternatives: ["The declaration alone fixes the native calling convention on every platform", "Different callable forms always require separate thread-pools"],
     hint: "What must survive when source declarations are lowered?",
     explanation: "The compiler needs semantic information about how a callable may execute even after its source syntax is gone.",
     diagram: `- **Declaration** → _resolve contract_ → execution rules
@@ -1896,7 +1897,7 @@ const questions = [
     level: "Intermediate",
     prompt: "What role could MPI play in a supported distributed Atto training job?",
     correct: ["Transport data or perform collectives between ranks"],
-    alternatives: ["Decide when an actor incarnation must restart", "Enforce Atto ownership rules on local tensor aliases"],
+    alternatives: ["Decide when to restart an actor", "Enforce Atto ownership rules on local tensor aliases"],
     hint: "Which layer already knows how to exchange data across ranks?",
     explanation: "MPI can supply distributed communication while actor protocols and ownership govern application behavior.",
     diagram: `- **Actors** → _coordinate step_ → local work
@@ -1925,12 +1926,13 @@ const questions = [
   {
     level: "Easy",
     prompt: "Which features together characterize Atto’s target execution and memory model?",
-    correct: ["Ahead-of-time guest compilation", "Private actor heaps and logical invocation stacks", "Static ownership with compiler-managed cleanup"],
+    correct: ["Ahead-of-time guest compilation", "A private heap for each actor and separate logical invocation stacks* for its active receive calls", "Static ownership with compiler-managed cleanup"],
     alternatives: ["A mandatory tracing collector for guest allocations"],
     hint: "Consider code generation, isolation and reclamation separately.",
-    explanation: "The design combines compiled execution, actor isolation and checked lifetimes. Individual features also appear in other languages.",
+    explanation: "Atto aims to compile application code before launch and use ownership rules to plan cleanup. A Cart actor keeps its items in its private heap between messages. If it handles two requests at once, each call keeps its own request ID and its own place in the code." + invocationNote,
     diagram: `- **Guest source** → _AOT build_ → compiled code
-- **Actor heap** → _ownership checks_ → planned cleanup`
+- **Cart heap** → _stores items_ → state persists between messages
+- **Two active receive calls** → _keep separate stacks_ → each retains its own request ID`
   },
   {
     level: "Easy",
@@ -1985,7 +1987,7 @@ const questions = [
     correct: ["The designated supervisor"],
     alternatives: ["The monitor", "The routing group"],
     hint: "Who may decide a restart instead of only observing it?",
-    explanation: "An incarnation has one supervisor. Other relationships can provide visibility or routing without creating competing owners.",
+    explanation: "Each running actor has one supervisor. Other relationships can provide visibility or routing without creating competing owners.",
     diagram: `- **Monitor** → _observe failure_ → notification
 - **Owner** → _apply policy_ → restart decision`
   },

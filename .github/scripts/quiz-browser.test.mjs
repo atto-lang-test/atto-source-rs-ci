@@ -38,6 +38,10 @@ try {
  for(const q of questions){
   check(!/(^|[^a-z])(?:worker|carrier)s?(?! (?:threads?|processes|process|actors?)(?![a-z]))(?![a-z])/i.test(JSON.stringify(q)),'identify the thread, process or actor in '+q.prompt);
   const choices=[...q.correct,...q.alternatives];
+  if([...choices,q.explanation].some(text=>text.includes('logical invocation stack'))){
+   check([...choices,q.explanation].some(text=>/logical invocation stacks?[*]/.test(text)) &&
+     q.explanation.includes('\\n\\n* A logical invocation stack'),'invocation stack footnote for '+q.prompt);
+  }
   check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);
   check(choices.every(x=>x.trim()) && new Set(choices).size===choices.length,'unique choices for '+q.prompt);
  }

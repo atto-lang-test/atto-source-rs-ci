@@ -10,9 +10,17 @@ fn both_extensions_are_rewritten_and_then_pass_check() {
     let dir = fs::canonicalize(dir).unwrap();
     for extension in ["atto", "ores"] {
         let path = dir.join(format!("sample.{extension}"));
-        fs::write(&path, "fnc zero(int n, User a, User b) -> bool {\n  return n == 0 && a == b;\n}\n").unwrap();
+        fs::write(
+            &path,
+            "fnc zero(int n, User a, User b) -> bool {\n  return n == 0 && a == b;\n}\n",
+        )
+        .unwrap();
         let run = |mode: &[&str]| {
-            Command::new(env!("CARGO_BIN_EXE_oresfmt")).args(mode).arg(&path).output().unwrap()
+            Command::new(env!("CARGO_BIN_EXE_oresfmt"))
+                .args(mode)
+                .arg(&path)
+                .output()
+                .unwrap()
         };
         assert_eq!(run(&["--check"]).status.code(), Some(1), ".{extension}");
         let write = run(&["--write", "--ok-to-mod-outside-git"]);

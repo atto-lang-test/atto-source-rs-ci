@@ -185,11 +185,15 @@ impl<'a> File<'a> {
     }
 
     fn before(&self, index: usize) -> &'a str {
-        index.checked_sub(1).map_or("", |previous| self.text(previous))
+        index
+            .checked_sub(1)
+            .map_or("", |previous| self.text(previous))
     }
 
     fn is_name(&self, index: usize) -> bool {
-        self.tokens.get(index).is_some_and(|token| token.kind == Kind::Name)
+        self.tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Name)
     }
 
     fn leads_line(&self, index: usize) -> bool {
@@ -274,8 +278,12 @@ impl<'a> File<'a> {
             return (ends && self.starts_type(index - 1)).then_some(DeclaredType::Written(ty));
         }
         // `val x = 5`
-        (next == "=" && matches!(self.text(index - 1), "val" | "let" | "const" | "var" | "mut"))
-            .then_some(DeclaredType::Inferred(index + 2))
+        (next == "="
+            && matches!(
+                self.text(index - 1),
+                "val" | "let" | "const" | "var" | "mut"
+            ))
+        .then_some(DeclaredType::Inferred(index + 2))
     }
 
     /// Whether the type name at `index` is a whole type, not the tail of a
@@ -320,10 +328,35 @@ impl<'a> File<'a> {
         match previous.kind {
             Kind::Name => matches!(
                 previous.text,
-                "return" | "if" | "ifnot" | "elif" | "elseif" | "else" | "while" | "until"
-                    | "unless" | "then" | "do" | "and" | "or" | "xor" | "not" | "eq" | "neq"
-                    | "is" | "in" | "when" | "guard" | "await" | "yield" | "match" | "switch"
-                    | "set" | "end" | "fi" | "done"
+                "return"
+                    | "if"
+                    | "ifnot"
+                    | "elif"
+                    | "elseif"
+                    | "else"
+                    | "while"
+                    | "until"
+                    | "unless"
+                    | "then"
+                    | "do"
+                    | "and"
+                    | "or"
+                    | "xor"
+                    | "not"
+                    | "eq"
+                    | "neq"
+                    | "is"
+                    | "in"
+                    | "when"
+                    | "guard"
+                    | "await"
+                    | "yield"
+                    | "match"
+                    | "switch"
+                    | "set"
+                    | "end"
+                    | "fi"
+                    | "done"
             ),
             Kind::Punct => match previous.text {
                 ">" | ">>" => !self.closes_generic(index - 1),
@@ -390,7 +423,10 @@ impl<'a> File<'a> {
                                     && !matches!(self.before(end), "{" | "," | "}" | "from"))
                         }
                         _ => {
-                            matches!(self.text(end), "->" | "=>" | "::" | "then" | "do" | ";" | ":")
+                            matches!(
+                                self.text(end),
+                                "->" | "=>" | "::" | "then" | "do" | ";" | ":"
+                            )
                         }
                     };
                     if stops {
@@ -434,7 +470,10 @@ impl<'a> File<'a> {
                     && !self.leads_line(open)
                     && (matches!(self.before(open), ")" | "]")
                         || (self.is_name(open - 1)
-                            && !matches!(self.before(open), "val" | "let" | "const" | "var" | "mut")));
+                            && !matches!(
+                                self.before(open),
+                                "val" | "let" | "const" | "var" | "mut"
+                            )));
                 if !indexing {
                     if index - open > SPAN_LIMIT {
                         return None;
@@ -518,8 +557,7 @@ impl<'a> File<'a> {
             .copied()
             .unwrap_or(usize::MAX);
         let one = self.declarations.get(name)?.iter().rev().find(|one| {
-            one.at < index
-                && (callable.is_none_or(|start| one.at > start) || one.at < first_nested)
+            one.at < index && (callable.is_none_or(|start| one.at > start) || one.at < first_nested)
         })?;
         self.declared_type(one, depth)
     }
@@ -544,7 +582,10 @@ impl<'a> File<'a> {
         // `copy!=x` is an ownership spelling, not a comparison.
         if operator == 0
             || (self.text(operator) == "!="
-                && matches!(self.before(operator), "copy" | "take" | "borrow" | "share" | "move"))
+                && matches!(
+                    self.before(operator),
+                    "copy" | "take" | "borrow" | "share" | "move"
+                ))
         {
             return false;
         }
@@ -610,7 +651,12 @@ impl<'a> File<'a> {
         if depth > EXPRESSION_DEPTH_LIMIT {
             return None;
         }
-        let mut cursor = Cursor { file: self, at: start, end, depth };
+        let mut cursor = Cursor {
+            file: self,
+            at: start,
+            end,
+            depth,
+        };
         let ty = cursor.logical()?;
         (cursor.at == end).then_some(ty)
     }
@@ -626,7 +672,11 @@ struct Cursor<'f, 'a> {
 
 impl<'a> Cursor<'_, 'a> {
     fn peek(&self) -> &'a str {
-        if self.at < self.end { self.file.text(self.at) } else { "" }
+        if self.at < self.end {
+            self.file.text(self.at)
+        } else {
+            ""
+        }
     }
 
     fn logical(&mut self) -> Option<Primitive<'a>> {
@@ -658,14 +708,18 @@ impl<'a> Cursor<'_, 'a> {
             return Some(ty);
         }
         self.at += 1;
-        ty.join(self.additive()?)?.is_numeric().then_some(Primitive::Bool)
+        ty.join(self.additive()?)?
+            .is_numeric()
+            .then_some(Primitive::Bool)
     }
 
     fn additive(&mut self) -> Option<Primitive<'a>> {
         let mut ty = self.multiplicative()?;
         while matches!(self.peek(), "+" | "-") {
             self.at += 1;
-            ty = ty.join(self.multiplicative()?).filter(|ty| ty.is_numeric())?;
+            ty = ty
+                .join(self.multiplicative()?)
+                .filter(|ty| ty.is_numeric())?;
         }
         Some(ty)
     }
@@ -736,9 +790,40 @@ fn last_before(positions: &[usize], index: usize) -> Option<usize> {
 fn is_infix(text: &str) -> bool {
     matches!(
         text,
-        "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "^^"
-            | "&" | "|" | "^" | "=" | "<-" | "." | "?." | "?" | ":" | "|>" | "<|" | "<<" | ">>"
-            | "eq" | "neq" | "is" | "and" | "or" | "xor" | "as" | "matches"
+        "+" | "-"
+            | "*"
+            | "/"
+            | "%"
+            | "=="
+            | "!="
+            | "<"
+            | "<="
+            | ">"
+            | ">="
+            | "&&"
+            | "||"
+            | "^^"
+            | "&"
+            | "|"
+            | "^"
+            | "="
+            | "<-"
+            | "."
+            | "?."
+            | "?"
+            | ":"
+            | "|>"
+            | "<|"
+            | "<<"
+            | ">>"
+            | "eq"
+            | "neq"
+            | "is"
+            | "and"
+            | "or"
+            | "xor"
+            | "as"
+            | "matches"
     )
 }
 
@@ -804,10 +889,20 @@ fn tokenize(source: &str) -> Vec<Token<'_>> {
             let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
             (Kind::Name, end.unwrap_or(rest.len()))
         } else {
-            let operator = OPERATORS.iter().find(|operator| rest.starts_with(**operator));
-            (Kind::Punct, operator.map_or(first.len_utf8(), |operator| operator.len()))
+            let operator = OPERATORS
+                .iter()
+                .find(|operator| rest.starts_with(**operator));
+            (
+                Kind::Punct,
+                operator.map_or(first.len_utf8(), |operator| operator.len()),
+            )
         };
-        tokens.push(Token { kind, text: &rest[..length], start: index, leads_line });
+        tokens.push(Token {
+            kind,
+            text: &rest[..length],
+            start: index,
+            leads_line,
+        });
         leads_line = false;
         index += length;
     }
@@ -884,7 +979,9 @@ fn number(rest: &str) -> (Kind, usize) {
         || text.strip_prefix("0b").is_some_and(|tail| digits(tail, 2))
         || text.strip_prefix("0o").is_some_and(|tail| digits(tail, 8));
     let floating = (fraction || text.contains(['e', 'E']))
-        && text.chars().all(|c| c.is_ascii_digit() || matches!(c, '_' | '.' | 'e' | 'E' | '+' | '-'));
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '_' | '.' | 'e' | 'E' | '+' | '-'));
     let kind = if integer {
         Kind::Int
     } else if floating {

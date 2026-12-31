@@ -16,7 +16,10 @@ fn file(source: &str) -> String {
 
 fn rewrites(parameters: &str, expression: &str, expected: &str) {
     let output = body(parameters, &format!("return {expression};"));
-    assert!(output.contains(&format!("return {expected};")), "{expression}: {output}");
+    assert!(
+        output.contains(&format!("return {expected};")),
+        "{expression}: {output}"
+    );
 }
 
 fn keeps(parameters: &str, expression: &str) {
@@ -52,7 +55,13 @@ fn every_primitive_type_and_declaration_form_is_recognized() {
         rewrites(&format!("{ty} a, {ty} b"), "a == b", "a eq b");
         rewrites(&format!("a: {ty}, b: {ty}"), "a != b", "a neq b");
     }
-    for declaration in ["int n = f();", "val int n = f();", "val n: int = f();", "val n = 4;", "let n = 2 * (3 + 4);"] {
+    for declaration in [
+        "int n = f();",
+        "val int n = f();",
+        "val n: int = f();",
+        "val n = 4;",
+        "let n = 2 * (3 + 4);",
+    ] {
         let output = body("", &format!("{declaration}\nreturn other() == n;"));
         assert!(output.contains("other() eq n"), "{declaration}: {output}");
     }
@@ -83,7 +92,10 @@ fn objects_strings_and_unproven_operands_keep_identity() {
 
 #[test]
 fn a_union_with_an_object_is_not_primitive() {
-    let output = body("", "val a: int | User = f();\nval b: int | User = f();\nreturn a == b;");
+    let output = body(
+        "",
+        "val a: int | User = f();\nval b: int | User = f();\nreturn a == b;",
+    );
     assert!(output.contains("return a == b;"), "{output}");
 }
 
@@ -94,7 +106,10 @@ fn expressions_over_primitives_are_primitive() {
         ("(a * b - 1) == other()", "(a * b - 1) eq other()"),
         ("(a < b) != other()", "(a < b) neq other()"),
         ("!(a < b) == other()", "!(a < b) eq other()"),
-        ("a == other() && b != other()", "a eq other() && b neq other()"),
+        (
+            "a == other() && b != other()",
+            "a eq other() && b neq other()",
+        ),
     ] {
         rewrites("int a, int b", from, to);
     }
@@ -106,8 +121,14 @@ fn expressions_over_primitives_are_primitive() {
 
 #[test]
 fn one_file_can_mix_both_meanings() {
-    let output = body("User a, User b, int n", "return a == b && n == 0 || a != b;");
-    assert!(output.contains("return a == b && n eq 0 || a != b;"), "{output}");
+    let output = body(
+        "User a, User b, int n",
+        "return a == b && n == 0 || a != b;",
+    );
+    assert!(
+        output.contains("return a == b && n eq 0 || a != b;"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -140,7 +161,10 @@ fn a_name_that_may_be_rebound_is_not_proof() {
 fn fields_are_resolved_in_their_own_type() {
     let source = "define class Row as\n  pub int id = 0;\n  pub User owner;\n\n  pub same(Row other): bool {\n    return self.id == other.id && self.owner == other.owner;\n  }\nend\n\ndefine class Link as\n  pub User target;\n\n  pub same(Link other): bool {\n    return self.id == other.id;\n  }\nend\n";
     let output = file(source);
-    assert!(output.contains("self.id eq other.id && self.owner == other.owner"), "{output}");
+    assert!(
+        output.contains("self.id eq other.id && self.owner == other.owner"),
+        "{output}"
+    );
     assert!(output.contains("return self.id == other.id;"), "{output}");
 }
 
@@ -150,7 +174,13 @@ fn comments_strings_and_other_operators_are_untouched() {
         "int x",
         "// x == 0\n/* x != 0 /* x == 0 */ */\nval text = \"x == 0\";\nval other = `x != 0`;\nreturn x == 0;",
     );
-    for kept in ["// x == 0", "/* x != 0 /* x == 0 */ */", "\"x == 0\"", "`x != 0`", "return x eq 0;"] {
+    for kept in [
+        "// x == 0",
+        "/* x != 0 /* x == 0 */ */",
+        "\"x == 0\"",
+        "`x != 0`",
+        "return x eq 0;",
+    ] {
         assert!(output.contains(kept), "{kept}: {output}");
     }
     for operator in ["<=", ">=", "=:="] {
@@ -163,7 +193,12 @@ fn comparisons_split_across_lines_keep_their_layout() {
     let symbol = "fnc check(User a, User b) -> bool {\n  return a ==\n    b;\n}\n";
     assert_eq!(file(symbol), symbol);
     let output = file("fnc check(int a, int b) -> bool {\n  return a ==\n    b;\n}\n");
-    assert_eq!(output, "fnc check(int a, int b) -> bool {\n  return a eq\n    b;\n}\n");
-    let output = file("fnc check(int a, int b) -> bool {\n  val bool same = a !=\n    b;\n  return same;\n}\n");
+    assert_eq!(
+        output,
+        "fnc check(int a, int b) -> bool {\n  return a eq\n    b;\n}\n"
+    );
+    let output = file(
+        "fnc check(int a, int b) -> bool {\n  val bool same = a !=\n    b;\n  return same;\n}\n",
+    );
     assert!(output.contains("same = a neq\n    b;"), "{output}");
 }

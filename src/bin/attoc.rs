@@ -103,7 +103,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
@@ -288,6 +288,36 @@ fn main() -> ExitCode {
                 Err(e) => { eprintln!("{output}: {e}"); ExitCode::from(2) }
             },
             Err(d) => { eprintln!("{input}: {d}"); ExitCode::from(1) }
+        };
+    }
+    if raw.first().is_some_and(|s| s == "--scalar-call-footprint-v1") {
+        if raw.len()!=4{return usage();}
+        let mut source=String::new();
+        if std::fs::File::open(&raw[1]).and_then(|f|f.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)).is_err(){return ExitCode::from(2);}
+        return match atto_compiler::compile_with_scalar_call_footprint(&source,&raw[2],&raw[3]){
+            Ok((_,report))=>{use std::io::Write;let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}else{ExitCode::SUCCESS}}
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
+        };
+    }
+    if raw.first().is_some_and(|s| s == "--scalar-rewrite-compare-v1") {
+        if raw.len() != 5 { return usage(); }
+        let read = |path: &str| -> std::io::Result<String> {
+            let mut source=String::new();
+            std::fs::File::open(path)?.take((atto_compiler::SOURCE_CAP+1) as u64).read_to_string(&mut source)?;
+            Ok(source)
+        };
+        let (before,after)=match (read(&raw[1]),read(&raw[2])) {
+            (Ok(a),Ok(b))=>(a,b), _=>return ExitCode::from(2)
+        };
+        return match atto_compiler::compare_scalar_rewrite_v1(&before,&after,&raw[3],&raw[4]) {
+            Ok((matched,report))=>{
+                use std::io::Write;
+                let mut out=std::io::stdout().lock();
+                if writeln!(out,"{report}").and_then(|_|out.flush()).is_err(){ExitCode::from(2)}
+                else if matched{ExitCode::SUCCESS}else{ExitCode::from(1)}
+            }
+            Err(d)=>{eprintln!("{d}");ExitCode::from(2)}
         };
     }
     if raw.first().is_some_and(|s| s == "--diagnostics-recheck-v1") {
@@ -644,7 +674,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {

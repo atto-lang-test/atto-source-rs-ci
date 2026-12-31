@@ -19,7 +19,7 @@ define module zset_int as
     if n < 0 || n > 8192 || m < 0 || m > 8192; do
       return Err("zset input exceeds key budget");
     fi
-    if n - (n / 2) * 2 != 0 || m - (m / 2) * 2 != 0; do
+    if Integer.rem(n, 2) != 0 || Integer.rem(m, 2) != 0; do
       return Err("zset malformed key weight pairs");
     fi
     // Validate both complete inputs before allocating anything.

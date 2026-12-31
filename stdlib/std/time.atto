@@ -12,9 +12,9 @@ define module time as
       self.nanos = nanos;
     }
     pub as_ns(): int { return self.nanos; }
-    pub as_ms_floor(): int { return self.nanos / 1000000; }
+    pub as_ms_floor(): int { return Integer.div_trunc(self.nanos, 1000000); }
     pub as_ms_ceil(): int {
-      let int whole = self.nanos / 1000000;
+      let int whole = Integer.div_trunc(self.nanos, 1000000);
       if Integer.rem(self.nanos, 1000000) == 0; do return whole; fi
       return whole + 1;
     }
@@ -31,7 +31,7 @@ define module time as
     }
     pub checked_mul(int factor): Result<Duration, String> {
       if factor < 0; do return Err("NegativeMultiplier"); fi
-      if factor != 0 && self.nanos > 9223372036854775807 / factor; do
+      if factor != 0 && self.nanos > Integer.div_trunc(9223372036854775807, factor); do
         return Err("DurationOverflow");
       fi
       return Ok(new Duration(self.nanos * factor));
@@ -174,7 +174,7 @@ define module time as
     // Scheduler may inspect this only while armed.
     pub next_due(): Result<Instant, String> {
       if !self.armed; do return Err("TimerInactive"); fi
-      return Ok(self.deadline.due);
+      return Ok(new Instant(self.deadline.due.clock_id, self.deadline.due.ticks_ns));
     }
     pub is_armed(): bool { return self.armed; }
     pub did_fire(): bool { return self.fired; }

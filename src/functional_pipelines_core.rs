@@ -783,7 +783,7 @@ impl<'a> Parser<'a> {
                 Raw::Call(self.call_target(name)?, self.args(depth)?)
             } else if (name == "Integer" || !self.linked_text()) && self.eat(".") {
                 let operation = self.name()?;
-                if name != "Integer" || !matches!(operation.as_str(), "rem" | "mod") {
+                if name != "Integer" || !matches!(operation.as_str(), "rem" | "mod" | "div_trunc") {
                     return Err("E_LINK_INTRINSIC_UNSUPPORTED".into());
                 }
                 self.need("(")?;
@@ -791,7 +791,11 @@ impl<'a> Parser<'a> {
                 self.need(",")?;
                 let rhs = self.expr(0, depth + 1, None)?;
                 self.need(")")?;
-                Raw::Call(format!("Integer.{operation}"), vec![lhs, rhs])
+                if operation == "div_trunc" {
+                    Raw::Div(Box::new(lhs), Box::new(rhs))
+                } else {
+                    Raw::Call(format!("Integer.{operation}"), vec![lhs, rhs])
+                }
             } else {
                 Raw::Name(name)
             }

@@ -1021,6 +1021,7 @@ pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
     Ok((wasm, warnings))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
     warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
@@ -1308,6 +1309,7 @@ enum CompilerInput<'a> {
     Local(Vec<lexer::Token>),
     Linked(Vec<lexer::Token>),
 }
+#[allow(clippy::too_many_arguments)]
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
@@ -1429,7 +1431,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             return Err(Diagnostic::new(original_tokens[0].pos, "E_OUTPUT_LIMIT",
                 "generated module exceeds 1 MiB"));
         }
-        return Ok(bytes);
+        Ok(bytes)
     };
     let word = |i: usize| match original_tokens.get(i).map(|t| &t.tok) {
         Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
@@ -1860,6 +1862,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         bounded_set_guest::lower_queries(&mut program)
     } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
+    index_export::enter_library(&mut program);
     let typed = if queries.is_some() {
         let empty = crate::project_body_origin::Bodies::default();
         let mut no_origin = None;
@@ -2083,7 +2086,7 @@ mod abi {
         let digest = crate::sha256::hex_digest(source.as_bytes());
         let ctx = FactsContext { unit, source, source_sha256: &digest,
             compiler: "atto-source.rs", compiler_version: super::COMPILER_VERSION,
-            compiler_git_sha: None, rejected: None };
+            compiler_git_sha: None, rejected: None, library: false };
         Ok(index_export::facts_lines(&records, &ctx).into_bytes())
     }
 

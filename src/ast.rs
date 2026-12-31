@@ -359,8 +359,17 @@ pub enum DefaultLiteral {
     None,
 }
 
+/// `mut` or `rebind` in front of a parameter: the caller may write `take!`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Receives {
+    pub rebind: bool,
+    /// `mut`: the body may write through the parameter.
+    pub writes: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Param {
+    pub receives: Option<Receives>,
     /// Independent name-position omission marker; never an Option type tag.
     pub omittable: bool,
     pub none_default: Option<DefaultLiteral>,

@@ -17,6 +17,8 @@
 //! AttoIndex facts (single source / --check), extra flags:
 //!   --index OUT.jsonl [--index-unit LOGICAL/PATH.atto] [--compiler-git-sha <40 hex>]
 //!   writes atto-index-facts-v1 lines (diagnostic header only on rejection).
+//!   With --check, a file that declares no main is checked as a library and its
+//!   header carries "library":true. Every other mode still requires main.
 //! Coverage instrumentation (single source), extra flags:
 //!   --coverage=full --coverage-map MAP.json [--index-unit PATH] -o out.wasm
 //!   exports saturating counters __atto_cov_<n>; MAP.json is an atto-coverage v1 map.
@@ -807,6 +809,9 @@ fn main() -> ExitCode {
         eprintln!("--index-dependency-evidence requires --check SOURCE --index NEW_FILE");
         return ExitCode::from(2);
     }
+    if index_path.is_some() && !dependency_evidence && matches!(&input, Input::Check(_)) {
+        atto_compiler::index_export::begin_check_only();
+    }
     if mobile_step && !matches!(&input, Input::Single(_)) { return usage(); }
     if coverage && !matches!(&input, Input::Single(_)) { return usage(); }
     if owned_unwind && !matches!(&input, Input::Single(_)) { return usage(); }
@@ -988,6 +993,7 @@ fn main() -> ExitCode {
             eprintln!("--index supports single-source compiles only");
             return ExitCode::from(2);
         };
+        let library = atto_compiler::index_export::is_library();
         let records = atto_compiler::index_export::finish();
         let digest = atto_compiler::sha256::hex_digest(source);
         let text = String::from_utf8_lossy(source);
@@ -1000,6 +1006,7 @@ fn main() -> ExitCode {
             compiler_version: env!("CARGO_PKG_VERSION"),
             compiler_git_sha: compiler_sha.as_deref(),
             rejected: compiled.as_ref().err(),
+            library,
         };
         // A rejected compilation has no publishable checked unit. Preserve
         // the diagnostic header, but keep provisional function prefixes out
@@ -1164,28 +1171,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod pr_coverage_identity_tests {
-    use super::*;
-    #[test]
-    fn git_oid_and_single_source_digest_are_distinct() {
-        assert!(valid_pr_tree(&"a".repeat(40)));
-        assert!(valid_pr_tree(&"b".repeat(64)));
-        assert!(!valid_pr_tree(&format!("sha256:{}", "b".repeat(64))));
-        assert!(!valid_pr_tree(&"A".repeat(40)));
-        assert!(!valid_pr_tree(&"0".repeat(40)));
-        assert!(!valid_pr_tree("HEAD"));
-    }
-    #[test]
-    fn canonical_unit_paths_only() {
-        assert!(valid_pr_unit("src/é.atto"));
-        for path in ["", "/src/a.atto", "src//a.atto", "./a.atto", "src/../a.atto",
-                     "C:/a.atto", "src\\a.atto", "a.txt", "a\n.atto"] {
-            assert!(!valid_pr_unit(path), "{path:?}");
-        }
-    }
-}
-
 /// atto.tool-hooks.v1 capability manifest (atto-common-source
 /// docs/TOOL_HOOKS_V1.md §7). Every hook this backend does not generate is
 /// declared `unsupported` (invariant I8). Validate with
@@ -1215,4 +1200,26 @@ fn instrument_capabilities() -> String {
     format!(
         "{{\n  \"schema\": \"atto.tool-hooks.capabilities.v1\",\n  \"backend\": \"atto-source.rs\",\n  \"compiler_version\": \"{}\",\n  \"contract\": \"atto.tool-hooks.v1\",\n  \"scope\": \"wasm32 browser guest; coverage instruments synchronous programs, including strings, heap values, host imports and throw/raise/trap/catch/defer/recover/finally; actor programs have one counter set per actor instance, which the host adds up; programs with generators or tasks, JavaScript output and specialized emitters fail closed with E_COVERAGE_UNSUPPORTED\",\n  \"flags\": {{\"index\": \"--index OUT.jsonl\", \"coverage\": \"--coverage=full --coverage-map MAP.json [--static-manifest-sha256 HEX]\"}},\n  \"tools\": {{\n    \"index\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"coverage\": {{\"modes\": [\"aot\"], \"level\": \"L2\"}},\n    \"profiler\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"debugger\": {{\"modes\": [], \"level\": \"L0\"}},\n    \"tracer\": {{\"modes\": [], \"level\": \"L0\"}}\n  }},\n  \"hooks\": {{\n{}\n  }}\n}}\n",
         env!("CARGO_PKG_VERSION"), hooks.join(",\n"))
+}
+
+#[cfg(test)]
+mod pr_coverage_identity_tests {
+    use super::*;
+    #[test]
+    fn git_oid_and_single_source_digest_are_distinct() {
+        assert!(valid_pr_tree(&"a".repeat(40)));
+        assert!(valid_pr_tree(&"b".repeat(64)));
+        assert!(!valid_pr_tree(&format!("sha256:{}", "b".repeat(64))));
+        assert!(!valid_pr_tree(&"A".repeat(40)));
+        assert!(!valid_pr_tree(&"0".repeat(40)));
+        assert!(!valid_pr_tree("HEAD"));
+    }
+    #[test]
+    fn canonical_unit_paths_only() {
+        assert!(valid_pr_unit("src/é.atto"));
+        for path in ["", "/src/a.atto", "src//a.atto", "./a.atto", "src/../a.atto",
+                     "C:/a.atto", "src\\a.atto", "a.txt", "a\n.atto"] {
+            assert!(!valid_pr_unit(path), "{path:?}");
+        }
+    }
 }

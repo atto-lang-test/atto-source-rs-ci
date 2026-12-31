@@ -90,6 +90,8 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     if receive.payload != Type::Int {
         return Err(denied(receive.pos));
     }
+    // Actor state is written through a critical-write block; it holds exactly
+    // one assignment, so the whole receive is one committed increment.
     let [Stmt::StateWrite { body, .. }] = receive.body.as_slice() else {
         return Err(denied(receive.pos));
     };
@@ -114,7 +116,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     program.funcs = main.funcs;
     crate::check::check(&program)?;
 
-    // Exact admitted AST is one critical-write of s.field = s.field + mail.value.
+    // Exact admitted AST is s.field = s.field + mail.value in a critical-write.
     // The broker's fixed counter domain is 0..1e9 and its op=2 is a
     // broker read, not a second user-defined receive or a guest effect.
     // No arbitrary user code is interpolated into generated source.

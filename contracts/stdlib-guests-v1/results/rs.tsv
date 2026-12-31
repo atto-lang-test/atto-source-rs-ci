@@ -1,0 +1,13 @@
+# compiler revision: ca31caa3e2d06b22a21f90779907c4695bf6606c
+unit	status	detail	source	guest
+actor/actor_heap	rejected	main.atto: 7:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	0cda5b634040a20f	5d5dade8e46a6efc
+alloc/allocator	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	505064074be67940	89844d10e59462e9
+alloc/arc	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	2555845130ca1481	3a3fc314be2c5a6e
+alloc/deque	rejected	main.atto: 4:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ffabc3650b70284d	458074cc323f9043
+alloc/drop	rejected	main.atto: 6:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	4115ec6f80b1c7a0	a64b85317a31575e
+alloc/linked_list	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	64484bd587c657ea	209f03fd73e98236
+alloc/pool	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	a75ebc687f04558e	07a27b09ee702410
+alloc/region	rejected	main.atto: 38:18: E_UNSUPPORTED: fields without an initializer (only 'final' supports checked deferred assignment) is not supported by the browser compiler yet	57d16911373c3f97	fde1ba4053b04d60
+alloc/set	rejected	main.atto: 5:1: E_TOPLEVEL: expected fnc/routine or a return-first '<-' callable declaration	99cb286ab41ce2df	e9e1df081cf70a4c
+alloc/slab	rejected	main.atto: 5:1: E_UNSUPPORTED: 'define module' declarations is not supported by the browser compiler yet	ba1896a7999f30df	3537be3768d1b4c4
+alloc/weak	rejected	main.atto: 8:8: E_SYNTAX: expected namespace header, module import, declared/concrete actor, receiver method, or fnc	f34773494f75c1dd	1cf087f17df4733f

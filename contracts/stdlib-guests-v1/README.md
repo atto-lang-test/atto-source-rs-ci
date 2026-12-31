@@ -1,0 +1,53 @@
+# Guest programs for shared library units
+
+A shared unit is useful only on the compilers that can run it. This contract records which
+compilers do. Each unit gets one small program, a guest, that checks its behaviour. The same
+guest runs on every compiler.
+
+## Write a guest
+
+Put it in `tests/fixtures/guests/<name>.atto`. If two units share a name, use the full path
+instead, for example `tests/fixtures/guests/core/reactive.atto`.
+
+- The guest is appended to its unit, so it can call the unit's functions directly, or through
+  the module name when the unit starts with `define module`.
+- `main` returns 42 when every check passes. Any other value names the first check that failed.
+  Keep the values between 2 and 255: some compilers pass `main`'s result on as an exit status, where
+  1 usually means that the program crashed.
+- Check what the unit's comments promise, including refused calls and values at the limits. Calling
+  the unit's own `self_test()` is a start, not a replacement.
+- Do not use `/` on integers. `int / int` gives a double
+  ([atto-spec#1206](https://github.com/atto-lang/atto-spec/pull/1206)).
+
+## Run the guests
+
+```sh
+cargo run --manifest-path tools/atto-guests/Cargo.toml -- run --backend rs \
+  --compiler /path/to/attoc --runner 'node tools/atto-guests/wasm-main.mjs' \
+  --revision <compiler commit> --out /tmp/rs.tsv
+```
+
+`backends.tsv` says how each compiler builds and runs a program. For Java the compiler is
+`java -cp <classes and jars> dev.oreslang.launcher.OresMain`. Imported units are copied next to the
+program, and `"atto.<unit>"` imports point to those copies, so a run always tests the sources in
+this checkout, not the ones a compiler ships.
+
+| Status | Meaning |
+| --- | --- |
+| `pass` | The guest ran and returned 42 |
+| `fail` | It returned another value, or crashed |
+| `rejected` | The compiler did not accept the unit with its guest |
+| `timeout` | The compiler or the guest did not finish in time |
+
+A `rejected` unit is a gap in that compiler or a mistake in the unit. It says nothing about the
+unit's behaviour.
+
+## Recorded results
+
+`results/<backend>.tsv` holds the last recorded run. Each row carries digests of the unit with its
+imports and of the guest, so `atto-guests table` shows a row as out of date once either changes.
+`atto-guests gate --baseline <recorded> --results <new>` fails when a unit that passed no longer
+does.
+
+These files are records, not proof for other compiler versions. The compiler commit is on the first
+line of each file.

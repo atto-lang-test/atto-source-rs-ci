@@ -171,15 +171,15 @@ L2 for a tool counts only hooks whose status for that tool is `supported`.
 
 `atto-hooks-conform` checks L1 and L2 mechanically. L3 needs executed evidence (a corpus run) and is reported as `NOT_EXECUTED` until supplied.
 
-### Backend status (2026-12-26)
+### Backend status (2026-12-27)
 
 Levels come from each backend's real `--instrument-capabilities` output, checked by `atto-hooks-conform capabilities`. Fixtures are in `tools/atto-hooks-conform/tests/fixtures/`.
 
 | backend | index | coverage | profiler | debugger | tracer | notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | atto-source.rs | aot L2 | aot L2 | L0 | L0 | L0 | Manifest on #897 (open draft, based on the main repair #2295). Coverage instruments synchronous and actor programs, including throw/raise/trap/catch/defer/recover/finally. Each actor instance has its own counters, which the host adds up. Programs with generators or tasks are refused with E_COVERAGE_UNSUPPORTED. |
-| atto-source.java | aot L1 | L0 | L0 | L0 | L0 | Merged #3937. Exact keys but position-free facts (`precision: none`); top-level non-actor `fnc` only. |
+| atto-source.java | aot L1 | jit L1 | L0 | L0 | L0 | Index merged in #3937, coverage in #3956. Exact keys but no positions (`precision: none`, coverage sites at 0:0); top-level non-actor `fnc` only. Coverage counts function entry, statements, branch arms and the missing else. It refuses programs with throw, catch, defer, actors, classes, lambdas or calls it cannot resolve with E_COVERAGE_UNSUPPORTED. |
 | atto-source.llvm | aot L1 | L0 | L0 | L0 | L0 | Merged #2507. Closed root scalar callables only. Position-free function and call keys; no statement sites or guards. |
 | atto-source.net | aot L1 | L0 | L0 | L0 | L0 | Merged #1272. Closed scalar profile only. Position-free function and call keys; no statement sites or guards. |
 
-No backend emits `jit` hooks yet. For Java, a Truffle instrument keyed by the same site keys is the expected route. Keys must be scoped per code unit, so a hot-upgraded actor attributes to its new unit.
+Java is the only backend with `jit` hooks: its evaluator looks up each statement's site as it runs, because it walks the AST directly and has no Truffle nodes to instrument. Java and rs give the same program the same site keys, but counts can differ where the languages do: Java stops early in `,` and `|` conditions, and its recursion limit is higher. Keys must be scoped per code unit, so a hot-upgraded actor attributes to its new unit.

@@ -126,6 +126,7 @@ stdlib/std/net/http_policy.atto	std	-	general
 stdlib/std/net/quic_varint.atto	std	int64_exact	general
 stdlib/std/net/udp.atto	std	-	general
 stdlib/std/net/udp_stream_budget.atto	std	classes	general
+stdlib/std/observable.atto	std	classes,mutable_receivers,module_imports,collections_closures	general
 stdlib/std/path_posix.atto	std	-	general
 stdlib/std/path_windows.atto	std	-	general
 stdlib/std/perf.atto	std	-	general
@@ -139,6 +140,7 @@ stdlib/std/string_builder.atto	std	exceptions,module_imports	general
 stdlib/std/test_assert.atto	std	classes	general
 stdlib/std/thread.atto	std	-	general
 stdlib/std/time.atto	std	classes,mutable_receivers,int64_exact	general
+stdlib/std/timer.atto	std	classes,module_imports,collections_closures	general
 stdlib/std/websocket.atto	std	-	general
 stdlib/std/zorde.atto	std	classes,mutable_receivers,collections_closures	general
 stdlib/std/zset_weights.atto	std	int64_exact	advanced_compute

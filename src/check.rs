@@ -830,7 +830,6 @@ struct FnCx<'a> {
     /// Guard ordinal shared with AttoIndex (`<fn>/g<n>`), counted with or
     /// without indexing so branch-arm probe keys match (atto.tool-hooks.v1).
     guard_seq: u32,
-    last_guard: Option<u32>,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -4183,7 +4182,6 @@ impl<'a> FnCx<'a> {
             cov_next_statement: 0,
             cov_next_event: 0,
             guard_seq: 0,
-            last_guard: None,
             suspending: false,
             consuming_future: false,
             project_return_mismatch: None,
@@ -5295,9 +5293,11 @@ impl<'a> FnCx<'a> {
                     let c = self.cond(c, "if")?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
                     let at_cond = self.moved.clone();
+                    // Taken before the body: a nested if numbers its own guards.
+                    let guard = self.guard_seq;
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
                     let mut body = self.scoped(b)?;
-                    if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos) { body.insert(0, h); }
+                    if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos, guard) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -5309,9 +5309,10 @@ impl<'a> FnCx<'a> {
                 }
                 let other = match otherwise {
                     Some(b) => {
+                        let guard = self.guard_seq;
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
                         let mut body = self.scoped(b)?;
-                        if let Some(h) = self.cov_branch("else", *if_pos) { body.insert(0, h); }
+                        if let Some(h) = self.cov_branch("else", *if_pos, guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             join_moved_predecessor(&mut after, &self.moved);
@@ -9326,7 +9327,6 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Enter a guarded region (no-op unless indexing).
     fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
-        self.last_guard = Some(self.guard_seq);
         self.guard_seq += 1;
         self.ix.as_ref()?;
         let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
@@ -9356,10 +9356,9 @@ impl FnCx<'_> {
         self.cov_hit_at(kind, "", pos, ordinal, None)
     }
 
-    /// Branch-arm probe keyed by the guard just entered (`<fn>/g<n>`).
-    fn cov_branch(&mut self, detail: &str, pos: Pos) -> Option<TStmt> {
-        let g = self.last_guard;
-        self.cov_hit_at("branch", detail, pos, None, g)
+    /// Branch-arm probe keyed by that arm's own guard (`<fn>/g<n>`).
+    fn cov_branch(&mut self, detail: &str, pos: Pos, guard: u32) -> Option<TStmt> {
+        self.cov_hit_at("branch", detail, pos, None, Some(guard))
     }
 
     fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>, guard: Option<u32>) -> Option<TStmt> {

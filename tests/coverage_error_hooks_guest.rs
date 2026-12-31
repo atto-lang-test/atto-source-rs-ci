@@ -188,3 +188,20 @@ fn coverage_admits_protected_state_writes() {
     for line in [9, 10] { assert!(map.contains(&format!("\"line\":{line},")), "{map}"); }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn nested_branches_keep_their_own_guard_identity() {
+    // The outer arm's probe is made after its body is checked; it must not
+    // take the number of a guard nested in that body.
+    let dir = temp("nested");
+    std::fs::write(dir.join("p.atto"), "fnc pick(int a): int {\n  let int w = 0;\n  if a > 3 {\n    if a > 5 { w = 1; } else { w = 2; }\n  } else {\n    if a > 1 { w = 3; }\n  }\n  return w;\n}\npub fnc main(): int { return pick(9) + pick(8) + pick(4) + pick(2) + pick(0); }\n").unwrap();
+    ok(attoc(&dir, FULL));
+    let counts = ok(Command::new("node").current_dir(&dir).args(["-e", r#"
+const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('cov.wasm')),{}).exports;
+const r=e.main();const s=JSON.parse(fs.readFileSync('map.json')).sites;
+console.log(r+' '+s.map((x,i)=>[x.semantic_id,e['__atto_cov_'+i].value]).filter(([k])=>/\/g\d+$|\/coverage\//.test(k)).map(([k,n])=>k.split('/').slice(-1)+'='+n).filter(x=>x[0]==='g').sort().join());
+"#]).output().expect("Node required"));
+    // 9 and 8 take g0,g1; 4 takes g0,g2; 2 takes g3,g4; 0 takes only g3.
+    assert_eq!(counts.trim(), "7 g0=3,g1=2,g2=1,g3=2,g4=1");
+    std::fs::remove_dir_all(dir).unwrap();
+}

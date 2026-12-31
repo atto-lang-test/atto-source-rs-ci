@@ -213,6 +213,8 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    /// An out-of-line class method requiring exclusive access to its receiver.
+    pub mutable_receiver: bool,
     pub override_member: bool,
     pub name: String,
     pub pos: Pos,
@@ -316,6 +318,8 @@ pub struct ActorDecl {
     pub receives: Option<Type>,
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
+    /// The fields come from `state { ... }` and are reached only through handle_state.
+    pub sealed: bool,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
 }

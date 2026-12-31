@@ -130,11 +130,9 @@ fn braced_guard_preserves_outer_keyword_if_else() {
 
 
 #[test]
-fn guard_must_return_not_throw_or_escape_loop() {
+fn guard_must_return_not_throw() {
     for failure in [
         "throw Error(\"bad\");",
-        "break;",
-        "continue;",
         "throw Error(\"bad\"); ^ void;",
     ] {
         for keyword in [false, true] {

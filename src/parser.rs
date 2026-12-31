@@ -482,6 +482,8 @@ pub struct Parser {
     /// Nesting of keyword-delimited ifs for ownership of a following 'else'.
     keyword_if_depth: u32,
     state_method: bool,
+    /// Parsing an actor's members, where self.handle_state(...) is compiler-owned.
+    in_actor: bool,
     state_binder: Option<String>,
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
@@ -740,11 +742,6 @@ fn unsupported(pos: Pos, what: &str) -> Diagnostic {
     Diagnostic::new(pos, "E_UNSUPPORTED", format!("{what} is not supported by the browser compiler yet"))
 }
 
-/// Conservative control-flow proof for guard's failure path. In particular,
-/// a break/continue, an if without else, or a match without exhaustiveness
-/// evidence cannot stand in for a guaranteed enclosing-function exit.
-/// Later checker stages may admit richer terminal constructs only after
-/// proving they cannot fall through.
 fn lazy_guard_predicate(expr: Expr) -> Expr {
     let pos = expr.pos;
     match expr.kind {
@@ -766,12 +763,15 @@ fn lazy_guard_predicate(expr: Expr) -> Expr {
     }
 }
 
-/// Conservative guard proof: every failure path must explicitly return
-/// from the enclosing callable. An exceptional exit does not satisfy this
-/// mandatory-return contract. The typed checker checks the return's type.
+/// Conservative guard proof (atto-spec chapter 29): every failure path must
+/// return from the enclosing callable, or break/continue a loop around the
+/// guard. A jump inside a nested loop never counts, because loops are not
+/// searched here. An if without else, or a match without exhaustiveness
+/// evidence, can fall through. The typed checker checks the return's type and
+/// rejects a jump with no enclosing loop.
 fn guard_failure_exits(stmts: &[Stmt]) -> bool {
     match stmts.last() {
-        Some(Stmt::Return(..)) => true,
+        Some(Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..)) => true,
         Some(Stmt::Block(inner) | Stmt::UsingTelemetry { body: inner, .. }) =>
             guard_failure_exits(inner),
         Some(Stmt::If { arms, otherwise: Some(other), .. }) =>
@@ -782,29 +782,31 @@ fn guard_failure_exits(stmts: &[Stmt]) -> bool {
     }
 }
 
-/// A throw/raise or loop escape cannot be hidden by a trailing return,
-/// including from nested arms. Guard lowering must fail closed.
-fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Throw(..) | Stmt::Raise(..) | Stmt::Break(..) | Stmt::Continue(..) => true,
+/// A throw/raise is never a guard exit and cannot be hidden by a trailing
+/// return, including from nested arms. Statements after a break/continue in the
+/// same block are unreachable and also rejected. Guard lowering must fail closed.
+fn guard_has_invalid_exit(stmts: &[Stmt]) -> bool {
+    stmts.iter().enumerate().any(|(i, stmt)| match stmt {
+        Stmt::Throw(..) | Stmt::Raise(..) => true,
+        Stmt::Break(..) | Stmt::Continue(..) => i + 1 != stmts.len(),
         Stmt::Block(body) | Stmt::StateWrite { body, .. } | Stmt::UsingTelemetry { body, .. }
         | Stmt::While { body, .. } | Stmt::Loop { body, .. }
         | Stmt::ForIn { body, .. } | Stmt::Defer { body, .. }
         | Stmt::Recover { body, .. } =>
-            guard_has_nonreturn_exit(body),
+            guard_has_invalid_exit(body),
         Stmt::For { init, update, body, .. } =>
-            guard_has_nonreturn_exit(body)
-                || init.as_ref().is_some_and(|s| guard_has_nonreturn_exit(std::slice::from_ref(s.as_ref())))
-                || update.as_ref().is_some_and(|s| guard_has_nonreturn_exit(std::slice::from_ref(s.as_ref()))),
+            guard_has_invalid_exit(body)
+                || init.as_ref().is_some_and(|s| guard_has_invalid_exit(std::slice::from_ref(s.as_ref())))
+                || update.as_ref().is_some_and(|s| guard_has_invalid_exit(std::slice::from_ref(s.as_ref()))),
         Stmt::Try { body, catch, finally, .. } =>
-            guard_has_nonreturn_exit(body)
-                || catch.as_ref().is_some_and(|(_, b)| guard_has_nonreturn_exit(b))
-                || finally.as_ref().is_some_and(|b| guard_has_nonreturn_exit(b)),
+            guard_has_invalid_exit(body)
+                || catch.as_ref().is_some_and(|(_, b)| guard_has_invalid_exit(b))
+                || finally.as_ref().is_some_and(|b| guard_has_invalid_exit(b)),
         Stmt::If { arms, otherwise, .. } =>
-            arms.iter().any(|(_, b)| guard_has_nonreturn_exit(b))
-                || otherwise.as_ref().is_some_and(|b| guard_has_nonreturn_exit(b)),
+            arms.iter().any(|(_, b)| guard_has_invalid_exit(b))
+                || otherwise.as_ref().is_some_and(|b| guard_has_invalid_exit(b)),
         Stmt::Match { arms, .. } =>
-            arms.iter().any(|arm| guard_has_nonreturn_exit(&arm.body)),
+            arms.iter().any(|arm| guard_has_invalid_exit(&arm.body)),
         _ => false,
     })
 }
@@ -839,6 +841,7 @@ impl Parser {
             keyword_if_arm: false,
             keyword_if_depth: 0,
             state_method: false,
+            in_actor: false,
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
@@ -1281,8 +1284,9 @@ impl Parser {
         let mut p = Self::with_version(toks.to_vec(), version);
         p.i = offset;
         p.expect_word("define")?;
+        let kind = if p.eat_word("serial") { ActorKind::Serial } else { ActorKind::Default };
         p.expect_word("actor")?;
-        let decl = p.parse_actor(true, ActorPersistenceMode::Volatile, ActorKind::Default)?;
+        let decl = p.parse_actor(true, ActorPersistenceMode::Volatile, kind)?;
         Ok((decl, p.i))
     }
 
@@ -2260,7 +2264,7 @@ impl Parser {
                 defaults.rewrite(&params, &mut body)?;
                 if mutable_receiver { out.mutable_methods.push(out.methods.len()); }
                 out.method_defaults.push(defaults);
-                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, params, ret, body });
+                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
             }
             self.scalar_vars.truncate(scope);
         } else {
@@ -2326,7 +2330,7 @@ impl Parser {
                     format!("duplicate member '{method_name}' with arity {} in '{name}'", params.len())));
             }
             methods.push(Method { name: method_name, pos: mpos, public: true,
-                is_static: false, override_member: false, params, ret, body });
+                is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
         }
         Ok(ContractDecl { name, pos, public, interface, methods })
     }
@@ -2486,7 +2490,15 @@ impl Parser {
         } else {
             "end"
         };
-        let m = self.parse_members(&name, true, close)?;
+        let nested = std::mem::replace(&mut self.in_actor, true);
+        let members = self.parse_members(&name, true, close);
+        self.in_actor = nested;
+        let mut m = members?;
+        if let Some(method) = m.methods.iter().find(|m| Self::is_state_intrinsic(&m.name)) {
+            return Err(Diagnostic::new(method.pos, "E_STATE",
+                "handle_state is compiler-owned and cannot be overridden"));
+        }
+        let mut sealed = false;
         if persistence == ActorPersistenceMode::Volatile && !m.persistence_hooks.is_empty() {
             return Err(Diagnostic::new(pos, "E_PERSIST_SIGNATURE",
                 "persistence hooks require a persistent actor"));
@@ -2504,8 +2516,12 @@ impl Parser {
         } else if let Some(machine) = &m.machine {
             return Err(Diagnostic::new(machine.pos, "E_MACHINE_LOWERING_UNSUPPORTED",
                 "flat actor state machine parsed; typed ownership/effect lowering is not implemented"));
-        } else if let Some((at, _)) = &m.storage {
-            return Err(Diagnostic::new(*at, "E_UNSUPPORTED", "inline actor storage lowering is not implemented in this profile"));
+        } else if let Some((at, fields)) = m.storage.take() {
+            if persistence != ActorPersistenceMode::Volatile {
+                return Err(Diagnostic::new(at, "E_UNSUPPORTED", "inline storage of a persistent actor is not implemented in this profile"));
+            }
+            m.fields = fields;
+            sealed = true;
         }
         Ok(ActorDecl {
             name,
@@ -2516,6 +2532,7 @@ impl Parser {
             receives,
             sends,
             fields: m.fields,
+            sealed,
             receive: m.receive,
             methods: m.methods,
         })
@@ -2969,6 +2986,12 @@ impl Parser {
                     let method = self.parse_method(public, false, override_member)?;
                     m.methods.push(method);
                 }
+                Some(crate::target_syntax::MUTABLE_CLASS_RECEIVER) if !actor => {
+                    self.advance();
+                    let mut method = self.parse_method(public, false, override_member)?;
+                    method.mutable_receiver = true;
+                    m.methods.push(method);
+                }
                 // No keyword: return-first class/actor method, e.g.
                 // int <- calculate(int x) { return x * 2; }
                 _ if self.is_return_first_header() => {
@@ -3273,6 +3296,7 @@ impl Parser {
             pos,
             public,
             is_static, override_member,
+            mutable_receiver: false,
             params,
             ret,
             body,
@@ -4787,7 +4811,7 @@ impl Parser {
             Some("using") if self.word_at(1) == Some("telemetry")
                 && self.peek_at(2) == &Tok::Dot && self.word_at(3) == Some("span") =>
                 self.parse_telemetry_scope(pos),
-            Some("self") if self.state_method && *self.peek_at(1) == Tok::Dot
+            Some("self") if (self.state_method || self.in_actor) && *self.peek_at(1) == Tok::Dot
                 && self.word_at(2).is_some_and(Self::is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                 // Only the exact direct intrinsic spelling is equivalent to
                 // the bare call; do not expose ordinary self member access.
@@ -5199,7 +5223,7 @@ impl Parser {
                     return Ok(binding);
                 }
                 // Compound addition uses the existing checked binary addition.
-                // Restrict it to locals: field/index targets need once-only lvalue lowering.
+                // Other field and index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
                     let at = self.pos();
                     self.advance();
@@ -5216,8 +5240,22 @@ impl Parser {
                             },
                             pos,
                         }),
+                        // 'self' and a guard's binder name one place, so reading it
+                        // twice evaluates nothing twice.
+                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) =>
+                            Ok(Stmt::FieldAssign {
+                                target: (*target).clone(),
+                                field: field.clone(),
+                                value: Expr {
+                                    kind: ExprKind::Binary(BinOp::Add, Box::new(Expr {
+                                        kind: ExprKind::Member(target, field), pos,
+                                    }), Box::new(value)),
+                                    pos: at,
+                                },
+                                pos,
+                            }),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
-                            "compound '+=' currently requires a mutable local variable")),
+                            "compound '+=' currently requires a mutable local variable or a field of 'self'")),
                     };
                 }
                 if *self.peek() == Tok::Assign {
@@ -5395,7 +5433,8 @@ impl Parser {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
             ExprKind::Var(name) => name != "s",
-            ExprKind::Member(base, _) => matches!(base.kind, ExprKind::SelfRef),
+            ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
+                || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),
             ExprKind::Unary(_, v) => Self::pure_state_value(v),
             ExprKind::Binary(_, a, b) => Self::pure_state_value(a) && Self::pure_state_value(b),
             _ => false,
@@ -6020,9 +6059,9 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_GUARD",
                 "guard needs '{ ... }' or 'else ... end' failure branch"));
         };
-        if guard_has_nonreturn_exit(&failure) || !guard_failure_exits(&failure) {
+        if guard_has_invalid_exit(&failure) || !guard_failure_exits(&failure) {
             return Err(Diagnostic::new(pos, "E_GUARD",
-                "guard failure branch must explicitly return from the enclosing function on every path"));
+                "guard failure branch must return from the enclosing function, or break or continue an enclosing loop, on every path"));
         }
         Ok(Stmt::If {
             arms: vec![(
@@ -9956,14 +9995,14 @@ impl Parser {
                     ExprKind::Bool(false)
                 }
                 "null" => return Err(Diagnostic::new(pos, "E_NULL", "AttoLang has no null value; use Option<T>")),
-                "self" if self.state_method && *self.peek_at(1) == Tok::Dot
+                "self" if (self.state_method || self.in_actor) && *self.peek_at(1) == Tok::Dot
                     && self.word_at(2).is_some_and(Self::is_state_intrinsic) && *self.peek_at(3) == Tok::LParen => {
                     self.advance();
                     self.advance();
                     self.parse_state_critical_read()?
                 }
                 "self" => {
-                    if self.state_method {
+                    if self.state_method || self.state_binder.is_some() {
                         return Err(Diagnostic::new(pos, "E_STATE_ACCESS",
                             "state fields are sealed; use a critical state lease"));
                     }

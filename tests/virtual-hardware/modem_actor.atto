@@ -8,7 +8,7 @@
 // -5 oldest unacknowledged sequence.
 // Every transition happens in the actor's serial receive handler.
 // This is NOT a UART/AT parser, actual transport, authentication, or timer.
-define actor VirtualModem as
+define serial actor VirtualModem as
     let int state = 0;
     let int generation = 1;
     let int in_flight = 0;

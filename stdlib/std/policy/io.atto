@@ -14,6 +14,12 @@
 // A nonempty final chunk is not EOF; a subsequent read reports EOF.
 
 define module io as
+  // Wrap a ring position. The caller keeps 0 <= position < 2 * limit.
+  fnc ring_index(int position, int limit): int {
+    if position >= limit do return position - limit; fi
+    return position;
+  }
+
   pub define class ReadChunk as
     pub val Array<int> bytes;
     pub val bool eof;
@@ -235,7 +241,7 @@ define module io as
         set count <- space;
       fi
       for (let int i = 0; i < count; set i <- i + 1) {
-        let int index = (self.head + self.used + i) % self.limit;
+        val int index = ring_index(self.head + self.used + i, self.limit);
         self.slots.set(index, bytes.get(i));
       }
       self.used = self.used + count;
@@ -278,9 +284,9 @@ define module io as
       fi
       let mut Array<int> out = new Array<int>();
       for (let int i = 0; i < count; set i <- i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
       return Ok(new ReadChunk(out, false));
     }
@@ -298,9 +304,9 @@ define module io as
       fi
       let mut Array<int> out = new Array<int>();
       for (let int i = 0; i < count; set i <- i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
       return Ok(out);
     }

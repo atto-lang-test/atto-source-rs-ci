@@ -36,6 +36,9 @@ const FEATURES: [&str; 10] = [
     "hot_code_loading",
     "actor_runtime",
 ];
+// Domains that exist only to serve an actor runtime, Atto Theatre or tenant
+// VMs. No backend without actors ships them, whatever layer they sit in.
+const ACTOR_DOMAINS: [&str; 3] = ["actors", "distributed", "hot_deployment"];
 // Features that only a hosted, actor-capable runtime can provide.
 const ACTOR_ONLY: [&str; 2] = ["hot_code_loading", "actor_runtime"];
 const LAYERS: [&str; 4] = ["core", "alloc", "std", "actor"];
@@ -288,6 +291,7 @@ fn admits_layer(b: &Backend, layer: &str) -> bool {
 
 fn ships(backend: &str, b: &Backend, m: &Module) -> bool {
     admits_layer(b, &m.layer)
+        && (b.concurrency == "actors" || !ACTOR_DOMAINS.iter().any(|d| m.domains.contains(*d)))
         && m.requires.is_disjoint(&b.excludes)
         && (backend != "mini" || (m.domains.len() == 1 && m.domains.contains("general")))
 }
@@ -409,6 +413,78 @@ fn actor_layer_ships_exactly_to_backends_with_actors() {
     }
 }
 
+// Identifiers of the actor platform. A general-purpose unit must not carry
+// them, so a compiler without actors never receives platform concepts.
+fn platform_identifiers(src: &str) -> BTreeSet<String> {
+    const WORDS: [&str; 9] =
+        ["actor", "actors", "supervisor", "mailbox", "theatre", "tenant", "incarnation", "shard", "cohort"];
+    code_only(src)
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|id| {
+            let mut parts = Vec::new();
+            for snake in id.split('_') {
+                // Split CamelCase as well: TenantVm -> tenant, vm.
+                let mut word = String::new();
+                for ch in snake.chars() {
+                    if ch.is_ascii_uppercase() && !word.is_empty() {
+                        parts.push(std::mem::take(&mut word));
+                    }
+                    word.push(ch.to_ascii_lowercase());
+                }
+                parts.push(word);
+            }
+            parts.iter().any(|p| WORDS.contains(&p.as_str()))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn general_units_carry_no_actor_platform_identifiers() {
+    // Published names that compilers already test. Shrink this list, never grow it.
+    let known: BTreeSet<(&str, &str)> = BTreeSet::from([
+        ("stdlib/alloc/task.atto", "incarnation"),
+        ("stdlib/core/error.atto", "is_actor_api_code"),
+    ]);
+    let c = load();
+    let mut seen = BTreeSet::new();
+    for (p, m) in &c.modules {
+        if m.domains.contains("general") {
+            for id in platform_identifiers(&read(&root().join(p))) {
+                let hit = known.iter().find(|(kp, ki)| kp == p && *ki == id);
+                seen.insert(*hit.unwrap_or_else(|| {
+                    panic!("{p}: general unit uses actor-platform name {id}; move it to stdlib/actor")
+                }));
+            }
+        }
+    }
+    assert_eq!(seen, known, "remove entries that no longer occur");
+}
+
+#[test]
+fn platform_identifier_scan_splits_names_and_ignores_comments() {
+    for bad in ["int tenant_used", "TenantVm vm", "actor_user_mail_queue()", "atto.theatre.x", "isActorCode"] {
+        assert!(!platform_identifiers(bad).is_empty(), "missed {bad}");
+    }
+    for ok in ["// tenant actor", "factor", "extractor(x)", "val string s = \"actor\";", "sharded"] {
+        assert!(platform_identifiers(ok).is_empty(), "false hit {ok}");
+    }
+}
+
+#[test]
+fn backends_without_actors_ship_no_actor_domain() {
+    let c = load();
+    for (name, b) in &c.backends {
+        if b.concurrency != "actors" {
+            for p in ship_set(&c, name) {
+                for d in ACTOR_DOMAINS {
+                    assert!(!c.modules[&p].domains.contains(d), "{name} ships {d} module {p}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn backends_are_exactly_the_compiler_repositories() {
     let c = load();
@@ -451,6 +527,7 @@ fn mini_excludes_specialized_domains() {
     assert_eq!(missing, vec![
         "stdlib/actor/code_lease.atto",
         "stdlib/actor/deployment.atto",
+        "stdlib/actor/perf_ids.atto",
         "stdlib/actor/policy.atto",
         "stdlib/core/canary_control.atto",
         "stdlib/core/deploy_route.atto",
@@ -647,4 +724,54 @@ fn selector_rule_rejects_paths_dotted_and_mismatched_forms() {
     ] {
         assert!(std::panic::catch_unwind(|| import_clauses(bad)).is_err(), "accepted {bad}");
     }
+}
+
+fn declared_functions(source: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("pub fnc "))
+        .filter_map(|rest| rest.split('(').next())
+        .map(|name| name.trim().to_string())
+        .collect()
+}
+
+/// A guest calls every public function of its unit, so a new export cannot
+/// ship without an executable check. This test never runs the guest.
+#[test]
+fn guest_fixtures_call_every_public_function() {
+    let root = Path::new(".");
+    let mut seen = BTreeSet::new();
+    let mut uncalled = Vec::new();
+    for entry in fs::read_dir(root.join("tests/fixtures/guests")).expect("guest fixtures") {
+        let path = entry.expect("guest entry").path();
+        let unit = path.file_stem().and_then(|s| s.to_str()).expect("unit name").to_string();
+        let guest = fs::read_to_string(&path).expect("guest source");
+        let sources: Vec<String> = ["core", "alloc", "std", "actor"]
+            .iter()
+            .filter_map(|layer| fs::read_to_string(root.join(format!("stdlib/{layer}/{unit}.atto"))).ok())
+            .collect();
+        assert_eq!(sources.len(), 1, "{unit}: a guest names exactly one shared unit");
+        let public = declared_functions(&sources[0]);
+        assert!(!public.is_empty(), "{unit}: no public function found");
+        for name in &public {
+            let qualified = format!("{unit}.{name}(");
+            let called = guest.contains(&qualified)
+                || (!sources[0].contains("define module") && guest.contains(&format!("{name}(")));
+            if !called {
+                uncalled.push(format!("{unit}.{name}"));
+            }
+        }
+        assert!(guest.contains("pub fnc main(): int"), "{unit}: guest has no main");
+        seen.insert(unit);
+    }
+    assert!(uncalled.is_empty(), "no guest calls {uncalled:?}");
+    for unit in ["ascii", "bits", "hash", "integer", "log", "math", "vec"] {
+        assert!(seen.contains(unit), "{unit}: guest fixture is missing");
+    }
+}
+
+#[test]
+fn declared_functions_reads_only_public_functions() {
+    let found = declared_functions("  pub fnc a(): int {\nfnc b(): int {\npub fnc c(int x): int {");
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["a", "c"]);
 }

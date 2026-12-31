@@ -35,6 +35,8 @@ try {
   const q=questions.find(q=>q.prompt.startsWith(prefix));
   check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
  }
+ const launcher=questions.find(q=>q.prompt.includes('atto run') && q.prompt.includes('from source'));
+ check(launcher && launcher.correct.some(choice=>choice.includes('attoc')),'atto run answer names attoc');
  const rootQuestion=questions.find(q=>q.prompt.includes('first top-level supervisor'));
  check(rootQuestion?.correct.some(answer=>answer.includes('runtime creates the root') && answer.includes('request to register Orders')),'lazy root creation trigger');
  for(const q of questions){
@@ -93,6 +95,11 @@ try {
   $('explanation-box').open=true;
   check($('explanation').textContent===q.explanation,'explanation matches question');
   checkPaths('text-diagram',q,true);
+  if(q===launcher){
+    for(const id of ['question','clue','options','explanation','text-diagram']){
+      check($(id).textContent.includes('attoc'),'atto run names attoc in '+id);
+    }
+  }
   const timeline=$('marble-diagram');
   check(!!timeline===!!q.marbles,'timeline visibility');
   if(timeline){

@@ -553,7 +553,7 @@ const questions = [
     prompt: "On a backend that uses attoc, what does atto run do when you run a program from source?",
     correct: ["Use the attoc compiler to build the program from source", "Launch the compiled program after the build succeeds"],
     alternatives: ["Start an interactive source interpreter", "Attach the proposed debugger by default"],
-    hint: "What happens after the build succeeds?",
+    hint: "If attoc reports a compilation error, can atto run launch the new program?",
     explanation: "The atto driver coordinates both steps. The attoc compiler turns the source into a runnable program. If compilation succeeds, atto run launches that program.",
     diagram: `- **Source code** → _compile with attoc_ → compiled program
 - **Successful build** → _launch the program_ → running program`

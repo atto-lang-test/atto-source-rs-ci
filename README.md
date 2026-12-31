@@ -124,7 +124,7 @@ the full field contract.
   - duplicate/conflicting or comment-separated modifier prefixes are left untouched so the compiler can diagnose them;
   - class headers keep `as` after the complete inheritance/conformance clause.
 
-This repository is maintained at [atto-lang/atto-format](https://github.com/atto-lang/atto-format); use `https://github.com/atto-lang/atto-format.git` for Git remotes and canonical `.atto` source examples. The normative language contract is [atto-spec](https://github.com/atto-lang/atto-spec), with executable guest evidence tracked by [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Follow current ownership, borrowing, effects, actor, and syntax rules there; do not infer implemented features from a README or unexecuted CI.
+This repository is maintained at [atto-lang/atto-format.rs](https://github.com/atto-lang/atto-format.rs); use `https://github.com/atto-lang/atto-format.rs.git` for Git remotes and canonical `.atto` source examples. The normative language contract is [atto-spec](https://github.com/atto-lang/atto-spec), with executable guest evidence tracked by [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Follow current ownership, borrowing, effects, actor, and syntax rules there; do not infer implemented features from a README or unexecuted CI.
 
 
 ## Purpose
@@ -298,7 +298,7 @@ See [spec-rule-consumer-v1](docs/spec-rule-consumer-v1.md) and the [pinned consu
 
 ## Legacy provenance and transfer verification
 
-The historical predecessor was `ores-truffle-oreslang/oreslang-format` (Oreslang / ores-lang; provenance only). Current AttoLang formatting belongs to [atto-format](https://github.com/atto-lang/atto-format); use `atto` and `attoc` for developer and compiler entry points where implemented, and `.atto` for new source. This repository is maintained in `atto-lang`; matching names or imported history do not establish preserved numeric repository identity or code parity. Preserve working legacy `.ores` inputs and historical package/CLI aliases until compiler-backed replacements and consumers are verified. New source follows canonical `.atto` contracts.
+The historical predecessor was `ores-truffle-oreslang/oreslang-format` (Oreslang / ores-lang; provenance only). Current AttoLang formatting belongs to [atto-format](https://github.com/atto-lang/atto-format.rs); use `atto` and `attoc` for developer and compiler entry points where implemented, and `.atto` for new source. This repository is maintained in `atto-lang`; matching names or imported history do not establish preserved numeric repository identity or code parity. Preserve working legacy `.ores` inputs and historical package/CLI aliases until compiler-backed replacements and consumers are verified. New source follows canonical `.atto` contracts.
 
 Source formatting and tests for supported syntax belong here; type-checker implementation and hidden language changes do not. [atto-lang](https://github.com/atto-lang) maintains language, portable libraries and tooling; [atto-co](https://github.com/atto-co) separately governs commercial deployment, tenant infrastructure, identity, marketplace and billing. Any further original-ID transfer or commercial carve-out requires separate owner authorization and independent security review. This document authorizes no transfer or private-source mirror.
 
@@ -654,7 +654,7 @@ The real-compiler acceptance differential above is a separate mandatory gate.
 
 ## Why no configuration?
 
-Oreslang should have one mechanically enforceable source style. This avoids
+AttoLang should have one mechanically enforceable source style. This avoids
 project-specific formatter drift and gives compiler diagnostics, generated
 code, examples, editor integrations, and code review the same layout contract.
 
@@ -678,8 +678,8 @@ See the proposed shared contract in oreslang-common-source.
 
 The Java compiler accepts both bare instance methods and the contextual `mtd`
 prefix in class/actor bodies. The formatter preserves either by default.
-Use `oresfmt --insert-mtd --stdout path/to/file.ores` to preview an explicit
-method-introducer migration, or `oresfmt --insert-mtd --write path/to/file.ores`
+Use `oresfmt --insert-mtd --stdout path/to/file.atto` to preview an explicit
+method-introducer migration, or `oresfmt --insert-mtd --write path/to/file.atto`
 (with the normal write-safety policy) to apply it. The same switch works with
 `--check` and stdin. It does not convert static `fnc`, top-level `fnc`,
 constructors, or nested callable bodies. Both `foo(): void {}` and
@@ -779,7 +779,7 @@ before these formatter transformations can be considered language-wide parity.
 
 ## Canonical rule-registry consumer
 
-[Atto specification alignment](docs/ATTO_SPEC_ALIGNMENT_V1.md) and [pinned consumer contract](contracts/v1/atto-spec-consumer-v1.json) describe how the historical formatter must follow the canonical atto-spec rules and coordinate with [atto-format](https://github.com/atto-lang/atto-format). The added Rust checks are host-only; semantic AST and cross-backend guest parity remain unexecuted.
+[Atto specification alignment](docs/ATTO_SPEC_ALIGNMENT_V1.md) and [pinned consumer contract](contracts/v1/atto-spec-consumer-v1.json) describe how the historical formatter must follow the canonical atto-spec rules and coordinate with [atto-format](https://github.com/atto-lang/atto-format.rs). The added Rust checks are host-only; semantic AST and cross-backend guest parity remain unexecuted.
 
 
 <!-- atto-cli-bootstrap:end -->

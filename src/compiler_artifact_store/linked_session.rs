@@ -69,6 +69,11 @@ fn raw(out: &mut Vec<u8>, e: &Raw) {
             out.push(2);
             raw(out, v);
         }
+        Raw::Cover(site, v) => {
+            out.push(26);
+            out.extend_from_slice(&site.to_be_bytes());
+            raw(out, v);
+        }
         Raw::Eq(a, b) => binary(out, 3, a, b),
         Raw::Ne(a, b) => binary(out, 4, a, b),
         Raw::BitAnd(a, b) => binary(out, 5, a, b),

@@ -2,9 +2,9 @@
 use crate::functional_pipelines::{Fn as ScalarFn, NAMED_STAGE, Raw, ScalarType, ShiftOp, OVERFLOW_REGION};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::instructions::BlockArg;
-use cranelift_codegen::ir::{AbiParam, Block, FuncRef, InstBuilder, MemFlagsData, Value, types};
+use cranelift_codegen::ir::{AbiParam, AtomicRmwOp, Block, FuncRef, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Module};
+use cranelift_module::{DataId, FuncId, Module};
 use std::collections::HashMap;
 
 const MAX_FUNCTIONS: usize = crate::functional_pipelines::LINKED_MAX_FUNCTIONS;
@@ -14,6 +14,10 @@ const MAX_EXPR_NODES: usize = 4096;
 const MAX_LOCALS: usize = crate::functional_pipelines::FUNCTION_LOCAL_LIMIT;
 const NAMED_DEPTH: &str = "$named_depth";
 const MAX_NAMED_EDGES: i64 = 1024;
+/// Scope slot of the counter block address; source names cannot spell '$'.
+const COVERAGE_BASE: &str = "$coverage_base";
+/// Counters stop here (docs/TOOL_HOOKS_V1.md section 5).
+const COVERAGE_MAX: i64 = u32::MAX as i64;
 
 // Only the linked typed scalar profile supports these reductions. Ordinary
 // linked declarations take precedence; no array or untyped truthiness lowering.
@@ -85,6 +89,10 @@ fn inspect_expression(
     nodes: &mut usize,
     depth: usize,
 ) -> Result<ScalarType, String> {
+    // A probe has the type of its value and spends no expression budget.
+    if let Raw::Cover(_, inner) = expr {
+        return inspect_expression(inner, scope, functions, program, dependencies, nodes, depth);
+    }
     if depth > MAX_EXPR_DEPTH {
         return Err("E_LINK_EXPR_DEPTH".into());
     }
@@ -96,6 +104,7 @@ fn inspect_expression(
     let mut child =
         |e: &Raw| inspect_expression(e, scope, functions, program, dependencies, nodes, depth + 1);
     match expr {
+        Raw::Cover(_, _) => unreachable!("handled above"),
         Raw::NamedActual(_, _) => Err("E_LINK_NAMED_CONTEXT".into()),
         Raw::Tuple(_) => Err("E_LINK_UNSUPPORTED_TUPLE_VALUE".into()),
         Raw::TuplePattern(values, bindings, body) => {
@@ -442,6 +451,20 @@ fn emit_expr(
         return Err("E_LINK_EXPR_DEPTH".into());
     }
     match expr {
+        Raw::Cover(site, inner) => {
+            // Only coverage objects have counters. Any other lane fails here
+            // instead of dropping the probe.
+            let base = *scope.get(COVERAGE_BASE).ok_or("E_COVERAGE_UNSUPPORTED")?;
+            let address = builder.ins().iadd_imm_s(base, i64::from(*site) * 8);
+            let flags = MemFlagsData::trusted();
+            // Atomic, because a host may run the guest on several threads.
+            // Adding 0 at the limit saturates without a branch.
+            let count = builder.ins().atomic_load(types::I64, flags, address);
+            let below = builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, count, COVERAGE_MAX);
+            let step = builder.ins().uextend(types::I64, below);
+            builder.ins().atomic_rmw(types::I64, flags, AtomicRmwOp::Add, address, step);
+            emit_expr(inner, builder, scope, refs, failure, depth)
+        }
         Raw::NamedActual(_, _) => Err("E_LINK_NAMED_CONTEXT".into()),
         Raw::Tuple(_) => Err("E_LINK_UNSUPPORTED_TUPLE_VALUE".into()),
         Raw::TuplePattern(values, bindings, body) => {
@@ -774,6 +797,15 @@ fn prepare_function(
     ids: &HashMap<String,FuncId>,
     signatures: &HashMap<String,cranelift_codegen::ir::Signature>,
 ) -> Result<cranelift_codegen::Context,String> {
+    prepare_function_with_counters(module, program, function, ids, signatures, None)
+}
+
+fn prepare_function_with_counters(
+    module: &mut impl Module, program: &[ScalarFn], function: &ScalarFn,
+    ids: &HashMap<String,FuncId>,
+    signatures: &HashMap<String,cranelift_codegen::ir::Signature>,
+    counters: Option<DataId>,
+) -> Result<cranelift_codegen::Context,String> {
         let is_entry = function.name == "main";
         let mut ctx = module.make_context();
         ctx.func.signature = signatures[&function.name].clone();
@@ -798,6 +830,11 @@ fn prepare_function(
         let mut scope = HashMap::new();
         for (position, name) in function.params.iter().enumerate() {
             scope.insert(name.clone(), params[position]);
+        }
+        if let Some(data) = counters {
+            let global = module.declare_data_in_func(data, b.func);
+            let base = b.ins().symbol_value(module.target_config().pointer_type(), global);
+            scope.insert(COVERAGE_BASE.into(), base);
         }
         if function.name == NAMED_STAGE {
             scope.insert(NAMED_DEPTH.into(), params[function.params.len()]);

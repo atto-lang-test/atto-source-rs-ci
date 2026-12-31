@@ -53,6 +53,9 @@ pub(crate) enum Raw {
     NamedActual(String, Box<Raw>),
     Tuple(Vec<Raw>),
     TuplePattern(Vec<Raw>, Vec<Option<String>>, Box<Raw>),
+    // Count one coverage hit, then evaluate the value. Only the coverage
+    // parse creates this; the counter is the index into CoverPlan::sites.
+    Cover(u32, Box<Raw>),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -197,12 +200,16 @@ enum ReturnFlow {
         no: Option<Box<ReturnFlow>>,
         after: Option<Box<ReturnFlow>>,
     },
+    // Coverage only: count a hit, then run the flow. Without a flow it falls
+    // through, which gives the missing else an outcome of its own.
+    Cover(u32, Option<Box<ReturnFlow>>),
 }
 impl ReturnFlow {
     fn falls(&self) -> bool {
         match self {
             Self::Return(_) => false,
             Self::Bind { tail, .. } => tail.falls(),
+            Self::Cover(_, flow) => flow.as_ref().is_none_or(|flow| flow.falls()),
             Self::If { yes, no, after, .. } => {
                 (yes.falls() || no.as_ref().is_none_or(|branch| branch.falls()))
                     && after.as_ref().is_none_or(|suffix| suffix.falls())
@@ -216,6 +223,8 @@ fn raw_nodes(value: &Raw) -> usize {
     match value {
         Raw::Literal(_) | Raw::Bool(_) | Raw::Name(_) => 1,
         Raw::Not(v) | Raw::NamedActual(_, v) => 1 + raw_nodes(v),
+        // Probes must not change which programs fit the expansion budget.
+        Raw::Cover(_, v) => raw_nodes(v),
         Raw::Add(a, b)
         | Raw::Sub(a, b)
         | Raw::Mul(a, b)
@@ -256,6 +265,12 @@ fn lower_return_flow<'a>(
         None => continuation.pop().ok_or("E_PIPE_PARSE expected return")?,
     };
     match flow {
+        // Same depth and budget as the plain program. Paths that share a
+        // suffix also share its counters, so clones count as one site.
+        ReturnFlow::Cover(site, flow) => Ok(Raw::Cover(
+            *site,
+            Box::new(lower_return_flow(flow.as_deref(), continuation, budget, depth)?),
+        )),
         ReturnFlow::Return(value) => {
             spend_flow_budget(budget, raw_nodes(value))?;
             Ok(value.clone())
@@ -293,7 +308,49 @@ fn lower_return_flow<'a>(
         }
     }
 }
+/// One coverage site; `key` is the unit-local atto.tool-hooks.v1 site key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CoverSite {
+    pub(crate) kind: &'static str,
+    pub(crate) function: String,
+    pub(crate) key: String,
+}
+// Ordinals of the function being parsed, counted in check order: a statement
+// before its parts, an arm after its body, a missing else after every arm.
+#[derive(Default)]
+struct CoverPlan {
+    sites: Vec<CoverSite>,
+    function: String,
+    statement: usize,
+    guard: usize,
+    event: usize,
+}
+impl CoverPlan {
+    fn push(&mut self, kind: &'static str, key: String) -> u32 {
+        self.event += 1;
+        self.sites.push(CoverSite {
+            kind,
+            function: self.function.clone(),
+            key,
+        });
+        // The unit token limit bounds the number of sites.
+        (self.sites.len() - 1) as u32
+    }
+}
+fn covered(site: Option<u32>, value: Raw) -> Raw {
+    match site {
+        Some(site) => Raw::Cover(site, Box::new(value)),
+        None => value,
+    }
+}
+fn covered_flow(site: Option<u32>, flow: ReturnFlow) -> ReturnFlow {
+    match site {
+        Some(site) => ReturnFlow::Cover(site, Some(Box::new(flow))),
+        None => flow,
+    }
+}
 struct Parser {
+    cover: Option<CoverPlan>,
     tokens: Vec<String>,
     at: usize,
     max_arity: usize,
@@ -302,11 +359,49 @@ struct Parser {
 impl Parser {
     fn new(src: &str, max_arity: usize) -> Result<Self, String> {
         Ok(Self {
+            cover: None,
             tokens: lex(src)?,
             at: 0,
             max_arity,
             source_tuple_or_named: false,
         })
+    }
+    fn cover_function(&mut self, name: &str, arity: usize) -> Option<u32> {
+        let plan = self.cover.as_mut()?;
+        plan.function = format!("{name}/{arity}");
+        (plan.statement, plan.guard, plan.event) = (0, 0, 0);
+        Some(plan.push("function", plan.function.clone()))
+    }
+    fn cover_statement(&mut self) -> Option<u32> {
+        let plan = self.cover.as_mut()?;
+        let key = format!("{}/site/{}", plan.function, plan.statement);
+        plan.statement += 1;
+        Some(plan.push("region", key))
+    }
+    /// Take the arm's number before its body: a nested if numbers its own.
+    fn cover_guard(&mut self) -> usize {
+        self.cover.as_mut().map_or(0, |plan| {
+            plan.guard += 1;
+            plan.guard - 1
+        })
+    }
+    fn cover_arm(&mut self, guard: usize) -> Option<u32> {
+        let plan = self.cover.as_mut()?;
+        let key = format!("{}/g{guard}", plan.function);
+        Some(plan.push("branch", key))
+    }
+    fn cover_missing_else(&mut self) -> Option<u32> {
+        let plan = self.cover.as_mut()?;
+        let key = format!("{}/coverage/{}", plan.function, plan.event);
+        Some(plan.push("branch", key))
+    }
+    fn cover_refuses(&self, construct: &str) -> Result<(), String> {
+        match self.cover {
+            Some(_) => Err(format!(
+                "E_COVERAGE_UNSUPPORTED: {construct} has no coverage hooks in this backend"
+            )),
+            None => Ok(()),
+        }
     }
     fn peek(&self) -> &str {
         &self.tokens[self.at]
@@ -460,6 +555,7 @@ impl Parser {
         if depth > MAX_DEPTH {
             return Err("E_PIPE_DEPTH".into());
         }
+        self.cover_refuses("match")?;
         let subject = self.expr(0, depth + 1, None)?;
         self.need("over")?;
         let mut arms: [Option<Raw>; 2] = [None, None];
@@ -811,6 +907,7 @@ impl Parser {
         // Typed val belongs to the checked binding path below. Untyped
         // legacy val retains its existing local representation.
         while self.peek() == "val" && self.tokens.get(self.at + 1).is_some_and(|t| t != "int") {
+            let site = self.cover_statement();
             self.need("val")?;
             let n = self.name()?;
             self.need("=")?;
@@ -819,11 +916,12 @@ impl Parser {
             if locals.len() >= FUNCTION_LOCAL_LIMIT {
                 return Err("E_PIPE_LOCAL_LIMIT".into());
             }
-            locals.push((n, value));
+            locals.push((n, covered(site, value)));
         }
         // V1 only: a terminal typed overflow handler with an empty finally.
         // The private marker is not a user-callable identifier.
         if self.eat("try") {
+            self.cover_refuses("try")?;
             self.need("{")?;
             self.need("return")?;
             let protected = self.expr(0, 0, None)?;
@@ -929,6 +1027,7 @@ impl Parser {
                 if remaining == 0 {
                     return Err("E_PIPE_LOCAL_LIMIT".into());
                 }
+                let site = self.cover_statement();
                 let mutable = self.eat("let");
                 if mutable {
                     self.need("int")?;
@@ -959,7 +1058,7 @@ impl Parser {
                 let mut nested = visible.to_vec();
                 nested.push((name.clone(), mutable));
                 let tail = self.return_flow(guards, depth + 1, Some((&nested, remaining - 1)))?;
-                return Ok(ReturnFlow::Bind {
+                return Ok(covered_flow(site, ReturnFlow::Bind {
                     name,
                     init,
                     index_kind: Some(if mutable {
@@ -968,9 +1067,10 @@ impl Parser {
                         IndexBindingKind::Immutable
                     }),
                     tail: Box::new(tail),
-                });
+                }));
             }
             if self.eat("set") {
+                let site = self.cover_statement();
                 let name = self.name()?;
                 match visible.iter().rev().find(|(n, _)| n == &name) {
                     Some((_, true)) => {}
@@ -984,12 +1084,12 @@ impl Parser {
                 // the old scope, then exposes the new SSA value to the suffix.
                 // Depth and expansion bounds also limit the number of sets.
                 let tail = self.return_flow(guards, depth + 1, scope)?;
-                return Ok(ReturnFlow::Bind {
+                return Ok(covered_flow(site, ReturnFlow::Bind {
                     name,
                     init,
                     index_kind: Some(IndexBindingKind::Set),
                     tail: Box::new(tail),
-                });
+                }));
             }
         }
         if matches!(self.peek(), "^?" | "return?" | "^?=" | "return?=") {
@@ -1000,6 +1100,7 @@ impl Parser {
             if scope.is_none() {
                 return Err("E_LINK_CONDITIONAL_SCOPE".into());
             }
+            self.cover_refuses("a conditional return")?;
             guards.0 += 1;
             if guards.0 > MAX_RETURN_GUARDS {
                 return Err("E_LINK_GUARD_LIMIT".into());
@@ -1073,13 +1174,14 @@ impl Parser {
                 }),
             });
         }
+        let site = self.cover_statement();
         if !self.eat("if") {
             if !self.eat("return") {
                 self.need("^")?;
             }
             let value = self.expr(0, 0, None)?;
             self.need(";")?;
-            return Ok(ReturnFlow::Return(value));
+            return Ok(covered_flow(site, ReturnFlow::Return(value)));
         }
         let condition = self.expr(0, 0, None)?;
         let braced = self.eat("{");
@@ -1101,6 +1203,8 @@ impl Parser {
             if guards.1 > MAX_SET_JOINS {
                 return Err("E_LINK_SET_JOIN_LIMIT".into());
             }
+            let guard = self.cover_guard();
+            let assign = self.cover_statement();
             self.need("set")?;
             let name = self.name()?;
             match visible.iter().rev().find(|(n, _)| n == &name) {
@@ -1109,36 +1213,41 @@ impl Parser {
                 None => return Err("E_UNBOUND".into()),
             }
             self.need("=")?;
-            let yes = self.expr(0, 0, None)?;
+            let yes = covered(assign, self.expr(0, 0, None)?);
             self.need(";")?;
+            let yes = covered(self.cover_arm(guard), yes);
             let no = if self.eat("else") {
+                let guard = self.cover_guard();
+                let assign = self.cover_statement();
                 self.need("set")?;
                 let other = self.name()?;
                 if other != name {
                     return Err("E_LINK_SET_JOIN_TARGET".into());
                 }
                 self.need("=")?;
-                let rhs = self.expr(0, 0, None)?;
+                let rhs = covered(assign, self.expr(0, 0, None)?);
                 self.need(";")?;
-                rhs
+                covered(self.cover_arm(guard), rhs)
             } else {
-                Raw::Name(name.clone())
+                covered(self.cover_missing_else(), Raw::Name(name.clone()))
             };
             self.need("fi")?;
             let tail = self.return_flow(guards, depth + 1, scope)?;
             let init = Raw::If(Box::new(condition), Box::new(yes), Box::new(no));
-            return Ok(ReturnFlow::Bind {
+            return Ok(covered_flow(site, ReturnFlow::Bind {
                 name,
                 init,
                 index_kind: None,
                 tail: Box::new(tail),
-            });
+            }));
         }
         guards.0 += 1;
         if guards.0 > MAX_RETURN_GUARDS {
             return Err("E_LINK_GUARD_LIMIT".into());
         }
-        let yes = Box::new(self.return_flow(guards, depth + 1, None)?);
+        let guard = self.cover_guard();
+        let yes = self.return_flow(guards, depth + 1, None)?;
+        let yes = Box::new(covered_flow(self.cover_arm(guard), yes));
         if braced {
             self.need("}")?;
         }
@@ -1150,13 +1259,16 @@ impl Parser {
             if braced {
                 self.need("{")?;
             }
-            let branch = Box::new(self.return_flow(guards, depth + 1, None)?);
+            let guard = self.cover_guard();
+            let branch = self.return_flow(guards, depth + 1, None)?;
+            let branch = Box::new(covered_flow(self.cover_arm(guard), branch));
             if braced {
                 self.need("}")?;
             }
             Some(branch)
         } else {
-            None
+            self.cover_missing_else()
+                .map(|site| Box::new(ReturnFlow::Cover(site, None)))
         };
         if !braced {
             self.need("fi")?;
@@ -1167,12 +1279,12 @@ impl Parser {
         } else {
             None
         };
-        Ok(ReturnFlow::If {
+        Ok(covered_flow(site, ReturnFlow::If {
             condition,
             yes,
             no,
             after,
-        })
+        }))
     }
     fn scalar_type(&mut self) -> Result<ScalarType, String> {
         if self.eat("int") {
@@ -1191,7 +1303,16 @@ impl Parser {
         self.parse_with_index_metadata()
             .map(|(functions, route, _)| (functions, route))
     }
+    /// The same parse with a probe at every hook. Imports are not accepted.
+    fn parse_with_coverage(mut self) -> Result<(Vec<Fn>, Vec<CoverSite>), String> {
+        self.cover = Some(CoverPlan::default());
+        let functions = self.functions()?.0;
+        Ok((functions, self.cover.take().map_or_else(Vec::new, |plan| plan.sites)))
+    }
     fn parse_with_index_metadata(mut self) -> Result<(Vec<Fn>, bool, IndexMetadata), String> {
+        self.functions()
+    }
+    fn functions(&mut self) -> Result<(Vec<Fn>, bool, IndexMetadata), String> {
         let mut fns = Vec::new();
         let mut index_metadata = Vec::new();
         while self.peek() != "<eof>" {
@@ -1235,18 +1356,29 @@ impl Parser {
             let return_type = self.scalar_type()?;
             let mut locals = Vec::new();
             let mut index_bindings = None;
+            let entry = self.cover_function(&name, params.len());
             let result = if self.eat("{") {
                 self.body(&mut locals, &params, &mut index_bindings)?
             } else if colon && self.eat("->") {
                 if self.eat("{") {
                     self.body(&mut locals, &params, &mut index_bindings)?
                 } else {
+                    let site = self.cover_statement();
                     let x = self.expr(0, 0, None)?;
                     self.need(";")?;
-                    x
+                    covered(site, x)
                 }
             } else {
                 return Err("E_PIPE_BODY".into());
+            };
+            // Locals run before the result, so entry is counted at the first.
+            let result = match locals.first_mut() {
+                Some((_, first)) if entry.is_some() => {
+                    let init = std::mem::replace(first, Raw::Bool(false));
+                    *first = covered(entry, init);
+                    result
+                }
+                _ => covered(entry, result),
             };
             index_metadata.push(index_bindings);
             fns.push(Fn {

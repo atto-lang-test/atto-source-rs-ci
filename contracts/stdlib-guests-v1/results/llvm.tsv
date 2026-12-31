@@ -26,6 +26,7 @@ alloc/set	pass		97d852ee02d36d16	0a2f9032216b5a73
 alloc/slab	rejected	oreslang-llvmc: expected val or final for native nested class field at byte 585 [file: main.atto]	c29c5cf916f3fe5c	479375ee2e202578
 alloc/small_ascii_builder	rejected	oreslang-llvmc: expected 'new' at byte 1572 [file: main.atto]	4fab8a0dc79fe5ce	87d26ee04a4d0bf4
 alloc/stats	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 3552 [file: main.atto]	ed6e43c08225411b	07d6c184a04be571
+alloc/string	rejected	oreslang-llvmc: expected non-keyword identifier at byte 514 [file: main.atto]	78877e812c9ffca3	66e2dac5e726aee6
 alloc/task	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 4619 [file: main.atto]	4edfc9d313a5a953	6bb52d6f9dd309fd
 alloc/text_convert	rejected	oreslang-llvmc: native inferred scalar cannot reinterpret a nominal/aggregate/borrow handle [file: main.atto]	584d2891e12d4cc6	54bd0888523dbffc
 alloc/text_fmt	rejected	oreslang-llvmc: expected 'new' at byte 694 [file: main.atto]	18fa78c0f6cb0a90	f32aa76af764d16f

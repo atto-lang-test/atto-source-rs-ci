@@ -1122,7 +1122,7 @@ pub(crate) fn is_scoped_span_guest(tokens: &[lexer::Token]) -> Result<bool, Diag
                 i+=1;
                 let Some(alias)=ident(i) else{return Ok(false);};
                 i+=1;
-                if parser::is_reserved(alias)||alias.starts_with("__"){
+                if parser::is_reserved(alias)||(alias!="stdio"&&check::reserved_top_level_function_name(alias))||alias.starts_with("__"){
                     return Err(Diagnostic::new(pos,"E_RESERVED","invalid scoped import alias"));
                 }
                 alias

@@ -109,16 +109,20 @@ define pub module io as
     let mut int filled = 0;
     while filled < count do
       match input.read(borrow! dest, offset + filled, count - filled) over
-        on Ok(Some(n)) -> {
-          if n < 1 || n > count - filled do
-            if filled == 0 do return Err(io_failure()); fi
-            return Ok(Some(filled));
-          fi
-          set filled <- filled + n;
-        }
-        on Ok(None) -> {
-          if filled == 0 do return Ok(None); fi
-          return Ok(Some(filled));
+        on Ok(got) -> {
+          match got over
+            on Some(n) -> {
+              if n < 1 || n > count - filled do
+                if filled == 0 do return Err(io_failure()); fi
+                return Ok(Some(filled));
+              fi
+              set filled <- filled + n;
+            }
+            on None -> {
+              if filled == 0 do return Ok(None); fi
+              return Ok(Some(filled));
+            }
+          end
         }
         on Err(code) -> {
           if filled == 0 do return Err(code); fi

@@ -25,11 +25,15 @@ define pub module io_copy as
           self.head = 0;
           self.tail = 0;
           match input.read(borrow! buffer, 0, size) over
-            on Ok(Some(n)) -> {
-              if n < 1 || n > size do return Err(io.io_failure()); fi
-              self.tail = n;
+            on Ok(got) -> {
+              match got over
+                on Some(n) -> {
+                  if n < 1 || n > size do return Err(io.io_failure()); fi
+                  self.tail = n;
+                }
+                on None -> { self.ended = true; }
+              end
             }
-            on Ok(None) -> { self.ended = true; }
             on Err(code) -> { return Err(code); }
           end
         else

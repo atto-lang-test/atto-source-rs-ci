@@ -205,8 +205,8 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
     for (body, reason) in [
         ("pub fnc main(): int { val int x = 1; match x over on 1 -> { return 1; } on _ -> { return 2; } end }", "match"),
         ("pub fnc main(): int { val c = new C(); return c.get(); }", "method call"),
-        ("pub fnc main(): int { let int x = 1; x = 2; return x; }", "reassignment"),
-        ("pub fnc main(): int { let int i = 0; while i < 3 { i = i + 1; } return i; }", "reassignment"),
+        ("pub fnc main(): int { let c = new C(); c = new C(); return c.x; }", "owns its value"),
+        ("pub fnc main(): int { let int x = 1; drop! x; x = 2; return x; }", "moved or dropped"),
     ] {
         let r = main_record(body);
         match &r.mir {
@@ -214,6 +214,36 @@ fn shapes_outside_the_profile_fail_closed_with_a_reason() {
             Ok(_) => panic!("{body}: exported a graph outside structured-cfg-v1"),
         }
     }
+}
+
+#[test]
+fn a_scalar_assignment_reads_its_operands_and_then_writes() {
+    let r = main_record("pub fnc main(): int { let int x = 1; val int y = 2; x = x + y; return x; }");
+    assert_eq!(code(&r), None);
+    assert_eq!(ops(&r), [
+        "Init(1,copy)", "Init(2,copy)", "Read(1)", "Read(2)", "Write(1)", "Read(1)", "Return",
+    ]);
+}
+
+#[test]
+fn a_counting_loop_writes_its_counter_in_the_body_and_the_update() {
+    let r = main_record("pub fnc main(): int { let int s = 0; for (let int i = 0; i < 3; i = i + 1) { s = s + i; } return s; }");
+    assert_eq!(code(&r), None);
+    let writes = |owner: u32| ops(&r).iter().filter(|op| **op == format!("Write({owner})")).count();
+    assert_eq!((writes(1), writes(2)), (1, 1), "{:?}", ops(&r));
+}
+
+#[test]
+fn an_assignment_keeps_the_failing_ownership_operation_visible() {
+    // The operand read fails, so the write after it is never reached.
+    let r = main_record(
+        "pub fnc main(): int { let c = new C(); let int k = 0; val d = take! c; k = c.x; return k + d.x; }",
+    );
+    assert_eq!(code(&r), Some("E_MOVED"));
+    assert!(r.prefix_at_error);
+    assert_eq!(ops(&r), [
+        "Init(1)", "Init(2,copy)", "Read(1)", "Move(1->3)", "Read(1)", "Return",
+    ]);
 }
 
 #[test]

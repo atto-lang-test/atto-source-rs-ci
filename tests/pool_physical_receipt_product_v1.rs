@@ -179,3 +179,17 @@ fn sticky_physical_quarantine_blocks_composed_gate() {
     }
     println!("RUST_RECEIPT_QUARANTINE_PASS cases=64");
 }
+
+#[test]
+fn stale_completion_cannot_release_quarantined_replacement() {
+    let registry = Registry::new_with_physical_capacity(1, 32, 5, 32, 1).unwrap();
+    let first = registry.enroll_physical().unwrap().unwrap();
+    assert!(registry.cancel_physical(&first).unwrap());
+    assert!(registry.settle_physical(&first).unwrap());
+    let next = registry.enroll_physical().unwrap().unwrap();
+    assert!(!registry.settle_physical(&first).unwrap());
+    assert!(registry.quarantine_physical(&next).unwrap());
+    assert!(!registry.settle_physical(&first).unwrap());
+    let snapshot = registry.physical_snapshot().unwrap();
+    assert_eq!((snapshot.quarantine, snapshot.available), (1, 0));
+}

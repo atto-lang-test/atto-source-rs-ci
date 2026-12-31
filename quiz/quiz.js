@@ -1723,13 +1723,26 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A callback contract requires exactly one invocation on a successful path. Which trace satisfies it?",
-    correct: ["Register, invoke once, return"],
-    alternatives: ["Register, return without invoking", "Register, invoke twice, return"],
-    hint: "Count calls within the specified path.",
-    explanation: "Exactly once sets both a lower and an upper bound. Skipping the call and repeating it violate different bounds.",
-    diagram: `- **Registration** → _one invocation_ → obligation met
-- **Return** → _zero invocations_ → obligation missed`
+    prompt: "In Atto, the Checkout actor passes a callback named requestReceipt to saveOrder. The callback asks the Mail actor to email a receipt. If saveOrder’s invocation contract requires exactly one call to requestReceipt before every successful return, which bugs can the compiler catch by checking that contract?",
+    correct: [
+      "An early return reports success for an existing order but skips requestReceipt",
+      "After a retry, saveOrder calls requestReceipt in the retry branch and again just before returning success"
+    ],
+    alternatives: [
+      "The Mail actor sends the receipt to the wrong email address even though requestReceipt ran once",
+      "Two separate successful calls to saveOrder each invoke requestReceipt once for the same order"
+    ],
+    hint: "Follow one call to saveOrder from start to finish. How many times does it call requestReceipt before reporting success? Where does the Mail actor’s work begin?",
+    explanation: "A callback is a function you pass to another function. Its type tells the compiler how to call it. An invocation contract adds a rule about how often it must be called. To prove this contract, the compiler must rule out both zero calls and multiple calls on every path to success, even on branches your tests missed. That proves how often Checkout requests a receipt per successful save. It cannot prove that the Mail actor delivers the email. If Checkout calls it twice for the same order, both calls can satisfy the contract. Preventing duplicate emails across calls needs a separate safeguard, such as tracking which order IDs already have a receipt.",
+    diagram: `- **Early success** → _skip the callback_ → contract violated (0 calls)
+- **Normal success** → _call requestReceipt once_ → contract satisfied
+- **Retry then success** → _call on retry and again at return_ → contract violated (2 calls)`,
+    example: `| Scenario | Callback calls | Does the contract hold? |
+| --- | --- | --- |
+| Early return skips the callback | 0 | No |
+| One successful save | 1 | Yes |
+| One save calls back twice | 2 | No |
+| Two successful saves for one order | 1 per save | Yes, even if two emails arrive |`
   },
   {
     level: "Advanced",
@@ -2148,7 +2161,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requestReceipt|saveOrder|requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

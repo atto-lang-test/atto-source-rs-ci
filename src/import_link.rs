@@ -104,6 +104,7 @@ struct Import {
 struct FileUnit {
     module: String,
     funcs: BTreeMap<String, bool>,
+    constants: BTreeMap<String, bool>,
     tokens: Vec<Token>,
 }
 struct Binding {
@@ -235,6 +236,23 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     Ok((result, remaining))
 }
 
+pub(crate) fn check_const_bindings(tokens: &[Token], logical: &Path, constants: &BTreeSet<String>) -> R<()> {
+    let (imports, _) = imports(tokens, logical)?;
+    let mut total = constants.len();
+    for import in imports {
+        for name in import.namespace.into_iter().chain(import.names.into_iter().map(|(_, local)| local)) {
+            if constants.contains(&name) {
+                return Err(diagnostic(import.pos, "E_DUPLICATE", format!("duplicate local import '{name}'")));
+            }
+            total += 1;
+            if total > MAX_BINDINGS {
+                return Err(diagnostic(import.pos, "E_SOURCE_LIMIT", "too many file import bindings"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Preserve file namespace identity validation, then expose only direct functions
 /// to the one-hop imported-function linker. A source namespace is not a module,
 /// and may never be smuggled into the generated nested module body.
@@ -335,13 +353,11 @@ fn scalar_return_sites(tokens: &[Token]) -> Vec<Pos> {
     }).collect()
 }
 
-pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, mut load: F,
+pub(crate) fn lower_with_origin<F>(source: &str, logical: &Path, load: F,
     origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins,
     body_origins: &mut crate::project_body_origin::Bodies) -> R<Vec<Token>>
 where F: FnMut(&Path) -> std::io::Result<String> {
     *origin = Some(logical.to_owned());
-    return_origins.clear();
-    body_origins.clear();
     if source.len() > crate::SOURCE_CAP {
         return Err(diagnostic(Pos { line: 1, col: 1 }, "E_SOURCE_LIMIT", "source exceeds 64 KiB"));
     }
@@ -352,6 +368,16 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     // an illegal `import ...; use namespace late;` would be laundered into
     // a first-position header by the import linker.
     let lexed = crate::namespace::normalize(&lexer::lex(source)?, Some(logical))?;
+    lower_tokens_with_origin(lexed, logical, load, origin, return_origins, body_origins)
+}
+
+pub(crate) fn lower_tokens_with_origin<F>(lexed: Vec<Token>, logical: &Path, mut load: F,
+    origin: &mut Option<PathBuf>, return_origins: &mut ReturnOrigins,
+    body_origins: &mut crate::project_body_origin::Bodies) -> R<Vec<Token>>
+where F: FnMut(&Path) -> std::io::Result<String> {
+    *origin = Some(logical.to_owned());
+    return_origins.clear();
+    body_origins.clear();
     let (imports, root) = imports(&lexed, logical)?;
     if imports.is_empty() { return Ok(lexed); }
     reject_forged_names(&root)?;
@@ -407,7 +433,18 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             *origin = Some(imp.path.clone());
             let lexed = lexer::lex(&text)?;
             reject_forged_names(&lexed)?;
-            let toks = imported_function_tokens(&lexed, &imp.path)?;
+            let normalized = crate::namespace::normalize(&lexed, Some(&imp.path))?;
+            // Any other definition keeps the direct-function check and its diagnostics.
+            let provider = if crate::const_import_link::defines_only_constants(&normalized) {
+                crate::const_import_link::registry_provider(&normalized, 0)?
+            } else {
+                None
+            };
+            let (toks, constants) = match provider {
+                Some(provider) => (provider.function_tokens, provider.literals.into_iter()
+                    .map(|(name, (public, _))| (name, public)).collect()),
+                None => (imported_function_tokens(&normalized, &imp.path)?, BTreeMap::new()),
+            };
             let (funcs, heads) = functions(&toks)?;
             *origin = Some(logical.to_owned());
             let module = format!("{RESERVED}{}", units.len());
@@ -447,7 +484,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             }
             let id = units.len();
             by_path.insert(imp.path.clone(), id);
-            units.push(FileUnit { module, funcs, tokens: rewritten });
+            units.push(FileUnit { module, funcs, constants, tokens: rewritten });
             id
         };
         let file = &units[id];
@@ -459,6 +496,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             // The existing trusted loader authorizes the canonical relative path.
             let mut view = ExportView::new(Origin::Local(requested.clone()));
             for (name, public) in &file.funcs { view.add(name, name, Kind::Fnc, *public).map_err(|mut d| { d.pos = imp.pos; d })?; }
+            for (name, public) in &file.constants { view.add(name, name, Kind::Const, *public).map_err(|mut d| { d.pos = imp.pos; d })?; }
             Scope::new().bind_mixed(&view, typed).map_err(|mut d| { d.pos = imp.pos; d })?;
         }
         let mut add = |local: String, export: Option<String>| -> R<()> {
@@ -728,6 +766,26 @@ fn build_project_graph(
     }
     let (source,id) = files.get(entry).copied().ok_or_else(|| ProjectDiagnostic::from(
         diagnostic(Pos::default(),"E_PROJECT_FORMAT","entry not supplied")))?;
+    // A closed entry has no provider to discover or qualify. These
+    // declarations need the ordinary frontend before a direct-function
+    // scan can understand them. Never extend this path to dependencies.
+    if files.len() == 1 {
+        let tokens = lexer::lex(source).map_err(|d| located(id, d))?;
+        let special = tokens.iter().enumerate().any(|(i, t)| {
+            (word(Some(t), "fnc") && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Lt)))
+                || (word(Some(t), "mtd") && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::LParen)))
+                || ((word(Some(t), "susp") || word(Some(t), "suspends")) && word(tokens.get(i + 1), "fnc"))
+        }) || crate::typed_overflow_wasm_v1::division_handler(&tokens);
+        if special && crate::source_local_nominals(&tokens) && !crate::allocation_guarantees::present(&tokens) {
+            reject_forged_names(&tokens).map_err(|d| located(id, d))?;
+            if tokens.len() > MAX_TOKENS {
+                return Err(located(id, diagnostic(Pos::default(), "E_SOURCE_LIMIT", "linked project token budget exceeded")));
+            }
+            let graph = ProjectGraphPlan { entry: id, postorder: vec![id], edges: Vec::new() };
+            let linked = link.then(|| LinkedProject { tokens, bodies: Default::default() });
+            return Ok((graph, linked));
+        }
+    }
     let mut plan = Planner { files, units:BTreeMap::new(),states:BTreeMap::new(),postorder:vec![],edges:vec![] };
     plan.visit(entry,source,id)?;
     let linked = if link {

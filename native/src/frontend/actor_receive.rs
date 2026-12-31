@@ -119,7 +119,7 @@ fn parse_profile(source: &str, max_waits: usize, counter: bool) -> Result<(Progr
         // The only state operation is the final synchronous critical scope.
         // No pre-wait snapshot or borrowed reference is stored in the frame.
         for w in ["self", ".", "handle_state", "(", "critical", "-", "write",
-                  "|", "s", "|", "->", "{", "self", ".", "total", "=", "self",
+                  "|", "s", "|", "->", "{", "s", ".", "total", "=", "s",
                   ".", "total", "+", "mail", ".", "value", ";", "}", ")", ";",
                   "return", ";", "}", "end"] {
             take!(w);
@@ -215,15 +215,22 @@ mod tests {
     fn counter_profile_requires_exclusive_scoped_update() {
         let source = include_str!("../../tests/fixtures/receive_counter.atto");
         assert!(compile_v2(source).is_err());
+        for llvm in [false, true] {
+            assert!(compile_counter(source, llvm).is_ok());
+        }
         for bad in [
             source.replace("critical-write", "critical-read"),
-            source.replace("self.total =", "self.other ="),
-            source.replace("self.total +", "self.other +"),
+            source.replace("s.total =", "s.other ="),
+            source.replace("s.total +", "s.other +"),
+            // State is reached through the guard's own name, never through self.
+            source.replace("s.total =", "self.total ="),
+            source.replace("s.total +", "self.total +"),
             source.replace("0;", "1;"),
             source.replace("|s| -> {", "|s| -> { await time.sleep(1ms);"),
             source.replace("return;", "self.send(self.total); return;"),
             source.replace("return;", "self.total = 1; return;"),
         ] {
+            assert_ne!(bad, source);
             for llvm in [false, true] {
                 assert!(compile_counter(&bad, llvm).is_err(), "accepted {bad}");
             }

@@ -185,3 +185,13 @@ fn ordinary_checking_is_unchanged() {
     let (code, stderr) = t.run(&["--check", "main.atto"]);
     assert!(code == Some(1) && stderr.contains("expected 'from' in import"), "{stderr}");
 }
+
+#[test]
+fn constants_and_functions_can_come_from_one_file() {
+    let t = Tree::new(&[("lib.atto", "define pub const int LIMIT = 7;\npub fnc square(int x): int { return x * x; }\n"),
+        ("main.atto", "import const (LIMIT as top), fnc (square) from \"./lib.atto\";\npub fnc main(): int { return square(top); }\n")]);
+    let facts = t.facts("main.atto");
+    assert_eq!(functions(&facts), ["main/0"]);
+    assert!(facts.contains(&t.dependencies(&["lib.atto"])), "{facts}");
+    assert!(facts.contains(r#""callee":"lib.atto::square/1","call_kind":"call","certainty":"EXACT","line":2"#), "{facts}");
+}

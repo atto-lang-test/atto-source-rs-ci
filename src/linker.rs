@@ -385,8 +385,13 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                  'import namespace Name from ...' or 'import * as Name from ...'"));
         }
         let name_at = if star { i + 3 } else { i + 2 };
-        let name = ident(&t, name_at)?;
-        let mut from_at = name_at + 1;
+        // Only a module may have a dotted name. An alias is one identifier.
+        let (name, mut from_at) = if namespace_import {
+            (ident(&t, name_at)?, name_at + 1)
+        } else {
+            ident(&t, name_at)?;
+            crate::module_names::header_name(&t, name_at)?
+        };
         let mut local = name.clone();
         if !star && word(&t, from_at, "as") {
             local = ident(&t, from_at + 1)?;
@@ -828,6 +833,11 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
     Ok(result)
 }
 
+/// A file's body tokens, with its declared and imported module names joined.
+fn body_tokens(hdr: &Header) -> R<Vec<Token>> {
+    crate::module_names::join(unit_memo::lex_body(&hdr.body)?, hdr.imports.iter().map(|i| i.local.as_str()))
+}
+
 fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_package: &str) -> R<()> {
     if !public && provider != entry_package {
         return Err(err(
@@ -875,7 +885,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let _source_tokens = unit_memo::lex_body(&hdr.body)?;
+        let _source_tokens = body_tokens(&hdr)?;
         let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
@@ -910,7 +920,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
-    let tokens = unit_memo::lex_body(&hdr.body)?;
+    let tokens = body_tokens(&hdr)?;
     // Only a real, file-owned module declaration may satisfy an import.
     let mut visible = visibility_lower::lower(tokens.clone())?;
     let lowered = module_lower::lower_with_manifest(visible.tokens)?;
@@ -1020,7 +1030,7 @@ fn visit<'a>(
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
-        let source = unit_memo::lex_body(&hdr.body)?;
+        let source = body_tokens(&hdr)?;
         let vis = visibility_lower::lower(source)?;
         let module = module_lower::lower_with_manifest(vis.tokens)?;
         // One declared module OR one file-scoped namespace whose leaf
@@ -1077,10 +1087,11 @@ fn preflight_file_authority(
     provider_names: &BTreeSet<&str>,
     entry_modules: &BTreeSet<&str>,
     root_funcs: &BTreeMap<String, ()>,
+    entry_records: &BTreeSet<String>,
     is_entry: bool,
 ) -> R<()> {
     let hdr = header(source, path)?;
-    let tokens = unit_memo::lex_body(&hdr.body)?;
+    let tokens = body_tokens(&hdr)?;
     let lexical = visibility_lower::lower(tokens.clone())?;
     let modules = module_lower::lower_with_manifest(lexical.tokens)?;
     let imported: std::collections::BTreeSet<&str> = hdr.imports.iter().map(|i| i.local.as_str()).collect();
@@ -1103,6 +1114,13 @@ fn preflight_file_authority(
                 token.pos,
                 "E_RESERVED",
                 "source must not forge a compiler-owned module identity",
+            ));
+        }
+        if !is_entry && entry_records.contains(name) {
+            return Err(err(
+                token.pos,
+                "E_VISIBILITY",
+                format!("imported source cannot reference entry-local record '{name}'"),
             ));
         }
         // A direct call to a root-level function cannot become visible to an
@@ -1149,26 +1167,30 @@ fn qualify_bound_modules(source: &str, aliases: &BTreeMap<String, String>) -> R<
     let tokens = lexer::lex(source)?;
     let mut edits: Vec<(usize, usize, &str)> = Vec::new();
     for i in 0..tokens.len() {
-        let Tok::Ident(ref name) = tokens[i].tok else { continue };
-        let Some(alias) = aliases.get(name) else { continue };
         let declaration = (i >= 2 && word(&tokens, i - 2, "define") && word(&tokens, i - 1, "module"))
             || (i >= 3 && word(&tokens, i - 3, "define") && word(&tokens, i - 2, "pub") && word(&tokens, i - 1, "module"));
         // `Module.member(...)` calls and `Module.Class` type/constructor
         // positions; never a member of some other value (`x.Module`).
-        let qualified_call = tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::Dot)
-            && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
-            && (i == 0 || tokens[i - 1].tok != Tok::Dot);
-        if declaration || qualified_call {
-            let start = byte_at(source, tokens[i].pos)?;
-            if edits.len() >= 2048 {
-                return Err(err(
-                    tokens[i].pos,
-                    "E_SOURCE_LIMIT",
-                    "too many source-owned module symbol references",
-                ));
-            }
-            edits.push((start, start + name.len(), alias.as_str()));
+        let (alias, last) = if declaration {
+            let (name, end) = crate::module_names::header_name(&tokens, i)?;
+            let Some(alias) = aliases.get(&name) else { continue };
+            (alias, end - 1)
+        } else {
+            let Some((name, count)) = crate::module_names::qualifier(&tokens, i, |name| aliases.contains_key(name))
+                else { continue };
+            if !matches!(tokens.get(i + 2 * count).map(|t| &t.tok), Some(Tok::Ident(_))) { continue; }
+            (&aliases[&name], i + 2 * count - 2)
+        };
+        let Tok::Ident(ref component) = tokens[last].tok else { continue };
+        if edits.len() >= 2048 {
+            return Err(err(
+                tokens[i].pos,
+                "E_SOURCE_LIMIT",
+                "too many source-owned module symbol references",
+            ));
         }
+        let end = byte_at(source, tokens[last].pos)? + component.len();
+        edits.push((byte_at(source, tokens[i].pos)?, end, alias.as_str()));
     }
     let mut rewritten = source.to_owned();
     for (start, end, alias) in edits.into_iter().rev() {
@@ -1269,7 +1291,7 @@ fn compile_linked_impl(
     }
     // Entry exports must resolve locally. Direct imports cannot be used as
     // either a declaration name or an export alias in this linker profile.
-    let own = visibility_lower::lower(unit_memo::lex_body(&hdr.body)?)?;
+    let own = visibility_lower::lower(body_tokens(&hdr)?)?;
     let entry_imports: BTreeSet<_> = hdr.imports.iter().map(|import| import.local.as_str()).collect();
     for export in &own.exports {
         if entry_imports.contains(export.name.as_str()) {
@@ -1306,6 +1328,26 @@ fn compile_linked_impl(
             k += 1;
         }
     }
+    if hdr.imports.is_empty() && !borrow_export::enabled() && crate::typed_overflow_wasm_v1::division_handler(&pre) {
+        return crate::compile_inner(root.source, Some(std::path::Path::new(entry_path)));
+    }
+    // Record lowering rewrites declarations before the parser sees them.
+    // Keep their source names for the file-local authority check.
+    let entry_records: BTreeSet<String> = pre.windows(3)
+        .filter_map(|tokens| match &tokens[2].tok {
+            Tok::Ident(name) if word(tokens, 0, "define") && word(tokens, 1, "record") => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    // The discovery parse must see the same concrete functions as the
+    // compiler. Keep generated names out of cross-file visibility checks.
+    let pre = if hdr.imports.is_empty() { crate::scalar_generic::lower(pre)? } else { pre };
+    let pre = if hdr.imports.is_empty() && pre.windows(2)
+        .any(|tokens| word(tokens, 0, "mtd") && tokens[1].tok == Tok::LParen) {
+        let headers = crate::target_syntax::parse_target_declarations(&pre)?;
+        crate::target_syntax::lower_class_receivers(&pre, &headers)?
+    } else { pre };
+    let pre = if entry_records.is_empty() { pre } else { crate::shape_lower::lower(pre)? };
     let root_parsed = parser::Parser::new(pre).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
@@ -1315,7 +1357,7 @@ fn compile_linked_impl(
     }
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, *path == entry_path)?;
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records, *path == entry_path)?;
         }
     }
     // Translate source-owned qualified module identities to deterministic

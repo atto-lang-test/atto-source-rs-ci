@@ -436,13 +436,20 @@ mod tests {
         };
         let t = |value: &str| Raw::Text(value.to_owned());
         let replace = |needle: &str, replacement: &str| {
-            Raw::ReplaceLiteral(Box::new(t("ab")), Box::new(t(needle)), Box::new(t(replacement)))
+            Raw::ReplaceLiteral(
+                Box::new(t("ab")),
+                Box::new(t(needle)),
+                Box::new(t(replacement)),
+            )
         };
         let cases = [
-            t("ab"), t("a"), Raw::Name("ab".into()),
+            t("ab"),
+            t("a"),
+            Raw::Name("ab".into()),
             Raw::Typed(ScalarType::Text, Box::new(t("ab"))),
             Raw::Typed(ScalarType::Int, Box::new(t("ab"))),
-            replace("a", "b"), replace("b", "a"),
+            replace("a", "b"),
+            replace("b", "a"),
         ];
         let encoded: std::collections::BTreeSet<_> = cases.into_iter().map(encode_raw).collect();
         assert_eq!(encoded.len(), 7);

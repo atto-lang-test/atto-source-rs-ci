@@ -791,14 +791,18 @@ pub(crate) fn parse_cli_file_modules(source: &str) -> Result<Option<Vec<Fn>>, St
         header.need("module")?;
         let name = header.name()?;
         if matches!(name.as_str(), "main" | "Integer" | "String" | "end" | "as")
-            || !aliases.insert(name.clone()) || aliases.len() > 8
+            || !aliases.insert(name.clone())
+            || aliases.len() > 8
         {
             return Err("E_LINK_MODULE_NAME_OR_LIMIT".into());
         }
         header.need("as")?;
         at += header.at;
-        let end = tokens[at..].iter().position(|t| t == "end")
-            .map(|i| at + i).ok_or("E_LINK_MODULE_END")?;
+        let end = tokens[at..]
+            .iter()
+            .position(|t| t == "end")
+            .map(|i| at + i)
+            .ok_or("E_LINK_MODULE_END")?;
         let mut body = tokens[at..end].to_vec();
         body.push("<eof>".into());
         let prefix = format!("$file_module_{}", aliases.len() - 1);

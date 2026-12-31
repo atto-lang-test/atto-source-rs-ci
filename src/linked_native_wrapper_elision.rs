@@ -143,9 +143,13 @@ mod tests {
         let mut count = 0;
         rewrite(&mut expr, &targets, &mut count);
         assert_eq!(count, 2);
-        let Raw::ReplaceLiteral(value, needle, replacement) = expr else { panic!("shape changed") };
+        let Raw::ReplaceLiteral(value, needle, replacement) = expr else {
+            panic!("shape changed")
+        };
         assert!(matches!(*value, Raw::Text(ref text) if text == "wrap"));
-        assert!(matches!(*needle, Raw::Typed(ScalarType::Int, inner) if matches!(*inner, Raw::Call(ref name, _) if name == "target")));
+        assert!(
+            matches!(*needle, Raw::Typed(ScalarType::Int, inner) if matches!(*inner, Raw::Call(ref name, _) if name == "target"))
+        );
         assert!(matches!(*replacement, Raw::Call(ref name, _) if name == "target"));
     }
     #[test]

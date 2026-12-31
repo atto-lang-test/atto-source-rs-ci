@@ -6344,6 +6344,9 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
+                if self.read_only_params.contains(&slot) {
+                    return Err(receives::read_only_param(pos));
+                }
                 if cfg!(feature = "local-owner-permissions") && !writable_referent {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));

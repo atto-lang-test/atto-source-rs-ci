@@ -76,7 +76,7 @@ fn a_parameter_that_writes_takes_an_exclusive_loan() {
     passes("", "val a = new P(); val b = new P(); return write_two(borrow! a, b);");
     fails("", "val a = new P(); return write_two(borrow! a, a);", "E_BORROW");
     fails("", "val a = new P(); return write_two(borrow! a, take! a);", "E_BORROW");
-    fails("fnc f(rebind P p): void { p.v = 1; }", "return 0;", "E_OWNERSHIP");
+    fails("fnc f(rebind P p): void { p.v = 1; }", "return 0;", "E_IMMUTABLE");
     fails("fnc f(rebind P p): void { write(borrow! p); }", "val a = new P(); f(a); return 0;", "E_IMMUTABLE");
     passes("fnc f(mut P p): void { write(borrow! p); write(borrow! p); }", "val a = new P(); f(borrow! a); return a.v - 2;");
     passes("fnc f(rebind mut P p): void { p.v = 42; }", "val a = new P(); f(borrow! a); return a.v;");

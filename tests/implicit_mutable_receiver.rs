@@ -18,6 +18,9 @@ define class Counter as
 end
 "#;
 const OWNER: &str = if cfg!(feature = "local-owner-permissions") { "val mut" } else { "let" };
+/// The binding that may not change its object: the feature follows the ruling
+/// that `val` is `const mut`, so there it is a plain `let`.
+const READONLY: &str = if cfg!(feature = "local-owner-permissions") { "let" } else { "val" };
 
 fn main(body: &str) -> String {
     format!("pub fnc main(): int {{ {} }}", body.replace("let c", &format!("{OWNER} c")))
@@ -43,8 +46,9 @@ fn every_receiver_form_compiles_to_the_same_guest() {
 #[test]
 fn a_changing_method_needs_a_writable_owner() {
     let class = COUNTER.replace("HEADER", "(int n)");
-    assert_eq!(code(&(class.clone() + &main("val c = new Counter(); return c.twice(1);"))), "E_OWNERSHIP");
-    assert_eq!(code(&(class.clone() + &main("val c = new Counter(); return c.read();"))), "ok");
+    let readonly = |call: &str| format!("pub fnc main(): int {{ {READONLY} c = new Counter(); return {call}; }}");
+    assert_eq!(code(&(class.clone() + &readonly("c.twice(1)"))), "E_OWNERSHIP");
+    assert_eq!(code(&(class.clone() + &readonly("c.read()"))), "ok");
     let loan = main("let c = new Counter(); val loan = borrow! c; val x = c.twice(1); return x + loan.read();");
     assert_eq!(code(&(class + &loan)), "E_BORROW");
 }

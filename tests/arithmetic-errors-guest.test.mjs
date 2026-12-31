@@ -238,3 +238,60 @@ pub fnc main(): int { return work(); }`);
     assert.match(built.stdout + built.stderr, /E_UNWIND_EFFECT/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('with cleanup but no handler, the module needs no memory', () => {
+  const source = body => `fnc work(int big): int {
+  defer { stdio.println(1); };
+  defer (|int n| -> _ -> { stdio.println(2 <<< n); })(big);
+  ${body}
+}
+pub fnc main(): int { defer { stdio.println(3); }; return work(${body.includes('big') ? 64 : 0}); }`;
+  const dir = mkdtempSync(join(tmpdir(), 'atto-arith-'));
+  try {
+    writeFileSync(join(dir, 'main.atto'), source('return 7;'));
+    const built = spawnSync(attoc, [join(dir, 'main.atto'), '-o', join(dir, 'main.wasm')], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr);
+    const exports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(join(dir, 'main.wasm'))));
+    assert.ok(!exports.some(e => e.kind === 'memory'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  returns(source('return 7;'), '2\n1\n3\n', 7n);
+  // The failed cleanup is a panic (8); it outranks the pending overflow (1).
+  traps(source(`return ${MAX} + big;`), '1\n3\n', 8);
+});
+
+test('a critical state write releases its guard before the error leaves it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'atto-arith-'));
+  try {
+    writeFileSync(join(dir, 'main.atto'), `define state Counter as
+  state { let int count: 0; }
+  pub increment(int amount): void {
+    handle_state(critical |s| -> { s.count = s.count + amount; });
+  }
+  pub read_count(): int { return handle_state(critical-read |s| -> s.count); }
+end
+pub fnc main(): int {
+  val c = new Counter();
+  c.increment(2);
+  try { c.increment(${MAX}); } catch (Error e) { stdio.println(e.message); }
+  c.increment(3);
+  return c.read_count();
+}`);
+    const built = spawnSync(attoc, [join(dir, 'main.atto'), '-o', join(dir, 'main.wasm')], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stdout + built.stderr);
+    const held = new Set();
+    let ticket = 0n;
+    let entered = 0;
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(join(dir, 'main.wasm'))), { atto: {
+      print_str: () => {}, print_newline: () => {}, print_i64: () => {},
+      state_register: () => {},
+      state_enter: () => {
+        assert.equal(held.size, 0, 'guard still held');
+        entered += 1; ticket += 1n; held.add(ticket); return ticket;
+      },
+      state_leave: t => { assert.ok(held.delete(t), 'released twice'); },
+    } });
+    assert.equal(instance.exports.main(), 5n);
+    assert.equal(held.size, 0);
+    assert.ok(entered >= 3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

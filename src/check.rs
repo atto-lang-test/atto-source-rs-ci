@@ -516,6 +516,17 @@ pub struct TActor {
     pub receive: Option<u32>,
 }
 
+/// Payload of the ordinary throw that failed integer arithmetic raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithErrors {
+    /// Only cleanup can run and nothing can read the error: the payload is
+    /// the negated panic code, so the module needs no memory.
+    Coded,
+    /// A handler can read the error: allocate an Error record carrying one of
+    /// these packed messages (overflow, zero divisor, shift count).
+    Records([i64; 3]),
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
     pub funcs: Vec<TFunc>,
@@ -541,10 +552,9 @@ pub struct TProgram {
     /// A guest-global active-catch counter exists because some `recover`
     /// must defer to an outer caller's catch or trap (two-phase dispatch).
     pub catch_depth: bool,
-    /// Packed diagnostics (overflow, zero divisor, shift count) of the
-    /// ordinary Error that failed integer arithmetic throws. `Some` only when
-    /// a guest handler or cleanup could observe it; see `wasm::arith_fault`.
-    pub arith_errors: Option<[i64; 3]>,
+    /// How failed integer arithmetic throws its ordinary Error. `Some` only
+    /// when a guest handler or cleanup could run; see `wasm::arith_fault`.
+    pub arith_errors: Option<ArithErrors>,
 }
 
 /// Size in bytes of every field slot in a class instance.
@@ -2689,27 +2699,33 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     // Failed integer arithmetic is an ordinary guest error (atto-spec
     // decisions/2026-12-22-arithmetic.md). Modules where nothing can observe
     // it keep the plain trap and byte-identical output.
-    let observes_errors = funcs.iter().any(|f|
-        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { .. } | TStmt::UnwindFrame { .. }))
+    let reads_errors = catch_depth || funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { catch: Some(_), .. }))
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
-    let arith_errors = if observes_errors
-        && (!generators.is_empty() || !tasks.is_empty()
+    let runs_cleanup = funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { .. } | TStmt::Defer { .. })));
+    let arith_errors = if !(reads_errors || runs_cleanup)
+        || !(!generators.is_empty() || !tasks.is_empty()
             || funcs.iter().any(|f| any_in_stmts(&f.body, &may_fail_arithmetic)))
     {
+        None
+    } else if !reads_errors {
+        Some(ArithErrors::Coded)
+    } else {
         let mut packed = [0i64; 3];
         let pos = p.funcs[main as usize].pos;
         for (slot, text) in packed.iter_mut().zip(ARITHMETIC_DIAGNOSTICS) {
             let (offset, len) = store_string(&mut data, text, pos)?;
             *slot = (i64::from(offset) << 32) | i64::from(len);
         }
-        Some(packed)
-    } else { None };
+        Some(ArithErrors::Records(packed))
+    };
     Ok(TProgram {
         funcs,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_memory_access || arith_errors.is_some() || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,

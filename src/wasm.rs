@@ -30,7 +30,7 @@
 //! randomness, so identical input yields byte-identical modules on every host.
 
 use crate::ast::{ActorKind, BinOp, Type};
-use crate::check::{Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
+use crate::check::{ArithErrors, Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
 
 mod generator_runtime;
 mod task_runtime;
@@ -460,11 +460,12 @@ impl Emit<'_> {
     /// (atto-spec defer-recover-unwind-v1, extended callback target). Explicit
     /// throws and raises cannot escape: admission rejects them.
     fn cleanup_stmts(&mut self, body: &[TStmt]) {
-        if ARITH_FAULT.with(|t| t.get()).is_none() || !crate::check::stmt_exists(body, &|s| matches!(s, TStmt::ForIn { .. }))
-            && !crate::check::any_in_stmts(body, &|e| crate::check::may_fail_arithmetic(e) || matches!(e.e, TExpr::Call(..)))
-        {
+        let can_fail = crate::check::stmt_exists(body, &|s| matches!(s, TStmt::ForIn { .. }))
+            || crate::check::any_in_stmts(body, &|e|
+                crate::check::may_fail_arithmetic(e) || matches!(e.e, TExpr::Call(..)));
+        let Some(fault) = ARITH_FAULT.with(|t| t.get()).filter(|_| can_fail) else {
             return self.stmts(body);
-        }
+        };
         // Handlers outside the boundary must not suppress a callee's recover.
         let depth = self.l.catch_depth.filter(|_| !self.in_recover);
         if let Some(g) = depth {
@@ -477,8 +478,7 @@ impl Emit<'_> {
         self.op(0x07);
         uleb(&mut self.code, 0);
         self.landing();
-        self.op(0xA7);
-        field_op(&mut self.code, Type::Int, 0, false); // kind = panic code
+        fault.code_of_payload(&mut self.code);
         self.op(0xA7);
         self.global_set(0);
         if let Some(tag) = self.l.panic_tag {
@@ -1509,7 +1509,25 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-struct ArithFault { func: u32, messages: [i64; 3] }
+struct ArithFault {
+    errors: ArithErrors,
+    /// `atto.arith_error`; exists only for `ArithErrors::Records`.
+    func: u32,
+}
+
+impl ArithFault {
+    /// Thrown payload (i64) on the stack -> its panic code. Zero or negative
+    /// for a source `throw Error(..)`, which has none.
+    fn code_of_payload(self, c: &mut Vec<u8>) {
+        match self.errors {
+            ArithErrors::Coded => c.extend_from_slice(&[0x42, 0x7F, 0x7E]), // negate
+            ArithErrors::Records(_) => {
+                c.push(0xA7);
+                field_op(c, Type::Int, 0, false);
+            }
+        }
+    }
+}
 
 /// Scopes [`ARITH_FAULT`] to one `emit_inner` call (restored on drop/unwind).
 struct ArithFaultScope(Option<ArithFault>);
@@ -1521,12 +1539,18 @@ impl Drop for ArithFaultScope {
 }
 
 /// Failed integer arithmetic: an ordinary guest throw, not a panic
-/// (atto-spec decisions/2026-12-22-arithmetic.md). `code` is stored as the
-/// Error record's kind, so an error nobody handles still ends in the
-/// documented trap with that `panic_code` (see the export wrappers).
+/// (atto-spec decisions/2026-12-22-arithmetic.md). The payload carries
+/// `code`, in a record as the Error's kind, so an error nobody handles still
+/// ends in the documented trap with that `panic_code` (see the export wrappers).
 fn arith_fault(c: &mut Vec<u8>, code: i32) {
     let Some(fault) = ARITH_FAULT.with(|t| t.get()) else { return panic(c, code) };
-    let message = fault.messages[match code {
+    let ArithErrors::Records(messages) = fault.errors else {
+        c.push(0x42);
+        sleb(c, -(code as i64));
+        c.extend_from_slice(&[0x08, 0]); // throw tag 0
+        return;
+    };
+    let message = messages[match code {
         PANIC_OVERFLOW => 0,
         PANIC_DIV_ZERO => 1,
         PANIC_SHIFT_DISTANCE => 2,
@@ -2049,9 +2073,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }));
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
     let after_named = after_quantity + 2 * u32::from(uses_named);
-    let _arith_scope = ArithFaultScope::enter(p.arith_errors.map(|messages|
-        ArithFault { func: p.imports.len() as u32 + after_named, messages }));
-    let helper_count = after_named + u32::from(p.arith_errors.is_some());
+    let arith = p.arith_errors.map(|errors|
+        ArithFault { errors, func: p.imports.len() as u32 + after_named });
+    let _arith_scope = ArithFaultScope::enter(arith);
+    let arith_records = matches!(p.arith_errors, Some(ArithErrors::Records(_)));
+    let helper_count = after_named + u32::from(arith_records);
     let layout = Layout {
         imports: p.imports.clone(),
         class_getters: if p.actors.is_empty() && p.generators.is_empty() && !p.guest_eh {
@@ -2136,7 +2162,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
     if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
-    if p.arith_errors.is_some() { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
+    if arith_records { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
     debug_assert_eq!(helpers.len() as u32, helper_count);
     for (sig, locals, code) in helpers {
         func_types.push(types.idx(sig));
@@ -2372,7 +2398,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // `unreachable` trap with `panic_code` set, so hosts see exactly the
     // pre-tag contract. Appended last; no index moves.
     let mut exported: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    if panic_tag.is_some() || p.arith_errors.is_some() {
+    if panic_tag.is_some() || arith.is_some() {
         let mut targets = Vec::new();
         if p.task_main {
             for &which in task_runtime::exports(checked_wakes) {
@@ -2390,7 +2416,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         for target in targets {
             if exported.contains_key(&target) || target < imports { continue; }
             let Sig(params, results) = types.0[func_types[(target - imports) as usize] as usize].clone();
-            let mut code = if p.arith_errors.is_some() { vec![1, 1, I64] } else { vec![0u8] };
+            let mut code = if arith.is_some() { vec![1, 1, I64] } else { vec![0u8] };
             code.push(0x06); // try (result-only block: operands pushed inside)
             match results.as_slice() {
                 [] => code.push(0x40),
@@ -2410,19 +2436,18 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 // the diagnostic global before control reached this wrapper.
                 code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00]);
             }
-            if p.arith_errors.is_some() {
-                let load_kind = |code: &mut Vec<u8>| {
+            if let Some(fault) = arith {
+                let load_code = |code: &mut Vec<u8>| {
                     code.push(0x20);
                     uleb(code, params.len() as u64);
-                    code.push(0xa7);
-                    field_op(code, Type::Int, 0, false);
+                    fault.code_of_payload(code);
                 };
                 code.extend_from_slice(&[0x07, 0x00, 0x21]); // catch throw; local.set
                 uleb(&mut code, params.len() as u64);
-                load_kind(&mut code);
-                // A source `throw Error(..)` has kind 0 and escapes unchanged.
-                code.extend_from_slice(&[0x50, 0x04, 0x40, 0x09, 0x01, 0x0b]);
-                load_kind(&mut code);
+                load_code(&mut code);
+                // A source `throw Error(..)` (code <= 0) escapes unchanged.
+                code.extend_from_slice(&[0x42, 0, 0x57, 0x04, 0x40, 0x09, 0x01, 0x0b]);
+                load_code(&mut code);
                 code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00]);
             }
             code.extend_from_slice(&[0x0b, 0x0b]);
@@ -2619,7 +2644,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Every helper needs a name here, or all later names shift.
     if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
     if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
-    if p.arith_errors.is_some() { helper_names.push("atto.arith_error"); }
+    if arith_records { helper_names.push("atto.arith_error"); }
     debug_assert_eq!(helper_names.len() as u32, helper_count);
     let mut all: Vec<String> = p
         .imports

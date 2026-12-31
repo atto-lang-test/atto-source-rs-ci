@@ -8,6 +8,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
+/// Proposed browser filesystem ABI gate; emits no Wasm guest imports.
+pub mod browser_fs_abi_v1;
 pub mod ast;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;

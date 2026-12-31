@@ -831,18 +831,32 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     let source = expanded;
     // Bounded relative-file scalar `import const` can substitute only
     // verified literal values, before the existing checker and guest emitter.
-    // Full package and environment-backed initialization still fail closed.
-    if let Some(tokens) = const_import_link::lower(&source, logical_path, &mut checked_load)? {
-        // Const substitution changes the evidence source; no original body
-        // mapping is available in this lane.
-        return if capture_borrow {
-            borrow_export::with_import_origins(Default::default(), true,
-                || compile_prelexed(tokens, Some(logical_path)))
-        } else { compile_prelexed(tokens, Some(logical_path)) };
-    }
+    // Environment-backed initialization still fails closed.
+    let mut substituted = false;
     let mut return_origins = import_link::ReturnOrigins::new();
     let mut body_origins = project_body_origin::Bodies::new();
-    let lowered = import_link::lower_with_origin(&source, logical_path, checked_load, origin, &mut return_origins, &mut body_origins);
+    let lowered = match const_import_link::lower(&source, logical_path, &mut checked_load)? {
+        Some(constants) if !constants.has_function_imports => {
+            // Const substitution changes the evidence source; no original body
+            // mapping is available in this lane.
+            let compile = || compile_prelexed(constants.tokens, Some(logical_path));
+            return if capture_borrow {
+                borrow_export::with_import_origins(Default::default(), true, compile)
+            } else { compile() };
+        }
+        Some(constants) => {
+            substituted = true;
+            let mut providers = constants.providers;
+            let load_once = |path: &std::path::Path| match providers.remove(path) {
+                Some(source) => Ok(source),
+                None => checked_load(path),
+            };
+            import_link::lower_tokens_with_origin(constants.tokens, logical_path, load_once,
+                origin, &mut return_origins, &mut body_origins)
+        }
+        None => import_link::lower_with_origin(&source, logical_path, checked_load,
+            origin, &mut return_origins, &mut body_origins),
+    };
     if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
     let tokens = lowered?;
     *origin = None;
@@ -857,7 +871,7 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     }
     let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
     let result = if capture_borrow {
-        borrow_export::with_import_origins(evidence_origins, !unchanged, compile)
+        borrow_export::with_import_origins(evidence_origins, !unchanged || substituted, compile)
     } else { compile() };
     if let (Err(d), Some((name, pos, verified_body))) = (&result, checked_origin) {
         if d.pos == pos {

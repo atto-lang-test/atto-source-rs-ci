@@ -49,6 +49,102 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(api.project_error_file_v1(), 0);
 });
 
+test('entry-owned records link in packages and stay private to the entry', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = (records, entry = 0) => compile(
+    Buffer.concat([header, manifest, pack(records, entry)]), api.compile_project_package_v1);
+  async function execute(bytes, value = 42n) {
+    const diagnostics = new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.error_ptr(), 512)).split('\0', 1)[0];
+    assert.ok(bytes, diagnostics || 'compilation did not emit a guest');
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), value);
+  }
+
+  const record = 'define record Reading as int value; end';
+  await execute(packageBuild([['main.atto', record + ' pub fnc main(): int { let entry = Reading{value: 42}; return entry.value; }']]));
+  const root = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { let entry = Reading{value: 40}; return entry.value + amount(); }';
+  const records = [['main.atto', root], ['provider.atto', 'pub fnc amount(): int { return 2; }']];
+  const expected = packageBuild(records);
+  await execute(expected);
+  assert.deepEqual(packageBuild([...records].reverse(), 1), expected);
+  const capture = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { return 42; }';
+  assert.equal(packageBuild([
+    ['main.atto', capture], ['provider.atto', 'pub fnc amount(Reading item): int { return item.value; }'],
+  ]), null);
+  await execute(packageBuild(records));
+});
+
+test('constant and function import groups resolve one provider with checked visibility and kinds', async () => {
+  const provider = 'use namespace config; define pub const int limit = 19; define const int offset = 3; pub fnc add(int n): int { return offset + n; }';
+  const body = 'pub fnc main(): int { return increase(threshold) + 20; }';
+  const clauses = [
+    'import const (limit as threshold), fnc (add as increase) from "./config.atto";',
+    'import [fnc add as increase, const limit as threshold] from "./config.atto";',
+    'import fnc add as increase from "./config.atto"; import const limit as threshold from "./config.atto";',
+  ];
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const build = (root, source = provider) => {
+    const project = pack([['main.atto', root], ['config.atto', source]]);
+    return [compile(project), compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1)];
+  };
+  for (const clause of clauses) {
+    for (const bytes of build(`${clause} ${body}`)) {
+      assert.ok(bytes, clause);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), 42n);
+    }
+  }
+  for (const clause of [
+    clauses[0].replace('limit as threshold', 'offset as threshold'),
+    clauses[0].replace('limit as threshold', 'add as threshold'),
+    clauses[0].replace('add as increase', 'limit as increase'),
+    clauses[2].replace('limit as threshold', 'limit as increase'),
+    clauses[0].replace('./config.atto', '../config.atto'),
+  ]) {
+    assert.deepEqual(build(`${clause} ${body}`), [null, null], clause);
+  }
+  assert.deepEqual(build(`${clauses[0]} ${body}`, provider.replace('offset + n', 'threshold + n')), [null, null]);
+});
+
+test('package entry can combine builtin and local imports without sharing its builtin authority', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const build = (root, provider) => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', root], ['math.atto', provider]]),
+  ]), api.compile_project_package_v1);
+  const local = "import fnc (answer) from './math.atto';";
+  const builtin = 'import core.num.{fnc clamp as bound};';
+  const body = 'pub fnc main(): int { return bound(answer(), 0, 100); }';
+  const publicProvider = 'pub fnc answer(): int { return 42; }';
+  for (const root of [
+    `${builtin} ${local} ${body}`,
+    `${local} ${builtin} ${body}`,
+    `${local} import namespace num from core.num; pub fnc main(): int { return num.clamp(answer(), 0, 100); }`,
+  ]) {
+    const bytes = build(root, publicProvider);
+    assert.ok(bytes, root);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  assert.equal(build(`${builtin} ${local} ${body}`,
+    'pub fnc answer(): int { return num.clamp(42, 0, 100); }'), null);
+  assert.equal(build(`${builtin} import fnc (answer as bound) from "./math.atto"; ${body}`, publicProvider), null);
+  assert.equal(build(`${builtin} ${local} ${body}`, 'fnc answer(): int { return 42; }'), null);
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));

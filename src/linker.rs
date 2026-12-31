@@ -1077,6 +1077,7 @@ fn preflight_file_authority(
     provider_names: &BTreeSet<&str>,
     entry_modules: &BTreeSet<&str>,
     root_funcs: &BTreeMap<String, ()>,
+    entry_records: &BTreeSet<String>,
     is_entry: bool,
 ) -> R<()> {
     let hdr = header(source, path)?;
@@ -1103,6 +1104,13 @@ fn preflight_file_authority(
                 token.pos,
                 "E_RESERVED",
                 "source must not forge a compiler-owned module identity",
+            ));
+        }
+        if !is_entry && entry_records.contains(name) {
+            return Err(err(
+                token.pos,
+                "E_VISIBILITY",
+                format!("imported source cannot reference entry-local record '{name}'"),
             ));
         }
         // A direct call to a root-level function cannot become visible to an
@@ -1309,6 +1317,14 @@ fn compile_linked_impl(
     if hdr.imports.is_empty() && !borrow_export::enabled() && crate::typed_overflow_wasm_v1::division_handler(&pre) {
         return crate::compile_inner(root.source, Some(std::path::Path::new(entry_path)));
     }
+    // Record lowering rewrites declarations before the parser sees them.
+    // Keep their source names for the file-local authority check.
+    let entry_records: BTreeSet<String> = pre.windows(3)
+        .filter_map(|tokens| match &tokens[2].tok {
+            Tok::Ident(name) if word(tokens, 0, "define") && word(tokens, 1, "record") => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
     // The discovery parse must see the same concrete functions as the
     // compiler. Keep generated names out of cross-file visibility checks.
     let pre = if hdr.imports.is_empty() { crate::scalar_generic::lower(pre)? } else { pre };
@@ -1317,6 +1333,7 @@ fn compile_linked_impl(
         let headers = crate::target_syntax::parse_target_declarations(&pre)?;
         crate::target_syntax::lower_class_receivers(&pre, &headers)?
     } else { pre };
+    let pre = if entry_records.is_empty() { pre } else { crate::shape_lower::lower(pre)? };
     let root_parsed = parser::Parser::new(pre).parse_program()?;
     let mut root_funcs = BTreeMap::new();
     for function in root_parsed.funcs {
@@ -1326,7 +1343,7 @@ fn compile_linked_impl(
     }
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, *path == entry_path)?;
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records, *path == entry_path)?;
         }
     }
     // Translate source-owned qualified module identities to deterministic

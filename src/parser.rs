@@ -9125,6 +9125,11 @@ impl Parser {
                     }
                     self.advance();
                     let member = match self.peek().clone() {
+                        // Qualified construction is contextual: keep the normal
+                        // method-call AST; the checker resolves the nominal owner.
+                        Tok::Ident(m) if m == "new"
+                            && matches!(&e.kind, ExprKind::Var(_))
+                            && *self.peek_at(1) == Tok::LParen => m,
                         // `true` and `false` may name *qualified* module exports
                         // (std.assert.true / std.assert.false), never bare variables (#401).
                         Tok::Ident(m) if !is_reserved(&m) || matches!(m.as_str(), "true" | "false") => m,

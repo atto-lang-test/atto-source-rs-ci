@@ -300,6 +300,9 @@ pub enum TExpr {
     Alloc(u32),
     /// start an actor of the given type
     Spawn(u32),
+    /// Authenticated browser host slot, lowered to a negative i32 actor ref.
+    /// The Wasm guest never receives the actual route capability.
+    RemoteActor(u32),
     /// enqueue `value` (int, or bool widened to i64) on an actor's mailbox
     Send {
         target: Box<TE>,
@@ -2979,7 +2982,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
         | TExpr::CollectionAlloc(_)
         | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
-        | TExpr::Spawn(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
+        | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
         | TExpr::ErrorSameIdentity(_, _) => EscapeEffects::default(),
         TExpr::RefinementCheck(v, _, _, _) | TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v)
         | TExpr::Not(v) | TExpr::Print { value: v, .. }
@@ -3969,7 +3972,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
-        TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::Send { .. } |
+        TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
         TExpr::ErrorSameIdentity(_, _) |
@@ -4064,7 +4067,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
         TExpr::Local(_) | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. } |
         TExpr::PrintStr { .. } | TExpr::EnumVal(_) | TExpr::CollectionAlloc(_) |
-        TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::Spawn(_) => false,
+        TExpr::GlobalGet(_) | TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) => false,
     }
 }
 
@@ -4890,7 +4893,25 @@ impl<'a> FnCx<'a> {
                         }
                     });
                 }
-                if fresh_copy || (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
+                // The qualified syntax may establish a fresh root only when
+                // the typed result is the exact private generated constructor
+                // call for the resolved nominal owner. A user method/factory
+                // returning a class does not acquire this provenance.
+                let fresh_alias = match (&init.kind, &v.e, v.ty) {
+                    (ExprKind::MethodCall(base, name, _), TExpr::Call(index, _), Type::Class(ci))
+                        if matches!(name.as_str(), "new" | "make") => {
+                        let class = &self.g.classes[ci as usize];
+                        matches!(&base.kind, ExprKind::Var(owner) if owner == &class.name)
+                            && *index == class.new_idx
+                    }
+                    (ExprKind::Call(owner, _), TExpr::Call(index, _), Type::Class(ci)) => {
+                        let class = &self.g.classes[ci as usize];
+                        owner == &class.name && *index == class.new_idx
+                    }
+                    _ => false,
+                };
+                if fresh_copy || fresh_alias ||
+                    (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
                 if let Some(tr) = self.trace.as_mut() {
@@ -6875,7 +6896,7 @@ impl<'a> FnCx<'a> {
                 let value = self.consume(inner)?;
                 let success_tag = match value.ty {
                     Type::ResultIntStr | Type::ResultIntInt => 0,
-                    Type::OptionInt => 1,
+                    Type::OptionInt | Type::OptionStr => 1,
                     _ => return Err(type_err(e.pos,
                         format!("postfix '?' requires Option<int> or Result<int,string>, found {}", self.tn(value.ty)))),
                 };
@@ -6883,10 +6904,11 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(e.pos,
                         format!("postfix '?' can propagate {} only from a function returning the same type; found {}", self.tn(value.ty), self.tn(self.ret))));
                 }
+                let payload_ty = if value.ty == Type::OptionStr { Type::Str } else { Type::Int };
                 let tmp = self.temp(value.ty, e.pos)?;
                 Ok(TE { e: TExpr::AdtPropagate {
                     source: Box::new(value), tmp, success_tag
-                }, ty: Type::Int })
+                }, ty: payload_ty })
             }
             // A named root's nested field is a projection, not an owned
             // intermediate value. Reuse member's checked projection path.
@@ -7959,6 +7981,15 @@ impl<'a> FnCx<'a> {
         })
     }
 
+    fn alias_constructor_supported(&self, ci: u32) -> bool {
+        let class = &self.g.classes[ci as usize];
+        let scalar = |ty: Type| matches!(ty, Type::Int | Type::Bool | Type::Float | Type::Enum(_));
+        !class.state_container && !class.name.starts_with("__atto_")
+            && class.ctor_idx.is_some()
+            && class.fields.iter().all(|f| scalar(f.ty))
+            && class.ctor_params.iter().all(|t| scalar(*t))
+    }
+
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // The sealed named integer operations are not infix operators or
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
@@ -7988,6 +8019,25 @@ impl<'a> FnCx<'a> {
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
+        }
+        // Bounded class-qualified construction. The reserved contextual
+        // member cannot dispatch on a value, actor, enum or shadowed type.
+        // Reuse the normal constructor checker (arity, nominal types, effects
+        // and isolation); no separate allocation or static-function ABI.
+        if name == "new" {
+            if let ExprKind::Var(n) = &base.kind {
+                if self.lookup(n).is_none() {
+                    if let Some(ci) = self.g.class(n) {
+                        let class = &self.g.classes[ci as usize];
+                        if self.alias_constructor_supported(ci)
+                            && !class.methods.iter().any(|m| m.name == "new" || m.name == "make") {
+                            return self.new_object(n, args, pos);
+                        }
+                    }
+                }
+            }
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "qualified .new requires an unshadowed ordinary class with an explicit scalar constructor"));
         }
         // Class.static(args)
         if let ExprKind::Var(n) = &base.kind {
@@ -8060,6 +8110,13 @@ impl<'a> FnCx<'a> {
                         return Err(isolation(base.pos, me, "sibling class", n));
                     }
                     let class = &self.g.classes[c as usize];
+                    // Preserve existing authored make methods, including private
+                    // visibility and arity errors; only an absent member may
+                    // denote the new bounded constructor alias.
+                    if name == "make" && !class.methods.iter().any(|m| m.name == "make" || m.name == "new")
+                        && self.alias_constructor_supported(c) {
+                        return self.new_object(n, args, pos);
+                    }
                     let m = match class.methods.iter().find(|m| m.name == name) {
                         Some(m) => m.clone(),
                         None => {
@@ -8412,6 +8469,29 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_SUSPEND",
                 "sleeper(..) suspends: use 'await sleeper(..)' inside a susp callable"));
         }
+        if name == "remote_actor" && self.lookup(name).is_none() {
+            // First remote-send profile: only signed int actors and explicit,
+            // constant, host-bound route slots. No dynamic tokens in Wasm.
+            self.arity("remote_actor", 2, args.len(), pos)?;
+            let actor_name=match &args[0].kind {
+                ExprKind::Var(s) => s,
+                _ => return Err(Diagnostic::new(args[0].pos,"E_ROUTE_ACTOR",
+                    "remote_actor first argument must be an actor type name")),
+            };
+            let actor_idx=self.g.actor(actor_name).ok_or_else(||Diagnostic::new(
+                args[0].pos,"E_ROUTE_ACTOR",format!("unknown actor type '{actor_name}'")))?;
+            let actor=&self.g.actors[actor_idx as usize];
+            if actor.receive_idx.is_none() || actor.payload != Type::Int {
+                return Err(Diagnostic::new(pos,"E_ROUTE_TYPE",
+                    "remote_actor v1 requires an actor receiving ActorMail<int>"));
+            }
+            let slot=match &args[1].kind {
+                ExprKind::Int(Some(x)) if (1..=16).contains(x) => *x as u32,
+                _ => return Err(Diagnostic::new(args[1].pos,"E_ROUTE_SLOT",
+                    "remote_actor requires a literal route slot from 1 to 16")),
+            };
+            return Ok(TE{e:TExpr::RemoteActor(slot),ty:Type::ActorRef(actor_idx)});
+        }
         if let Some(b) = match name {
             "And" => Some(Builtin::And),
             "Or" => Some(Builtin::Or),
@@ -8595,6 +8675,17 @@ impl<'a> FnCx<'a> {
         if let Some(me) = self.actor_name() {
             if self.g.names.contains_key(name) {
                 return Err(isolation(pos, me, "file/module callable", name));
+            }
+        }
+        // A nominal class name may denote direct construction only when no
+        // ordinary callable family owns that spelling. Preserve legacy
+        // overload/arity errors and the local-shadow rejection above.
+        if !self.g.names.contains_key(name) {
+            if let Some(ci) = self.g.class(name) {
+                if self.alias_constructor_supported(ci)
+                    && !self.g.classes[ci as usize].methods.iter().any(|m| m.name == "new" || m.name == "make") {
+                    return self.new_object(name, args, pos);
+                }
             }
         }
         if let Some(family) = self.g.presence_families.get(name) {

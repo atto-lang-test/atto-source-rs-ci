@@ -9,6 +9,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
 pub mod ast;
+/// Bounded cooperative receive profile with its own single-frame Wasm API.
+pub mod actor_cooperate;
 pub mod callback_contract;
 /// Opt-in bounded typed recovery compiler; distinct from the browser panic ABI.
 pub mod typed_overflow_wasm_v1;
@@ -272,9 +274,24 @@ pub mod wasm;
 pub mod mobile_counter_abi_v1;
 /// Opt-in closed two-argument mobile scalar guest profile.
 pub mod mobile_step_v1;
+mod counted_ready;
+/// Explicit closed-world ready-only counted selection, no actor/worker scheduler.
+pub fn compile_counted_ready_v1(source: &str) -> Result<Vec<u8>, Diagnostic> { counted_ready::compile(source) }
+pub mod browser_worker;
 mod bend_checked_sum;
 
 pub use diag::{Diagnostic, Pos};
+mod gradual_bounds;
+pub use gradual_bounds::{BoundsPolicy, BoundsSite};
+
+/// Verify fixed-array bounds in one callable while preserving checked Wasm.
+pub fn compile_with_gradual_bounds(
+    source: &str,
+    selected: &str,
+    policy: BoundsPolicy,
+) -> Result<(Vec<u8>, Vec<BoundsSite>), Diagnostic> {
+    gradual_bounds::compile(source, selected, policy)
+}
 
 pub const SOURCE_CAP: usize = 64 * 1024;
 pub const ABI_VERSION: u32 = 2;
@@ -1619,6 +1636,19 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Forward-port admission: the public compiler's current lexer, safety
     // checks, nominal and collection lowerings have already run. Do not
     // reinterpret unrelated legacy errors as executable async code.
+    // The M8 cooperative receive profile emits a separate, single-frame Wasm
+    // API, not the normal actor host ABI. Anything outside it fails closed.
+    if actor_cooperate::is_candidate(&toks) {
+        if javascript { return Err(js_scalar::unsupported()); }
+        if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
+        let plan = actor_cooperate::lower(&toks)?;
+        let bytes = actor_cooperate::emit(&plan);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(toks[0].pos, "E_OUTPUT_LIMIT",
+                "M8 compiled actor exceeds guest output budget"));
+        }
+        return Ok(bytes);
+    }
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
         if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
@@ -1869,11 +1899,13 @@ mod abi {
         compile_mode(length, 0, 0)
     }
 
+    #[cfg(feature = "browser-strict-export")]
     #[no_mangle]
     pub extern "C" fn compile_v2(length: i32) -> i32 {
         compile_mode(length, 8, 0)
     }
 
+    #[cfg(feature = "browser-strict-export")]
     #[no_mangle]
     pub extern "C" fn compile_strict_i64(length: i32) -> i32 {
         compile_mode(length, 1, 0)
@@ -1885,6 +1917,11 @@ mod abi {
         compile_mode(length, 7, 0)
     }
 
+    /// Explicit closed ready-only counted selection; ordinary compilation unchanged.
+    #[no_mangle]
+    pub extern "C" fn compile_counted_ready_v1(length: i32) -> i32 { compile_mode(length, 9, 0) }
+
+    #[cfg(feature = "browser-js-export")]
     #[no_mangle]
     pub extern "C" fn compile_js(length: i32) -> i32 {
         compile_mode(length, 2, 0)
@@ -1894,6 +1931,7 @@ mod abi {
     /// unit bytes in INPUT. The combined length is bounded by input_capacity().
     /// Status 0 => accepted JSONL; status 1 => diagnostic and empty result.
     /// No guest ABI change.
+    #[cfg(feature = "browser-index-export")]
     #[no_mangle]
     pub extern "C" fn compile_index_facts_v1(length: i32, unit_length: i32) -> i32 {
         compile_mode(length, 3, unit_length)
@@ -1925,6 +1963,7 @@ mod abi {
         STATE.with(|s| s.borrow().project_error_file)
     }
 
+    #[cfg(feature = "browser-index-export")]
     fn index_facts(source: &str, unit: &str) -> Result<Vec<u8>, Diagnostic> {
         use crate::index_export::{self, FactsContext};
         let pos = Pos { line: 1, col: 1 };
@@ -2010,6 +2049,7 @@ mod abi {
                     )
                 }
             };
+            #[cfg(feature = "browser-index-export")]
             let unit = if mode == 3 {
                 // SAFETY: length + unit_length was bounded above; synchronous host call.
                 let raw = unsafe { std::slice::from_raw_parts(
@@ -2029,10 +2069,14 @@ mod abi {
                     })
                 },
                 7 => super::typed_overflow_wasm_v1::compile_browser(source),
+                9 => super::compile_counted_ready_v1(source),
+                #[cfg(feature = "browser-index-export")]
                 3 => index_facts(source, unit),
+                #[cfg(feature = "browser-strict-export")]
                 1 => super::compile_verified_strict(source),
+                #[cfg(feature = "browser-js-export")]
                 2 => super::compile_js(source).map(String::into_bytes),
-                _ => super::compile(source),
+                _ => Err(Diagnostic::new(Pos {line:1,col:1}, "E_COMPILER_MODE", "compiler service unavailable in this artifact")),
             };
             match result {
                 Ok(bytes) => {

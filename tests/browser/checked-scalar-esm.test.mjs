@@ -31,6 +31,9 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     ['fnc double(int x): int { return x*2; } pub fnc main(): int { return double(21); }',42n],
     ['pub fnc main(): int { if 2 < 3 then return 42; else return 0; fi }',42n],
     ['pub fnc main(): void { return; }',0n],
+    // Enum values travel as i32 discriminants through locals, parameters and class fields.
+    ['define enum Phase as\n Ready\n Done\nend\nfnc pick(Phase p): int { if p eq Phase.Done then return 42; fi return 1; }\npub fnc main(): int { val p = Phase.Done; return pick(p); }',42n],
+    ['define enum Phase as\n Ready\n Done\nend\ndefine class Job as\n pub let Phase phase = Phase.Ready;\nend\npub fnc main(): int { val j = new Job(); if j.phase eq Phase.Ready then return 42; fi return 1; }',42n],
   ]){
     const e=await run(source);
     const wasm=compile(source,'compile');
@@ -40,6 +43,47 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     assert.equal(guest.exports.main(),expected);
     assert.equal(e.panic_code.value,0);
   }
+  // Forward-port the historical Rust #452 line-comment shielding cases to
+  // both current browser code generators, including actual guest execution.
+  for (const newline of ['\n','\r','\r\n']) {
+    const source='// fake /* '+newline+'pub fnc main(): int { let x=40; x=x+2; return x; }';
+    const js=await run(source);
+    const wasm=compile(source,'compile');
+    assert.equal(wasm.status,0,wasm.diagnostic+' '+JSON.stringify(source));
+    assert.equal(js.main(),42n);
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n);
+  }
+  // Byte-identical shared corpus from atto-common-source #314.
+  const corpus=JSON.parse(readFileSync(new URL('../fixtures/line-ending-guest-v1.json',import.meta.url),'utf8'));
+  assert.equal(corpus.schema,'atto-line-ending-guest-v1');
+  assert.equal(corpus.status,'TEST_PLAN_NOT_EXECUTED');
+  assert.equal(corpus.cases.length,12);
+  assert.equal(new Set(corpus.cases.map(c=>c.id)).size,12);
+  let linePositive=0,lineNegative=0;
+  for(const c of corpus.cases){
+    assert.match(c.sourceHex,/^(?:[0-7][0-9a-f])+$/);
+    const source=Buffer.from(c.sourceHex,'hex').toString('ascii');
+    if(c.expected.kind==='return'){
+      assert.equal(c.expected.value,42,c.id);
+      const js=await run(source),wasm=compile(source,'compile');
+      assert.equal(wasm.status,0,c.id+' '+wasm.diagnostic);
+      assert.equal(js.main(),42n,c.id);
+      assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm.bytes),{}).exports.main(),42n,c.id);
+      linePositive+=2;
+    }else{
+      assert.deepEqual(c.expected,{kind:'reject',phase:'compile'});
+      for(const target of ['compile','compile_js']){
+        const denied=compile(source,target);
+        assert.notEqual(denied.status,0,c.id);
+        assert.equal(denied.bytes.length,0,c.id);
+        assert.match(denied.diagnostic,/E_COMMENT/,c.id);
+        lineNegative++;
+      }
+    }
+  }
+  assert.equal(linePositive,18);
+  assert.equal(lineNegative,6);
+  console.log('LINE_ENDING_SHARED_CORPUS positive='+linePositive+' negative='+lineNegative);
   // Compare real emitted guests, not a host-only model.
   for(const [source,expected] of [
     ['pub fnc main(): int { let s=0; loop { s=s+1; if s eq 7 then break; fi } return s; }',7n],

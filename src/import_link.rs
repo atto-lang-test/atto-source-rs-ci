@@ -54,7 +54,8 @@ fn import_path(source_file: &Path, value: &str, pos: Pos) -> R<PathBuf> {
         return Ok(PathBuf::from(BUILTIN_TEST_SCALAR_KEY));
     }
     if value.starts_with("std/") || value.starts_with("atto.std/") {
-        return Err(diagnostic(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+        return Err(diagnostic(pos, "E_UNSUPPORTED",
+            format!("unknown compiler-owned atto.std module '{value}'")));
     }
     // New canonical built-in roots are pkg-free: "std.fs", "core.result",
     // "alloc.arena". Never reinterpret these as ordinary source files.
@@ -121,6 +122,14 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     while word(toks.get(i), "import") {
         let pos = toks[i].pos;
         i += 1;
+        // Canonical package shorthand is NOT a file import. The bounded
+        // relative-file linker must not try a host filesystem lookup.
+        // This explicit rejection precedes generic selected-name parsing.
+        if word(toks.get(i), "pkg")
+            && toks.get(i + 1).is_some_and(|t| matches!(&t.tok, Tok::Str(_))) {
+            return Err(diagnostic(pos, "E_UNSUPPORTED",
+                "package namespace imports require a verified package-export resolver"));
+        }
         // Single explicit function selectors share the checked typed linker.
         // Preserve ordinary natural-name imports (including contextual names
         // followed by from/as). Nominal selectors parse but do not gain a

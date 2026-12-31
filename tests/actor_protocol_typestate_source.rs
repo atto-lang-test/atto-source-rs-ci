@@ -726,3 +726,49 @@ fn source_plan_retains_scalar_argument_tokens_and_positions() {
     rejects(&GOOD.replace("Query());", "Query(connected));"), "E_PROTOCOL_AFFINE_HANDLE");
     rejects(&GOOD.replace("Query());", "Query(1 + 2));"), "E_PROTOCOL_CFG_UNSUPPORTED");
 }
+
+// Every public source entrypoint must reject a statically valid protocol
+// before selecting a guest emitter. No runtime admission is implied.
+#[test]
+fn protocol_preflight_is_shared_by_source_entrypoints() {
+    use atto_compiler::{compile_js, compile_verified_strict,
+        compile_namespace_file_v2, compile_js_namespace_file_v2, compile_with_imports};
+    use std::path::Path;
+    let expected = "E_PROTOCOL_RUNTIME_UNSUPPORTED";
+    assert_eq!(compile_js(GOOD).unwrap_err().code, expected);
+    assert_eq!(compile_verified_strict(GOOD).unwrap_err().code, expected);
+    assert_eq!(compile_namespace_file_v2(GOOD).unwrap_err().code, expected);
+    assert_eq!(compile_js_namespace_file_v2(GOOD).unwrap_err().code, expected);
+    assert_eq!(compile_with_imports(GOOD, Path::new("main.atto"), |_| {
+        panic!("protocol rejection must precede import loading")
+    }).unwrap_err().code, expected);
+}
+
+#[test]
+fn every_protocol_spawn_requires_a_tracked_owner() {
+    use atto_compiler::{compile_js, compile_verified_strict, compile_with_imports};
+    use std::path::Path;
+    let good = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let expected = "E_PROTOCOL_CFG_UNSUPPORTED";
+    for statement in [
+        "spawn FileServer();",
+        "val lost = spawn FileServer();",
+        "log(await spawn FileServer());",
+        "val lost = (await spawn FileServer());",
+        "val lost = await spawn FileServer().other();",
+    ] {
+        for anchor in ["val unopened = await spawn FileServer();", "return 0;"] {
+            let source = good.replace(anchor, &format!("{statement} {anchor}"));
+            assert_ne!(source, good);
+            assert_eq!(inspect_source(&source).unwrap_err().code, expected, "{source}");
+            rejects(&source, expected);
+            assert_eq!(compile_js(&source).unwrap_err().code, expected);
+            assert_eq!(compile_verified_strict(&source).unwrap_err().code, expected);
+            assert_eq!(compile_with_imports(&source, Path::new("session.atto"), |_| {
+                panic!("must reject before import loading")
+            }).unwrap_err().code, expected);
+        }
+    }
+    let comment = good.replace("return 0;", "// spawn FileServer();\n    return 0;");
+    assert_eq!(inspect_source(&comment).unwrap().unwrap().completed_handles, 1);
+}

@@ -73,6 +73,8 @@ struct State {
     emitted: Option<Vec<usize>>,
     by_key: BTreeMap<(u32, String, usize), u32>,
     invalid: bool,
+    /// Set only by the one emission path that keeps every probe.
+    admitted: bool,
     body_event_counts: BTreeMap<(u32, String), usize>,
 }
 
@@ -95,6 +97,10 @@ pub(crate) fn site_getters() -> bool {
 
 pub fn enabled() -> bool { STATE.with(|s| s.borrow().is_some()) }
 
+pub(crate) fn admit() { STATE.with(|s| if let Some(st) = s.borrow_mut().as_mut() { st.admitted = true; }); }
+
+pub(crate) fn admitted() -> bool { STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.admitted)) }
+
 /// Called once per check, after actor-state globals are allocated.
 pub(crate) fn set_base(base: u32) {
     STATE.with(|s| if let Some(st) = s.borrow_mut().as_mut() {
@@ -102,6 +108,7 @@ pub(crate) fn set_base(base: u32) {
         st.sites.clear();
         st.by_key.clear();
         st.invalid = false;
+        st.admitted = false;
         st.body_event_counts.clear();
         st.emitted = None;
     });

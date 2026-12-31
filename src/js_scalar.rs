@@ -9,14 +9,15 @@ pub(crate) fn unsupported() -> Diagnostic {
         "ESM target currently admits only checked scalar, bounded string and class IR and standard output")
 }
 type R<T> = Result<T, Diagnostic>;
-fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Void) }
+fn scalar(t: Type) -> bool { matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_) | Type::Void) }
 // The typed checker resolves the field layout and ownership before emission.
-// Only scalar/immutable string fields and nominal class references are admitted.
+// Scalar/immutable string fields, checked enum discriminants and nominal class references are admitted.
+// Enum identity is checked before emission; the Wasm ABI represents its discriminant as i32.
 fn field_kind(t: Type) -> R<&'static str> {
     match t {
         Type::Int | Type::Str => Ok("BigInt64"),
         Type::Float => Ok("Float64"),
-        Type::Bool | Type::Class(_) => Ok("Int32"),
+        Type::Bool | Type::Class(_) | Type::Enum(_) => Ok("Int32"),
         _ => Err(unsupported()),
     }
 }
@@ -29,6 +30,7 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
         TExpr::IntToFloat(a) => format!("Number({})", expr(a, recursive)?),
         TExpr::FNeg(a) => format!("(-({}))", expr(a, recursive)?),
         TExpr::Bool(b) => if *b { "1".into() } else { "0".into() },
+        TExpr::EnumVal(discriminant) => (*discriminant as i32).to_string(),
         TExpr::StrConst(offset, len) => format!("pack({offset},{len})"),
         TExpr::Str(op, a, arg) => {
             let name = match op {
@@ -184,7 +186,8 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
 
 pub(crate) fn emit(p: &TProgram) -> R<String> {
     use std::fmt::Write;
-    if p.guest_eh || p.raise_tag || p.catch_depth ||
+    // A task entry point needs the resume ABI, which this scalar module lacks.
+    if p.task_main || p.guest_eh || p.raise_tag || p.catch_depth ||
         !p.actors.is_empty() || !p.generators.is_empty() || !p.globals.is_empty() ||
         p.imports.iter().any(|i| !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintF64 | Import::PrintStr | Import::PrintNewline)) || p.data.len() > 65536 {
         return Err(unsupported());
@@ -262,7 +265,7 @@ function print_value(a){host_print_str(ptr(a),len(a))}
         }
     }
     for (i, f) in p.funcs.iter().enumerate() {
-        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_))) {
+        if !scalar(f.ret) || f.params.iter().chain(&f.locals).any(|t| !matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Class(_) | Type::Enum(_))) {
             return Err(unsupported());
         }
         let void_main = i == p.main as usize && f.ret == Type::Void;

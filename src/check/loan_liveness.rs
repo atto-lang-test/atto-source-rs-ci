@@ -147,11 +147,18 @@ fn expr_mentions(expr: &Expr, target: &str, fuel: &mut usize) -> bool {
         ExprKind::Binary(_, lhs, rhs) => {
             expr_mentions(lhs, target, fuel) || expr_mentions(rhs, target, fuel)
         }
+        ExprKind::Sequence(s, e) => s.iter().any(|x| stmt_mentions(x, target, fuel))
+            || expr_mentions(e, target, fuel),
         ExprKind::Ternary(a, b, c) => {
             expr_mentions(a, target, fuel)
                 || expr_mentions(b, target, fuel)
                 || expr_mentions(c, target, fuel)
         }
+        ExprKind::Index(base, index) =>
+            expr_mentions(base, target, fuel) || expr_mentions(index, target, fuel),
+        ExprKind::Slice { base, start, end, step } => expr_mentions(base, target, fuel)
+            || [start, end, step].into_iter().flatten().any(|e| expr_mentions(e, target, fuel)),
+        ExprKind::Spread(item) => expr_mentions(item, target, fuel),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) => {
             args.iter().any(|e| expr_mentions(e, target, fuel))
         }

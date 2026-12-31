@@ -78,7 +78,24 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
+#[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+mod native_session;
+
 fn main() -> ExitCode {
+    #[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+    if env::args_os().nth(1).is_some_and(|s| s == "--native-session-v1") {
+        let args: Vec<_> = env::args_os().skip(1).collect();
+        return match native_session::emit(&args).and_then(|bytes| {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let raw_args: Vec<String> = env::args().collect();
     let result: Result<(), String> = (|| {
         let mut profile = BuildProfile::Dev;
@@ -215,6 +232,14 @@ fn main() -> ExitCode {
         }
 
         let (mode, input, output, effects_output, budget) = match args.as_slice() {
+            [_, flag, input, object] if flag == "--checkpoint-v1" || flag == "--checkpoint-llvm-v1" =>
+                (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
+            [_, flag, input, object] if flag == "--actor-counter-v3" || flag == "--actor-counter-llvm-v3" =>
+                (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
+            [_, flag, input, object] if flag == "--actor-receive-v2" || flag == "--actor-receive-llvm-v2" =>
+                (flag.as_str(), input.as_str(), Some(object.as_str()), None, None),
+            [_, flag, input, object] if flag == "--actor-receive-v1" =>
+                ("actor", input.as_str(), Some(object.as_str()), None, None),
             [_, flag, input] if flag == "--safety-ir" => ("safety", input.as_str(), None, None, None),
             [_, flag, input, units] if flag == "--safety-ir" => ("safety", input.as_str(), None, None,
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
@@ -229,7 +254,7 @@ fn main() -> ExitCode {
                 Some(units.parse::<u64>().map_err(|_| "invalid abstract compute budget")?)),
             [_, input, output] if !input.starts_with("--") =>
                 ("object", input.as_str(), Some(output.as_str()), None, None),
-            _ => return Err("usage: oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --static-call-sites <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
+            _ => return Err("usage: oresc --checkpoint-v1 <counter.atto> <out.o> | --checkpoint-llvm-v1 <counter.atto> <out.ll> | oresc --actor-counter-v3 <component.atto> <out.o> | oresc --actor-counter-llvm-v3 <component.atto> <out.ll> | oresc --actor-receive-v2 <component.atto> <out.o> | oresc --actor-receive-llvm-v2 <component.atto> <out.ll> | oresc --actor-receive-v1 <component.atto> <out.o> | oresc --compile-with-source-ids <source.atto> <registry.json> <logical/source.atto> <out.o> <out.map.json> | oresc [--release|--strict-aot|--hard-rt] [--freestanding] [--checked-i64] --safety-ir <source.ores> [abstract-budget] | --flow <max-uninterrupted-units> <source.ores> | --check <source.ores> | --effects <source.ores> | --static-facts <source.ores> | --static-call-sites <source.ores> | --cfg-ir <source.ores> [abstract-budget] | --compile-with-effects <source.ores> <out.o> <out.json> | <source.ores> <out.o>".into()),
         };
         // Current analysis exporters model only linear scalar computations.
         // Refuse to issue falsely complete facts for checked overflow traps.
@@ -256,21 +281,61 @@ fn main() -> ExitCode {
             }
         }
         // Bound both ordinary and paired compiler invocations before tokenization.
-        let mut source = String::new();
+        let mut bytes = Vec::new();
         fs::File::open(input)
             .map_err(|e| e.to_string())?
             .take(MAX_SOURCE_BYTES as u64 + 1)
-            .read_to_string(&mut source)
+            .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        if source.len() > MAX_SOURCE_BYTES {
+        if bytes.len() > MAX_SOURCE_BYTES {
             return Err(format!(
                 "source too large: exceeds {MAX_SOURCE_BYTES}-byte admission budget"
             ));
+        }
+        // Decide the byte budget before UTF-8 decoding, even when the bounded
+        // read ends inside a multibyte character.
+        let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-counter-v3" | "--actor-counter-llvm-v3" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
+            if profile_seen || freestanding || checked_i64 {
+                return Err("actor receive has a dedicated checked profile".into());
+            }
+            let object = match mode {
+                "--checkpoint-v1" | "--checkpoint-llvm-v1" => frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?,
+                "--actor-counter-v3" => frontend::actor_receive::compile_counter(&source, false)?,
+                "--actor-counter-llvm-v3" => frontend::actor_receive::compile_counter(&source, true)?,
+                "--actor-receive-v2" => frontend::actor_receive::compile_v2(&source)?,
+                "--actor-receive-llvm-v2" => frontend::actor_receive::emit_llvm_v2(&source)?,
+                _ => frontend::actor_receive::compile(&source)?,
+            };
+            return publish_artifact(output.ok_or("missing actor output")?, &object);
+        }
+        if matches!(mode, "object" | "--check") {
+            if let Some(app) = frontend::actor_application::parse(&source)? {
+                if profile_seen || freestanding || checked_i64 {
+                    return Err("E_ACTOR_APP unsupported profile".into());
+                }
+                if mode == "--check" {
+                    println!("OK: one-message actor application");
+                    return Ok(());
+                }
+                return publish_artifact(output.ok_or("missing actor output")?, &app.object()?);
+            }
         }
         let parsed = frontend::parse(&source).map_err(|e| e.to_string())?;
         let checked = mir::lower(parsed).map_err(|e| e.to_string())?;
         let _freestanding = freestanding;
         let checked = profile::apply(checked, profile)?;
+        // Parser/type checking can admit ternaries, but legacy analysis modes
+        // have no branch-sensitive CFG or effect semantics. Do not certify them.
+        if mir::uses_typed_conditionals(&checked)
+            && mode != "object"
+            && mode != "--check"
+        {
+            return Err(
+                "typed conditional branch effects are not modeled; refusing analyzer export"
+                    .into(),
+            );
+        }
         if mode == "--compile-with-effects" {
             let object = codegen::emit_object(&checked)?;
             let facts = effects::export_effect_ir_checked(&checked)?;
@@ -320,13 +385,15 @@ fn main() -> ExitCode {
                         .map_err(|e| e.to_string())?
                 ),
                 _ => {
+                    // Structural recursion/resource budget gate, not a
+                    // branch-sensitive effect or exception certificate.
+                    effects::check_tree_budget(&checked)?;
                     let bytes = if checked_i64 {
-                        // Structural recursion/resource budget gate, not a
-                        // checked-arithmetic effect or exception certificate.
-                        let _ = effects::export_effect_ir_checked(&checked)?;
                         codegen::emit_object_checked_i64(&checked)?
                     } else {
-                        effects::export_effect_ir_checked(&checked)?;
+                        if !mir::uses_typed_conditionals(&checked) {
+                            effects::export_effect_ir_checked(&checked)?;
+                        }
                         codegen::emit_object(&checked)?
                     };
                     publish_artifact(output.ok_or("missing output path")?, &bytes)?;

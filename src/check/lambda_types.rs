@@ -206,7 +206,7 @@ impl Context {
                 if got == Type::Void {
                     return Err(err(init.pos, "E_TYPE", "void cannot initialize a lambda local"));
                 }
-                self.bind(name, got, *kind == BindKind::Let, *pos)?;
+                self.bind(name, got, kind.can_rebind(), *pos)?;
                 Ok(false)
             }
             Stmt::Assign { name, value, pos } => {
@@ -294,6 +294,15 @@ impl Context {
                         "operator '{}' cannot combine {} and {}",
                         op.symbol(), left.name(), right.name()))),
                 }
+            }
+            ExprKind::Sequence(steps, tail) => {
+                self.frames.push(Vec::new());
+                let result = self.statements(steps).and_then(|terminal| {
+                    if terminal { return Err(err(e.pos, "E_RETURN", "sequence prefix cannot return")); }
+                    self.expression(tail)
+                });
+                self.frames.pop();
+                result
             }
             ExprKind::Ternary(cond, yes, no) => {
                 if self.expression(cond)? != Type::Bool {

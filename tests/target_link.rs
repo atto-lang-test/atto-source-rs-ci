@@ -58,7 +58,7 @@ fn actor_definitions_are_real_production_ast_nodes() {
     let s=r#"
 use namespace workers;
 declare actor Counter;
-define actor Counter as
+define serial actor Counter as
     let int count = 0;
     receive(ActorMail<int> mail): void {
         self.count = self.count + mail.value;

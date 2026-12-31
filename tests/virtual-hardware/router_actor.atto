@@ -5,7 +5,7 @@
 // 10.1.0.0/16 -> port 3, 10.0.0.0/8 -> port 2.
 // The caller remains responsible for parsing/authenticating real packets,
 // ingress interfaces, route provenance and updating IPv4 checksums.
-define actor VirtualRouter as
+define serial actor VirtualRouter as
     let int routed = 0;
     let int dropped = 0;
     let int last_port = -1;

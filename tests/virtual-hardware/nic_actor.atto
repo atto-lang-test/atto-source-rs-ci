@@ -8,7 +8,7 @@
 // The transport MUST authenticate control messages and completion ownership.
 // A positive admission reserves one of four actor-owned slots.
 // This is NOT a driver, buffer parser, DMA queue or host authentication.
-define actor VirtualNic as
+define serial actor VirtualNic as
     let int used = 0;
     let int drops = 0;
     let int link_up = 1;

@@ -8,7 +8,7 @@ fnc bytes_of(int a, int b, int c, int d): Array<int> {
   if b >= 0 do out.add(b); fi
   if c >= 0 do out.add(c); fi
   if d >= 0 do out.add(d); fi
-  return out;
+  return take! out;
 }
 
 fnc valid(int a, int b, int c, int d): bool {

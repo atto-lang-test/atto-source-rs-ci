@@ -79,7 +79,7 @@ permalink: /whitepapers/STATUS.html
 | 67 AttoLang and Temporal: Durable Execution | Candidate (design) | No new implementation, performance or conformance claim |
 | 68 AttoLang and Ray: Distributed Computing and AI Workloads | Candidate (design) | No new implementation, performance or conformance claim |
 
-| 69 Rapid Deployment Through Hot-Swappable Actors | Candidate (design) | `atto deploy` design: prior art, base-plus-manifest composition, compatibility checks, canary routing, handover and code retirement; no implementation or benchmark claim |
+| 69 Rapid Deployment Through Hot-Swappable Actors | Candidate (partly implemented) | `atto deploy` works against one running LLVM process, and promoted versions can survive a restart; multi-process rollout, signed artifacts and durable receipts are design only; no benchmark claim |
 | 70 What AttoLang Can Learn from Par: Linear Sessions and Protocol-Typed Actors | Candidate (design) | Proposed linear sessions, duality and scoped progress; no implementation, proof or conformance claim |
 | 71 The Actor Boundary Law: Isolation as the Build System | Candidate (design) | v0.2: private heaps and `receive` rules are specified and partly implemented; actor-scoped compilation, actor contracts, proof receipts and actor-scoped deployment are proposed; draft Lean proofs cover a hand-written model, not a compiler or runtime |
 

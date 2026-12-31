@@ -36,7 +36,7 @@ fn section(wasm: &[u8], desired: u8) -> Option<&[u8]> {
 #[test]
 fn compiler_actor_receiver_uses_route_v1_i32_i64_i64_signature() {
     let source = r#"
-define actor Counter as
+define serial actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
     self.total = self.total + mail.value;

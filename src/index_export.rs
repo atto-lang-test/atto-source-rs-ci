@@ -331,6 +331,11 @@ pub fn init_relation(init: &Expr, copy_scalar: bool) -> &'static str {
 }
 
 pub fn stmt_pos(s: &Stmt) -> Option<Pos> {
+    // `set n += 1` is staged as a capture and a store. The store stands for the
+    // source statement; compiler-named captures are not statements.
+    if matches!(s, Stmt::Bind { name, .. } if name.starts_with("$atto_set_")) {
+        return None;
+    }
     Some(match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. }
         | Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)

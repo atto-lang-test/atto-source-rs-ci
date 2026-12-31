@@ -3,7 +3,7 @@
 use atto_compiler::compile;
 
 const FLAG: &str = r#"
-define actor Flag receives bool sends never as
+define serial actor Flag receives bool sends never as
   let bool enabled = false;
   susp receive(ActorMail<bool> mail): void {
     self.enabled = mail.value;

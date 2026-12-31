@@ -1088,6 +1088,13 @@ try {
     assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
     await run('success', 'main() → ' + expected);
   }
+  const programs = JSON.parse(await readFile(new URL('./program-cases.json', import.meta.url)));
+  for (const [name, expected] of Object.entries(programs)) {
+    await example(name);
+    assert.equal(await js("document.querySelector('#example-support').dataset.support"), 'runnable');
+    await run('success', expected.stdout + 'main() → ' + expected.return);
+  }
+  ok(Object.keys(programs).length + ' algorithm programs print and return their exact results');
   await example('patterns/command');
   await run('success','main() → 42');
   assert.match(await js("document.querySelector('#example-support').textContent"), /try the edit/);

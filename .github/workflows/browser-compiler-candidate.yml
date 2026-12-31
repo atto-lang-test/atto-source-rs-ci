@@ -9,6 +9,8 @@ on:
       - 'play/examples/**'
       - 'play/example-backend-profile.json'
       - 'play/tests/lab-cases.json'
+      - 'play/tests/program-cases.json'
+      - 'play/examples/programs/**'
       - 'play/pattern-catalog.json'
   workflow_dispatch:
 permissions:

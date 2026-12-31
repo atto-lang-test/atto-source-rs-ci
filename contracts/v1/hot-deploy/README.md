@@ -73,6 +73,9 @@ applies the decision. `canary-vectors-v1.txt` is normative for `canary_decide`.
   to the candidate never received that image. Its earlier turns, its crash and
   the restart that replaces it are neither samples nor failures. Its
   replacement counts normally.
+- **Image unknown:** if a live actor was routed and then lost, and the backend
+  can no longer tell which image ran last, it may count one failure at once
+  instead of at the restart. It is never counted twice.
 - **Rollback must survive a crash:** a stopped member cannot adopt a route.
   Reassign it without publishing, so its restart uses the stable image, and
   never let it block the other members' rollback. If a rollback fails partway,

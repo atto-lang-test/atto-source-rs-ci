@@ -101,3 +101,39 @@ fn malformed_headers_and_mixed_closers_are_rejected() {
     code(compile("define module foo.bar as pub fnc one(): int { return 1; } end\n\
         export pub module foo.bar;\npub fnc main(): int { return 1; }\n"));
 }
+
+const PATH: &str = "define module foo.bar { pub fnc one(): int { return 1; } }\n";
+
+#[test]
+fn a_name_counts_only_in_its_own_callable() {
+    for source in [
+        "define class Counter as\n\
+           let int count = 40;\n\
+           pub plus(mut self)(int foo) -> int { return self.count + foo; }\n\
+           pub path(mut self)() -> int { return self.count + foo.bar.one(); }\n\
+         end\n\
+         pub fnc main(): int { let c = new Counter(); return c.plus(1) + foo.bar.one(); }\n",
+        "fnc foo(): int { return 41; }\npub fnc main(): int { return foo() + foo.bar.one(); }\n",
+    ] {
+        if let Err(error) = compile(&format!("{PATH}{source}")) {
+            assert_ne!(error.code, "E_MODULE_PATH_AMBIGUOUS", "{source}");
+        }
+    }
+    let function = "fnc foo(): int { return 41; }\npub fnc main(): int { return foo() + foo.bar.one(); }\n";
+    runs(&compile(&format!("{PATH}{function}")).unwrap(), 42);
+}
+
+#[test]
+fn fields_and_names_shared_with_a_short_module_are_ambiguous() {
+    let class = |method: &str| format!("{PATH}define class Counter as\n\
+        let int foo = 41;\n{method} {{ return self.foo + foo.bar.one(); }}\nend\n\
+        pub fnc main(): int {{ return 1; }}\n");
+    for method in ["pub fnc path(mut self): int", "pub path(mut self)() -> int", "path() -> int"] {
+        assert_eq!(code(compile(&class(method))), "E_MODULE_PATH_AMBIGUOUS", "{method}");
+    }
+    let short = "define module foo { pub fnc two(): int { return 2; } }\n";
+    let main = |body: &str| format!("{PATH}{short}pub fnc main(): int {{ {body} }}\n");
+    runs(&compile(&main("return foo.two() * 20 + foo.bar.one() * 2;")).unwrap(), 42);
+    assert_eq!(code(compile(&main("val int foo = 41; return foo + foo.bar.one();"))),
+        "E_MODULE_PATH_AMBIGUOUS");
+}

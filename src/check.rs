@@ -608,9 +608,6 @@ struct ClassInfo {
 
 struct ActorInfo {
     name: String,
-    kind: ActorKind,
-    /// Declared with `state { ... }`.
-    sealed: bool,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
@@ -942,15 +939,12 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
     })
 }
 
-/// A state field may be named directly only where one message is handled at a
-/// time. Every other actor may have several receives in flight, and a field
-/// declared in `state { ... }` is sealed in any actor.
+/// No actor names its state directly, serial actors included. A serial actor
+/// handles one message at a time, so its guard needs no lock, but the source
+/// looks the same.
 fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
-    let way_out = if actor.kind == ActorKind::Serial { String::new() } else {
-        format!(", or handle one message at a time with 'define serial actor {}'", actor.name)
-    };
     Diagnostic::new(pos, "E_SEALED", format!(
-        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }}){way_out}",
+        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }})",
         actor.name))
 }
 
@@ -2214,8 +2208,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         actors.push(ActorInfo {
             name: a.name.clone(),
-            kind: a.kind,
-            sealed: a.sealed,
             fields,
             methods,
             receive_idx,
@@ -6432,7 +6424,7 @@ impl<'a> FnCx<'a> {
                         ))
                     }
                 };
-                if !self.state_write_scope && (actor.sealed || actor.kind != ActorKind::Serial) {
+                if !self.state_write_scope {
                     return Err(sealed_actor_state(actor, field, pos));
                 }
                 let (global, fty, mode) = (f.slot, f.ty, f.mode);
@@ -8133,7 +8125,7 @@ impl<'a> FnCx<'a> {
                     let actor = &self.g.actors[a as usize];
                     let guarded = self.state_read_scope || self.state_write_scope;
                     return match actor.fields.iter().find(|f| f.name == name) {
-                        Some(_) if !guarded && (actor.sealed || actor.kind != ActorKind::Serial) =>
+                        Some(_) if !guarded =>
                             Err(sealed_actor_state(actor, name, pos)),
                         Some(f) => Ok(TE {
                             e: TExpr::GlobalGet(f.slot),

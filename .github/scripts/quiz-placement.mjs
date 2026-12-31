@@ -32,7 +32,7 @@ try {
     page.on('pageerror', err=>errors.push(err.message));
     await page.goto(new URL('/quiz/',process.env.QUIZ_ORIGIN || 'http://127.0.0.1:8173').href);
     const count = await page.evaluate(()=>questions.length);
-    assert.ok(count>=187);
+    assert.ok(count>=197);
     assert.ok((await page.innerText('#welcome > p:not(.eyebrow)')).startsWith(count+' questions'));
     await page.click('#start');
     for (const [prefix,level,total,selector,expected,hint] of cases) {

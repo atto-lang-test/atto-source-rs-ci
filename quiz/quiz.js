@@ -2534,6 +2534,166 @@ const questions = [
 - **Platform host** → _connect system APIs_ → user interface and lifecycle`,
     graphic: "native-app-map"
   },
+  {
+    level: "Easy",
+    prompt: "You edit an Atto source file and want its type and borrow checks before building or launching. Which command should you run?",
+    correct: ["atto check program.atto"],
+    alternatives: ["atto run program.atto", "atto format program.atto", "atto test program.atto"],
+    hint: "Which command name means verify the source rather than run, rewrite or execute tests for it?",
+    explanation: "atto check program.atto runs the compiler’s own fast type and borrow checks on the normal compilation path. It does not launch the program. atto run executes the app, atto format rewrites source, and atto test runs a test harness.",
+    diagram: `- **Edited source** → _run compiler checks_ → atto check
+- **Run or rewrite** → _separate command_ → launch or format`,
+    example: `| Goal | Command |
+| --- | --- |
+| Check source | atto check |
+| Build artifact | atto build |
+| Run app | atto run |
+| Format source | atto format |`
+  },
+  {
+    level: "Easy",
+    prompt: "In the Atto Play browser playground, what happens when you compile and execute a supported program?",
+    correct: ["A browser-hosted Rust compiler built for WebAssembly emits a separate guest Wasm module.", "The emitted guest module runs in a disposable browser worker thread, not on the page’s main thread.", "Network and storage access still require explicitly mediated browser capabilities."],
+    alternatives: ["A server machine compiles the source with LLVM before sending the result to the browser."],
+    hint: "Separate the compiler worker thread, the emitted guest module and the browser APIs the guest may request.",
+    explanation: "Atto Play ships a Rust compiler compiled to WebAssembly. It runs inside a browser worker thread and emits a separate guest Wasm module that runs in another disposable worker thread. No server compiles the source, and browser services remain mediated capabilities. A successful compile alone does not prove guest behavior.",
+    diagram: `- **Source text** → _compiler worker thread_ → guest Wasm module
+- **Guest Wasm module** → _runner worker thread_ → observed result
+- **Browser API** → _capability check_ → allowed or denied`,
+    example: `| Layer | Role |
+| --- | --- |
+| Compiler worker thread | Runs Rust compiler as Wasm |
+| Runner worker thread | Executes emitted guest module |
+| Browser capability | Mediates fetch or storage |`
+  },
+  {
+    level: "Easy",
+    prompt: "An API returns Option<int> for a missing optional limit and Result<Config, Error> for malformed configuration. Which descriptions fit Atto’s proposed standard library?",
+    correct: ["Option represents absence where absence is allowed.", "Result carries a recoverable failure and its error value.", "Portable library contracts define behavior while target adapters supply platform services."],
+    alternatives: ["Malformed configuration should become an absent value so callers cannot distinguish it from a missing key."],
+    hint: "Separate absence from recoverable failure, and portable contracts from platform adapters.",
+    explanation: "The standard-library proposal distinguishes Option-style absence from Result-style recoverable failure. A missing optional limit can be absent, while malformed configuration is an error with a cause. Portable core contracts define values and algorithms; target adapters supply platform-dependent I/O and capabilities.",
+    diagram: `- **Optional key** → _not present_ → Option absence
+- **Malformed config** → _cannot decode_ → Result error
+- **Host file or socket** → _target adapter_ → capability required`,
+    example: `| Situation | Intended result |
+| --- | --- |
+| Optional limit missing | Absence |
+| Configuration invalid | Recoverable error |
+| Browser storage needed | Explicit capability |`
+  },
+  {
+    level: "Easy",
+    prompt: "A team considers targeting the proposed AttoAssembly project. Which statements describe that project?",
+    correct: ["It is a portable, versioned low-level binary instruction format with explicit ownership and capability contracts.", "It requires ahead-of-time compiled execution and keeps standard WebAssembly as an independent target.", "It is an optional, experimental target rather than a mandatory shared IR or a production guarantee."],
+    alternatives: ["It runs modules in an interpreter with tracing garbage collection for actor heaps."],
+    hint: "Is AttoAssembly mandatory, interpreted, or optional and ahead of time?",
+    explanation: "AttoAssembly is a proposed portable low-level format for the Atto and OresVM ecosystem. Its objectives require AOT execution, prohibit interpreters, disallow tracing GC, and keep standard WebAssembly independently supported. It is an optional target, not a mandatory shared IR, and the project claims no production readiness or security guarantee.",
+    diagram: `- **Atto source** → _optional target_ → AttoAssembly module
+- **AttoAssembly module** → _AOT compiler_ → native binary
+- **Standard Wasm** → _separate target_ → independent support`,
+    example: `| Property | AttoAssembly proposal |
+| --- | --- |
+| Execution | Ahead-of-time compiled |
+| GC | No tracing GC |
+| Role | Optional target |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "A pull request reports green CI for an Atto backend, but the jobs only ran host unit tests and the guest runs report no executed steps. What can you conclude?",
+    correct: ["The host tests ran, but compiled guest behavior on that backend is not verified.", "A zero-step job is not executed, not a test pass.", "Backend claims need exact-head compiled guest runs with positive and negative cases."],
+    alternatives: ["Passing host unit tests proves compiled guest programs work on every supported target."],
+    hint: "Distinguish host tests, compiler acceptance and executed guest runs.",
+    explanation: "The organization’s evidence policy separates host tests from compiled guest execution. A job with an empty step list is not executed, so it cannot support a backend claim. Claims need an exact source head, target, toolchain and executed positive and negative guest fixtures.",
+    diagram: `- **Host unit test** → _host binary only_ → host evidence
+- **Zero-step CI job** → _no steps executed_ → not executed
+- **Backend claim** → _compiled guest fixtures_ → exact-head evidence`,
+    example: `| Evidence | What it can establish |
+| --- | --- |
+| Host unit test | Host code behavior |
+| Empty CI step list | Not executed |
+| Compiled guest test | Scoped backend behavior |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "A request scope is configured to cancel siblings on first failure. It starts two child tasks; one child fails while its sibling is still waiting for a network reply. What must happen before the scope reports completion?",
+    correct: ["Stop admitting new child work and propagate cancellation to the sibling.", "Wait for owned children and required cleanup to reach a defined terminal state.", "Preserve the original failure while recording the sibling’s cancellation outcome."],
+    alternatives: ["Return the first failure immediately and let the sibling continue in the background."],
+    hint: "What does the scope own while one child fails and the other is still waiting?",
+    explanation: "The structured-concurrency proposal lets a scope define an explicit failure aggregation policy. With cancel-siblings selected, cancellation propagates to the sibling, and scope exit waits for owned children and required cleanup to settle. Report the original failure alongside the sibling’s terminal outcome.",
+    diagram: `- **Scope failure** → _stop admitting work_ → cancel children
+- **Owned children** → _join and clean up_ → terminal state
+- **Scope exit** → _after settlement_ → report outcomes`,
+    example: `| Stage | Required outcome |
+| --- | --- |
+| Failure | Original error preserved |
+| Cancellation | Propagated to children |
+| Scope exit | Cleanup settled |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "An order pipeline uses three bounded mailboxes, each holding at most 100 messages. Which conditions are still needed to bound total in-flight work and handle overload?",
+    correct: ["Charge both message count and payload bytes.", "Account for reservations, in-service work, waiters and retries.", "Return explicit outcomes and ownership rules for rejected sends."],
+    alternatives: ["The per-mailbox count limits alone guarantee bounded total memory across the pipeline."],
+    hint: "What consumes memory or keeps work alive besides the messages currently queued?",
+    explanation: "A message-count limit does not bound payload bytes, work accepted elsewhere in the pipeline, waiters or retries. The backpressure proposal uses count and byte ledgers, accounts for reservations and in-service work, propagates capacity, and defines explicit rejection outcomes and payload ownership.",
+    diagram: `- **Producer** → _reserve count and bytes_ → admission decision
+- **Accepted message** → _charge until settlement_ → bounded in-flight work
+- **Rejected send** → _return outcome_ → define payload owner`,
+    example: `| Pressure point | Must be bounded or explicit |
+| --- | --- |
+| Queue | Message count and bytes |
+| In-flight work | Reservations and service |
+| Rejection | Outcome and ownership |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "An order request slows down after crossing three actors. Each handler’s execution time looks short, but the end-to-end trace is still slow. What should actor telemetry distinguish?",
+    correct: ["Queue residence in mailboxes from handler execution and dependency waits.", "Correlation and causation across the operation’s messages and tasks.", "A logical actor identity and activation generation when restarts may reuse an instance ID."],
+    alternatives: ["Only process-wide CPU usage, since per-actor detail cannot explain queue wait."],
+    hint: "What happens between handlers, and which identity survives reuse of an instance ID?",
+    explanation: "An operation can spend most of its time waiting in queues or on dependencies while each handler runs briefly. The observability proposal traces admission, dispatch, suspension and completion; propagates correlation and causation IDs; and distinguishes logical actor identity from activation generation. Metrics need bounded cardinality and should not log payloads by default.",
+    diagram: `- **Message offered** → _mailbox wait_ → queue residence
+- **Handler dispatched** → _execution measured_ → service time
+- **Restart** → _new generation_ → distinct trace identity`,
+    example: `| Observation | Distinguishes |
+| --- | --- |
+| Admission and dispatch | Queue wait from execution |
+| Correlation and causation | One operation across actors |
+| Generation | A replacement actor |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "An order actor commits OrderPlaced to its event log. The read-model projector has not processed it yet when a query arrives. What should the service do under Atto’s proposed durable event design?",
+    correct: ["Treat the projection as possibly stale and expose its applied stream position.", "Return a defined stale or not-ready result, or use an authorized current-state path when fresh reads are required.", "Keep the committed event as the authority and make projection replay idempotent."],
+    alternatives: ["Report the read model as current because the write already committed successfully."],
+    hint: "Can a committed event be ahead of a read projection, and how can a query know?",
+    explanation: "Command commit and projection freshness are separate concerns. An event can be committed while a read model still lags. Expose the projection’s applied position, return a defined stale or not-ready outcome or use an authorized current-state path when freshness is required, and keep replay idempotent from the committed event history.",
+    diagram: `- **Command** → _commit event_ → durable history
+- **Projector** → _apply event_ → read model
+- **Query** → _check position_ → fresh or stale outcome`,
+    example: `| Object | Authoritative for |
+| --- | --- |
+| Event stream | Committed state changes |
+| Read projection | Query view, possibly stale |
+| Query contract | Freshness or stale result |`
+  },
+  {
+    level: "Intermediate",
+    prompt: "A generic macro expands a small source file into millions of nodes and tries to read the current system clock. What should Atto’s compile-time proposal require?",
+    correct: ["Bound expansion steps, recursion, allocation and generated output.", "Reject undeclared ambient inputs such as the system clock so builds remain reproducible.", "Type- and ownership-check generated code through the normal compiler checks."],
+    alternatives: ["Allow the expansion because AOT compilation has no runtime cost."],
+    hint: "What limits compiler work, what makes builds reproducible, and who checks generated code?",
+    explanation: "Compile-time evaluation and macro expansion are bounded compiler work. The proposal requires budgets for depth, steps, allocation and output; deterministic declared inputs instead of ambient time or randomness; and ordinary type, ownership and effect checks on generated code.",
+    diagram: `- **Generic or macro** → _bounded expansion_ → generated code
+- **Compile-time input** → _declared only_ → reproducible build
+- **Generated code** → _normal type checks_ → accepted or diagnostic`,
+    example: `| Boundary | Required rule |
+| --- | --- |
+| Expansion | Steps, depth and output budget |
+| Inputs | Declared and reproducible |
+| Generated code | Normal semantic checks |`
+  },
 ];
 
 const $ = id => document.getElementById(id);
@@ -2567,7 +2727,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:Cart::new\(\)|Point::make\(2, 3\)|new Cart\(\)|make Point\(2, 3\)|self\.take_init\(\)|await spawn)|\b(?:fnc|mtd|schedule|resources|init)\b|use (?:namespace billing|default namespace);|(?:invoice|tax|notes)\.atto\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|atto format|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requestReceipt|saveOrder|requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\b(?:Cart::new\(\)|Point::make\(2, 3\)|new Cart\(\)|make Point\(2, 3\)|self\.take_init\(\)|await spawn)|\b(?:fnc|mtd|schedule|resources|init)\b|use (?:namespace billing|default namespace);|(?:invoice|tax|notes)\.atto\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|atto format|atto check|atto test|atto doctor|atto toolchain|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requestReceipt|saveOrder|requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

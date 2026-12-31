@@ -966,6 +966,30 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/std/observable.atto",
+      "layer": "std",
+      "imports": [
+        "stdlib/std/stream.atto",
+        "stdlib/std/time.atto",
+        "stdlib/std/timer.atto"
+      ],
+      "capabilities": [
+        "allocator",
+        "host.scheduler"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/std/stream.atto",
+      "layer": "std",
+      "imports": [],
+      "capabilities": [
+        "allocator",
+        "host.scheduler"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/std/stream_watermarks.atto",
       "layer": "std",
       "imports": [],
@@ -998,6 +1022,19 @@
       "imports": [],
       "capabilities": [
         "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/std/timer.atto",
+      "layer": "std",
+      "imports": [
+        "stdlib/std/stream.atto",
+        "stdlib/std/time.atto"
+      ],
+      "capabilities": [
+        "allocator",
+        "host.scheduler"
       ],
       "execution": "NOT_EXECUTED"
     },
@@ -1121,7 +1158,9 @@
     {
       "path": "stdlib/alloc/deque.atto",
       "layer": "alloc",
-      "imports": [],
+      "imports": [
+        "stdlib/core/collection.atto"
+      ],
       "capabilities": [
         "allocator"
       ],
@@ -1150,7 +1189,9 @@
     {
       "path": "stdlib/alloc/linked_list.atto",
       "layer": "alloc",
-      "imports": [],
+      "imports": [
+        "stdlib/core/collection.atto"
+      ],
       "capabilities": [
         "allocator"
       ],
@@ -1270,6 +1311,26 @@
       "execution": "NOT_EXECUTED"
     },
     {
+      "path": "stdlib/core/collection.atto",
+      "layer": "core",
+      "imports": [
+        "stdlib/core/ordering.atto"
+      ],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/core/ordering.atto",
+      "layer": "core",
+      "imports": [],
+      "capabilities": [
+        "pure"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
       "path": "stdlib/core/io.atto",
       "layer": "core",
       "imports": [],
@@ -1298,6 +1359,33 @@
     },
     {
       "path": "stdlib/alloc/vec.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/alloc/callable.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/alloc/option_with.atto",
+      "layer": "alloc",
+      "imports": [],
+      "capabilities": [
+        "allocator"
+      ],
+      "execution": "NOT_EXECUTED"
+    },
+    {
+      "path": "stdlib/alloc/result_with.atto",
       "layer": "alloc",
       "imports": [],
       "capabilities": [

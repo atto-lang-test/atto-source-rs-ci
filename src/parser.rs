@@ -742,11 +742,6 @@ fn unsupported(pos: Pos, what: &str) -> Diagnostic {
     Diagnostic::new(pos, "E_UNSUPPORTED", format!("{what} is not supported by the browser compiler yet"))
 }
 
-/// Conservative control-flow proof for guard's failure path. In particular,
-/// a break/continue, an if without else, or a match without exhaustiveness
-/// evidence cannot stand in for a guaranteed enclosing-function exit.
-/// Later checker stages may admit richer terminal constructs only after
-/// proving they cannot fall through.
 fn lazy_guard_predicate(expr: Expr) -> Expr {
     let pos = expr.pos;
     match expr.kind {
@@ -768,12 +763,15 @@ fn lazy_guard_predicate(expr: Expr) -> Expr {
     }
 }
 
-/// Conservative guard proof: every failure path must explicitly return
-/// from the enclosing callable. An exceptional exit does not satisfy this
-/// mandatory-return contract. The typed checker checks the return's type.
+/// Conservative guard proof (atto-spec chapter 29): every failure path must
+/// return from the enclosing callable, or break/continue a loop around the
+/// guard. A jump inside a nested loop never counts, because loops are not
+/// searched here. An if without else, or a match without exhaustiveness
+/// evidence, can fall through. The typed checker checks the return's type and
+/// rejects a jump with no enclosing loop.
 fn guard_failure_exits(stmts: &[Stmt]) -> bool {
     match stmts.last() {
-        Some(Stmt::Return(..)) => true,
+        Some(Stmt::Return(..) | Stmt::Break(..) | Stmt::Continue(..)) => true,
         Some(Stmt::Block(inner) | Stmt::UsingTelemetry { body: inner, .. }) =>
             guard_failure_exits(inner),
         Some(Stmt::If { arms, otherwise: Some(other), .. }) =>
@@ -784,29 +782,31 @@ fn guard_failure_exits(stmts: &[Stmt]) -> bool {
     }
 }
 
-/// A throw/raise or loop escape cannot be hidden by a trailing return,
-/// including from nested arms. Guard lowering must fail closed.
-fn guard_has_nonreturn_exit(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Throw(..) | Stmt::Raise(..) | Stmt::Break(..) | Stmt::Continue(..) => true,
+/// A throw/raise is never a guard exit and cannot be hidden by a trailing
+/// return, including from nested arms. Statements after a break/continue in the
+/// same block are unreachable and also rejected. Guard lowering must fail closed.
+fn guard_has_invalid_exit(stmts: &[Stmt]) -> bool {
+    stmts.iter().enumerate().any(|(i, stmt)| match stmt {
+        Stmt::Throw(..) | Stmt::Raise(..) => true,
+        Stmt::Break(..) | Stmt::Continue(..) => i + 1 != stmts.len(),
         Stmt::Block(body) | Stmt::StateWrite { body, .. } | Stmt::UsingTelemetry { body, .. }
         | Stmt::While { body, .. } | Stmt::Loop { body, .. }
         | Stmt::ForIn { body, .. } | Stmt::Defer { body, .. }
         | Stmt::Recover { body, .. } =>
-            guard_has_nonreturn_exit(body),
+            guard_has_invalid_exit(body),
         Stmt::For { init, update, body, .. } =>
-            guard_has_nonreturn_exit(body)
-                || init.as_ref().is_some_and(|s| guard_has_nonreturn_exit(std::slice::from_ref(s.as_ref())))
-                || update.as_ref().is_some_and(|s| guard_has_nonreturn_exit(std::slice::from_ref(s.as_ref()))),
+            guard_has_invalid_exit(body)
+                || init.as_ref().is_some_and(|s| guard_has_invalid_exit(std::slice::from_ref(s.as_ref())))
+                || update.as_ref().is_some_and(|s| guard_has_invalid_exit(std::slice::from_ref(s.as_ref()))),
         Stmt::Try { body, catch, finally, .. } =>
-            guard_has_nonreturn_exit(body)
-                || catch.as_ref().is_some_and(|(_, b)| guard_has_nonreturn_exit(b))
-                || finally.as_ref().is_some_and(|b| guard_has_nonreturn_exit(b)),
+            guard_has_invalid_exit(body)
+                || catch.as_ref().is_some_and(|(_, b)| guard_has_invalid_exit(b))
+                || finally.as_ref().is_some_and(|b| guard_has_invalid_exit(b)),
         Stmt::If { arms, otherwise, .. } =>
-            arms.iter().any(|(_, b)| guard_has_nonreturn_exit(b))
-                || otherwise.as_ref().is_some_and(|b| guard_has_nonreturn_exit(b)),
+            arms.iter().any(|(_, b)| guard_has_invalid_exit(b))
+                || otherwise.as_ref().is_some_and(|b| guard_has_invalid_exit(b)),
         Stmt::Match { arms, .. } =>
-            arms.iter().any(|arm| guard_has_nonreturn_exit(&arm.body)),
+            arms.iter().any(|arm| guard_has_invalid_exit(&arm.body)),
         _ => false,
     })
 }
@@ -6017,9 +6017,9 @@ impl Parser {
             return Err(Diagnostic::new(self.pos(), "E_GUARD",
                 "guard needs '{ ... }' or 'else ... end' failure branch"));
         };
-        if guard_has_nonreturn_exit(&failure) || !guard_failure_exits(&failure) {
+        if guard_has_invalid_exit(&failure) || !guard_failure_exits(&failure) {
             return Err(Diagnostic::new(pos, "E_GUARD",
-                "guard failure branch must explicitly return from the enclosing function on every path"));
+                "guard failure branch must return from the enclosing function, or break or continue an enclosing loop, on every path"));
         }
         Ok(Stmt::If {
             arms: vec![(

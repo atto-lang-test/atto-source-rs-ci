@@ -70,11 +70,9 @@ fn rejects_invalid_returns_and_fallthrough() {
 }
 
 #[test]
-fn guard_rejects_nonreturn_escapes_even_before_return() {
+fn guard_rejects_throw_even_before_return() {
     for failure in [
         "throw Error(\"bad\");",
-        "break;",
-        "continue;",
         "throw Error(\"bad\"); ^ void;",
     ] {
         for keyword in [true, false] {

@@ -248,12 +248,12 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
             let orig_params = ctor.params.clone();
             let mut flat_params = Vec::new();
             for p in &orig_params {
-                if p.mutable { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
+                if p.mutable || p.receives.is_some() { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
                 if matches!(p.ty, Type::Int | Type::Bool) { flat_params.push(p.clone()); }
                 else {
                     let child = nominal_owner(p.ty, names, source, p.pos)?;
                     for (leaf, ty) in &plans[child] {
-                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
                     }
                 }
                 if flat_params.len() > MAX_PARAMS { return Err(denied(p.pos, "nested constructor scalar parameter budget exceeded")); }
@@ -433,7 +433,7 @@ impl MainLower<'_> {
                 return Err(denied(pos, "invalid method adapter slot"));
             };
             params.push(Param { name: internal("slot", idx, slot), ty, mutable: false,
-                none_default: None, omission_default: None, omittable: false, pos });
+                none_default: None, receives: None, omission_default: None, omittable: false, pos });
         }
         for slot in 0..entry.arity { actual.push(variable(&internal("slot", idx, slot), pos)); }
         let call = Expr { kind: ExprKind::Call(entry.function.clone(), actual), pos };
@@ -945,7 +945,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (method_index, m) in decl.methods.iter().enumerate() {
         let i = lowered.len();
         let is_mutable = decl.mutable_methods.contains(&method_index);
-        if m.is_static || m.params.iter().any(|p| p.mutable) || (is_mutable != (m.ret == Type::Void))
+        if m.is_static || m.params.iter().any(|p| p.mutable || p.receives.is_some()) || (is_mutable != (m.ret == Type::Void))
             || decl.fields.len() + m.params.len() > MAX_PARAMS {
             return Err(denied(m.pos, "attached method outside scalar readonly profile"));
         }
@@ -955,7 +955,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, (name, ty)) in decl.fields.iter().enumerate() {
             let local = internal("receiver", i, j);
             fields.insert(name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, omission_default: None, pos: m.pos });
+            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: m.pos });
         }
         let physical = decl.method_defaults[method_index].physical(&m.params, m.pos)?;
         if physical.len() + decl.fields.len() > MAX_PARAMS {
@@ -964,7 +964,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, p) in physical.iter().enumerate() {
             let local = internal("param", i, j);
             params.insert(p.name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
         }
         let function = internal("method", i, 0);
         let entry = MethodEntry { function: function.clone(), arity: flat.len(),

@@ -37,7 +37,7 @@ fn query_body(indices: impl Iterator<Item = usize>, value: Expr, pos: Pos) -> Ve
 }
 fn param(n: String, pos: Pos) -> Param {
     Param { name: n, pos, ty: Type::Int, mutable: false, omittable: false,
-        none_default: None, omission_default: None }
+        none_default: None, receives: None, omission_default: None }
 }
 
 // Closed scalar expressions only. A set may occur exclusively as a query

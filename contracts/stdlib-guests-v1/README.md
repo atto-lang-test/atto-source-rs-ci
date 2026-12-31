@@ -30,7 +30,8 @@ cargo run --manifest-path tools/atto-guests/Cargo.toml -- run --backend rs \
 `backends.tsv` says how each compiler builds and runs a program. For Java the compiler is
 `java -cp <classes and jars> dev.oreslang.launcher.OresMain`. Imported units are copied next to the
 program, and `"atto.<unit>"` imports point to those copies, so a run always tests the sources in
-this checkout, not the ones a compiler ships.
+this checkout, not the ones a compiler ships. A unit that declares no module is imported there with
+`import namespace`, because `import module` may only name a declared module.
 
 | Status | Meaning |
 | --- | --- |

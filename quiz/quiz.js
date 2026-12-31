@@ -282,13 +282,28 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A cart owns a mutable list. Which borrowing arrangements are valid during a single interval?",
-    correct: ["Two read-only loans", "One exclusive mutable loan with no other access"],
-    alternatives: ["A read loan alongside a writer", "Two mutable loans to the whole value"],
-    hint: "Could one borrower change what another is reading?",
-    explanation: "Readers can overlap because none changes the value. A writer needs exclusive access for the duration of its loan.",
-    diagram: `- **Read access** → _other readers_ → allowed
-- **Write access** → _other access_ → conflict`,
+    prompt: "A Car actor owns a list of planned stops. Its route planner and dashboard both need to read the list, and its navigation code sometimes adds a stop. Which borrows* of the same list does Atto allow at the same time?",
+    correct: [
+      "The route planner and dashboard can both hold read-only borrows of the list",
+      "The navigation code can hold one mutable borrow while nobody else has access to the list"
+    ],
+    alternatives: [
+      "The navigation code can add a stop while the dashboard still holds a read-only borrow of the list",
+      "Two functions can each hold a mutable borrow of the entire list if they plan to edit different stops"
+    ],
+    hint: "The dashboard is halfway through reading the route. What could happen if another function inserted a stop at the front of the list?",
+    explanation: "Two readers can share the list because neither can change it. To add a stop, the navigation code needs exclusive access. If the dashboard finishes first, the route planner’s borrow still prevents a write. Once both read-only borrows end, the code can take a mutable borrow and update the list. Atto checks for conflicting borrows even inside one actor.\n\n* A borrow gives temporary access to a value while its owner keeps ownership. Borrows overlap when one begins before another ends.",
+    marbles: {
+      title: "The write starts after both readers finish",
+      lanes: [
+        ["Planner", "Read", "Read", "End", ""],
+        ["Dashboard", "Read", "End", "", ""],
+        ["Navigation", "", "", "", "Add stop"]
+      ]
+    },
+    diagram: `- **Two readers** → _borrow the same list_ → both can read
+- **One reader still active** → _try to borrow for writing_ → conflict
+- **Both reads finished** → _borrow for writing_ → add a stop`,
     example: `| List access | Other access | Result |
 | --- | --- | --- |
 | Read | Read | Allowed |

@@ -78,6 +78,14 @@ pub(crate) struct Fn {
 pub(crate) fn reserved_sum_name(word: &str) -> bool {
     matches!(word, "Option" | "Result" | "Some" | "None" | "Ok" | "Err")
 }
+/// `<-` is one token only after `set name`. In an expression, `a <-1` is
+/// still a comparison with a negative number.
+fn follows_set_target(tokens: &[String]) -> bool {
+    let [.., set, target] = tokens else {
+        return false;
+    };
+    set == "set" && target.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
 fn lex_scalar(text: &str, linked_text: bool) -> Result<Vec<String>, String> {
     if text.len() > MAX_SOURCE {
         return Err("E_PIPE_SOURCE_LIMIT".into());
@@ -140,6 +148,8 @@ fn lex_scalar(text: &str, linked_text: bool) -> Result<Vec<String>, String> {
             }
         } else if bytes[i..].starts_with(b"<<<") || bytes[i..].starts_with(b">>>") {
             i += 3;
+        } else if bytes[i..].starts_with(b"<-") && follows_set_target(&tokens) {
+            i += 2;
         } else if bytes[i..].starts_with(b"|>")
             || bytes[i..].starts_with(b"<|")
             || bytes[i..].starts_with(b"->")
@@ -544,6 +554,13 @@ impl<'a> Parser<'a> {
         let name = word.to_owned();
         self.at += 1;
         Ok(name)
+    }
+    /// `set x <- e` is the canonical spelling; `set x = e` is the older one.
+    fn set_arrow(&mut self) -> Result<(), String> {
+        if self.eat("<-") {
+            return Ok(());
+        }
+        self.need("=")
     }
     fn binding_name(&mut self) -> Result<String, String> {
         let name = self.name()?;
@@ -1140,6 +1157,8 @@ impl<'a> Parser<'a> {
                 let site = self.cover_statement();
                 let mutable = self.eat("let");
                 let typed_prefix = if mutable {
+                    // An int has no referent, so `mut` adds nothing to `let`.
+                    self.eat("mut");
                     self.eat("int")
                 } else if self.eat("const") {
                     // This restricted binding IR infers only int; its typed
@@ -1192,7 +1211,7 @@ impl<'a> Parser<'a> {
                     Some(_) => return Err("E_IMMUTABLE".into()),
                     None => return Err("E_UNBOUND".into()),
                 }
-                self.need("=")?;
+                self.set_arrow()?;
                 let init = self.expr(0, 0, None)?;
                 self.need(";")?;
                 // The checked integer binding evaluates the initializer in
@@ -1326,7 +1345,7 @@ impl<'a> Parser<'a> {
                 Some(_) => return Err("E_IMMUTABLE".into()),
                 None => return Err("E_UNBOUND".into()),
             }
-            self.need("=")?;
+            self.set_arrow()?;
             let yes = covered(assign, self.expr(0, 0, None)?);
             self.need(";")?;
             let yes = covered(self.cover_arm(guard), yes);
@@ -1338,7 +1357,7 @@ impl<'a> Parser<'a> {
                 if other != name {
                     return Err("E_LINK_SET_JOIN_TARGET".into());
                 }
-                self.need("=")?;
+                self.set_arrow()?;
                 let rhs = covered(assign, self.expr(0, 0, None)?);
                 self.need(";")?;
                 covered(self.cover_arm(guard), rhs)

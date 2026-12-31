@@ -26,9 +26,15 @@ pub mod perf_probe_registry;
 pub mod index_facts;
 /// Candidate HTTP async request/resume ABI; no guest imports until verified lowering.
 pub mod browser_http_abi_v1;
+// Internal runtime foundation only; no Atto source/guest ByteBuffer lowering yet.
+mod owned_bytes_v1;
 /// Versioned actor-owned scalar snapshot codec groundwork, not durable runtime.
 pub mod actor_persistence;
 pub mod durable_counter_actor;
+/// Host-only SQLite ownership and completion admission; no guest imports enabled.
+pub mod sqlite_owned_gate_v1;
+#[cfg(all(feature = "sqlite-native-host-v1", target_os = "linux", target_pointer_width = "64"))]
+pub mod sqlite_fenced_host_v1;
 /// Bounded 32-bit actor slab heap (Offset32/Handle32), C++/wasm32 parity.
 pub mod actor_slab_heap;
 mod slab_owned_bytes;
@@ -184,6 +190,8 @@ pub mod sha256;
 /// Canonical cache-key envelope only; no artifact reuse authority.
 pub mod compiler_cache_key;
 pub mod incremental;
+/// Version-pinned std.buffer candidate sources and fail-closed package admission.
+pub mod std_buffer_gate;
 /// Fail-closed monomorphic scalar Any specialization; no dynamic Any ABI.
 pub mod any_type_lower;
 /// Source-local scalar products use the checked class/constructor guest ABI.
@@ -192,6 +200,12 @@ pub mod shape_lower;
 mod named_aggregate_lower;
 /// Identity-free value classes cannot be compiled as identity-bearing browser classes.
 pub mod value_class_admission;
+/// Compiler-only, non-emitting read-only projection witness preparation.
+pub mod shape_witness;
+/// Non-emitting all-member structural witness, including checked method signatures.
+pub mod structural_member_witness;
+/// Compiler-only static marker/brand constraints; no guest ABI.
+pub mod structural_tags;
 /// Checked source-local trait and class composition.
 pub mod nominal_lower;
 /// Fail-closed owned Dyn<I> monomorphic specialization; no polymorphic ABI.
@@ -224,8 +238,13 @@ mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
 pub mod target_syntax;
+pub mod mutex_fast_guest;
+pub mod mutex_using_preview_gate;
+pub(crate) mod mutex_lease_hir_v1;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
+/// Opt-in tagged namespace recheck planning over checked interface facts.
+pub mod namespace_recheck;
 pub mod tuple_binding_admission;
 pub mod tuple_binding_lower;
 /// Static, fail-closed typed tuple element loans; no object guest ABI yet.
@@ -346,6 +365,11 @@ pub fn compile_implicit_local_loans_v1(source: &str) -> Result<Vec<u8>, Diagnost
 
 /// Compile one `.atto` source file to a guest WebAssembly module.
 pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
+    // Library expansion reports any unknown package generically. Give the
+    // pinned std.buffer candidate its own precise diagnostic first.
+    if source.len() <= SOURCE_CAP && source.contains("std.buffer") {
+        std_buffer_gate::preflight(&lexer::lex(source)?)?;
+    }
     let source = library::expand(source)?;
     compile_inner(&source, None)
 }
@@ -681,6 +705,9 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
             format!("source exceeds {SOURCE_CAP} UTF-8 bytes")));
     }
     let lexical = lexer::lex(source)?;
+    // Reject unlinked std.buffer before the relative-file loader can reject
+    // its package syntax ambiguously; this must never ask for a host fallback.
+    std_buffer_gate::preflight(&lexical)?;
     reject_unlowered_ensemble_publication(&lexical)?;
     parser::Parser::check_named_stage_profile(&lexical)?;
     reject_unlowered_protocol(&lexical)?;
@@ -716,6 +743,13 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // Do not restore the retired closed-expression evaluator.
     if verified_quantities::scalar_contract_header(&lexical) || typed_quantity_header(&lexical)
         || measure_prelude::requested(source, &lexical) {
+        return compile_inner(source, Some(logical_path));
+    }
+    // A proven complete single-file ready-mutex program cannot load another
+    // file. Retain the ordinary checked single-file entry, as above; never
+    // waive project provenance for an imported or partially matched program.
+    if !lexical.iter().any(|t| matches!(&t.tok, lexer::Tok::Ident(n) if n == "import" || n == "use"))
+        && matches!(mutex_fast_guest::try_lower(&lexical), Ok(Some(_))) {
         return compile_inner(source, Some(logical_path));
     }
     let capture_borrow = borrow_export::enabled();
@@ -1253,6 +1287,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    std_buffer_gate::preflight(&original_tokens)?;
     // Typeclass source witnesses are resolved before nominal declarations,
     // generic rewriting, and Wasm emission; they never become guest values.
     let original_tokens = typeclass_witness::lower(original_tokens)?;
@@ -1372,6 +1407,21 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             _ => {}
         }
     }
+    // Whole-source, ready-only mutex grammar and affine lease HIR. No
+    // scheduler, external alias, or general lock lowering is implied.
+    if let Some(program) = mutex_fast_guest::try_lower(&original_tokens)? {
+        if javascript || output != WasmOutput::Plain || capture.is_some() || return_origin.is_some() {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_UNSUPPORTED",
+                "the ready mutex profile supports ordinary Wasm output only"));
+        }
+        actor_stack_bound::verify(&program)?;
+        let bytes = wasm::emit(&program);
+        if bytes.len() > wasm::MAX_OUTPUT {
+            return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_OUTPUT_LIMIT", "generated module exceeds 1 MiB"));
+        }
+        return Ok(bytes);
+    }
+    mutex_using_preview_gate::reject_unimplemented(&original_tokens)?;
     // A type-declaration syntax preflight must not publish a fake guest artifact.
     if type_declarations::contains_type_declaration(&original_tokens) {
         type_declarations::parse_tokens(&original_tokens)?;
@@ -2064,3 +2114,54 @@ pub mod proxy_receipt_gate_v1;
 pub mod proxy_mailbox_ticket_v1;
 /// Bounded finite positive ontology host candidate; no guest or authority claim.
 pub mod finite_ontology_v1;
+/// Fixed-capacity trusted native host ready queues; not guest lowering.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ready_lanes_host;
+
+/// Trusted host pending index; caller owns synchronization and admission.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pending_index_host;
+
+/// Trusted native wake admission; not guest lowering or scheduler integration.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wake_lanes_host;
+
+/// Compile using the ordinary checked scalar task path and return an
+/// advisory per-resume-PC effect projection. This is intentionally NOT
+/// a canonical wait census, wait graph, or a proof of eventual settlement.
+pub fn compile_with_task_wait_sites_v1(
+    source: &str,
+) -> Result<(Vec<u8>, Vec<task_turn_bound::TaskWaitSite>), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_TASK_WORK_UNPROVEN", "closed scalar task only");
+    if source.len() > SOURCE_CAP || source.starts_with('\u{feff}') || source.contains('\0') {
+        return Err(deny());
+    }
+    let expanded = library::expand(source)?;
+    if expanded != source {
+        return Err(deny());
+    }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let program = typed.ok_or_else(deny)?;
+    let sites = task_turn_bound::wait_sites_from_checked(&program)?;
+    Ok((bytes, sites))
+}
+
+/// Module bytes, observed wait sites and the direct-call rank certificate.
+pub type DirectTaskCallOrder =
+    (Vec<u8>, Vec<task_turn_bound::TaskWaitSite>, Vec<task_turn_bound::TaskCallRank>);
+
+/// Opt-in static call-order certificate over the actual checked task plan.
+/// This preserves ordinary emitted bytes. It is neither a runtime task
+/// incarnation graph nor a general deadlock/livelock or resource proof.
+pub fn compile_with_direct_task_call_order_v1(
+    source: &str,
+) -> Result<DirectTaskCallOrder, Diagnostic> {
+    let (bytes, sites) = compile_with_task_wait_sites_v1(source)?;
+    let ranks = task_turn_bound::direct_task_call_order(&sites)?;
+    Ok((bytes, sites, ranks))
+}
+
+
+/// Experimental restricted SQLite mutation guest; not default lowering.
+pub mod sqlite_mutation_guest_v1;

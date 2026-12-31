@@ -27,6 +27,17 @@ Define failure domains, restart budgets, escalation, state restoration and gener
 
 A worker actor fails while handling an order. Its supervisor records the cause, checks whether the actor's state is recoverable, and selects restart, escalation or quarantine under a retry budget. The caller may have an ambiguous result if an effect committed before failure. Recovery requires reconciling that effect rather than simply repeating all work.
 
+## How production systems recover from faults
+
+- **Erlang/OTP supervisors.** Joe Armstrong's thesis (*Making reliable distributed systems in the presence of software errors*, 2003) set out "let it crash": a supervisor restarts a failed child from a known state instead of repairing it in place. A supervisor gives up after a restart intensity is exceeded. The OTP default is 1 restart in 5 seconds, after which the supervisor terminates and its own parent decides.
+- **Kubernetes** restarts failed containers with exponential back-off: 10 s, doubling, capped at 5 minutes. That is the `CrashLoopBackOff` state. Liveness probes restart a container, and readiness probes only remove it from load balancing. Confusing the two is a common source of restart storms.
+- **Retries.** AWS's guidance (Marc Brooker, *Exponential Backoff and Jitter*) shows that "full jitter" (a random delay between 0 and the capped exponential) spreads retries best. Google's SRE book recommends a retry budget per client, such as at most 10% extra load from retries, because unbounded retries turn a partial outage into a total one.
+- **Circuit breakers** (Hystrix, now in maintenance; Resilience4j; Envoy outlier detection) stop calling a failing dependency for a cool-down period and then probe it.
+- **Chaos engineering.** Netflix's Chaos Monkey and later fault-injection services (AWS FIS, Azure Chaos Studio) test recovery by killing instances and injecting latency in production-like environments.
+- **Recovery objectives.** Disaster-recovery plans state an RTO (how long recovery may take) and an RPO (how much recent data may be lost). Restarting an actor is fast, but its RPO is whatever its persisted state guarantees.
+
+Atto's supervisors follow the OTP model, with restart intensity as an explicit, typed policy. Supervisor CONTROL messages travel separately from DATA messages, so a flooded mailbox cannot delay a restart. The supervisor/child boundary is an explicit state machine with shared test vectors (atto-common-source #517).
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

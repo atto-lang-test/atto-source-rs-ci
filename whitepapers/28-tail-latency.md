@@ -27,6 +27,14 @@ Combine admission control, predictable reclamation, bounded queues and cooperati
 
 Consider a service with short lookups and occasional expensive reports. If both use one FIFO executor, a report can delay many otherwise fast lookups. Isolating report computation may help if snapshots or ownership transfer preserve correctness. A bounded report queue and explicit rejection policy are part of the experiment, not an afterthought.
 
+## What is known about tail latency in production
+
+- **Fan-out amplifies the tail.** Dean and Barroso, *The Tail at Scale* (CACM 2013), show that if each server is slow 1% of the time, a request that waits for 100 servers is slow 63% of the time (1 − 0.99¹⁰⁰). Their remedies are hedged requests (send a second copy after the 95th-percentile delay), tied requests and micro-partitioning.
+- **Coordinated omission.** A load generator that waits for each response before sending the next one stops sending while the system stalls, so the stall is under-recorded. Gil Tene's wrk2 and HdrHistogram correct for this by measuring from each request's intended send time.
+- **Little's law** (L = λW) ties concurrency, throughput and latency together. At 10,000 requests per second and 5 ms mean latency, 50 requests are in flight on average. A bounded queue therefore also bounds latency.
+- **Real-time Linux.** The PREEMPT_RT patches were merged into mainline Linux 6.12 (November 2024). They make most kernel code preemptible, which bounds scheduling latency, but they do not make application code real-time.
+- **Head-of-line blocking** appears at every layer: one slow message in a FIFO mailbox, one lost packet on a TCP connection carrying several HTTP/2 streams, or one long turn on an actor's thread.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

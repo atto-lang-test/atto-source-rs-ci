@@ -80,6 +80,22 @@ The objective is not to stop testing. It is to make incorrect behavior harder to
 
 An inventory service is designed so an accepted reservation cannot make available stock negative. A typed command, ownership boundary and checked arithmetic can restrict invalid transitions. A state-machine model explores reserve, release and retry interactions. Guest-level and persistence tests then check whether the implementation matches those assumptions; no single layer proves the complete system.
 
+## How correct-by-construction methods are used in industry
+
+- **The B method** was used to build the safety-critical software of the driverless Paris Métro Line 14 (Météor, 1998). The specification was refined into proven code, and the line is widely cited as having had no faults found in the proven code after it entered service.
+- **SPARK** (a provable subset of Ada) is used in avionics, rail and security products. Its tools prove the absence of run-time errors (overflow, out-of-bounds access, division by zero) and can prove functional properties.
+- **TLA+ at Amazon.** Newcombe et al., *How Amazon Web Services Uses Formal Methods* (CACM 2015), report that model checking found subtle design bugs in DynamoDB, S3 and other services, which testing had missed.
+- **Verified programming languages.** Dafny (used at AWS, including for the Cedar authorization language), F* (used for HACL*, the verified cryptography now in Firefox and the Linux kernel) and Verus (verified Rust) prove code against specifications as it is written.
+
+These projects share one pattern: they choose a small, critical part, write a precise specification, and keep the proof checked as the code changes.
+
+## Current Atto evidence
+
+- CBC21 (verified hot upgrade) is specified in atto-spec #680 with an SMT model. The conformance registry HU01–HU16 is in atto-platform-conformance #1863. The compile-time state-upgrade check is merged on LLVM, Java, .NET, Rust and Cranelift, and the five give the same verdicts on shared fixtures.
+- The native-heap migration budget (HU14) is enforced at runtime on LLVM (llvm #2254).
+- The conformance cache tools were ported from Python to Rust (conformance #1895).
+- None of this is a proof of the whole compiler. Each item is labelled TESTED, RUNTIME_ENFORCED, UNSUPPORTED or NOT_EXECUTED in the evidence files.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

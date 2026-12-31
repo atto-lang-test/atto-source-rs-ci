@@ -27,6 +27,14 @@ Prefer node-local allocation, affinity-aware queues and bounded migration; permi
 
 Partition a sensor stream by key and initialize each actor's hot window on its intended node. A dominant sensor can saturate one node while other workers idle. Rebalancing must account for migration of scheduling ownership and the actual location of memory pages. Moving a worker does not necessarily move the pages it accesses.
 
+## How NUMA placement works on real systems
+
+- **First touch.** Linux places a page on the NUMA node of the CPU that first writes it, by default. A buffer initialised by one thread and then used by threads on another socket ends up remote. `numactl --membind`/`--interleave` and `mbind`/`set_mempolicy` override this.
+- **Automatic NUMA balancing** (`kernel.numa_balancing`) unmaps pages periodically to see which node uses them, then migrates pages or tasks. It helps unpinned workloads and adds overhead. Latency-sensitive services often disable it and pin explicitly.
+- **Kubernetes** places pods with the CPU Manager (`static` policy gives exclusive cores to Guaranteed pods) and the Topology Manager (`single-numa-node` aligns CPUs, memory and devices on one node).
+- **Runtimes.** The JVM's `-XX:+UseNUMA` makes the Parallel and G1 collectors allocate young-generation memory on the allocating thread's node. Seastar (ScyllaDB) runs one pinned thread per core, each with its own memory, and shares nothing between cores. DPDK allocates packet buffers per NUMA socket. The Go scheduler and Tokio do not take NUMA into account.
+- **SMT siblings** share a core's L1 and L2 caches and execution units. Pinning two busy threads to sibling hyperthreads can be slower than one thread per physical core.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

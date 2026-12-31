@@ -27,6 +27,14 @@ Define logical field semantics independently of physical layout; preserve alignm
 
 Consider a particle system with position, velocity, mass and ID. A simulation step touches positions and velocities, but a lookup by ID retrieves an entire particle. These operations favor different layouts. A tile of sixteen particles is an illustrative option, not a universal optimum; the correct width depends on the target and measured workload.
 
+## How data-oriented layouts are used in practice
+
+- **Entity Component Systems.** Unity DOTS, Bevy and EnTT store each component type in its own dense array, or group entities with the same component set into *archetypes* (chunks). Systems iterate over just the arrays they need, which is a structure-of-arrays (SoA) layout chosen for cache and SIMD use.
+- **Apache Arrow** stores each column as a contiguous buffer with a separate validity bitmap, and recommends 64-byte alignment and padding so SIMD loops need no tail handling. Arrow buffers can be shared between processes and languages without copying.
+- **AoSoA** (array of structures of arrays) groups a fixed number of elements, such as 8 or 16, per block so that one block fills SIMD lanes. Intel's ISPC compiler and the Cabana particle library use this layout.
+- **Zig's `std.MultiArrayList`** turns a struct type into one array per field at compile time while keeping element-style access. It is a language-level precedent for the layout annotation this paper proposes.
+- **Floating-point order matters.** Vectorising a reduction changes the order of additions. Compilers only do that under fast-math flags (`-ffast-math`, `-fassociative-math`), because the results differ in the last bits. A layout change that keeps results bit-identical must not reorder floating-point reductions.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

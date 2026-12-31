@@ -27,6 +27,15 @@ Combine ownership transfer, lexical destruction and bounded regions; delay recla
 
 A request opens a file, allocates a buffer and starts an asynchronous read. If cancellation races with completion, the buffer must remain alive until the I/O system ends its access. If the result is transferred to a receiver, the sender may close its own file but must not free the receiver's buffer. Deterministic eligibility for release is not a promise of a fixed release duration.
 
+## How other runtimes reclaim memory deterministically
+
+- **Rust** frees values when their owner goes out of scope (`Drop`). Freeing a long linked list by recursive drop can overflow the stack, so such types implement `Drop` with a loop.
+- **Swift and Objective-C** use automatic reference counting (ARC). Every copy of a reference updates a count, cycles leak unless broken with `weak` or `unowned` references, and the compiler removes redundant count operations.
+- **Koka and Lean 4** use Perceus-style reference counting, a compile-time analysis that reuses a uniquely owned cell in place, so many functional updates allocate nothing.
+- **Region allocation** frees everything in one step. Examples are arenas in compilers, per-request pools in Apache (APR) and nginx, and MLKit's inferred regions. It is cheap, but objects cannot outlive their region.
+- **Asynchronous I/O complicates ownership.** With `io_uring`, the kernel holds a buffer until the operation completes, even if the request is cancelled. Rust libraries such as tokio-uring and glommio therefore take ownership of the buffer for the duration of the operation and hand it back with the result.
+- **Process exit is the coarsest region.** Many short-lived programs deliberately skip freeing memory at exit. Atto's actor heaps apply the same idea to one actor: when it stops, its whole heap is released at once.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

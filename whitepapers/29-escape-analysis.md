@@ -27,6 +27,16 @@ Track escape through returns, captures, calls, actor sends and suspension. Alloc
 
 A function constructs a pair and immediately consumes both fields. Scalar replacement may retain only the fields when identity and destruction are not observable. Returning the pair, passing it to another actor, or capturing a field in an asynchronous callback changes its lifetime requirements. Allocation elimination must preserve initialization and cleanup effects.
 
+## How other compilers eliminate allocations
+
+- **HotSpot C2** performs escape analysis with scalar replacement (on by default since JDK 6u23). An object that never escapes a compiled method is replaced by its fields in registers. The decision depends on inlining, so it can change between runs and JVM versions.
+- **GraalVM** uses *partial* escape analysis (Stadler et al., CGO 2014). It can remove an allocation on the paths where the object does not escape and allocate it only on the path where it does.
+- **Go** decides at compile time whether each value lives on the stack or the heap. `go build -gcflags=-m` prints the decisions, which makes them reviewable, but they can change between compiler versions.
+- **.NET** began stack-allocating some objects that do not escape (notably boxed values) in .NET 9, and extended this to small arrays and delegates in .NET 10.
+- **LLVM** runs SROA (scalar replacement of aggregates) on stack slots. C++14 allows a compiler to merge or remove `new`/`delete` pairs, and Clang does so.
+
+All of these are optimisations. If the analysis fails, the program still runs but allocates. Atto's design makes the no-allocation property something the compiler checks and reports rather than a hidden optimisation.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

@@ -27,6 +27,16 @@ Define target-specific alignment, padding, layout and ABI; permit inline storage
 
 A telemetry record containing a timestamp, sensor ID and integer reading may be represented contiguously. A batch can move by transferring ownership of its buffer when the receiving domain permits it. Adding a variable-length label changes the layout problem: it needs a separate allocation, offset or validated representation. A native pointer is not a portable wire value.
 
+## How other languages flatten values
+
+- **Field order and padding.** C and C++ lay fields out in declaration order with padding for alignment. Rust's default `repr(Rust)` is free to reorder fields to reduce padding, and `#[repr(C)]` fixes the C order for FFI.
+- **C# structs** are value types stored inline in arrays and other objects. `Span<T>` and `ref struct` give bounds-checked views of memory without copying or allocating.
+- **Java's Project Valhalla** adds value classes, which have no identity and can be flattened into arrays and fields. JEP 401 (value classes and objects) is in preview in early-access builds; flattening is a JVM optimisation, not a guaranteed layout.
+- **Zero-copy formats.** FlatBuffers and Cap'n Proto let a reader access fields directly in the received bytes. Both bound the work done on untrusted input: Cap'n Proto's default reader limits are 64 MiB of traversal and a nesting depth of 64, and FlatBuffers has a verifier with depth and table limits. rkyv does the same for Rust types, with an optional validation pass (`bytecheck`).
+- **Apache Arrow** fixes a columnar layout that several languages share without copying ([Paper 24](24-data-oriented-layouts.html)).
+
+The lesson is that zero-copy access to bytes that come from outside the process must go through a validator with explicit limits.
+
 ## Design requirements
 
 | Area | Requirement | Failure it prevents | How to test |

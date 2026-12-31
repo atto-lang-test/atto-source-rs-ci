@@ -39,7 +39,7 @@ What runs today, in a single process:
 | .NET | Code route over adopt/migrate; canary cohorts; hot upgrade between `.atto` actor versions linked ahead of time; automatic canary controller; operation receipts | net #1263, #1265, #1273, #1276, #1350, #1351 |
 | Rust, Cranelift | Compile-time upgrade check only (rs #2453; Cranelift #1204, library only). No live upgrade. General actor lowering is in draft (cranelift #1205, llvm #2665) | — |
 
-The compiler-side check (CBC21, atto-spec #680) compares the old and new state manifests before anything is staged. It is merged on LLVM (#2508), Java (#3953), .NET (#1349), Rust and Cranelift, and the five give the same verdicts on shared fixtures. Some changes are refused at staging: a new field that only the candidate's `on_start` would assign is one. Upgrades that change the state layout are promote-all or abort-before-routing (status 9, `ROLLBACK_UNAVAILABLE`), with no partial canary, because rolling back would need a reverse migrator.
+The compiler-side check (CBC21, atto-spec #680) compares the old and new state manifests before anything is staged. It is merged on LLVM (#2508), Java (#3953), .NET (#1349), Rust (#2453) and Cranelift (#1204, library only). LLVM, Java and Rust give the same verdicts on a shared set of test changes. .NET and Cranelift have each been checked against their own runtime. Some changes are refused at staging: a new field that only the candidate's `on_start` would assign is one (LLVM #2671, Java #4097). Upgrades that change the state layout are promote-all or abort-before-routing (status 9, `ROLLBACK_UNAVAILABLE`), with no partial canary, because rolling back would need a reverse migrator.
 
 Not implemented yet:
 
@@ -209,7 +209,7 @@ Each Atto backend uses a different loading mechanism, and not all of them can su
 |---|---|---|
 | Java (JVM) | One class loader per artifact | Unloading depends on the loader becoming unreachable |
 | .NET (JIT) | One collectible `AssemblyLoadContext` per artifact | Unloading is cooperative and easily blocked |
-| .NET NativeAOT | Not supported | Cannot load new code; use an ordinary release |
+| .NET NativeAOT | Switch between actor versions linked into the binary ahead of time (net #1276, tested in #1354) | Cannot load new code, so a version not in the binary needs an ordinary release |
 | LLVM (native) | `dlopen` of a position-independent artifact with private symbols, only after its SHA-256 matches the expected digest (llvm #2664) | Unsafe to `dlclose` while a lease or frame references its code; retained by default |
 | Wasm | New module instance with explicit imports | Easiest isolation; memory is per instance, so state crossing instances is copied |
 | Static embedded / hard real-time | Not supported | No dynamic code loading; ship prelinked alternatives or reflash |

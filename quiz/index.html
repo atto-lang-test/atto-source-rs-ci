@@ -39,6 +39,14 @@
         <summary>Explain the answer</summary>
         <p id="explanation"></p>
         <ul class="paths" id="text-diagram" aria-label="Completed paths"></ul>
+        <figure id="tenant-process" class="concept-map" hidden>
+          <figcaption>One operating-system process</figcaption>
+          <div class="orders-node"><strong>One OresVM</strong></div>
+          <div class="actor-pair">
+            <div><strong>TenantVM A</strong><small>Store A can read only A’s orders</small></div>
+            <div><strong>TenantVM B</strong><small>Store B can read only B’s orders</small></div>
+          </div>
+        </figure>
         <figure id="spawn-map" class="concept-map" hidden>
  <figcaption>Who supervises whom?</figcaption>
  <div class="orders-node"><strong>Orders supervisor</strong><small>Applies the restart policy for both actors</small></div>

@@ -91,6 +91,13 @@ const questions = [
     ],
     hint: "Who needs permission to change the count, and who only needs to know the result?",
     explanation: "If the count starts at 4, a client can ask for an increment and receive 5. Only the counter actor writes its state. The client gets the result without gaining access to the actor’s memory.",
+    marbles: {
+      title: "One increment, one reply",
+      lanes: [
+        ["Client", "Ask", "", "Get 5"],
+        ["Counter", "4", "Add 1", "Send 5"]
+      ]
+    },
     diagram: `- **Client** → _sends increment_ → counter mailbox
 - **Counter** → _adds one to 4_ → private count of 5
 - **Counter** → _replies with 5_ → client receives a value`
@@ -225,6 +232,14 @@ const questions = [
     ],
     hint: "If Checkout needs to do something else right away, which method lets it find out immediately whether the order was accepted?",
     explanation: "A full channel puts backpressure on the sender. With send_async, the sending task can wait for space while its worker thread runs other tasks. With try_send, the full channel rejects the order immediately. Checkout still owns that order and decides whether to retry. Neither method removes an existing order to make room.",
+    marbles: {
+      title: "Two ways to send when the channel is full",
+      lanes: [
+        ["Channel", "Full", "Slot free", ""],
+        ["Wait", "Pause", "", "Send"],
+        ["Try once", "Full error", "", ""]
+      ]
+    },
     diagram: `- **send_async** → _all 10 slots full_ → task can wait for space
 - **try_send** → _all 10 slots full_ → Checkout gets Full and keeps the order`
   },
@@ -284,13 +299,27 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A define serial actor handler suspends. What still holds under the scheduling proposal?",
-    correct: ["The next DATA receive must wait", "At most one carrier thread runs this actor at a time"],
-    alternatives: ["The suspended handler keeps its worker thread busy", "A second receive may start on that same worker thread"],
-    hint: "Keep two counts while the handler waits. How many receives are live, and how many worker threads are occupied?",
-    explanation: "Suspension frees execution capacity. The live receive keeps its slot until completion, though eligible child tasks can interleave.",
-    diagram: `- **Handler** → _await I/O_ → worker thread released
-- **Receive slot** → _during await_ → still occupied`,
+    prompt: "Counter is declared with define serial actor. Its Increment handler pauses while saving the count to a database. A GetCount message arrives in Counter’s mailbox. What happens while Increment is paused?",
+    correct: [
+      "GetCount stays in Counter’s mailbox until the Increment handler finishes",
+      "The runtime can use the freed worker thread to run another actor’s code"
+    ],
+    alternatives: [
+      "Counter starts handling GetCount on a second worker thread",
+      "The worker thread must sit idle until the database replies"
+    ],
+    hint: "The database is still saving the count. Has Increment finished, or has it only stopped using the worker thread for now?",
+    explanation: "A serial actor can have only one unfinished message handler. Pausing Increment frees the worker thread, but Counter is still handling Increment. When the database operation completes, the runtime resumes that same handler. Only after it finishes can Counter start the next DATA receive*.\n\n* A DATA receive is one call to a handler for an application message such as GetCount. The message can arrive in the mailbox before that call starts.",
+    marbles: {
+      title: "GetCount arrives while Increment is paused",
+      lanes: [
+        ["Increment", "Pause", "Resume", "Finish", ""],
+        ["GetCount", "Queued", "Wait", "Wait", "Start"]
+      ]
+    },
+    diagram: `- **Increment pauses** → _release the worker thread_ → another actor can run
+- **GetCount arrives** → _Increment is unfinished_ → GetCount stays queued
+- **Increment finishes** → _Counter is ready_ → GetCount can start`,
     figure: "actor"
   },
   {
@@ -308,6 +337,14 @@ const questions = [
     ],
     hint: "Three handlers are waiting for network replies while two run on separate CPU cores. How many have started but haven’t finished? How many are executing instructions right now?",
     explanation: "Concurrency counts overlapping work. A handler that pauses for I/O frees its worker thread but still counts toward the actor’s limit on unfinished messages. For an ordinary actor, parallel execution is capped by the smaller of its receive limit and the number of eligible worker threads in its own thread-pool. Available CPU cores, ready work and runtime budgets can reduce that further. A serial actor must finish the current message before starting another, regardless of thread-pool size.\n\n* Parallel execution means two or more handlers execute instructions at the same instant on different CPU cores. One worker thread can switch between several unfinished handlers, but it can execute only one at a time.",
+    marbles: {
+      title: "Five unfinished messages on two threads",
+      lanes: [
+        ["Thread 1", "Run A", "Run C", "Run E"],
+        ["Thread 2", "Run B", "Run D", "Run D"],
+        ["Paused", "", "A, B", "A, B, C"]
+      ]
+    },
     diagram: `- **Ordinary actor** → _three paused and two executing_ → five in progress, two in parallel
 - **Larger thread-pool** → _eight threads but five receive slots_ → at most five in parallel
 - **Serial actor** → _one handler paused_ → one in progress, none executing`,
@@ -328,6 +365,13 @@ const questions = [
     alternatives: ["It must yield at least once", "It must return a pending task even on a cache hit"],
     hint: "When is the value already available, and when might the function have to wait?",
     explanation: "The suspends fnc declaration tells callers that a call may pause. The same function can return immediately for a cached item and pause on the next call while it fetches a different item.",
+    marbles: {
+      title: "Two calls to the same function",
+      lanes: [
+        ["Cache hit", "Look up", "Return", "", ""],
+        ["Cache miss", "Look up", "Wait", "Reply", "Return"]
+      ]
+    },
     diagram: `- **Cache hit** → _value ready_ → return now
 - **Cache miss** → _pending I/O_ → may suspend`
   },
@@ -369,6 +413,13 @@ const questions = [
     alternatives: ["Assign the cart a new actor ID on Host B, such as Cart-99, so callers must switch to that ID to update the cart"],
     hint: "The checkout actor knows the cart as Cart-42. What should it need to know about the move?",
     explanation: "Cart-42 identifies the actor. Host A and Host B are places it can run. After migration, checkout still addresses Cart-42, and only Host B can update it. Cart-99 would identify a different actor, even if it started with exactly the same items.",
+    marbles: {
+      title: "Cart-42 changes hosts once",
+      lanes: [
+        ["Host A", "Update", "Stop", "", ""],
+        ["Host B", "", "", "Take over", "Update"]
+      ]
+    },
     diagram: `- **Before the move** → _update Cart-42_ → Host A handles it
 - **After the move** → _update Cart-42_ → Host B handles it
 - **Old host** → _tries to write after handoff_ → update rejected`
@@ -380,18 +431,26 @@ const questions = [
     alternatives: ["Compare the actor’s logical name", "Compare the sender’s current thread"],
     hint: "Which identifier changes on restart?",
     explanation: "The actor can keep its name after a restart. The runtime rejects the old reply because generation 7 does not match generation 8.\n\n* An incarnation is one running instance of an actor, from startup until it stops. Restarting the actor creates a new incarnation with a new generation number.",
+    marbles: {
+      title: "A late reply after a restart",
+      lanes: [
+        ["Actor", "Gen 7", "Restart", "Gen 8"],
+        ["Reply", "Sent", "", "Rejected"]
+      ]
+    },
     diagram: `- **Reply** → _generation 7_ → stale
 - **Live actor** → _generation 8_ → reject old reply`
   },
   {
     level: "Easy",
-    prompt: "Two tenants need separate grants but policy permits co-hosting. Which placement meets that requirement in one process?",
+    prompt: "Two stores run in one operating-system process. Each store may read only its own orders. How can Atto keep their permissions separate?",
     correct: ["Two TenantVMs under one OresVM"],
     alternatives: ["Two actors using one tenant grant set", "Two thread-pools using one tenant identity"],
-    hint: "Which boundary carries a tenant’s permissions?",
-    explanation: "A TenantVM is a logical authority boundary. A host can use separate processes when stronger isolation is required.",
-    diagram: `- **Process** → _TenantVM A_ → grants A
-- **Process** → _TenantVM B_ → grants B`
+    hint: "When a store asks to read an orders file, which identity should the host check?",
+    explanation: "One OresVM runs both stores in the same operating-system process. Each store gets its own TenantVM, which identifies the tenant and its permissions. When either store asks to read Store A’s orders, the host checks the requesting tenant’s permissions.",
+    diagram: `- **Store A** → _read A’s orders_ → allowed
+- **Store B** → _read A’s orders_ → denied`,
+    graphic: "tenant-process"
   },
   {
     level: "Easy",
@@ -488,13 +547,27 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which workloads benefit directly from a long-lived actor’s identity and mailbox?",
-    correct: ["A chat room tracking members", "A device session processing commands"],
-    alternatives: ["A pure unit conversion with no saved history", "A one-off checksum of immutable bytes"],
-    hint: "Which operation needs to remember earlier messages?",
-    explanation: "Rooms and sessions keep state across requests. A pure conversion or checksum needs no persistent address.",
-    diagram: `- **Room** → _member joins_ → updated roster
-- **Next message** → _consult roster_ → route to members`
+    prompt: "An Atto auction app gives each live auction its own actor. Bidders send messages to that actor’s mailbox. Which jobs are stateful* because they need information from earlier messages?",
+    correct: [
+      "Decide whether a new $45 bid beats the highest bid received so far",
+      "When the auction closes, notify the bidder who placed the winning bid"
+    ],
+    alternatives: [
+      "Convert a bid of 4,500 cents to dollars",
+      "Check whether the bid amount in the current message is positive"
+    ],
+    hint: "Imagine two auctions both receive a $45 bid. Could one accept it and the other reject it? Would converting $45 to cents ever depend on earlier bids?",
+    explanation: "Each auction has a stable actor identity, so bids for the same auction reach the same mailbox. The actor remembers the highest bid and who made it. After Mia bids $50, Pat’s $45 bid loses. In a different auction with a high bid of $40, Pat would take the lead. A stateless function can convert either bid to cents using just its input.\n\n* Stateful work depends on information kept between requests. Stateless work needs only the inputs supplied for the current request.",
+    marbles: {
+      title: "Who leads after each bid?",
+      lanes: [
+        ["New bid", "Jo $40", "Mia $50", "Pat $45"],
+        ["Leader", "Jo", "Mia", "Mia"],
+        ["High bid", "$40", "$50", "$50"]
+      ]
+    },
+    diagram: `- **Stateful** → _compare $45 with the current high bid_ → result depends on earlier bids
+- **Stateless** → _convert 4,500 cents to dollars_ → always $45`
   },
   {
     level: "Advanced",
@@ -907,6 +980,13 @@ const questions = [
     alternatives: ["The operating system ID of worker thread A", "The thread-local storage of worker thread A"],
     hint: "Which information belongs to the computation itself?",
     explanation: "The task keeps its local variables and its place in the code. A task can resume on a different carrier thread.",
+    marbles: {
+      title: "One task resumes on a different thread",
+      lanes: [
+        ["Thread A", "Run", "Pause", ""],
+        ["Thread B", "", "", "Resume"]
+      ]
+    },
     diagram: `- **Worker thread A** → _save locals_ → continuation
 - **Worker thread B** → _restore locals_ → same task`
   },
@@ -967,6 +1047,13 @@ const questions = [
     alternatives: ["Discard accepted values immediately", "Keep admitting new sends until the buffer fills"],
     hint: "Distinguish accepted data from a new send.",
     explanation: "Closing stops new admission. Existing values and waiters still need defined outcomes.",
+    marbles: {
+      title: "Two accepted values survive closure",
+      lanes: [
+        ["Channel", "A, B", "Close", "", ""],
+        ["Receiver", "", "", "Get A", "Get B"]
+      ]
+    },
     diagram: `- **Accepted items** → _close_ → drain queue
 - **New send** → _closed channel_ → reject`
   },
@@ -1252,6 +1339,14 @@ const questions = [
     ],
     hint: "If Cart is already handling as many messages as it’s allowed to, where does the next message wait?",
     explanation: "Delivery puts AddItem in Cart’s mailbox. The message can wait there while Cart is busy. Once Cart can handle another message and a worker thread is available, OresVM schedules the existing code to process AddItem. The compiler already checked the source types and built the handler before the program started.",
+    marbles: {
+      title: "Delivery happens before execution",
+      lanes: [
+        ["Mailbox", "Arrive", "Wait", "", ""],
+        ["Runtime", "", "", "Schedule", ""],
+        ["Handler", "", "", "", "Start"]
+      ]
+    },
     diagram: `- **Delivery** → _queue AddItem_ → message waits in Cart’s mailbox
 - **OresVM** → _check Cart’s limits_ → keep waiting or schedule work
 - **Worker thread** → _run Cart’s receive handler_ → process AddItem`
@@ -1263,6 +1358,14 @@ const questions = [
     alternatives: ["In thread-local storage tied to the original worker thread", "In the next message in Checkout’s mailbox"],
     hint: "What if the runtime resumes the Checkout task on a different worker thread?",
     explanation: "The paused task keeps its local values, such as the order ID, and its place in the code. Together they form its continuation. A worker thread runs the task, but the saved state belongs to the task. That lets another eligible worker thread resume Checkout when the payment reply arrives.\n\n* A task’s logical call stack tracks its unfinished function calls, their local variables and where each call should return.",
+    marbles: {
+      title: "Checkout keeps its place while another task runs",
+      lanes: [
+        ["Thread 1", "Checkout", "Other task", "Other task"],
+        ["Thread 2", "", "", "Checkout"],
+        ["Payment", "Request", "", "Reply"]
+      ]
+    },
     diagram: `- **Checkout task** → _pauses for payment_ → keeps order ID and next step
 - **Worker thread 1** → _runs another task_ → Checkout remains paused
 - **Worker thread 2** → _resumes Checkout after reply_ → continues with the saved order ID`
@@ -1298,6 +1401,13 @@ const questions = [
     ],
     hint: "If AddItem pauses for a database reply, has Cart finished handling that message?",
     explanation: "Cart is the same actor throughout. The two worker threads belong to the runtime’s thread-pool. No child actors are created. A serial actor handles one message at a time, so RemoveItem waits even while AddItem is paused. Once AddItem finishes, either eligible thread can run the next handler. Requiring the same thread every time is a separate rule called thread pinning.",
+    marbles: {
+      title: "Two threads, one serial Cart",
+      lanes: [
+        ["Thread 1", "Add", "Finish", "", ""],
+        ["Thread 2", "", "", "Remove", "Finish"]
+      ]
+    },
     diagram: `- **Cart on thread 1** → _starts AddItem_ → RemoveItem stays queued
 - **Cart waits for a reply** → _AddItem is unfinished_ → RemoveItem still waits
 - **Cart finishes AddItem** → _runtime selects thread 2_ → same Cart starts RemoveItem`,
@@ -1324,6 +1434,14 @@ const questions = [
     alternatives: ["Keep the carrier thread in a loop checking the socket until data arrives"],
     hint: "The handler needs the data. Does the thread running it have to wait too?",
     explanation: "Suppose the handler is waiting for a reply about order 42. The runtime saves the order ID and where to continue in the code. That saved state is called a continuation. The carrier thread can run another task in the meantime. When the socket is ready, the handler can pick up where it left off.",
+    marbles: {
+      title: "The thread stays useful during a socket wait",
+      lanes: [
+        ["Handler", "Read", "Pause", "", "Resume"],
+        ["Thread", "Read", "Other task", "Other task", "Read"],
+        ["Socket", "", "Empty", "Ready", ""]
+      ]
+    },
     diagram: `- **No data yet** → _pause the handler_ → carrier thread available
 - **Socket ready** → _confirm the pending read_ → resume the handler`,
     example: `| Socket read | Handler | Carrier thread |
@@ -1445,6 +1563,13 @@ const questions = [
     alternatives: ["A fresh random ID for every retry", "The current queue position"],
     hint: "What information survives both retry and restart?",
     explanation: "Retries must retain the same identity. A durable completion record lets the receiver distinguish a replay from new work.",
+    marbles: {
+      title: "A retry keeps the same request ID",
+      lanes: [
+        ["Request", "ID 42", "", "ID 42"],
+        ["Receiver", "Save", "Ack lost", "Skip retry"]
+      ]
+    },
     diagram: `- **First delivery** → _record ID 42_ → completed
 - **Retry** → _look up ID 42_ → already handled`
   },
@@ -2228,6 +2353,39 @@ function renderDiagram(id, markdown, reveal) {
   }
 }
 
+// Each lane starts with its label. Empty strings keep time aligned across lanes.
+function renderMarbles(marbles) {
+  $("marble-diagram")?.remove();
+  if (!marbles) return;
+  const table = document.createElement("table");
+  table.id = "marble-diagram";
+  table.createCaption().textContent = marbles.title;
+  const header = table.createTHead().insertRow();
+  marbles.lanes[0].forEach((_, step) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = step ? String(step) : "Time →";
+    header.append(th);
+  });
+  const body = table.createTBody();
+  for (const [label, ...events] of marbles.lanes) {
+    const row = body.insertRow();
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = label;
+    row.append(th);
+    for (const event of events) {
+      const cell = row.insertCell();
+      if (event) {
+        const mark = document.createElement("span");
+        mark.textContent = event;
+        cell.append(mark);
+      }
+    }
+  }
+  $("explanation").after(table);
+}
+
 function renderMarkdownDiagram(markdown){
  const pre=$("text-diagram");
  $("placement-tables")?.remove();
@@ -2298,9 +2456,10 @@ function show() {
   $("hint-box").open = state.hint;
   $("actor-diagram").hidden = figure !== "actor";
   $("rebind-diagram").hidden = figure !== "rebind";
-  for (const id of ["tenant-security-diagram", "pillar-map", "spawn-map"]) {
+  for (const id of ["tenant-security-diagram", "pillar-map", "spawn-map", "tenant-process"]) {
     $(id).hidden = questions[i].graphic !== id;
   }
+  renderMarbles(null);
   renderMarkdownDiagram(null);
   $("explanation").replaceChildren();
   $("text-diagram").replaceChildren();
@@ -2358,6 +2517,7 @@ function renderFeedback() {
   }
   formatCode($("explanation"), explanation);
   renderDiagram("text-diagram", diagram, true);
+  renderMarbles(questions[i].marbles);
   renderMarkdownDiagram(questions[i].example);
   $("bar").value = [...history.values()].filter(s => s.graded).length;
   $("check").disabled = true;

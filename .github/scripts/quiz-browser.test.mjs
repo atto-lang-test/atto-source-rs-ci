@@ -26,6 +26,7 @@ try {
  check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  check(questions.filter(q=>q.correct.length>1).length>=100,'multiple-answer coverage');
+ check(questions.filter(q=>q.marbles).length>=15,'marble diagram coverage');
  check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
  for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3],
   ['A server checks 100 delivery prices',2],['Checkout starts a task to save a receipt',2],
@@ -65,6 +66,7 @@ try {
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
   const q=questions[n], choices=[...q.correct,...q.alternatives];
   check($('explanation-box').hidden&&!$('text-diagram').children.length,'solution hidden before grading');
+  check(!$('marble-diagram'),'timeline hidden until grading');
   checkPaths('hint-diagram',q,false);
   if(q.correct.length===1){
    const answer=q.correct[0].toLowerCase();
@@ -91,7 +93,22 @@ try {
   $('explanation-box').open=true;
   check($('explanation').textContent===q.explanation,'explanation matches question');
   checkPaths('text-diagram',q,true);
+  const timeline=$('marble-diagram');
+  check(!!timeline===!!q.marbles,'timeline visibility');
+  if(timeline){
+    check(timeline.caption.textContent===q.marbles.title,'timeline caption');
+    const lanes=[...timeline.tBodies[0].rows];
+    check(lanes.length===q.marbles.lanes.length,'timeline lane count');
+    lanes.forEach((lane,index)=>{
+      check(lane.cells.length===timeline.tHead.rows[0].cells.length,'aligned time steps');
+      check(JSON.stringify([...lane.cells].map(c=>c.textContent))===JSON.stringify(q.marbles.lanes[index]),'timeline events');
+      check(lane.querySelectorAll('span').length===q.marbles.lanes[index].slice(1).filter(Boolean).length,'one marble per event');
+    });
+    check(timeline.scrollWidth<=timeline.clientWidth+1,'timeline fits '+q.prompt);
+  }
   check($('difficulty').querySelector('.level-'+q.level.toLowerCase()),'level styling');
+  check($('tenant-process').hidden===(q.graphic!=='tenant-process'),'single process diagram visibility');
+  if(q.graphic==='tenant-process')check(document.querySelectorAll('#tenant-process .actor-pair > div').length===2,'two tenants inside one process');
   if(q.graphic)check(!$(q.graphic).hidden,'supplementary graphic');
   check(!!$('placement-tables')===!!q.example?.startsWith('| '),'table visibility');
   if($('placement-tables')){
@@ -148,7 +165,7 @@ try {
  document.body.dataset.quizTest='PASS';
 }catch(e){document.body.dataset.quizTest='FAIL';document.body.append(document.createTextNode(e.stack));}
 `;
-for(const width of [500,1100])test('Chromium completes quiz, diagrams, scoring and restart at '+width+'px',async t=>{
+for(const width of [360,500,1100])test('Chromium completes quiz, diagrams, scoring and restart at '+width+'px',async t=>{
  const files=new Map();
  for(const [path,type] of [['quiz/index.html','text/html'],['quiz/quiz.js','text/javascript'],['quiz/quiz.css','text/css'],['quiz/actor-execution.svg','image/svg+xml'],['quiz/tenant-security.svg','image/svg+xml'],['quiz/rebind.svg','image/svg+xml'],['assets/site.css','text/css']]){
   let bytes=await readFile(join(root,path));

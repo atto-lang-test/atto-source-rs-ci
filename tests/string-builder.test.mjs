@@ -17,6 +17,7 @@ function project(body) {
     .replace(/(?:private )?(?:let mut|val) (?:int|byte_region\.ByteRegion) /g, 'let ')
     .replace(/(?:borrow!? (?:mut )?|take! |\b(?:bool|int|Utf8Source|Utf8Decoder|String|byte_region\.ByteRegion) (?=\w))/g, '')
     .replace(/\b(?:unicode|byte_bounds|string_growth|byte_region)\./g, '')
+    .replace(/\bset (\w+) <- /g, '$1 = ')
     .replace(/\bself\b/g, 'this')
     .replace(/\b(if|while) (.*?) (?:then|do)\b/g, '$1 ($2) {')
     .replace(/\b(fi|done)\b/g, '}')
@@ -148,7 +149,7 @@ test('bounded and exact growth, shrink and direct decimal formatting', () => {
 test('hosted adapter checks capacity before staging and exports only committed bytes', () => {
   const adapter = source('std/string_builder').replace(/^import .*$/gm, '')
     .replaceAll('buffer.ByteBuffer', 'byte_region.ByteRegion')
-    .replaceAll('StringBuilder ', '').replaceAll(' throws Error', '');
+    .replaceAll('string_builder.', '').replaceAll('StringBuilder ', '').replaceAll(' throws Error', '');
   const api = runInNewContext(project(source('core/byte_bounds') + adapter +
     '\n({write_buffer,append_buffer})'), {ByteRegion});
   const b = new Builder(0, 2);

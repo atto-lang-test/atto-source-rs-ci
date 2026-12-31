@@ -5,9 +5,9 @@ define pub class SmallAsciiBuilder as
   private let mut int used = 0;
 
   pub append(mut self)(int octet): bool {
-    if octet < 0 then return false; fi
-    if octet > 127 then return false; fi
-    if self.used >= 7 then return false; fi
+    if octet < 0 do return false; fi
+    if octet > 127 do return false; fi
+    if self.used >= 7 do return false; fi
     self.bits = self.bits * 256 + octet;
     self.used = self.used + 1;
     return true;
@@ -22,13 +22,13 @@ define pub class SmallAsciiBuilder as
 
   // -1 is outside the ASCII range. A successful read can return zero.
   pub byte_at(int index): int {
-    if index < 0 then return -1; fi
-    if index >= self.used then return -1; fi
+    if index < 0 do return -1; fi
+    if index >= self.used do return -1; fi
     let mut int word = self.bits;
     let mut int skip = self.used - index - 1;
     while skip > 0 do
-      word = word / 256;
-      skip = skip - 1;
+      set word <- word / 256;
+      set skip <- skip - 1;
     done
     return word - (word / 256) * 256;
   }

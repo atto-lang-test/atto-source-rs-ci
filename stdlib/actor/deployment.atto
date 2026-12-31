@@ -1,4 +1,4 @@
-// Cohort deployment state machine (std layer): the portable reference for
+// Cohort deployment state machine (actor layer): the portable reference for
 // std.theatre.deployment set_traffic / promote / abort / restart routing
 // (atto-spec architecture/actor-deployment-api-v1.md). Every backend's
 // native deployment runtime must make the same decisions; this module holds

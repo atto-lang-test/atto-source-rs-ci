@@ -3,16 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const ORDER = Object.freeze({core:0, alloc:1, std:2});
+// What each layer may import. Not a linear order: `std` (hosted) and `actor`
+// (actor platform) both build on core/alloc, and neither may import the other.
+// An actor-free compiler (atto-source.mini) therefore drops stdlib/actor whole.
 const PROFILES = Object.freeze({
   core: Object.freeze(['core']),
   alloc: Object.freeze(['core','alloc']),
-  std: Object.freeze(['core','alloc','std'])
+  std: Object.freeze(['core','alloc','std']),
+  actor: Object.freeze(['core','alloc','actor'])
 });
+const SCHEDULER=Object.freeze(['spawn','await','select','suspend','actor','supervisor','mailbox','Channel','ActorGroup']);
 const caps={
   core:['pure','target.atomic','target.mmio'],
   alloc:['pure','allocator','target.atomic','target.mmio'],
-  std:['pure','allocator','os.fs','os.net','os.process','os.clock','os.stdio','host.scheduler','host.ffi']
+  std:['pure','allocator','os.fs','os.net','os.process','os.clock','os.stdio','host.scheduler','host.ffi'],
+  actor:['pure','allocator','actor.runtime']
 };
 const SCHEMA='atto.library.layers.v1';
 const FAIL = (code, detail) => { throw new TypeError(code + ': ' + detail); };
@@ -33,7 +38,7 @@ const LEGACY_STD = Object.freeze(["stdlib/test.atto"]);
 const layerOf=p=>{
   if(typeof p!=='string')return null;
   if(LEGACY_STD.includes(p))return 'std';
-  if(/^stdlib\/(core|alloc|std)\/[A-Za-z0-9_/-]+\.atto$/.test(p)
+  if(/^stdlib\/(core|alloc|std|actor)\/[A-Za-z0-9_/-]+\.atto$/.test(p)
      && !p.split('/').includes('..') && !p.includes('//'))return p.split('/')[1];
   return null;
 };
@@ -103,7 +108,7 @@ export function lexAtto(source){
 }
 const at=(t,i)=>t[i]?.value;
 export function inspectAtto(source,layer){
-  if(!Object.hasOwn(ORDER,layer))FAIL('E_LIBRARY_MANIFEST','unknown layer');
+  if(!Object.hasOwn(PROFILES,layer))FAIL('E_LIBRARY_MANIFEST','unknown layer');
   const t=lexAtto(source), imports=[];
   for(let i=0;i<t.length;i++){
     const w=at(t,i),next=at(t,i+1),isWord=t[i].kind==='word';
@@ -115,7 +120,7 @@ export function inspectAtto(source,layer){
       }else if(t[i+1]?.kind==='string'){p=t[i+1].value;i++;}
       else FAIL('E_LIBRARY_IMPORT','unrecognized import syntax');
       if(t[i].escaped)FAIL('E_LIBRARY_IMPORT','escaped library import: '+p);
-      const builtin=/^atto\.(core|alloc|std)\/([a-z][a-z0-9_]{0,63})$/.exec(p);
+      const builtin=/^atto\.(core|alloc|std|actor)\/([a-z][a-z0-9_]{0,63})$/.exec(p);
       if(builtin) p=`stdlib/${builtin[1]}/${builtin[2]}.atto`;
       if(!canonical(p))FAIL('E_LIBRARY_IMPORT','import must use a canonical library selector or stdlib path: '+p);
       if(at(t,i+1)!==';' || t[i+1]?.kind!=='punct')FAIL('E_LIBRARY_IMPORT','import must end with semicolon');
@@ -131,10 +136,11 @@ export function inspectAtto(source,layer){
       if(w==='System'&&next==='.')FAIL('E_LIBRARY_HOST','host system reference');
     }
     // Portable core/alloc may not depend on the actor scheduler or suspend.
-    // Hosted std can use async adapters, but the actor platform is separate.
+    // Hosted std can use async adapters, but the actor platform is separate:
+    // only stdlib/actor may name it.
     if(isWord &&
-       (['spawn','actor','supervisor','mailbox','ActorGroup'].includes(w) ||
-        (layer!=='std' && ['await','select','suspend','Channel'].includes(w))))
+       ((['core','alloc'].includes(layer) && SCHEDULER.includes(w)) ||
+        (layer==='std' && ['spawn','actor','supervisor','mailbox','ActorGroup'].includes(w))))
       FAIL('E_LIBRARY_RUNTIME','actor/scheduler construct in '+layer+': '+w);
     if(layer==='core' && isWord){
       if(w==='new')FAIL('E_LIBRARY_ALLOCATION','new in core');
@@ -186,6 +192,9 @@ export function validateLibraryLayers(manifest,sources){
     if(tokens.some(token=>token.kind==='word'&&token.value==='new')
        && !e.capabilities.includes('allocator'))
       FAIL('E_LIBRARY_CAPABILITY','allocation effect missing in '+p);
+    if(e.layer==='actor' && tokens.some(token=>token.kind==='word'&&SCHEDULER.includes(token.value))
+       && !e.capabilities.includes('actor.runtime'))
+      FAIL('E_LIBRARY_CAPABILITY','actor runtime capability missing in '+p);
     if(tokens.some((token,i)=>token.kind==='word' && token.value==='stdio' && tokens[i+1]?.value==='.')
        && !e.capabilities.includes('os.stdio'))
       FAIL('E_LIBRARY_CAPABILITY','stdio capability missing in '+p);
@@ -194,11 +203,11 @@ export function validateLibraryLayers(manifest,sources){
     for(const dep of imports){
       const target=byPath.get(dep);
       if(!target)FAIL('E_LIBRARY_IMPORT','unregistered dependency '+dep);
-      if(ORDER[target.layer]>ORDER[e.layer])
+      if(!PROFILES[e.layer].includes(target.layer))
         FAIL('E_LIBRARY_LAYER',e.layer+' cannot depend on '+target.layer);
     }
   }
-  // Upward edges are rejected above. Cycles within a layer are forbidden too,
+  // Edges to a layer that may not be imported are rejected above. Cycles within a layer are forbidden too,
   // including self-imports, to keep module initialization and linking acyclic.
   const state=new Map();
   const visit=(p,trail)=>{

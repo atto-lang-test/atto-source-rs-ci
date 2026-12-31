@@ -11,6 +11,8 @@ executable images, turn-boundary adoption).
 | Layer | Module | Owns |
 | --- | --- | --- |
 | core | `stdlib/core/deploy_route.atto` | keyed bucket (`deploy_bucket_v1`), basis-point routing rule, epoch CAS, non-wrapping generations, code-ABI compatibility (state schema, DATA protocol, parent CONTROL contract, field count) |
+| core | `stdlib/core/canary_control.atto` | automatic canary decisions and message admission |
+| core | `stdlib/core/deploy_receipt.atto` | operation IDs: run once, replay, conflict, expiry |
 | actor | `stdlib/actor/code_lease.atto` | `CodeImageLedger`: leases + cohort references per loaded image; retirement only at zero, never resurrected |
 | actor | `stdlib/actor/deployment.atto` | `CohortRouting`: stage / set_traffic / promote / abort decisions and the restart routing rule |
 
@@ -51,7 +53,7 @@ of the same incarnation, and is published together with the new code (the
 per-actor commit point of atto-spec #680). Failure keeps the old heap and
 route. With no reverse migrator the candidate is **promote-all or
 abort-before-routing**: `set_traffic` with partial traffic, or reducing
-traffic once members migrated, returns `9 ROLLBACK_UNAVAILABLE, 10 NO_ELIGIBLE_ROUTE` (#662 §5).
+traffic once members migrated, returns `9 ROLLBACK_UNAVAILABLE` (#662 §5).
 `CohortRouting.stage_migrating` models this.
 
 ## Automatic canary control
@@ -79,11 +81,31 @@ applies the decision. `canary-vectors-v1.txt` is normative for `canary_decide`.
   `10 NO_ELIGIBLE_ROUTE`; the message is never silently sent elsewhere.
   Messages already accepted are not recalled.
 
+## Operation receipts
+
+A controller that loses the reply to a deployment request can send it again.
+`stdlib/core/deploy_receipt.atto` decides what happens, and
+`receipt-vectors-v1.txt` is normative for it.
+
+- The runtime issues each operation ID: a namespace unique to the runtime
+  instance, and a sequence number that only goes up.
+- The same ID with the same request returns the first receipt and changes
+  nothing. With a different request it returns 11.
+- A refusal is recorded too, so a retry gets the same refusal. To try again
+  after fixing the cause, get a new ID.
+- Receipts live in a fixed table. After eviction the highest sequence run
+  still blocks the ID (12), so it can never run twice.
+- An ID from another instance, for example before a process restart, returns
+  13. Its outcome is unknown: inspect the current state, do not resend blindly.
+- Checking the ID, running the operation and recording the receipt happen
+  under one lock.
+
 ## Status codes (shared by every backend's native ABI)
 
 `0 OK, 1 INVALID_ARTIFACT, 2 INCOMPATIBLE, 3 STALE_EPOCH, 4 BUSY,
 5 NO_CANDIDATE, 6 BAD_MEMBER, 7 INVALID_ARGUMENT, 8 RESOURCE_LIMIT,
-9 ROLLBACK_UNAVAILABLE`
+9 ROLLBACK_UNAVAILABLE, 10 NO_ELIGIBLE_ROUTE, 11 OPERATION_CONFLICT,
+12 RECEIPT_EXPIRED, 13 OUTCOME_UNKNOWN`
 
 ## Evidence
 

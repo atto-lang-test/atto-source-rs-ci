@@ -454,6 +454,7 @@ fn mini_excludes_specialized_domains() {
         "stdlib/actor/deployment.atto",
         "stdlib/actor/policy.atto",
         "stdlib/core/canary_control.atto",
+        "stdlib/core/deploy_receipt.atto",
         "stdlib/core/deploy_route.atto",
         "stdlib/core/fp64_storage.atto",
         "stdlib/core/incremental_scalar.atto",

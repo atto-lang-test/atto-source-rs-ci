@@ -13,7 +13,7 @@ end
 
 // The backend must return independent, validated, owned text.
 define pub trait Utf8Decoder as
-  fnc decode(borrow Utf8Source source) => String throws Error;
+  fnc decode(Utf8Source source) => String throws Error;
 end
 
 define pub class StringBuilder implements Utf8Source as
@@ -45,12 +45,12 @@ define pub class StringBuilder implements Utf8Source as
     return self.storage.read_byte(offset);
   }
 
-  pub to_string(borrow Utf8Decoder codec): String throws Error {
+  pub to_string(Utf8Decoder codec): String throws Error {
     return codec.decode(borrow! self);
   }
 
   // Useful when the destination is already a packet or an output buffer.
-  pub write_to(borrow mut byte_region.ByteRegion dest, int offset): int throws Error {
+  pub write_to(mut byte_region.ByteRegion dest, int offset): int throws Error {
     if byte_bounds.byte_range_valid(dest.length(), offset, self.used) == false do
       throw BufferBoundsError("short UTF-8 destination");
     fi
@@ -142,7 +142,7 @@ define pub class StringBuilder implements Utf8Source as
     self.used = finish;
   }
 
-  pub append(mut self)(borrow String text): void throws Error {
+  pub append(mut self)(String text): void throws Error {
     val points = text.codepoints();
     let mut int size = 0;
     let mut int i = 0;
@@ -170,7 +170,7 @@ define pub class StringBuilder implements Utf8Source as
   // Accept a scoped UTF-8 view without creating a codepoint array.
   // A trait implementation may return invalid bytes. Check the same bytes
   // that we write and publish only after the final scalar boundary.
-  pub append_source(mut self)(borrow Utf8Source src): void throws Error {
+  pub append_source(mut self)(Utf8Source src): void throws Error {
     val int count = src.byte_len();
     self.reserve(count);
     self.stage_source(borrow! src, self.used, count);
@@ -179,7 +179,7 @@ define pub class StringBuilder implements Utf8Source as
 
   // Each input must be independently valid UTF-8. Reserve once, then
   // publish both together. A failed read can leave extra capacity.
-  pub append_pair(mut self)(borrow Utf8Source left, borrow Utf8Source right): void throws Error {
+  pub append_pair(mut self)(Utf8Source left, Utf8Source right): void throws Error {
     val int a = left.byte_len();
     val int b = right.byte_len();
     if a < 0 || b < 0 do
@@ -197,7 +197,7 @@ define pub class StringBuilder implements Utf8Source as
     self.used = self.used + (a + b);
   }
 
-  private stage_source(mut self)(borrow Utf8Source src, int start, int count): void throws Error {
+  private stage_source(mut self)(Utf8Source src, int start, int count): void throws Error {
     let mut int state = 0;
     let mut int i = 0;
     while i < count do
@@ -215,7 +215,7 @@ define pub class StringBuilder implements Utf8Source as
   }
 
   // The shared loan must remain stable across validation and copying.
-  pub append_utf8(mut self)(borrow byte_region.ByteRegion src, int offset, int count): void throws Error {
+  pub append_utf8(mut self)(byte_region.ByteRegion src, int offset, int count): void throws Error {
     if byte_bounds.byte_range_valid(src.length(), offset, count) == false do
       throw BufferBoundsError("invalid UTF-8 source range");
     fi

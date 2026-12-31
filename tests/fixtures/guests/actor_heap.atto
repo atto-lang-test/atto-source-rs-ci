@@ -34,7 +34,8 @@ pub fnc main(): int {
   let actor_heap.HeapHandle foreign_b = twin.allocate(3).unwrap();
   if foreign_b.block_index != b.block_index || foreign_b.generation != b.generation do return 16; fi
   if heap.contains(borrow! foreign_b) || heap.write(borrow! foreign_b, 0, 9) || heap.release(borrow! foreign_b) do return 17; fi
-  if foreign.matches_owner(new actor_heap.OwnerToken()) || !twin.contains(borrow! foreign) do return 18; fi
+  val Shared<actor_heap.OwnerToken> stranger = share! new actor_heap.OwnerToken();
+  if foreign.matches_owner(borrow! stranger) || !twin.contains(borrow! foreign) do return 18; fi
   // Three blocks are allowed, even when words are left.
   if heap.allocate(1).is_err() || heap.allocate(1).is_ok() || heap.active_blocks() != 3 do return 19; fi
   if heap.is_closed() do return 20; fi

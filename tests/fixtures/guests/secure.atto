@@ -11,7 +11,7 @@ fnc refused(int limit): int {
 }
 
 // 1 when reading this index is refused.
-fnc unreadable(borrow secure.ScrubBuffer buffer, int index): int {
+fnc unreadable(secure.ScrubBuffer buffer, int index): int {
   try {
     val int seen = buffer.read_at(index);
     return 0;

@@ -15,7 +15,7 @@ function project(body) {
     .replace(/pub fnc (\w+)\((.*?)\) -> \w+/g, 'function $1($2)')
     .replace(/(?:pub|private) (\w+)(?:\(mut self\))?\((.*?)\): \w+(?: throws Error)?/g, '$1($2)')
     .replace(/(?:private )?(?:let mut|val) (?:int|byte_region\.ByteRegion) /g, 'let ')
-    .replace(/(?:borrow!? (?:mut )?|take! |\b(?:bool|int|Utf8Source|Utf8Decoder|String|byte_region\.ByteRegion) (?=\w))/g, '')
+    .replace(/(?:borrow! (?:mut )?|mut (?=[a-z_]+(?:\.[A-Z]|[,)]))|take! |\b(?:bool|int|Utf8Source|Utf8Decoder|String|byte_region\.ByteRegion) (?=\w))/g, '')
     .replace(/\b(?:unicode|byte_bounds|string_growth|byte_region)\./g, '')
     .replace(/\bset (\w+) <- /g, '$1 = ')
     .replace(/\bself\b/g, 'this')

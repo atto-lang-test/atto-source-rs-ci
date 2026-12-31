@@ -20,12 +20,12 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "Which name belongs in a build guide for the developer command that drives the toolchain?",
+    prompt: "Which CLI command do you type in a terminal before the build or run subcommand to build or run an Atto program?",
     correct: ["atto"],
     alternatives: ["attoc", "atto-format"],
-    hint: "Which tool coordinates the others?",
-    explanation: "The naming contract assigns atto to the driver, attoc to the compiler and atto-format to the formatter. Availability varies by backend.",
-    diagram: `- **Developer** → _build request_ → atto
+    hint: "Which tool can both build a program and launch it?",
+    explanation: "The main command-line interface (CLI) is atto. Type atto build to build the program or atto run to build and launch it. The attoc command invokes the compiler on supported backends, and atto-format formats source code.",
+    diagram: `- **Terminal** → _build and run commands_ → atto
 - **Compiler** → _code generation_ → attoc
 - **Formatter** → _source formatting_ → atto-format`
   },

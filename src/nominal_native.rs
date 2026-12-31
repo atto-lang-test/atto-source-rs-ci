@@ -2182,9 +2182,22 @@ fn close_arrays(builder: &mut FunctionBuilder<'_>, arrays: &ArrayImports<FuncRef
     let zero = constant(builder, 0);
     retire_arrays_to(builder, arrays, context, zero, zero);
 }
+#[cfg(test)]
+thread_local! {
+    /// Lets a test start an invocation as if earlier requests had run.
+    static FIRST_ARRAY_GENERATION: std::cell::Cell<i64> = const { std::cell::Cell::new(1) };
+}
+#[cfg(test)]
+fn first_array_generation() -> i64 {
+    FIRST_ARRAY_GENERATION.get()
+}
+#[cfg(not(test))]
+fn first_array_generation() -> i64 {
+    1
+}
 fn init_array_context(builder: &mut FunctionBuilder<'_>, context: Value) {
     let zero = constant(builder, 0);
-    let first = constant(builder, 1);
+    let first = constant(builder, first_array_generation());
     for offset in [
         ARRAY_COUNT,
         REGION_COUNT,
@@ -2302,17 +2315,21 @@ fn direct_output(code: &[Instruction]) -> bool {
     })
 }
 
-pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+fn object_module() -> Result<ObjectModule, String> {
     let mut flags = settings::builder();
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
     let isa = cranelift_native::builder()
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(flags))
         .map_err(|e| e.to_string())?;
-    let mut module = ObjectModule::new(
+    Ok(ObjectModule::new(
         ObjectBuilder::new(isa, "atto_nominal_v1", default_libcall_names())
             .map_err(|e| e.to_string())?,
-    );
+    ))
+}
+
+pub(crate) fn emit(program: &Program) -> Result<Vec<u8>, String> {
+    let mut module = object_module()?;
     if module.target_config().pointer_type() != I64 {
         return Err("E_NOMINAL_TARGET: 64-bit hosted target required".into());
     }

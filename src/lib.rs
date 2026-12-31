@@ -744,14 +744,42 @@ pub fn format_source_with_mtd(source: &str) -> Result<String, FormatError> {
 }
 
 // Validate original code before any normalizer can repair invalid syntax.
-fn reject_compact_bang_keywords(source: &str) -> Result<(), FormatError> {
+fn normalize_bang_keywords(source: &str) -> Result<String, FormatError> {
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
     let mut lex = LexState::default();
     let mut lines = source.split('\n').peekable();
+    let mut offset = 0;
     let mut number = 0;
     while let Some(line) = lines.next() {
         number += 1;
         for span in visible_word_spans(line, lex) {
             let word = &line[span.start..span.end];
+            if matches!(word, "lt" | "lifetime")
+                && !line[..span.start].ends_with('#')
+                && source[offset + span.end..]
+                    .strip_prefix('!')
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            {
+                return Err(FormatError::new(number,
+                    "E_LIFETIME_CONTEXT: bind a lifetime with `lt! a` in the signature and use `lt=a` on borrowed types"));
+            }
+            // Canonicalize only a complete generic parameter. Keep member
+            // names, strings, symbols and unknown operand forms untouched.
+            if word == "lifetime" && source[..offset + span.start].trim_end().ends_with(['<', ',']) {
+                if let Some(tail) = source[offset + span.end..].strip_prefix('!') {
+                    let name = tail.trim_start();
+                    let end = name.find(|c| !is_ident_char(c)).unwrap_or(name.len());
+                    if name.len() < tail.len()
+                        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        && name[end..].trim_start().starts_with([',', '>'])
+                    {
+                        out.push_str(&source[copied..offset + span.start]);
+                        out.push_str("lt");
+                        copied = offset + span.end;
+                    }
+                }
+            }
             if !matches!(word, "trap" | "throw" | "raise" | "panic" | "copy" | "take" | "move"
                 | "borrow" | "share" | "pin" | "drop" | "pipe" | "rpipe" | "stop" | "expand" | "regex")
                 || line[..span.start].ends_with('#') {
@@ -771,14 +799,17 @@ fn reject_compact_bang_keywords(source: &str) -> Result<(), FormatError> {
                     "E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword"));
             }
         }
+        offset += line.len() + 1;
         let _ = scan_visible(line, &mut lex);
     }
-    Ok(())
+    out.push_str(&source[copied..]);
+    Ok(out)
 }
 
 fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatError> {
     pipe_template_guard::reject(source)?;
-    reject_compact_bang_keywords(source)?;
+    let normalized_bangs = normalize_bang_keywords(source)?;
+    let source = normalized_bangs.as_str();
     reject_pointer_style_ownership_syntax(source)?;
     reject_multiline_literals(source)?;
     reject_comment_nesting_limit(source)?;
@@ -1486,7 +1517,17 @@ fn format_source_impl(source: &str, insert_mtd: bool) -> Result<String, FormatEr
                 kind,
                 DefineKind::Trait | DefineKind::Interface | DefineKind::Actor
             ) && structural.trim_end().ends_with(" as end");
-            if !structural.contains('{') && !ends_statement(structural) && !compact_empty_type {
+            // Only accept a complete one-field class with a literal or
+            // a matching zero-argument constructor as its initializer.
+            let compact_field = matches!(kind, DefineKind::Class)
+                && match structural.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["define", "class", _, "as", "pub", "let", "int", _, "=", value, "end"] =>
+                        value.strip_suffix(';').is_some_and(|v| v.parse::<i64>().is_ok()),
+                    ["define", "class", _, "as", "pub", "let", ty, _, "=", "new", ctor, "end"] =>
+                        ctor.strip_suffix("();") == Some(*ty),
+                    _ => false,
+                };
+            if !structural.contains('{') && !ends_statement(structural) && !compact_empty_type && !compact_field {
                 next_order += 1;
                 define_stack.push(DefineFrame {
                     kind,

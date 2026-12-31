@@ -47,3 +47,49 @@ fn regex_bang_is_contextual_and_opaque_in_comments_and_literals() {
         format_source(&source).unwrap();
     }
 }
+
+#[test]
+fn lifetime_binders_are_never_calls() {
+    for keyword in ["lt!", "lifetime!"] {
+        for gap in ["", " ", "\t", "\n  "] {
+            let src = format!("fnc f(): int {{\n  {keyword}{gap}(line, result);\n  return 42;\n}}");
+            let err = format_source(&src).expect_err(&src);
+            assert!(err.message().contains("E_LIFETIME_CONTEXT"), "{err}");
+        }
+        let src = format!(
+            "fnc get<T, {keyword} a>(Borrow<T, lt=a> x) -> Borrow<T, lt=a> {{\n  // lt!(x, result)\n  val s = \"lifetime! (x, result)\";\n  return x;\n}}"
+        );
+        let out = format_source(&src).unwrap();
+        assert!(out.contains("lt=a"));
+        assert!(out.contains("// lt!(x, result)"));
+        assert!(out.contains("\"lifetime! (x, result)\""));
+        assert_eq!(format_source(&out).unwrap(), out);
+    }
+}
+
+#[test]
+fn lifetime_alias_is_canonical_only_in_generic_binders() {
+    let source = r#"define class Item as pub let int value = 21; end
+fnc get<T, lifetime! a>(Borrow<T, lt=a> x): Borrow<T, lt=a> {
+  // get<T, lifetime! a>
+  val s = "get<T, lifetime! a>";
+  return x;
+}
+"#;
+    let out = format_source(source).unwrap();
+    assert!(out.contains("fnc get<T, lt! a>"), "{out}");
+    assert!(out.contains("// get<T, lifetime! a>"));
+    assert!(out.contains("\"get<T, lifetime! a>\""));
+    assert_eq!(format_source(&out).unwrap(), out);
+}
+
+#[test]
+fn compact_nested_owner_closes_before_borrowed_return() {
+    let src = "define class Child as pub let int value = 21; end\n\
+               define class Parent as pub let Child child = new Child(); end\n\
+               fnc view(Parent p): Borrow<Child> { return p.child; }\n";
+    let formatted = format_source(src).unwrap();
+    assert_eq!(format_source(&formatted).unwrap(), formatted);
+    assert!(formatted.contains("new Child(); end"));
+    assert!(format_source(&src.replace("Parent as pub let Child child = new Child(); end", "Parent as\n  pub let Child child = new Child();")).is_err());
+}

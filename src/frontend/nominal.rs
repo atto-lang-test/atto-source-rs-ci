@@ -8832,7 +8832,7 @@ pub susp fnc main() -> int {
             ),
         ] {
             let invalid = source.replacen(old, new, 1);
-            let failure = check(&invalid, &[]).err().expect("invalid actor match");
+            let failure = check(&invalid, &[]).expect_err("invalid actor match");
             assert!(failure.contains(diagnostic), "{invalid}: {failure}");
         }
     }

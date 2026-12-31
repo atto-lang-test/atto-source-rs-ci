@@ -39,20 +39,11 @@ fn corpus(dir: &str) -> Vec<(String, String)> {
     cases
 }
 
-/// Format the source and return `(formatted_or_err_message, line)`.
-fn classify(source: &str) -> (Option<String>, Option<usize>) {
-    match format_source(source) {
-        Ok(out) => (Some(out), None),
-        Err(err) => (None, Some(err.line())),
-    }
-}
-
 fn assert_accepted_at_a_fixed_point(name: &str, source: &str) {
     let out = format_source(source)
         .unwrap_or_else(|e| panic!("{name}: expected acceptance, got {e:?}"));
-    assert_eq!(
+    assert!(
         is_formatted(&out).unwrap(),
-        true,
         "{name}: formatter output must report formatted"
     );
     let again = format_source(&out).expect("idempotent reformat");

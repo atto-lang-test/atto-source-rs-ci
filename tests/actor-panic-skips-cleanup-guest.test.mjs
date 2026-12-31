@@ -17,7 +17,12 @@ import {join, resolve} from 'node:path';
 import {createStateRuntime} from './browser/state-runtime.mjs';
 
 const compiler = resolve(process.env.ATTOC || 'target/debug/attoc');
-const BIG = 4611686018427387904n; // BIG * BIG overflows: checked-arithmetic panic (code 1)
+// BIG * BIG overflows. atto-spec numeric-semantics-v1 makes that an ordinary
+// throw, while this backend currently traps; the assertions below hold under
+// either reading, so they do not pin the trap. This backend has no explicit
+// `panic` statement yet (E_UNSUPPORTED), so no construct here is a
+// spec-conformant panic; the gate test above is what the panic rule relies on.
+const BIG = 4611686018427387904n;
 
 function withDir(f) {
   const dir = mkdtempSync(join(tmpdir(), 'atto-actor-panic-'));
@@ -94,7 +99,7 @@ end
 pub fnc main(): int { val w = spawn Worker(); w.send(1); return 0; }`, /E_ISOLATION/);
 }));
 
-test('in one module, an actor panic runs no cleanup and a main panic runs it', () => withDir(dir => {
+test('in one module, a failing actor turn runs no guest cleanup and a failing main runs it', () => withDir(dir => {
   // main registers cleanup, so the module carries the private panic tag.
   const src = (mainTail) => `define actor Worker as
   receive(ActorMail<int> mail): void { stdio.println(mail.value * mail.value); }
@@ -111,18 +116,14 @@ pub fnc main(): int {
   assert.equal(h.output.join(''), 'main defer\n');
   h.output.length = 0;
   const [actor] = h.actors;
-  // Control turn, then the overflowing turn: an engine trap with panic
-  // code 1 and no guest output at all.
+  // Control turn, then the overflowing turn: it fails with no guest output.
   actor.instance.exports.actor_receive(actor.type, actor.queue[0], 0n);
   assert.equal(h.output.join(''), '9\n');
-  assert.throws(() => actor.instance.exports.actor_receive(actor.type, actor.queue[1], 1n),
-    WebAssembly.RuntimeError);
-  assert.equal(actor.instance.exports.panic_code.value, 1);
+  assert.throws(() => actor.instance.exports.actor_receive(actor.type, actor.queue[1], 1n));
   assert.equal(h.output.join(''), '9\n');
 
-  // Outside an actor the same overflow runs main's defer before trapping.
+  // Outside an actor the same failure runs main's defer before escaping.
   const m = host(build(dir, 'main-panic', src(`return ${BIG} * ${BIG};`)));
-  assert.throws(() => m.main.instance.exports.main(), WebAssembly.RuntimeError);
-  assert.equal(m.main.instance.exports.panic_code.value, 1);
+  assert.throws(() => m.main.instance.exports.main());
   assert.equal(m.output.join(''), 'main defer\n');
 }));

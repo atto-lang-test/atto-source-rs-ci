@@ -2894,7 +2894,7 @@ fn canonicalize_declared_type_only(line: &str, words: &[WordSpan]) -> Option<Str
 /// Canonical simple, end-delimited module header: `define module M as`.
 /// Do not touch qualified/contract headers, brace bodies, comments or strings.
 fn canonicalize_simple_module_header(line: &str, words: &[WordSpan]) -> Option<String> {
-    if words.len() != 3 || !plain_word_prefix(line, words) {
+    if words.len() < 3 || !plain_word_prefix(line, &words[..3]) {
         return None;
     }
     if &line[words[0].start..words[0].end] != "define"
@@ -2906,12 +2906,17 @@ fn canonicalize_simple_module_header(line: &str, words: &[WordSpan]) -> Option<S
     if name.is_empty() || matches!(name, "as" | "conforms") {
         return None;
     }
-    let suffix = &line[words[2].end..];
+    // A module name may be dotted: `define module foo.bar.baz as`.
+    let mut last = 2;
+    while last + 1 < words.len() && &line[words[last].end..words[last + 1].start] == "." {
+        last += 1;
+    }
+    let suffix = &line[words[last].end..];
     if !suffix.trim().is_empty() && !suffix.trim_start().starts_with("//") {
         return None;
     }
     let mut output = String::with_capacity(line.len() + 3);
-    output.push_str(&line[..words[2].end]);
+    output.push_str(&line[..words[last].end]);
     output.push_str(" as");
     output.push_str(suffix);
     Some(output)

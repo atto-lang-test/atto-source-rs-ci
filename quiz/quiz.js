@@ -394,13 +394,21 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A service wants a recovery point while keeping the same live actor. Which operation records recoverable state?",
+    prompt: "An Atto store runs a separate Cart actor for each shopper. Mia’s Cart actor has three items. Which operation saves a recovery point for Mia’s Cart actor alone and lets that same actor continue handling messages?",
     correct: ["checkpoint!"],
     alternatives: ["migrate!", "fork!"],
-    hint: "Does recovery preparation require another running instance?",
-    explanation: "A checkpoint saves state for later use. Migration changes placement and forking creates a separate branch.",
-    diagram: `- **Live actor** → _capture state_ → checkpoint
-- **Later failure** → _restore snapshot_ → recovered state`
+    hint: "Mia adds a fourth item later. How could the store keep a snapshot of her three-item cart without starting a second Cart actor?",
+    explanation: "Here, checkpoint! targets one actor. It records Mia’s three-item cart for recovery. Her live Cart actor can then accept a fourth item without changing that snapshot. Other shoppers’ carts are outside this checkpoint. A coordinated recovery point for several actors would require saving their states together. By contrast, migrate! moves the actor and fork! creates an independent branch.",
+    marbles: {
+      title: "Only Mia’s cart gets a recovery point",
+      lanes: [
+        ["Mia’s cart", "3 items", "Save", "4 items"],
+        ["Snapshot", "", "3 items", "3 items"],
+        ["Jo’s cart", "1 item", "2 items", "2 items"]
+      ]
+    },
+    diagram: `- **Mia’s Cart actor** → _save its state_ → three items recorded
+- **Jo’s Cart actor** → _continue shopping_ → outside Mia’s snapshot`
   },
   {
     level: "Easy",

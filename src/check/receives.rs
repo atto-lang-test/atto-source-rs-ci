@@ -28,6 +28,9 @@ pub(super) enum Mode {
     /// The body is wrong with a loan and with an owner. Checking it for real
     /// reports that error, so calls do not add a second one.
     Broken,
+    /// Only while another parameter is probed: any use is allowed here, so
+    /// that this parameter cannot decide the other one.
+    Free,
 }
 
 /// Passing of the declared parameters, by function index.
@@ -83,7 +86,7 @@ pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
             for (i, passing) in current.iter().enumerate() {
                 let Some(lent @ Passing { mode: Mode::Loan, .. }) = *passing else { continue };
                 // One loan at a time: another parameter must not decide this one.
-                let mut trial: Vec<_> = current.iter().map(|p| p.map(|p| Passing { mode: Mode::Owner, ..p })).collect();
+                let mut trial: Vec<_> = current.iter().map(|p| p.map(|p| Passing { mode: Mode::Free, ..p })).collect();
                 trial[i] = Some(lent);
                 if !passes(g, body, trial.clone()) {
                     trial[i] = Some(Passing { mode: Mode::Owner, ..lent });
@@ -100,13 +103,23 @@ pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
 }
 
 fn passes(g: &mut Globals, body: &MarkedBody, trial: Vec<Option<Passing>>) -> bool {
-    let saved = g.receives.insert(body.index, trial);
+    g.trial = trial;
     let checked = body_check(g, BodyCheckInput {
         owner: body.owner, index: body.index, named: &body.named, mail: None, ret: body.ret,
         body: body.body, label: &body.label, pos: body.pos,
     }, &mut Vec::new(), &mut Vec::new());
-    if let Some(saved) = saved { g.receives.insert(body.index, saved); }
     checked.is_ok()
+}
+
+/// A body that passes cannot have a parameter that no mode works for. Calls
+/// skip their checks for such a parameter, so never let that program through.
+pub(super) fn decided(g: &Globals, index: u32, pos: Pos) -> R<()> {
+    let broken = |p: &Option<Passing>| p.is_some_and(|p| p.mode == Mode::Broken);
+    if !g.probing && g.receives.get(&index).is_some_and(|passing| passing.iter().any(broken)) {
+        return Err(Diagnostic::new(pos, "E_OWNERSHIP",
+            "cannot decide whether a mut or rebind parameter keeps its value"));
+    }
+    Ok(())
 }
 
 pub(super) fn read_only_param(pos: Pos) -> Diagnostic {
@@ -117,7 +130,7 @@ impl FnCx<'_> {
     /// Bind the marked parameters of the body about to be checked.
     pub(super) fn bind_marked_params(&mut self, index: u32) {
         let g = self.g;
-        let Some(passing) = g.receives.get(&index) else { return };
+        let Some(passing) = (if g.probing { Some(&g.trial) } else { g.receives.get(&index) }) else { return };
         let receiver = matches!(self.owner, Owner::Class { is_static: false, .. }) as u32;
         for (i, passing) in passing.iter().enumerate() {
             let Some(passing) = passing else { continue };
@@ -126,6 +139,12 @@ impl FnCx<'_> {
             }
             let slot = receiver + i as u32;
             if !passing.writes { self.read_only_params.insert(slot); }
+            if passing.mode == Mode::Free {
+                self.fresh_class_roots.insert(slot);
+                for local in self.scopes[0].iter_mut().filter(|local| local.slot == slot) {
+                    local.permissions = BindingPermissions::legacy(true);
+                }
+            }
             if passing.mode == Mode::Loan {
                 self.loans.insert(slot, ScopedLoan { owner: CALLER_OWNER, field: None, mutable: passing.writes });
                 self.borrowed_slots.insert(slot);
@@ -189,7 +208,7 @@ impl FnCx<'_> {
             Mode::Loan if passing.writes && !lends => return Err(Diagnostic::new(arg.pos, "E_BORROW_MUT_REQUIRED",
                 format!("'{callee}' can write through parameter {n}; lend it with borrow!"))),
             Mode::Loan => {}
-            Mode::Broken => return Ok(value),
+            Mode::Broken | Mode::Free => return Ok(value),
             Mode::Owner => return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
                 "parameter {n} of '{callee}' keeps its value, so the call must give it up with take!"))),
             Mode::SuspendingOwner => return Err(Diagnostic::new(arg.pos, "E_BORROW_ACROSS_SUSPENSION", format!(

@@ -56,6 +56,7 @@ mod qualification {
             persistence_hooks: vec![],
             receives: None,
             sends: None,
+            sealed: true,
             receive: None,
             methods: vec![],
             fields: vec![Field {

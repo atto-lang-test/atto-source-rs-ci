@@ -295,22 +295,22 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "An isolated actor has five independent tasks ready to run. Its private thread-pool has two worker threads. Other thread-pools have idle threads. Under Atto’s proposed PoolSize policy, which statements are true?",
+    prompt: "An ordinary (non-serial) Atto actor can have up to five message handlers in progress. Under the proposed PoolSize policy, its private thread-pool has two worker threads. How many handlers can execute in parallel*, and what changes if the actor is declared serial?",
     correct: [
-      "At most two of the actor’s tasks can run at the same time with its current thread-pool",
-      "A tighter actor budget or a global worker thread limit can reduce parallelism further",
-      "If the private thread-pool grows to three eligible worker threads, the actor may run three tasks at once"
+      "The ordinary actor can have five handlers in progress, but at most two can execute instructions at the same instant",
+      "If the thread-pool grows to eight worker threads, the ordinary actor’s five-handler limit still caps parallel message processing at five",
+      "A serial actor can have only one message handler in progress, even when that handler is paused waiting for a reply"
     ],
     alternatives: [
-      "The main scheduler can lend idle control loop threads to run the remaining tasks",
-      "The actor can borrow idle threads from the shared thread-pool because isolated and shared actors are both trusted",
-      "The actor can use an untrusted tenant’s threads while that tenant is idle"
+      "A paused handler frees both its worker thread and its place among the five handlers in progress",
+      "A serial actor can start a second message handler whenever another worker thread is idle",
+      "The ordinary actor can borrow idle threads from the main control thread-pool to run all five handlers in parallel"
     ],
-    hint: "Which threads are allowed to run this actor’s code? Count those threads before considering any other limits.",
-    explanation: "PoolSize uses the current size of the thread-pool assigned to the actor. With two eligible worker threads, two tasks can run while three wait. The main control loop can coordinate work, but its threads cannot run those waiting tasks. Idle threads in other thread-pools stay in their own thread-pools. Actor and global limits can lower the number of tasks that run together.",
-    diagram: `- **Five ready tasks** → _two private worker threads_ → at most two running
-- **Other thread-pools** → _idle threads_ → no extra worker threads for this actor
-- **Private thread-pool grows** → _three eligible worker threads_ → up to three running`,
+    hint: "Three handlers are waiting for network replies while two run on separate CPU cores. How many have started but haven’t finished? How many are executing instructions right now?",
+    explanation: "Concurrency counts overlapping work. A handler that pauses for I/O frees its worker thread but still counts toward the actor’s limit on unfinished messages. For an ordinary actor, parallel execution is capped by the smaller of its receive limit and the number of eligible worker threads in its own thread-pool. Available CPU cores, ready work and runtime budgets can reduce that further. A serial actor must finish the current message before starting another, regardless of thread-pool size.\n\n* Parallel execution means two or more handlers execute instructions at the same instant on different CPU cores. One worker thread can switch between several unfinished handlers, but it can execute only one at a time.",
+    diagram: `- **Ordinary actor** → _three paused and two executing_ → five in progress, two in parallel
+- **Larger thread-pool** → _eight threads but five receive slots_ → at most five in parallel
+- **Serial actor** → _one handler paused_ → one in progress, none executing`,
     example: `| Work | Thread-pool | What runs there? |
 | --- | --- | --- |
 | Main scheduler | Control thread-pool | Runtime coordination and supervision |

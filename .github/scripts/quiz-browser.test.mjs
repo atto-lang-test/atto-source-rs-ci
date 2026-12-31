@@ -29,7 +29,8 @@ try {
  check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
  for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3],
   ['A server checks 100 delivery prices',2],['Checkout starts a task to save a receipt',2],
-  ['Checkout needs the current cart total',3],['A payment request arrives',3]]){
+  ['Checkout needs the current cart total',3],['A payment request arrives',3],
+  ['An ordinary (non-serial) Atto actor',3]]){
   const q=questions.find(q=>q.prompt.startsWith(prefix));
   check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
  }

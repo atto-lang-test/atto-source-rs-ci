@@ -9,11 +9,17 @@ use std::collections::{HashMap, HashSet};
 fn contains_call(e: &Expr) -> bool {
     match e {
         Expr::Call { .. } => true,
-        Expr::Integer(_) | Expr::Name(_) => false,
+        Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => false,
         Expr::Negate(v) => contains_call(v),
-        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
-            contains_call(a) || contains_call(b)
-        }
+        Expr::Add(a, b)
+        | Expr::Subtract(a, b)
+        | Expr::Multiply(a, b)
+        | Expr::Equals(a, b) => contains_call(a) || contains_call(b),
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => contains_call(condition) || contains_call(when_true) || contains_call(when_false),
     }
 }
 fn leaf(f: &Function) -> bool {
@@ -31,11 +37,23 @@ fn rewrite(e: &mut Expr, targets: &HashMap<String, String>, count: &mut usize) {
             }
         }
         Expr::Negate(v) => rewrite(v, targets, count),
-        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+        Expr::Add(a, b)
+        | Expr::Subtract(a, b)
+        | Expr::Multiply(a, b)
+        | Expr::Equals(a, b) => {
             rewrite(a, targets, count);
             rewrite(b, targets, count);
         }
-        Expr::Integer(_) | Expr::Name(_) => {}
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            rewrite(condition, targets, count);
+            rewrite(when_true, targets, count);
+            rewrite(when_false, targets, count);
+        }
+        Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
     }
 }
 // Private wrappers without locals must forward every formal exactly once,

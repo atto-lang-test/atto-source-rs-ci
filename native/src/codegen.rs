@@ -2,7 +2,7 @@
 use crate::{frontend::Expr, mir::Module};
 use cranelift::{
     codegen::{
-        ir::{types, AbiParam, FuncRef, TrapCode, Value},
+        ir::{condcodes::IntCC, types, AbiParam, FuncRef, TrapCode, Value},
         settings,
     },
     frontend::{FunctionBuilder, FunctionBuilderContext},
@@ -179,6 +179,8 @@ fn emit_object_with_arithmetic_mode(
             }
             let result = compile_expr(&mut builder, &function.return_value, &values, &calls, mode)?;
             builder.ins().return_(&[result]);
+            // Ternary creates SSA CFG diamonds; seal after all edges exist.
+            builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
         module
@@ -233,6 +235,16 @@ fn compile_condition(
     }
     Ok(())
 }
+// Map the already type-checked scalar AST onto Cranelift storage types.
+// All function/local/parameter boundaries still require signed i64.
+fn expression_value_type(expr: &Expr, mode: ArithmeticMode) -> cranelift::codegen::ir::Type {
+    match expr {
+        Expr::Bool(_) | Expr::Equals(_, _) => types::I8,
+        Expr::Conditional { when_true, .. } => expression_value_type(when_true, mode),
+        _ => mode.scalar_type(),
+    }
+}
+
 fn compile_expr(
     builder: &mut FunctionBuilder<'_>,
     expr: &Expr,
@@ -242,6 +254,40 @@ fn compile_expr(
 ) -> Result<Value, String> {
     match expr {
         Expr::Integer(value) => Ok(builder.ins().iconst(mode.scalar_type(), *value)),
+        Expr::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
+        Expr::Equals(a, b) => {
+            let lhs = compile_expr(builder, a, vars, calls, mode)?;
+            let rhs = compile_expr(builder, b, vars, calls, mode)?;
+            Ok(builder.ins().icmp(IntCC::Equal, lhs, rhs))
+        }
+        Expr::Conditional { condition, when_true, when_false } => {
+            let test = compile_expr(builder, condition, vars, calls, mode)?;
+            let yes_block = builder.create_block();
+            let no_block = builder.create_block();
+            let join_block = builder.create_block();
+            let result_type = expression_value_type(when_true, mode);
+            // Declare the SSA join parameter when the block is pristine,
+            // before adding any predecessor jumps.
+            let joined = builder.append_block_param(join_block, result_type);
+            builder.ins().brif(test, yes_block, &[], no_block, &[]);
+
+            builder.switch_to_block(yes_block);
+            let yes = compile_expr(builder, when_true, vars, calls, mode)?;
+            if builder.func.dfg.value_type(yes) != result_type {
+                return Err("MIR true-arm type diverged at codegen".into());
+            }
+            builder.ins().jump(join_block, &[yes.into()]);
+
+            builder.switch_to_block(no_block);
+            let no = compile_expr(builder, when_false, vars, calls, mode)?;
+            if builder.func.dfg.value_type(no) != result_type {
+                return Err("MIR conditional branch types diverged at codegen".into());
+            }
+            builder.ins().jump(join_block, &[no.into()]);
+
+            builder.switch_to_block(join_block);
+            Ok(joined)
+        }
         Expr::Name(name) => vars
             .get(name)
             .copied()

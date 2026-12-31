@@ -8,6 +8,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod left_right_metadata;
+/// Proposed browser filesystem ABI gate; emits no Wasm guest imports.
+pub mod browser_fs_abi_v1;
 pub mod ast;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;
@@ -72,6 +74,8 @@ pub mod sequence_pattern_fragments;
 /// Shared canonical generic binding for production and guest collection parsers.
 pub mod collection_layout_type;
 pub mod channel_width;
+/// Staged compile-time bundle resolution; no guest admission.
+pub mod parametric_bundle;
 /// Pinned canonical typed AOT copy-plan admission (borrow-checker.rs PR #32).
 /// Upstream candidate commit 8b4d90f6b31b6c11483b9025a5055d91079ce220.
 /// Source Git blob c167fe483abed0d38d5c8a25777e529d705ba48c.
@@ -243,6 +247,11 @@ pub mod target_syntax;
 pub mod mutex_fast_guest;
 pub mod mutex_using_preview_gate;
 pub(crate) mod mutex_lease_hir_v1;
+/// Bounded TaskScope and mutex waiter model for the host. Not connected to
+/// guest imports or the active scheduler, and never part of the browser build.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod mutex_wait_queue_v1;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.

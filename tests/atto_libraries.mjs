@@ -22,6 +22,9 @@ REQUIRED_CASES.push(
   "rs_shared_byte_budget.atto",
   "rs_shared_fs_text_policy.atto",
   "rs_shared_stream_watermarks.atto",
+  "rs_std_fs_api_policy.atto",
+  "rs_std_fs_io_policy.atto",
+  "rs_std_hosted_policy_vectors.atto",
 );
 
 const decoder = new TextDecoder('utf-8', { fatal: true });

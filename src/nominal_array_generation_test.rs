@@ -34,8 +34,8 @@ void oreslang_int_array_drop(int64_t region, int64_t token) {
     if (!owned(region, token)) abort();
     arrays[token].live = 0;
 }
-int64_t ores_record_region_begin(void) { return 1; }
-int64_t ores_record_region_end(void) { return 1; }
+int64_t ores_record_region_begin(void) { return 0; }
+int64_t ores_record_region_end(void) { return 0; }
 int64_t ores_record_new(int64_t schema, int64_t fields, const int64_t* values) {
     if (record_count == 15 || fields > 7) return 0;
     ++record_count; records[record_count][7] = schema;
@@ -46,17 +46,17 @@ int64_t ores_record_new_mutable(int64_t schema, int64_t fields, const int64_t* v
     (void)mask; return ores_record_new(schema, fields, values);
 }
 int64_t ores_record_check(int64_t handle, int64_t schema) {
-    return handle > 0 && handle <= record_count && records[handle][7] == schema ? handle : 0;
+    return handle > 0 && handle <= record_count && records[handle][7] == schema ? 0 : 1;
 }
 int64_t ores_record_check_shape(int64_t handle, int64_t schema, int64_t fields) {
     (void)fields; return ores_record_check(handle, schema);
 }
 int64_t ores_record_get(int64_t handle, int64_t schema, int64_t field) {
-    if (!ores_record_check(handle, schema)) abort();
+    if (ores_record_check(handle, schema)) abort();
     return records[handle][field];
 }
 int64_t ores_record_set(int64_t handle, int64_t schema, int64_t field, int64_t value) {
-    if (!ores_record_check(handle, schema)) abort();
+    if (ores_record_check(handle, schema)) abort();
     records[handle][field] = value; return 0;
 }
 extern int32_t oreslang_nominal_entry_v1(int64_t*);

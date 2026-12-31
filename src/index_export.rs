@@ -17,10 +17,10 @@
 //! Positions are the compiler's start positions (1-based line, Unicode-scalar
 //! column). The AST has no end positions yet, so spans are start-only.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use crate::ast::{Expr, ExprKind, LambdaBody, OwnershipOp, Stmt};
+use crate::ast::{Expr, ExprKind, Func, LambdaBody, OwnershipOp, Program, Stmt, Type};
 use crate::diag::{Diagnostic, Pos};
 
 pub const SCHEMA: &str = "atto-index-facts-v1";
@@ -241,9 +241,45 @@ pub struct FnRecord {
 
 thread_local! {
     static SINK: RefCell<Option<Vec<FnRecord>>> = const { RefCell::new(None) };
+    static LIBRARY: Cell<Library> = const { Cell::new(Library::Off) };
 }
 
-pub fn begin() { SINK.with(|s| *s.borrow_mut() = Some(Vec::new())); }
+/// Fact collection for a file that is checked but never emitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Library { Off, Allowed, Entered }
+
+pub fn begin() {
+    LIBRARY.with(|l| l.set(Library::Off));
+    SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+}
+
+/// Like `begin`, but a source that declares no `main` is checked as a library.
+/// Only for check-only runs: every path that publishes a program must keep
+/// rejecting such a source with E_ENTRY.
+pub fn begin_check_only() {
+    begin();
+    LIBRARY.with(|l| l.set(Library::Allowed));
+}
+
+/// True once the current unit was checked as a library. Read before `finish`.
+pub fn is_library() -> bool { LIBRARY.with(|l| l.get() == Library::Entered) }
+
+/// Give a library an empty entry so the ordinary checker runs unchanged on
+/// every declared body. `finish` drops its record. A declared `main`, even one
+/// with an invalid signature, is left for the checker to judge.
+pub(crate) fn enter_library(p: &mut Program) {
+    if LIBRARY.with(|l| l.get() == Library::Off) || p.funcs.iter().any(|f| f.name == "main") {
+        return;
+    }
+    p.funcs.push(Func {
+        name: "main".into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
+        // The task scheduler requires a suspending entry for suspending code.
+        is_suspending: p.funcs.iter().any(|f| f.is_suspending),
+        is_pure: false, declared_effects: None, params: Vec::new(), ret: Type::Void,
+        body: Vec::new(),
+    });
+    LIBRARY.with(|l| l.set(Library::Entered));
+}
 
 pub fn enabled() -> bool { SINK.with(|s| s.borrow().is_some()) }
 
@@ -255,6 +291,9 @@ pub fn finish() -> Vec<FnRecord> {
     all.retain(|r| seen.insert((r.index, r.qname.clone())));
     all.reverse();
     all.sort_by_key(|r| r.index);
+    if LIBRARY.with(|l| l.replace(Library::Off)) == Library::Entered {
+        all.retain(|r| !(r.owner == "top" && r.qname == "main"));
+    }
     all
 }
 
@@ -362,6 +401,8 @@ pub struct FactsContext<'a> {
     pub compiler_git_sha: Option<&'a str>,
     /// Module-level outcome (`None` = accepted).
     pub rejected: Option<&'a Diagnostic>,
+    /// Checked without a `main`: facts are complete, but nothing can run.
+    pub library: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -471,11 +512,12 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         None => "null".into(),
     };
     out.push_str(&format!(
-        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}}}"#,
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}}}"#,
         esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
         ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
         esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
-        ctx.source.lines().count()));
+        ctx.source.lines().count(),
+        if ctx.library { r#","library":true"# } else { "" }));
     out.push('\n');
     for r in records {
         let fid = fkey(r);
@@ -601,7 +643,7 @@ mod site_identity_tests {
         b.ix.site(pos);
         let out=facts_lines(&[a,b],&FactsContext{
             unit:"foo.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""id":"foo/1~0/site/0""#));
         assert!(out.contains(r#""id":"foo/1~1/site/0""#));
@@ -635,7 +677,7 @@ mod site_identity_tests {
         };
         let out=facts_lines(&[record],&FactsContext{
             unit:"main.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""coverage":"partial""#));
         assert!(out.contains("unresolved or ambiguous call target"));
@@ -706,7 +748,7 @@ mod dependency_evidence_tests {
         let mut a=record(0,"a");let b=record(1,"b");
         a.ix.call(Callee::Func(1),pos,vec![],vec![]);
         let ctx=FactsContext{unit:"src/a.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None};
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false};
         let evidence=dependency_evidence(&[a.clone(),b.clone()],&ctx).unwrap();
         assert!(evidence.contains(r#""direct_calls":[["a/0","b/0"]]"#));
         assert!(evidence.contains(r#""dependency_complete":false"#));

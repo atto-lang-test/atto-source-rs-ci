@@ -1753,13 +1753,20 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A test passes for 100 inputs and a proof covers all inputs satisfying a precondition. Which conclusions follow?",
-    correct: ["The tests provide evidence for the exercised inputs", "The proof depends on its assumptions"],
-    alternatives: ["The tests establish all remaining cases", "The proof also covers inputs excluded by its precondition"],
-    hint: "Draw the set covered by each kind of evidence.",
-    explanation: "Tests demonstrate behavior on particular executions. A sound proof generalizes within its specified model and assumptions.",
-    diagram: `- **Test suite** → _100 examples_ → observed outcomes
-- **Proof** → _stated assumptions_ → all covered inputs`
+    prompt: "In Atto’s proposed Verified Core, a function called halve divides an integer by 2. Its contract says requires n >= 2 and ensures result > 0. After 100 passing tests, what must the Atto compiler still verify?",
+    correct: [
+      "At each call to halve, the caller supplies an integer of at least 2",
+      "For every allowed input, the function returns a positive result"
+    ],
+    alternatives: [
+      "The result must also be positive for halve(1), because 1 is a positive integer",
+      "The compiler only needs to check the 100 inputs that passed the tests"
+    ],
+    hint: "Look at the two clauses in the Atto code. Which one sets a rule for the caller? Which one makes a promise about the result?",
+    explanation: "The requires clause sets the caller’s obligation. The ensures clause states what the function must deliver for every allowed input. With integer division, halve(2) returns 1, but dividing 1 by 2 would give 0. The compiler rejects a direct call to halve(1) because it violates requires. Passing 100 tests cannot establish the guarantee for all allowed inputs.",
+    diagram: `- **Caller** → _passes 2_ → input meets the requirement
+- **Function** → _divides 2 by 2_ → result is positive
+- **Caller** → _passes 1_ → compiler rejects the call`
   },
   {
     level: "Advanced",
@@ -2141,7 +2148,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));
@@ -2152,6 +2159,7 @@ function formatCode(node,text){
 
 
 const hintSamples=[
+ [/^In Atto’s proposed Verified Core, a function called halve/, "fnc halve(int n) -> int\n    requires n >= 2\n    ensures result > 0\n{\n    return n / 2;\n}"],
  [/^What does ::/, "// Atto examples\nval cart = Cart::new();\nval p = Point::make(2, 3);\nval d = Point.diagonal(2);\n\nfnc square(int x) -> int ::\n  return x * x\nend\n\n// Atto\nshop.pricing.total(cart);\n\n// Rust\nshop::pricing::total(cart);"],
  [/^You call choose/, "fnc choose(rebind Person p, Person bob): int {\n    set p <- bob;\n    return p.value;\n}\n// choose(alice, bob)"],
  [/What does copy!!/, "let original = new Parcel();\nlet detached = copy!! original;\n// How are the two values related?"],
@@ -2162,7 +2170,7 @@ const hintSamples=[
 function renderHintSample(question){
  const pre=$("hint-code"),code=pre.querySelector("code"),sample=hintSamples.find(([pattern])=>pattern.test(question))?.[1];
  pre.hidden=!sample;code.replaceChildren();if(!sample)return;
- const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|if|do|fi|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
+ const tokens=/(\/\/[^\n]*|\b(?:let|val|new|fnc|requires|ensures|if|do|fi|return|set|rebind|define|serial|actor|end)\b|\bcopy!!?|\b\d+\b|\b(?:Person|Counter|Parcel|Point|int|bool)\b)/g;
  let offset=0;for(const m of sample.matchAll(tokens)){
  code.append(document.createTextNode(sample.slice(offset,m.index)));
  const span=document.createElement("span");span.className=m[0].startsWith("//")?"syntax-comment":/^\d/.test(m[0])?"syntax-number":/^[A-Z]/.test(m[0])?"syntax-type":"syntax-keyword";span.textContent=m[0];code.append(span);offset=m.index+m[0].length;

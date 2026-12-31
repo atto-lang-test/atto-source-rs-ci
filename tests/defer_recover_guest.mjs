@@ -867,6 +867,24 @@ function runGuest(bytes) {
 
 const work = await mkdtemp(join(tmpdir(), 'atto-unwind-'));
 try {
+
+    // Owner-confirmed spec #391 retracts input-first syntax. Preserve explicit
+    // no-artifact checks in the real compiler lane; the migrated positive
+    // cases above still exercise capture failure, LIFO, and recovery.
+    for (const [i, source] of [
+      'pub fnc main(): int { 5 |> defer |int x| -> || -> { stdio.println(x); }; return 42; }',
+      'pub fnc main(): int { 42 |> recover |int x| -> |err, context| -> { return x; }; raise Error("original"); }',
+      'pub fnc main(): int { return 42 |> recover |int x| -> |err, context| -> { return x; }; }',
+    ].entries()) {
+      const src = join(work, `denied${i}.atto`), out = join(work, `denied${i}.wasm`);
+      await writeFile(src, source);
+      const built = spawnSync(attoc, [src, '-o', out], {encoding:'utf8',timeout:30_000});
+      assert.ifError(built.error); assert.equal(built.signal,null);
+      assert.equal(built.status,1,built.stderr);
+      assert.match(built.stderr,/E_SYNTAX/);
+      await assert.rejects(readFile(out), {code:'ENOENT'});
+      console.log('PASS unwind denial:', i);
+    }
   for (const [i, c] of cases.entries()) {
     const src = join(work, `case${i}.atto`);
     const out = join(work, `case${i}.wasm`);

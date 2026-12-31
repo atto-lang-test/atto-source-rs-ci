@@ -130,7 +130,9 @@ self.handle_state(critical-write |s| -> {
 })
 ```
 
-Declaring the actor `serial` also prevents this overlap, but it does not make the receive all-or-nothing. In the draft model described in section 5, as in the runtimes it was written from, an `await` commits the work done so far. If the receive fails afterwards, the earlier half stays. The specification does not yet settle this point. In that model, the invariant must therefore hold at every `await`, for serial actors too.
+Declaring the actor `serial` also prevents this overlap. Its code looks the same, because every actor reaches its state through `handle_state`, serial actors included. A serial actor may need less locking for it, or none.
+
+Neither kind of actor makes a whole receive all-or-nothing. Every `await` commits the state changes and outgoing messages made so far, in memory. If the receive fails later, only the work since its last `await` is undone. The language owner decided this on 31 December 2026, and the rule is written up in [draft PR 1212](https://github.com/atto-lang/atto-spec/pull/1212) to the specification. It has a direct consequence for proofs: the invariant must hold at every `await`, for serial actors too.
 
 A proof for a concurrent actor has to show that its invariant holds whenever other work can run, and that nothing assumed before a suspension is relied on afterwards without a new check. Rely-guarantee reasoning and concurrent separation logic are established methods for this. Isolation keeps the problem inside one actor. It does not remove it.
 
@@ -212,6 +214,7 @@ Reviewed on 31 December 2026 against the public repositories.
 | Private heap per actor | **Specified, partly implemented.** Chapter 27's status table, dated 20 November 2026, lists it as working for Java and .NET, limited to a scalar heap for LLVM, and host-only for Wasm |
 | `receive` takes one `ActorMail<T>` | **Specified** in chapter 5. Support differs between compilers |
 | Concurrent by default, `serial` opt-in | **Specified** in chapter 5. Support differs between compilers |
+| Every `await` commits | **Decided**, with the specification text in draft PR 1212. In a small test reported there, Cranelift and .NET commit when the receive really pauses, but not always when the awaited work has already finished. LLVM and Java were not run |
 | Incremental compilation | **Partial, and not per actor.** The [Rust compiler](https://github.com/atto-lang/atto-source.rs/blob/main/docs/incremental-compilation-v1.md) has an in-memory cache for whole builds, plus a tested planner that works out which namespaces to recheck. The [Java compiler](https://github.com/atto-lang/atto-source.java/blob/main/docs/INCREMENTAL_COMPILATION_V1.md) caches by file |
 | Actor-level reuse | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/proposals/actor-ownership-and-supervisor-upgrades-v1.md) that reports no measured speedup |
 | Actor semantics for verification | **Proposed** in a [draft](https://github.com/atto-lang/atto-spec/blob/main/docs/proposals/actor-centric-formal-verification.md) that is not yet normative |
@@ -224,12 +227,13 @@ The most complete proofs are in [draft PR 1211](https://github.com/atto-lang/att
 - An object moved through a message has one holder at all times, even if the sender fails.
 - A suspended receive can be woken at most once with the same ticket.
 - A failed turn leaves state and mail as they were at the last commit.
+- Messages from one sender to one mailbox arrive in the order the sender's turns commit.
 - An actor invariant can be established by one of two rules, one for ordinary actors and one for serial actors. Both require it to hold at every `await`.
 - Two steps that pass an independence check reach the same state in either order.
 
-It also proves, for a small order workflow, that an order cannot ship unpaid, whatever messages arrived before. Eleven deliberate changes to the model's rules each make a proof fail, which shows that the results depend on those rules.
+It also proves, for a small order workflow, that an order cannot ship unpaid, whatever messages arrived before. Thirteen deliberate changes to the model's rules each make a proof fail, which shows that the results depend on those rules.
 
-Separately, an earlier [Rust prototype](https://github.com/atto-lang/atto-platform-conformance/tree/main/docs/proposals/actor-state-machine) explores every interleaving of two receives competing for one unit. It finds the stale-read bug from section 3.3 and finds no violation in the corrected version.
+Separately, an earlier [Rust prototype](https://github.com/atto-lang/atto-platform-conformance/tree/75e333000e3e0543483ee4275c00ac1696d11cb1/docs/proposals/actor-state-machine) explores every interleaving of two receives competing for one unit. It finds the stale-read bug from section 3.3 and finds no violation in the corrected version.
 
 None of this verifies an Atto program, compiler or runtime. Nobody has shown that a compiler or runtime matches the model. Progress and freedom from deadlock are not proved, and the model leaves out timers, child tasks, borrows, frozen sharing and segments of one actor running in parallel.
 

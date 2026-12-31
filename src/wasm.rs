@@ -30,7 +30,7 @@
 //! randomness, so identical input yields byte-identical modules on every host.
 
 use crate::ast::{ActorKind, BinOp, Type};
-use crate::check::{Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
+use crate::check::{ArithErrors, Builtin, Import, PrintPiece, StrOp, TExpr, TGenArg, TGenStep, TProgram, TStmt, TE};
 
 mod generator_runtime;
 mod task_runtime;
@@ -416,7 +416,7 @@ impl Emit<'_> {
                 // Run the cleanup once. Only a second failure needs to
                 // distinguish an existing panic from a throw or raise.
                 self.open(0x06, 0x40, Frame::Other);
-                self.stmts(cleanup);
+                self.cleanup_stmts(cleanup);
                 self.op(0x07);
                 uleb(&mut self.code, tag as u64);
                 self.landing();
@@ -436,14 +436,14 @@ impl Emit<'_> {
                 self.close();
                 self.close();
             } else {
-                self.stmts(cleanup);
+                self.cleanup_stmts(cleanup);
             }
             self.op(0x09); // rethrow the caught exception unchanged
             uleb(&mut self.code, 0);
             self.close(); // end try
             self.close(); // end FinallyExit
             self.depth_restore(saved);
-            self.stmts(cleanup);
+            self.cleanup_stmts(cleanup);
             let pending = self.uw.expect("unwind slots").4;
             self.get(pending);
             self.open(0x04, 0x40, Frame::Other);
@@ -462,6 +462,44 @@ impl Emit<'_> {
         self.set(flag);
     }
 
+    /// A `defer`, `finally` or `recover` body. Arithmetic that fails in it and
+    /// escapes becomes a panic before any enclosing handler is searched
+    /// (atto-spec defer-recover-unwind-v1, extended callback target). Explicit
+    /// throws and raises cannot escape: admission rejects them.
+    fn cleanup_stmts(&mut self, body: &[TStmt]) {
+        let can_fail = crate::check::stmt_exists(body, &|s| matches!(s, TStmt::ForIn { .. }))
+            || crate::check::any_in_stmts(body, &|e|
+                crate::check::may_fail_arithmetic(e) || matches!(e.e, TExpr::Call(..)));
+        let Some(fault) = ARITH_FAULT.with(|t| t.get()).filter(|_| can_fail) else {
+            return self.stmts(body);
+        };
+        // Handlers outside the boundary must not suppress a callee's recover.
+        let depth = self.l.catch_depth.filter(|_| !self.in_recover);
+        if let Some(g) = depth {
+            self.global_get(g); // saved on the operand stack
+            self.i32c(0);
+            self.global_set(g);
+        }
+        self.open(0x06, 0x40, Frame::Other);
+        self.stmts(body);
+        self.op(0x07);
+        uleb(&mut self.code, 0);
+        self.landing();
+        fault.code_of_payload(&mut self.code);
+        self.op(0xA7);
+        self.global_set(0);
+        if let Some(tag) = self.l.panic_tag {
+            self.global_get(0);
+            self.op(0xAD);
+            self.op(0x08);
+            uleb(&mut self.code, tag as u64);
+        } else {
+            self.op(0x00);
+        }
+        self.close();
+        if let Some(g) = depth { self.global_set(g); }
+    }
+
     fn run_defers(&mut self, defers: &[(u32, &[TStmt])]) {
         let (_, _, msg, kind, _) = self.uw.expect("unwind slots");
         for (flag, body) in defers.iter().rev() {
@@ -469,7 +507,7 @@ impl Emit<'_> {
             if let Some(tag) = self.l.panic_tag {
                 // A panicking cleanup must not skip older active defers.
                 self.open(0x06, 0x40, Frame::Other);
-                self.stmts(body);
+                self.cleanup_stmts(body);
                 self.op(0x07);
                 uleb(&mut self.code, tag as u64);
                 self.landing();
@@ -485,7 +523,7 @@ impl Emit<'_> {
                 self.set(kind);
                 self.close();
             } else {
-                self.stmts(body);
+                self.cleanup_stmts(body);
             }
             self.close();
         }
@@ -590,7 +628,7 @@ impl Emit<'_> {
                     self.open_active_cleanup(*flag);
                     self.open(0x02, 0x40, Frame::RecoverNext);
                     self.in_recover = true;
-                    self.stmts(handler);
+                    self.cleanup_stmts(handler);
                     self.in_recover = false;
                     self.close();
                     self.close();
@@ -666,7 +704,21 @@ impl Emit<'_> {
                 self.call(self.l.import(Import::StateEnter));
                 self.set(slot);
                 self.state_write_depth += 1;
-                self.stmts(body);
+                if ARITH_FAULT.with(|t| t.get()).is_some() {
+                    // Failed arithmetic may be handled outside this scope, so
+                    // the guard is released before the error leaves it.
+                    self.open(0x06, 0x40, Frame::Other);
+                    self.stmts(body);
+                    self.op(0x19);
+                    self.landing();
+                    self.get(slot);
+                    self.call(self.l.import(Import::StateLeave));
+                    self.op(0x09);
+                    uleb(&mut self.code, 0);
+                    self.close();
+                } else {
+                    self.stmts(body);
+                }
                 self.state_write_depth -= 1;
                 self.get(slot);
                 self.call(self.l.import(Import::StateLeave));
@@ -822,7 +874,7 @@ impl Emit<'_> {
         self.i64c(64);
         self.op(0x5A); // i64.ge_u
         self.open(0x04, 0x40, Frame::Other);
-        panic(&mut self.code, PANIC_SHIFT_DISTANCE);
+        arith_fault(&mut self.code, PANIC_SHIFT_DISTANCE);
         self.close();
         self.get(self.shift_slot);
         self.op(opcode);
@@ -1095,7 +1147,7 @@ impl Emit<'_> {
             TExpr::EnumVal(i) => self.i32c(*i as i32),
             TExpr::Trap { value, value_tmp, some_tmp, none_tmp } => {
                 // The only caught signal is our private ordinary-throw tag.
-                // WebAssembly engine traps, arithmetic panic, cancellation,
+                // WebAssembly engine traps, panics, cancellation,
                 // host exceptions, and any other tag bypass this catch.
                 // A trap is an active ordinary-throw handler: a callee recover
                 // must defer to it (two-phase dispatch). No-op without recover.
@@ -1457,6 +1509,81 @@ fn panic(c: &mut Vec<u8>, code: i32) {
     }
 }
 
+thread_local! {
+    /// Set while emitting a module in which guest code can observe a failed
+    /// integer operation. `None` keeps the trap lowering.
+    static ARITH_FAULT: std::cell::Cell<Option<ArithFault>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct ArithFault {
+    errors: ArithErrors,
+    /// `atto.arith_error`; exists only for `ArithErrors::Records`.
+    func: u32,
+}
+
+impl ArithFault {
+    /// Thrown payload (i64) on the stack -> its panic code. Zero or negative
+    /// for a source `throw Error(..)`, which has none.
+    fn code_of_payload(self, c: &mut Vec<u8>) {
+        match self.errors {
+            ArithErrors::Coded => c.extend_from_slice(&[0x42, 0x7F, 0x7E]), // negate
+            ArithErrors::Records(_) => {
+                c.push(0xA7);
+                field_op(c, Type::Int, 0, false);
+            }
+        }
+    }
+}
+
+/// Scopes [`ARITH_FAULT`] to one `emit_inner` call (restored on drop/unwind).
+struct ArithFaultScope(Option<ArithFault>);
+impl ArithFaultScope {
+    fn enter(fault: Option<ArithFault>) -> Self { Self(ARITH_FAULT.with(|t| t.replace(fault))) }
+}
+impl Drop for ArithFaultScope {
+    fn drop(&mut self) { ARITH_FAULT.with(|t| t.set(self.0)); }
+}
+
+/// Failed integer arithmetic: an ordinary guest throw, not a panic
+/// (atto-spec decisions/2026-12-22-arithmetic.md). The payload carries
+/// `code`, in a record as the Error's kind, so an error nobody handles still
+/// ends in the documented trap with that `panic_code` (see the export wrappers).
+fn arith_fault(c: &mut Vec<u8>, code: i32) {
+    let Some(fault) = ARITH_FAULT.with(|t| t.get()) else { return panic(c, code) };
+    let ArithErrors::Records(messages) = fault.errors else {
+        c.push(0x42);
+        sleb(c, -(code as i64));
+        c.extend_from_slice(&[0x08, 0]); // throw tag 0
+        return;
+    };
+    let message = messages[match code {
+        PANIC_OVERFLOW => 0,
+        PANIC_DIV_ZERO => 1,
+        PANIC_SHIFT_DISTANCE => 2,
+        _ => unreachable!("not an arithmetic failure: {code}"),
+    }];
+    c.push(0x42);
+    sleb(c, code as i64);
+    c.push(0x42);
+    sleb(c, message);
+    c.push(0x10);
+    uleb(c, fault.func as u64);
+    c.push(0x00); // the helper always throws
+}
+
+/// `arith_error(kind: i64, message: string)`: allocate the Error and throw it.
+fn arith_error_body(alloc: u32) -> (Sig, Vec<u8>, Vec<u8>) {
+    let mut c = vec![0x41, 16, 0x10];
+    uleb(&mut c, alloc as u64);
+    c.extend_from_slice(&[0x22, 2, 0x20, 0]);
+    field_op(&mut c, Type::Int, 0, true);
+    c.extend_from_slice(&[0x20, 2, 0x20, 1]);
+    field_op(&mut c, Type::Str, 8, true);
+    c.extend_from_slice(&[0x20, 2, 0xAD, 0x08, 0, 0x0B]); // throw tag 0
+    (Sig(vec![I64, I64], vec![]), vec![1, 1, I32], c)
+}
+
 /// Whether any function registers cleanup that must run on panic.
 fn has_panic_cleanup(p: &TProgram) -> bool {
     p.guest_eh && p.funcs.iter().any(|f| crate::check::stmt_exists(&f.body, &|s| matches!(s,
@@ -1474,7 +1601,7 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
     let mut c = vec![
         0x20, 0, 0x20, 1, 0x7C, 0x21, 2, 0x20, 0, 0x20, 2, 0x85, 0x20, 1, 0x20, 2, 0x85, 0x83, 0x42, 0, 0x53, 0x04, 0x40,
     ];
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x20, 2, 0x0B]);
     v.push((bin.clone(), r_local.clone(), c));
 
@@ -1482,7 +1609,7 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
     let mut c = vec![
         0x20, 0, 0x20, 1, 0x7D, 0x21, 2, 0x20, 0, 0x20, 1, 0x85, 0x20, 0, 0x20, 2, 0x85, 0x83, 0x42, 0, 0x53, 0x04, 0x40,
     ];
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x20, 2, 0x0B]);
     v.push((bin.clone(), r_local.clone(), c));
 
@@ -1492,12 +1619,12 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
     c.push(0x42);
     sleb(&mut c, i64::MIN);
     c.extend_from_slice(&[0x51, 0x04, 0x40]); // if b == MIN
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x42, 0, 0x20, 1, 0x7D, 0x0F, 0x0B]); // return 0 - b
     c.extend_from_slice(&[0x20, 0, 0x50, 0x04, 0x40, 0x42, 0, 0x0F, 0x0B]); // if a == 0 return 0
     c.extend_from_slice(&[0x20, 0, 0x20, 1, 0x7E, 0x21, 2]); // r = a * b
     c.extend_from_slice(&[0x20, 2, 0x20, 0, 0x7F, 0x20, 1, 0x52, 0x04, 0x40]); // if r / a != b
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x20, 2, 0x0B]);
     v.push((bin.clone(), r_local, c));
 
@@ -1505,7 +1632,7 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
     let mut c = vec![0x20, 0, 0x42];
     sleb(&mut c, i64::MIN);
     c.extend_from_slice(&[0x51, 0x04, 0x40]);
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x42, 0, 0x20, 0, 0x7D, 0x0B]);
     v.push((Sig(vec![I64], vec![I64]), no_locals.clone(), c));
 
@@ -1854,11 +1981,11 @@ fn coverage_hit(code: &mut Vec<u8>, slot: u32) {
 fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // Test zero before the signed MIN/-1 overflow case, then perform actual div_s.
     let mut c = vec![0x20, 1, 0x50, 0x04, 0x40];
-    panic(&mut c, PANIC_DIV_ZERO);
+    arith_fault(&mut c, PANIC_DIV_ZERO);
     c.extend_from_slice(&[0x0B, 0x20, 0, 0x42]);
     sleb(&mut c, i64::MIN);
     c.extend_from_slice(&[0x51, 0x20, 1, 0x42, 0x7f, 0x51, 0x71, 0x04, 0x40]);
-    panic(&mut c, PANIC_OVERFLOW);
+    arith_fault(&mut c, PANIC_OVERFLOW);
     c.extend_from_slice(&[0x0B, 0x20, 0, 0x20, 1, 0x7f, 0x0B]);
     (Sig(vec![I64, I64], vec![I64]), vec![0], c)
 }
@@ -1867,7 +1994,7 @@ fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
 // Euclidean correction uses r+b or r-b, never abs(MIN).
 fn named_remainder_body(modulo: bool) -> (Sig, Vec<u8>, Vec<u8>) {
     let mut c = vec![0x20, 1, 0x50, 0x04, 0x40]; // if divisor == 0
-    panic(&mut c, PANIC_DIV_ZERO);
+    arith_fault(&mut c, PANIC_DIV_ZERO);
     c.extend_from_slice(&[0x0b, 0x20, 0, 0x20, 1, 0x81]); // i64.rem_s
     if modulo {
         c.extend_from_slice(&[0x21, 2, 0x20, 2, 0x42, 0, 0x53, 0x04, I64]); // r < 0
@@ -1952,6 +2079,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
         }));
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
+    let after_named = after_quantity + 2 * u32::from(uses_named);
+    let arith = p.arith_errors.map(|errors|
+        ArithFault { errors, func: p.imports.len() as u32 + after_named });
+    let _arith_scope = ArithFaultScope::enter(arith);
+    let arith_records = matches!(p.arith_errors, Some(ArithErrors::Records(_)));
+    let helper_count = after_named + u32::from(arith_records);
     let layout = Layout {
         imports: p.imports.clone(),
         class_getters: if p.actors.is_empty() && p.generators.is_empty() && !p.guest_eh {
@@ -1959,13 +2092,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         } else {
             vec![None; p.funcs.len()]
         },
-        helpers: after_quantity + 2 * u32::from(uses_named),
+        helpers: helper_count,
         named_remainder: uses_named.then_some(after_quantity),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
         // Same order as the function name section: imports, helpers, source
         // functions, generator/actor/task runtimes, coverage probes.
-        mixed_base: p.imports.len() as u32 + after_quantity + 2 * u32::from(uses_named)
+        mixed_base: p.imports.len() as u32 + helper_count
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
             + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(checked_wakes).len() as u32 })
@@ -2037,6 +2170,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
     if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
+    if arith_records { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
+    debug_assert_eq!(helpers.len() as u32, helper_count);
     for (sig, locals, code) in helpers {
         func_types.push(types.idx(sig));
         let mut b = locals;
@@ -2283,11 +2418,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
     }
 
-    // Export wrappers: a panic that escaped every guest cleanup becomes the
-    // documented `unreachable` trap (panic_code already set), so hosts see
-    // exactly the pre-tag contract. Appended last; no index moves.
+    // Export wrappers: a panic that escaped every guest cleanup, and an
+    // arithmetic error that no guest handler took, become the documented
+    // `unreachable` trap with `panic_code` set, so hosts see exactly the
+    // pre-tag contract. Appended last; no index moves.
     let mut exported: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    if let Some(tag) = panic_tag {
+    if panic_tag.is_some() || arith.is_some() {
         let mut targets = Vec::new();
         if p.task_main {
             for &which in task_runtime::exports(checked_wakes) {
@@ -2305,7 +2441,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         for target in targets {
             if exported.contains_key(&target) || target < imports { continue; }
             let Sig(params, results) = types.0[func_types[(target - imports) as usize] as usize].clone();
-            let mut code = vec![0u8]; // no locals
+            let mut code = if arith.is_some() { vec![1, 1, I64] } else { vec![0u8] };
             code.push(0x06); // try (result-only block: operands pushed inside)
             match results.as_slice() {
                 [] => code.push(0x40),
@@ -2318,11 +2454,28 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             }
             code.push(0x10);
             uleb(&mut code, target as u64);
-            code.push(0x07); // catch panic tag
-            uleb(&mut code, tag as u64);
-            // Restore the winning payload even if a later cleanup changed
-            // the diagnostic global before control reached this wrapper.
-            code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00, 0x0b, 0x0b]);
+            if let Some(tag) = panic_tag {
+                code.push(0x07); // catch panic tag
+                uleb(&mut code, tag as u64);
+                // Restore the winning payload even if a later cleanup changed
+                // the diagnostic global before control reached this wrapper.
+                code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00]);
+            }
+            if let Some(fault) = arith {
+                let load_code = |code: &mut Vec<u8>| {
+                    code.push(0x20);
+                    uleb(code, params.len() as u64);
+                    fault.code_of_payload(code);
+                };
+                code.extend_from_slice(&[0x07, 0x00, 0x21]); // catch throw; local.set
+                uleb(&mut code, params.len() as u64);
+                load_code(&mut code);
+                // A source `throw Error(..)` (code <= 0) escapes unchanged.
+                code.extend_from_slice(&[0x42, 0, 0x57, 0x04, 0x40, 0x09, 0x01, 0x0b]);
+                load_code(&mut code);
+                code.extend_from_slice(&[0xa7, 0x24, 0x00, 0x00]);
+            }
+            code.extend_from_slice(&[0x0b, 0x0b]);
             exported.insert(target, imports + func_types.len() as u32);
             func_types.push(types.idx(Sig(params, results)));
             bodies.push(code);
@@ -2526,6 +2679,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             "atto.str_cmp",
         ]);
     }
+    // Every helper needs a name here, or all later names shift.
+    if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
+    if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
+    if arith_records { helper_names.push("atto.arith_error"); }
+    debug_assert_eq!(helper_names.len() as u32, helper_count);
     let mut all: Vec<String> = p
         .imports
         .iter()
@@ -2737,7 +2895,7 @@ mod generated_copy_wasm_tests {
                 TFunc {name:"fixture.copy$generated".into(),params:vec![root],ret:root,locals:vec![root],body:copy_body},
             ],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-            heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false,
+            heap:true,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         };
         let wasm=emit(&p);
         // Five runtime helpers, main, then the copy function. No imports,

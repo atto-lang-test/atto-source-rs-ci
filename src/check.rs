@@ -516,6 +516,17 @@ pub struct TActor {
     pub receive: Option<u32>,
 }
 
+/// Payload of the ordinary throw that failed integer arithmetic raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithErrors {
+    /// Only cleanup can run and nothing can read the error: the payload is
+    /// the negated panic code, so the module needs no memory.
+    Coded,
+    /// A handler can read the error: allocate an Error record carrying one of
+    /// these packed messages (overflow, zero divisor, shift count).
+    Records([i64; 3]),
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
     pub funcs: Vec<TFunc>,
@@ -541,6 +552,9 @@ pub struct TProgram {
     /// A guest-global active-catch counter exists because some `recover`
     /// must defer to an outer caller's catch or trap (two-phase dispatch).
     pub catch_depth: bool,
+    /// How failed integer arithmetic throws its ordinary Error. `Some` only
+    /// when a guest handler or cleanup could run; see `wasm::arith_fault`.
+    pub arith_errors: Option<ArithErrors>,
 }
 
 /// Size in bytes of every field slot in a class instance.
@@ -2690,6 +2704,30 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
     let catch_depth = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Recover { .. })));
+    // Failed integer arithmetic is an ordinary guest error (atto-spec
+    // decisions/2026-12-22-arithmetic.md). Modules where nothing can observe
+    // it keep the plain trap and byte-identical output.
+    let reads_errors = catch_depth || funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { catch: Some(_), .. }))
+        || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
+    let runs_cleanup = funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { .. } | TStmt::Defer { .. })));
+    let arith_errors = if !(reads_errors || runs_cleanup)
+        || !(!generators.is_empty() || !tasks.is_empty()
+            || funcs.iter().any(|f| any_in_stmts(&f.body, &may_fail_arithmetic)))
+    {
+        None
+    } else if !reads_errors {
+        Some(ArithErrors::Coded)
+    } else {
+        let mut packed = [0i64; 3];
+        let pos = p.funcs[main as usize].pos;
+        for (slot, text) in packed.iter_mut().zip(ARITHMETIC_DIAGNOSTICS) {
+            let (offset, len) = store_string(&mut data, text, pos)?;
+            *slot = (i64::from(offset) << 32) | i64::from(len);
+        }
+        Some(ArithErrors::Records(packed))
+    };
     let mut globals = globals;
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
@@ -2697,7 +2735,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_memory_access || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,
@@ -2707,6 +2745,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         guest_eh,
         raise_tag,
         catch_depth,
+        arith_errors,
     })
 }
 
@@ -2965,18 +3004,47 @@ mod cleanup_slot_integrity_tests {
     }
 }
 
+/// Messages of failed integer arithmetic, in `TProgram::arith_errors` order.
+/// The first two are the shared cross-backend diagnostics.
+const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
+    ["ORES_I64_OVERFLOW", "ORES_I64_DIVISION_BY_ZERO", "ORES_I64_SHIFT_COUNT"];
+
+/// Whether evaluating this node itself (not its operands) can fail with an
+/// ordinary arithmetic error.
+pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
+    match &value.e {
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+            | BinOp::Shl | BinOp::LShr | BinOp::AShr),
+        _ => false,
+    }
+}
+
 /// The source guest exception channels. Panic/trap is deliberately absent:
 /// it is a fatal runtime outcome, not a catchable or locally recoverable
 /// \`Error\`. These two bits are propagated through the typed call graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct EscapeEffects { throws: bool, raises: bool }
+struct EscapeEffects {
+    throws: bool,
+    raises: bool,
+    /// Integer arithmetic may throw its ordinary Error. Tracked apart from
+    /// `throws`: it keeps a handler reachable, but it neither has to be
+    /// declared nor makes a cleanup inadmissible (escaping a cleanup boundary
+    /// it becomes a panic).
+    arithmetic: bool,
+}
 
 impl EscapeEffects {
     fn union(self, other: Self) -> Self {
-        Self { throws: self.throws || other.throws, raises: self.raises || other.raises }
+        Self {
+            throws: self.throws || other.throws,
+            raises: self.raises || other.raises,
+            arithmetic: self.arithmetic || other.arithmetic,
+        }
     }
     fn without_throw(self) -> Self {
-        Self { throws: false, raises: self.raises }
+        Self { throws: false, raises: self.raises, arithmetic: false }
     }
     fn any(self) -> bool { self.throws || self.raises }
 }
@@ -2986,6 +3054,11 @@ impl EscapeEffects {
 /// Evaluation of arguments occurs outside the called function's handler,
 /// so argument effects must also be included in the result.
 fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
+    let own = EscapeEffects { arithmetic: may_fail_arithmetic(value), ..Default::default() };
+    own.union(operand_escape_effects(value, effects))
+}
+
+fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
     fn combine<'a>(values: impl IntoIterator<Item=&'a TE>, effects: &[EscapeEffects]) -> EscapeEffects {
         values.into_iter().fold(EscapeEffects::default(),
             |acc, v| acc.union(expr_escape_effects(v, effects)))
@@ -3027,7 +3100,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         TExpr::Call(target, args) => {
             let callee = effects.get(*target as usize).copied().unwrap_or(
                 // Unknown typed call targets must fail closed, not be assumed pure.
-                EscapeEffects { throws: true, raises: true });
+                EscapeEffects { throws: true, raises: true, arithmetic: true });
             combine(args.iter(), effects).union(callee)
         }
     }
@@ -3051,9 +3124,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
             TStmt::Suspend { op, .. } => suspend_operands(op).into_iter()
                 .fold(EscapeEffects::default(), |acc, v| acc.union(expr_escape_effects(v, effects))),
             TStmt::Throw(value) => expr_escape_effects(value.as_expr(), effects)
-                .union(EscapeEffects { throws: true, raises: false }),
+                .union(EscapeEffects { throws: true, ..Default::default() }),
             TStmt::Raise(value) => expr_escape_effects(value.as_expr(), effects)
-                .union(EscapeEffects { throws: false, raises: true }),
+                .union(EscapeEffects { raises: true, ..Default::default() }),
             TStmt::CollectionStore { array: obj, value, .. } |
             TStmt::FieldSet { obj, value, .. } |
             TStmt::StateFieldWrite { obj, value, .. } =>
@@ -3076,7 +3149,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
                     .union(stmts_escape_effects(body, effects))
                     .union(stmts_escape_effects(update, effects)),
             TStmt::ForIn { source, body, .. } =>
-                expr_escape_effects(source, effects)
+                // Pulling the generator runs its body, arithmetic included.
+                EscapeEffects { arithmetic: true, ..Default::default() }
+                    .union(expr_escape_effects(source, effects))
                     .union(stmts_escape_effects(body, effects)),
             TStmt::Try { body, catch, finally, .. } => {
                 let protected = stmts_escape_effects(body, effects);
@@ -3086,7 +3161,7 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
                 // An ordinary Error handler cannot execute when the
                 // protected region cannot emit an ordinary Error. Ignore
                 // unreachable handler effects, without discharging raises.
-                let caught = if protected.throws {
+                let caught = if protected.throws || protected.arithmetic {
                     catch.as_ref().map_or(EscapeEffects::default(),
                         |b| stmts_escape_effects(b, effects))
                 } else { EscapeEffects::default() };

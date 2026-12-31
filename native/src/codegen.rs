@@ -232,6 +232,19 @@ fn compile_condition(
             builder.seal_block(rhs);
             compile_condition(builder, b, vars, calls, yes, no)?;
         }
+        // Eager: either outcome of `a` still evaluates `b` exactly once. The
+        // parser only nests to the left, so code size stays linear in a chain.
+        Condition::Xor(a, b) => {
+            let when_true = builder.create_block();
+            let when_false = builder.create_block();
+            compile_condition(builder, a, vars, calls, when_true, when_false)?;
+            builder.switch_to_block(when_true);
+            builder.seal_block(when_true);
+            compile_condition(builder, b, vars, calls, no, yes)?;
+            builder.switch_to_block(when_false);
+            builder.seal_block(when_false);
+            compile_condition(builder, b, vars, calls, yes, no)?;
+        }
     }
     Ok(())
 }

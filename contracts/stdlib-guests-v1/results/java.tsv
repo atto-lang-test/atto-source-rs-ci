@@ -11,18 +11,21 @@ alloc/arena	pass		6e1870691d515e4b	1ee31b6ac2858321
 alloc/bounds	pass		ce7c526c96187170	85b75c556c38a1d1
 alloc/box	rejected	main.atto:33:22: error: external receiver must be a non-generic nominal actor	229c879730d63b1a	5f999c6c88a2717c
 alloc/byte_array	pass		046ce166ee93059f	1b34f323f0622c0e
+alloc/callable	pass		e57ca6c17ae893d5	d8e90d89d47f8101
 alloc/dense_index	pass		2d0aa78fa96add50	f34fad4ef1c5f039
 alloc/deque	pass		3f61bdc892a66e03	bc807940dbbfce69
 alloc/drop	pass		aca493b502a1b26f	a64b85317a31575e
 alloc/io_copy	pass		548704c3d7541934	f82d1a447a33d256
 alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
 alloc/linked_list	pass		a603bdaa28f34b15	bb42d8c9964eec2f
+alloc/option_with	pass		7286405cbcc65d69	8f0b6f274295affc
 alloc/perf_trace_buffer	pass		d6509af9dcc740cb	24cee99db5bf1a4f
 alloc/policy/arena_lifecycle	pass		e0b2941ef3158cd3	2ab2beffcbbdf695
 alloc/policy/vec	rejected	main.atto:18:17: error: external receiver must be a non-generic nominal actor	7c182624a62dc494	01bbd0acbb96d528
 alloc/pool	pass		a4d78e9bfa0faf14	07a27b09ee702410
 alloc/reactive	pass		a8eb923e60467156	6aebdaf176dd1ccf
 alloc/region	pass		57d16911373c3f97	fde1ba4053b04d60
+alloc/result_with	pass		4a5face893290291	c5c6f5bbb820f1e6
 alloc/secure	pass		e6e767c225fbe313	4500aac09f437909
 alloc/set	pass		97d852ee02d36d16	0a2f9032216b5a73
 alloc/slab	pass		c29c5cf916f3fe5c	479375ee2e202578

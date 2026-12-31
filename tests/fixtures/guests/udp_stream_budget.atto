@@ -13,6 +13,9 @@ pub fnc main(): int {
   if queue.release(7) || queue.release(-1) || queue.queued_packets() != 2 do return 6; fi
   if !queue.release(6) || queue.queued_packets() != 1 || queue.queued_bytes() != 0 || !queue.release(0) || queue.release(0) || queue.queued_packets() != 0 do return 7; fi
   if queue.try_admit(-1) || queue.try_admit(65528) || queue.dropped_packets() != 2 do return 8; fi
+  // A drop seen by the caller counts too, and changes nothing else.
+  queue.record_drop();
+  if queue.dropped_packets() != 3 || queue.queued_packets() != 0 do return 11; fi
   let mut UdpStream.Budget none = UdpStream.budget(0, 10);
   let mut UdpStream.Budget many = UdpStream.budget(65537, 10);
   let mut UdpStream.Budget empty = UdpStream.budget(1, 0);

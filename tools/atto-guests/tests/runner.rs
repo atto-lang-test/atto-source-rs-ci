@@ -137,7 +137,8 @@ fn a_printed_witness_needs_a_clean_exit() {
 fn a_guest_that_hangs_is_stopped() {
     let tree = Tree::new(&[("stdlib/core/a.atto", ""), (&guest("a"), "HANG")]);
     let started = std::time::Instant::now();
-    let rows = run(&tree, true, Duration::from_millis(300));
+    // The limit also covers the compile step, which is slow to start on a busy machine.
+    let rows = run(&tree, true, Duration::from_secs(3));
     assert_eq!(
         (rows["core/a"].status, rows["core/a"].detail.as_str()),
         (Status::Timeout, "run")

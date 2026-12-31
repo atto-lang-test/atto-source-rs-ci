@@ -188,3 +188,25 @@ fn invalid_default_order_fails_closed_for_braced_and_over_end_selects() {
         );
     }
 }
+
+#[test]
+fn awaited_typed_select_over_owns_initializer_and_statement_ends() {
+    let source = r#"pub susp fnc run() -> int {
+val action = await select<Result<Option<Option<String>>, String>> fair over
+when readch tail: val line -> on_log(take! line),
+when readch stdio.in: val line -> on_input(take! line)
+end;
+await select<int> over
+when readch updates: int value -> value,
+default: -> 0
+end;
+return 0;
+}
+"#;
+    let formatted = format_source(source).unwrap();
+    assert!(formatted.contains("  val action = await select<"));
+    assert!(formatted.contains("    when readch tail:"));
+    assert!(formatted.contains("  end;"));
+    assert!(formatted.contains("  await select<int> over"));
+    assert_eq!(format_source(&formatted).unwrap(), formatted);
+}

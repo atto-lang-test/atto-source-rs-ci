@@ -173,7 +173,8 @@ pub(super) fn normalize(s: &str) -> String {
             }
             "[" => stack.push(Frame { close: ']', target: None, item: true }),
             ")" | "}" | "]" => {
-                if stack.pop().map(|f| f.close) != w.chars().next() { return s.to_owned(); }
+                let expected = stack.pop().map(|f| f.close);
+                if expected != w.chars().next() { return s.to_owned(); }
             }
             _ => {}
         }

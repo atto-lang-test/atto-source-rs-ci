@@ -96,3 +96,33 @@ fn the_check_sees_each_rejected_form() {
         assert!(rejected(line).is_none(), "{line}");
     }
 }
+
+/// A library unit gets its namespace from its folder, so its file carries no
+/// `use namespace` header (atto-spec language/core-alloc-std-libraries-v1.md, section 3).
+fn has_namespace_header(source: &str) -> bool {
+    source
+        .lines()
+        .any(|line| words(line).starts_with(&["use".to_string(), "namespace".to_string()]))
+}
+
+#[test]
+fn library_units_have_no_namespace_header() {
+    let mut files = Vec::new();
+    sources(Path::new("stdlib"), &mut files);
+    let found: Vec<_> = files
+        .iter()
+        .filter(|file| has_namespace_header(&fs::read_to_string(file).unwrap()))
+        .map(|file| file.display().to_string())
+        .collect();
+    assert!(
+        found.is_empty(),
+        "remove the `use namespace` header: {}",
+        found.join(", ")
+    );
+    assert!(has_namespace_header(
+        "// unit\nuse namespace atto_alloc_set;\n"
+    ));
+    assert!(!has_namespace_header(
+        "// use namespace x;\nimport namespace x from \"atto.core/x\";\n"
+    ));
+}

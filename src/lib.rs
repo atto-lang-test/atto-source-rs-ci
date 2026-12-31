@@ -1688,8 +1688,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
-    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(
-        nominal_lower::lower(dyn_lower::lower(lowered_modules.tokens)?)?)?)?)?;
+    let (toks, receiver_rules) = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
+    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(toks)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
     let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
@@ -1866,6 +1866,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else {
         parse_selected(toks)?
     };
+    program.receiver_rules = receiver_rules;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

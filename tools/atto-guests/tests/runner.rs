@@ -178,8 +178,9 @@ fn imports_are_staged_and_counted_in_the_digest() {
         ),
         (
             "stdlib/alloc/mid.atto",
-            "import module low from \"atto.core/a/low\";\n",
+            "import module low from \"atto.core/a/low\";\ndefine module mid as\nend\n",
         ),
+        // No declared module, so this one can only be imported as a namespace.
         ("stdlib/core/a/low.atto", "low\n"),
         (&guest("top"), "guest \"atto.core/a/low\"\n"),
     ]);
@@ -191,7 +192,7 @@ fn imports_are_staged_and_counted_in_the_digest() {
     );
     assert_eq!(
         before.imports["alloc__mid.atto"],
-        "import module low from \"./core__a__low.atto\";\n"
+        "import namespace low from \"./core__a__low.atto\";\ndefine module mid as\nend\n"
     );
     assert_eq!(before.imports["core__a__low.atto"], "low\n");
     tree.write("stdlib/core/a/low.atto", "changed\n");

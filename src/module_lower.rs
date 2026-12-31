@@ -81,6 +81,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             modules: vec![],
         });
     }
+    let toks = crate::module_names::join(toks, [])?;
     // Mangled declarations cannot be impersonated by user code, including
     // declarations that occur before the modules themselves.
     for token in &toks {
@@ -109,11 +110,12 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 return Err(Diagnostic::new(pos, "E_SOURCE_LIMIT", "too many modules"));
             }
             let owner = ident(&toks, name_index, "module name")?;
-            if !word(&toks, name_index + 1, "as") {
+            let braced = toks.get(name_index + 1).map(|t| &t.tok) == Some(&Tok::LBrace);
+            if !braced && !word(&toks, name_index + 1, "as") {
                 return Err(Diagnostic::new(
                     toks[name_index].pos,
                     "E_SYNTAX",
-                    "file-local module must start with 'define [pub] module Name as'",
+                    "file-local module must start with 'define [pub] module Name as' or 'define [pub] module Name {'",
                 ));
             }
             if modules.contains_key(&owner) {
@@ -121,7 +123,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
             }
             i = name_index + 2;
             let mut module = Module::default();
-            while !word(&toks, i, "end") {
+            while !(if braced { toks.get(i).map(|t| &t.tok) == Some(&Tok::RBrace) } else { word(&toks, i, "end") }) {
                 let Some(current) = toks.get(i) else {
                     return Err(Diagnostic::new(pos, "E_EOF", "unterminated module"));
                 };
@@ -169,7 +171,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                         }
                         close += 1;
                     }
-                    let generated = format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, class_name.len(), class_name);
+                    let generated = member_name(&owner, &class_name);
                     // Emit the frontend's canonical `pub define class` order.
                     let mut head: Vec<Token> = toks[member_start..name_at].to_vec();
                     if define_pub {
@@ -280,7 +282,7 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 module.members.insert(name, Member { generated, public, class: false });
                 i = close;
             }
-            i += 1; // consume module's own 'end'
+            i += 1; // consume the module's own 'end' or closing brace
             declarations.push(ModuleDecl {
                 name: owner.clone(),
                 inline_public,

@@ -26,6 +26,7 @@ alloc/set	pass		97d852ee02d36d16	0a2f9032216b5a73
 alloc/slab	rejected	oreslang-llvmc: expected val or final for native nested class field at byte 585 [file: main.atto]	a92a06713a849bad	479375ee2e202578
 alloc/small_ascii_builder	rejected	oreslang-llvmc: expected 'new' at byte 1572 [file: main.atto]	4fab8a0dc79fe5ce	87d26ee04a4d0bf4
 alloc/stats	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 3552 [file: main.atto]	ed6e43c08225411b	07d6c184a04be571
+alloc/string	rejected	oreslang-llvmc: expected non-keyword identifier at byte 514 [file: main.atto]	78877e812c9ffca3	66e2dac5e726aee6
 alloc/task	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 4619 [file: main.atto]	4edfc9d313a5a953	6bb52d6f9dd309fd
 alloc/text_convert	rejected	oreslang-llvmc: native inferred scalar cannot reinterpret a nominal/aggregate/borrow handle [file: main.atto]	584d2891e12d4cc6	54bd0888523dbffc
 alloc/text_fmt	rejected	oreslang-llvmc: expected 'new' at byte 694 [file: main.atto]	18fa78c0f6cb0a90	f32aa76af764d16f
@@ -35,7 +36,7 @@ core/arena_plan	pass		b45b6b17b04ba081	00f5b62bb67ba3a0
 core/ascii	pass		fe83b6df871f7b1b	234456582ac6434e
 core/atomic	pass		61b2d95f840d4917	88f52974c0979573
 core/bits	rejected	oreslang-llvmc: native tilde map/record literal unsupported until typed aggregate and ownership lowering at byte 575 [file: main.atto]	ed5beca1b1bd14cb	5cfde1b26ccf722e
-core/borrow_admission	pass		0d47015b96360c8b	209c37a2125b367f
+core/borrow_admission	pass		0d47015b96360c8b	a47e23102eddf7be
 core/borrow_ranges	pass		915d4c770a38ff69	8600c49138f451d5
 core/budget_growth_v2	pass		3158c6b1ebedb26f	2b6ec42242e0a317
 core/byte_bounds	pass		dbddba0c210c282b	ea9623aefca41eed

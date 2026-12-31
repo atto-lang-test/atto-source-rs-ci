@@ -69,6 +69,10 @@ applies the decision. `canary-vectors-v1.txt` is normative for `canary_decide`.
   adoption, a failed host health check, and any restart of a candidate member
   while a rollout runs. Failures accumulate over the whole rollout; samples
   are counted per step.
+- **Already dead when routed:** an actor that had stopped before it was routed
+  to the candidate never received that image. Its earlier turns, its crash and
+  the restart that replaces it are neither samples nor failures. Its
+  replacement counts normally.
 - **Rollback must survive a crash:** a stopped member cannot adopt a route.
   Reassign it without publishing, so its restart uses the stable image, and
   never let it block the other members' rollback. If a rollback fails partway,

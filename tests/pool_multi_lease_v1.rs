@@ -183,3 +183,16 @@ fn abandoned_slot_never_refunded_or_reused() {
     }
     println!("RUST_MULTI_LEASE_QUARANTINE_PASS cases=64");
 }
+
+#[test]
+fn independent_physical_slots_survive_neighbor_cancellation() {
+    let registry = Registry::new_with_physical_capacity(1, 32, 5, 32, 2).unwrap();
+    let a = registry.enroll_physical().unwrap().unwrap();
+    let b = registry.enroll_physical().unwrap().unwrap();
+    assert!(registry.cancel_physical(&a).unwrap());
+    assert!(registry.settle_physical(&b).unwrap());
+    let snapshot = registry.physical_snapshot().unwrap();
+    assert_eq!((snapshot.cancelled, snapshot.available), (1, 1));
+    assert!(registry.quarantine_physical(&a).unwrap());
+    assert!(registry.physical_snapshot().unwrap().failed);
+}

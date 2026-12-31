@@ -181,7 +181,7 @@ impl StdinDescriptorBroker {
         self.host.revoke();
         self.clear_tail();
         self.frame = None;
-        // Nested because verification/ also compiles this file as edition 2021.
+        // The standalone verification harness also compiles as Rust 2021.
         #[allow(clippy::collapsible_if)]
         if self.chunk.is_none() {
             if let Some(ticket) = self.physical {

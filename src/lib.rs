@@ -5,6 +5,7 @@
 
 pub mod actor_placement;
 /// Pinned Rust host allocator substrate; not guest integration.
+pub mod actor_arena;
 pub mod actor_scalar_profile_v1;
 pub mod actor_slab_heap;
 pub mod actor_slab_temporal_heap;

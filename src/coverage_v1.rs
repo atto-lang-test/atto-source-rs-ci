@@ -21,8 +21,8 @@ fn probes(value: &mut Raw, keep: &mut impl FnMut(u32) -> Option<u32>) {
         }
     }
     match value {
-        Raw::Literal(_) | Raw::Bool(_) | Raw::Name(_) | Raw::Cover(..) => {}
-        Raw::Not(a) | Raw::NamedActual(_, a) => probes(a, keep),
+        Raw::Literal(_) | Raw::Bool(_) | Raw::Text(_) | Raw::Name(_) | Raw::Cover(..) => {}
+        Raw::Not(a) | Raw::NamedActual(_, a) | Raw::Typed(_, a) => probes(a, keep),
         Raw::Eq(a, b)
         | Raw::Ne(a, b)
         | Raw::BitAnd(a, b)
@@ -41,7 +41,7 @@ fn probes(value: &mut Raw, keep: &mut impl FnMut(u32) -> Option<u32>) {
             probes(a, keep);
             probes(b, keep);
         }
-        Raw::If(c, y, n) => {
+        Raw::If(c, y, n) | Raw::ReplaceLiteral(c, y, n) => {
             probes(c, keep);
             probes(y, keep);
             probes(n, keep);

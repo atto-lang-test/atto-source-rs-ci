@@ -46,6 +46,7 @@ core/canary_control	pass		462663d2600800af	ce79bea8d10bd43b
 core/capacity_plan	pass		07f0bbb2f0a8624d	f8ba2ea76a900cb4
 core/cell	pass		42c745afadfbb421	ef6a72fa9fad5e82
 core/cmp	pass		24dce953bddd050e	b42c98f9f4f43b9b
+core/collection	pass		0e19fdc2bff246ce	e3ae8dd1ee3be525
 core/convert	pass		0a23defd51f6478f	8c472e7267ba99f2
 core/deploy_receipt	pass		83306aea7aad14a6	5d629677dcc48ee7
 core/deploy_route	pass		0059f30c9fd32836	88df93561737a8e1
@@ -63,6 +64,7 @@ core/math	pass		89d4f17b54183cf5	00a2dcdecd6de2cc
 core/mem	pass		65580307d7e0e423	d11a9fd611d6246f
 core/num	pass		9ae24c59157afca6	13057e3e6e8e722b
 core/option	pass		cc43bdf19dfaa6f2	0aaae615486c6451
+core/ordering	pass		612fd8fe9c5edad0	6690bad1aee5586f
 core/perf_ids	pass		059e0fdd2c874f44	dbd914f55c74e444
 core/policy/arena_limits	pass		476fac938c9e59d4	d7deba6c440a245a
 core/policy/mem	pass		20d7795a59457437	ba15c80d88240f34

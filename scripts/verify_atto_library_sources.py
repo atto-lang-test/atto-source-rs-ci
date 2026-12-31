@@ -21,7 +21,6 @@ PINNED_GIT_BLOBS = {
     "library/ores.std/compute.atto": "b8e11db5f8701fbceb1e2afd39cad06662d0e8be",
     "library/ores.std/core.atto": "d2cd9b8e0cd3e3bb3ee6a5f9cebf9ab3312c44f4",
     "library/ores.std/db_pool.atto": "9312f366f92091c6079cbbb513c8c2ec4e889b98",
-    "library/ores.std/http_wire.atto": "21169e5c262cd79997637c97d448e05a835e2e44",
     "library/ores.std/trace.atto": "7a094e83a701375893d40f9f7782e379e502a1c5",
 }
 MODULE = re.compile(r"[a-z][a-z0-9_]*\Z", re.ASCII)

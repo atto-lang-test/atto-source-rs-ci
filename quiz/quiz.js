@@ -1498,13 +1498,20 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A plugin has a private actor heap. What else is needed before treating it as sandboxed?",
-    correct: ["Enforced memory confinement", "Mediated access to host resources"],
-    alternatives: ["A dedicated worker alone", "A smaller mailbox alone"],
-    hint: "What prevents code from reaching outside its assigned memory?",
-    explanation: "An ownership model identifies which data belongs to an actor. Untrusted execution also needs controls that enforce the boundary.",
-    diagram: `- **Private heap** → _ownership_ → local state
-- **Sandbox** → _enforcement_ → restricted access`,
+    prompt: "A store runs a third-party shipping plugin as an untrusted Atto actor. It receives a package weight by message and needs to contact a shipping service. The actor already has a private heap. What else must Atto’s proposed sandbox enforce?",
+    correct: [
+      "The plugin’s TenantVM must block attempts to read or change memory belonging to the host or another tenant",
+      "The plugin must request network access through Atto’s SocketBroker, which checks that the host has granted permission to contact the shipping service"
+    ],
+    alternatives: [
+      "Giving the plugin its own worker thread is enough to prevent it from reading the store’s memory",
+      "The plugin can open a socket directly through the operating system if it knows the shipping service’s address"
+    ],
+    hint: "What stops the plugin from reading the store’s customer list in memory or sending data to a different server?",
+    explanation: "A private heap tells us which data belongs to the actor. Memory confinement means the tenant sandbox (TenantVM) blocks the plugin from reading the store’s memory even if it guesses an address. Mediated access means a trusted host component checks requests. For example, SocketBroker can allow a connection to the shipping service and deny one to an unrelated server. The plugin cannot bypass that check by opening a socket directly.",
+    diagram: `- **Read host memory** → _TenantVM enforces the memory boundary_ → blocked
+- **Contact shipping service** → _SocketBroker finds a matching grant_ → allowed
+- **Contact another server** → _SocketBroker finds no grant_ → denied`,
     graphic: "tenant-security-diagram"
   },
   {

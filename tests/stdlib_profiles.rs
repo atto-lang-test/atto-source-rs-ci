@@ -812,7 +812,9 @@ fn guest_fixtures_call_every_public_function() {
                 uncalled.push(format!("{unit}.{name}"));
             }
         }
-        assert!(guest.contains("pub fnc main(): int"), "{unit}: guest has no main");
+        // A guest that awaits has a suspending main.
+        let main = ["pub fnc main(): int", "pub susp fnc main(): int"];
+        assert!(main.iter().any(|m| guest.contains(m)), "{unit}: guest has no main");
         seen.insert(unit);
     }
     assert!(uncalled.is_empty(), "no guest calls {uncalled:?}");

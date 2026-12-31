@@ -783,6 +783,11 @@ struct FnCx<'a> {
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
+    /// Mutable scalar field aliases. Every read and write goes to the owner's
+    /// field, so an alias whose loan has ended has no value of its own.
+    mutable_field_aliases: BTreeSet<u32>,
+    /// Set only while a named owner is evaluated as the base of a field read.
+    projecting_owner: bool,
     nll_fuel: usize,
     /// Source-local frozen shared handles in the bounded leaf-class profile.
     /// These are still ordinary Wasm i32 object offsets. The existing guest
@@ -4121,6 +4126,8 @@ impl<'a> FnCx<'a> {
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
             borrowed_slots: BTreeSet::new(),
+            mutable_field_aliases: BTreeSet::new(),
+            projecting_owner: false,
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
             loans: BTreeMap::new(),
@@ -4436,6 +4443,7 @@ impl<'a> FnCx<'a> {
                 self.moved.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
                 self.borrowed_slots.remove(&l.slot);
+                self.mutable_field_aliases.remove(&l.slot);
                 self.const_scalars.remove(&l.slot);
             }
         }
@@ -4957,6 +4965,17 @@ impl<'a> FnCx<'a> {
                 if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
                 }
+                if self.mutable_field_aliases.contains(&slot) {
+                    self.live_field_alias(slot, *pos)?;
+                    let v = self.consume_expected(value, ty)?;
+                    if v.ty != ty {
+                        return Err(type_err(value.pos,
+                            format!("cannot assign {} to '{name}' of type {}", self.tn(v.ty), self.tn(ty))));
+                    }
+                    // The value may contain calls or moves. Check the loan again.
+                    let (obj, offset) = self.live_field_alias(slot, *pos)?;
+                    return Ok(TStmt::FieldSet { obj, offset, ty, value: v });
+                }
                 // A fresh constructor has no source binding to retire. Retain
                 // the normal class, loan and mutability checks for replacement.
                 let value = match &value.kind {
@@ -5108,7 +5127,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(e.pos, "E_MOVED",
                             "cannot drop an already moved or dropped owner"));
                     }
-                    if self.borrowed_slots.contains(&slot)
+                    if self.borrowed_slots.contains(&slot) || self.mutable_field_aliases.contains(&slot)
                         || self.loans.values().any(|loan| loan.owner == slot) {
                         return Err(Diagnostic::new(e.pos, "E_BORROW",
                             "cannot drop an owner while an active loan exists"));
@@ -6343,6 +6362,18 @@ impl<'a> FnCx<'a> {
         Ok(TStmt::Set(slot, value))
     }
 
+    /// The owner object and field offset behind a live mutable field alias.
+    fn live_field_alias(&self, slot: u32, pos: Pos) -> R<(TE, u32)> {
+        let ended = || Diagnostic::new(pos, "E_BORROW",
+            "mutable field loan has ended; the alias has no value of its own");
+        let loan = self.loans.get(&slot).copied().filter(|loan| loan.mutable).ok_or_else(ended)?;
+        let offset = loan.field.ok_or_else(ended)?;
+        let ty = self.scopes.iter().flatten().find(|local| local.slot == loan.owner)
+            .map(|local| local.ty).filter(|ty| matches!(ty, Type::Class(_))).ok_or_else(ended)?;
+        if self.moved.contains_key(&loan.owner) { return Err(ended()); }
+        Ok((TE { e: TExpr::Local(loan.owner), ty }, offset))
+    }
+
     /// Class loans are bound to lexical locals; no owner transfer or escape.
     fn borrow_binding(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
                       inner: &Expr, mutable: bool, pos: Pos) -> R<TStmt> {
@@ -6396,9 +6427,9 @@ impl<'a> FnCx<'a> {
         // or caller-supplied alias root. For now, only direct-new class roots
         // and immutable snapshots of scalar fields have a guest representation.
         let projected_field = if let Some(field_name) = requested_field {
-            if mutable {
+            if mutable && (!kind.can_rebind() || !writable) {
                 return Err(Diagnostic::new(pos, "E_BORROW",
-                    "mutable scalar field loans require reference write-through lowering"));
+                    "a mutable field loan requires a writable owner and a 'let' alias"));
             }
             if !self.fresh_class_roots.contains(&owner) {
                 return Err(Diagnostic::new(pos, "E_BORROW",
@@ -6427,6 +6458,10 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_BORROW",
                     "field loans of class/resource handles need nested-loan provenance"));
             }
+            if mutable && !f.binding.rebindable() {
+                return Err(Diagnostic::new(pos, "E_IMMUTABLE",
+                    "a mutable field loan requires a writable 'let' class field"));
+            }
             Some(f.slot)
         } else { None };
         if self.loans.values().any(|loan| loan.owner == owner
@@ -6443,6 +6478,16 @@ impl<'a> FnCx<'a> {
             }
         }
         if let Some(field) = projected_field {
+            if mutable {
+                // Reads and writes of the alias go straight to the owner's
+                // field. The slot only keeps the type and the lexical scope.
+                let slot = self.declare(name, value.ty, true, pos)?;
+                self.loans.insert(slot, ScopedLoan { owner, field: Some(field), mutable: true });
+                self.mutable_field_aliases.insert(slot);
+                // The loan census models snapshots and whole-class loans only.
+                if let Some(r)=self.loan_census.as_mut(){r.valid=false;}
+                return Ok(TStmt::Set(slot, value));
+            }
             // Snapshot-backed, read-only scalar loan: the stored value is
             // independent, while the field's original storage remains protected.
             let slot = self.declare(name, value.ty, false, pos)?;
@@ -7386,7 +7431,14 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
                             "Future '{name}' is affine: its only use is 'await {name}'")));
                     }
-                    if self.loans.values().any(|loan| loan.owner == l.slot && loan.mutable) {
+                    if self.mutable_field_aliases.contains(&slot) {
+                        let (obj, offset) = self.live_field_alias(slot, pos)?;
+                        return Ok(TE { e: TExpr::FieldGet { obj: Box::new(obj), offset }, ty });
+                    }
+                    // A field read checks its own field against field loans.
+                    let projecting = self.projecting_owner;
+                    if self.loans.values().any(|loan| loan.owner == l.slot && loan.mutable
+                        && !(projecting && loan.field.is_some())) {
                         return Err(Diagnostic::new(pos, "E_BORROW", format!("owner '{name}' is exclusively mutably borrowed")));
                     }
                     TE {
@@ -7603,6 +7655,10 @@ impl<'a> FnCx<'a> {
                 let (slot, ty, mutable) = (local.slot, local.ty, local.permissions.can_rebind());
                 if !mutable {
                     return Err(Diagnostic::new(*pos, "E_IMMUTABLE", format!("'{name}' cannot be reassigned")));
+                }
+                if self.mutable_field_aliases.contains(&slot) {
+                    return Err(Diagnostic::new(*pos, "E_BORROW",
+                        "a mutable field loan cannot be written across a suspension"));
                 }
                 if ty != got {
                     return Err(type_err(value.pos, format!(
@@ -7884,7 +7940,11 @@ impl<'a> FnCx<'a> {
             }
             projected
         } else {
-            self.value(base)?
+            let outer = std::mem::replace(&mut self.projecting_owner,
+                matches!(base.kind, ExprKind::Var(_)));
+            let obj = self.value(base);
+            self.projecting_owner = outer;
+            obj?
         };
         self.member_on(obj, name, pos)
     }
@@ -7936,10 +7996,11 @@ impl<'a> FnCx<'a> {
         // This is particularly important for compiler-generated tuple roots:
         // their scalar projections must not bypass an existing mutable loan.
         if matches!(&obj.e, TExpr::Local(slot) if
-            self.loans.values().any(|loan| loan.owner == *slot && loan.mutable))
+            self.loans.values().any(|loan| loan.owner == *slot && loan.mutable
+                && (loan.field.is_none() || loan.field == Some(f.slot))))
         {
             return Err(Diagnostic::new(pos, "E_BORROW",
-                "cannot read owner fields while an exclusive mutable loan is live"));
+                "cannot read a field overlapping an exclusive mutable loan"));
         }
         // A borrowed aggregate cannot yield an independently owned handle.
         // Without a nested-loan provenance IR, such a field could escape

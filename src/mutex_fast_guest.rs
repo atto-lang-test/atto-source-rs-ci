@@ -534,11 +534,11 @@ pub susp fnc main(): int {
         let param = crate::lexer::lex(
             "pub fnc test(Mutex<int> mutex): int { return 0; }"
         ).unwrap();
-        assert_eq!(check_mutex_constructors(&param).unwrap(), false);
+        assert!(!check_mutex_constructors(&param).unwrap());
         let commented = crate::lexer::lex(
             "// Mutex<int>(0)\\n pub fnc main(): int { return 42; }"
         ).unwrap();
-        assert_eq!(check_mutex_constructors(&commented).unwrap(), false);
+        assert!(!check_mutex_constructors(&commented).unwrap());
     }
     #[test]
     fn canonical_but_unlowered_resource_creation_cannot_fall_through() {

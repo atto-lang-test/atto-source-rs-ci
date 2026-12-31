@@ -2758,7 +2758,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         Some(ArithErrors::Records(packed))
     };
-    let mut globals = globals;
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,

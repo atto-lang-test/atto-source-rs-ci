@@ -181,8 +181,6 @@ fn alias_limits_and_pattern_aliases() {
     }
     let nested = format!("type F={}fnc(int)->int{};", "(".repeat(48), ")".repeat(48));
     assert_eq!(bad_parse(&nested), "E_NESTING");
-    let aliases = (0..129)
-        .map(|i| format!("type F{i}=(int)=>int;"))
-        .collect::<String>();
+    let aliases = (0..129).fold(String::new(), |out, i| out + &format!("type F{i}=(int)=>int;"));
     assert_eq!(bad_parse(&aliases), "E_SOURCE_LIMIT");
 }

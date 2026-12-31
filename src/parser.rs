@@ -330,6 +330,9 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
+/// Constructor delegation targets by constructor, and their certified ranks.
+type DelegationPlan = (Vec<Option<usize>>, Vec<u8>);
+
 #[derive(Clone, Copy)]
 enum NamedPatternTemplate {
     Closed(i128, i128),
@@ -693,7 +696,7 @@ impl StructWithTarget {
     /// The experimental attached-value guest profile admits only literal or
     /// immutable scalar parameter arguments. No nominal flattening, self reads,
     /// computed expressions or effects are admitted on a delegation edge.
-    pub(crate) fn delegation_plan(&self) -> R<Option<(Vec<Option<usize>>, Vec<u8>)>> {
+    pub(crate) fn delegation_plan(&self) -> R<Option<DelegationPlan>> {
         use crate::constructor_delegation_rank::{certify, validate, MAX_CONSTRUCTORS};
         let invalid = || Diagnostic::new(self.pos, "E_STRUCT_INIT", "invalid or cyclic scalar constructor delegation");
         if self.delegations.len() != self.constructors.len() { return Err(invalid()); }
@@ -1822,7 +1825,7 @@ impl Parser {
                 pending.push((owner, pos, start, self.i));
                 continue;
             }
-            if !self.is_word("define") && !(self.is_word("type") && self.word_at(3) == Some("struct")) {
+            if !(self.is_word("define") || self.is_word("type") && self.word_at(3) == Some("struct")) {
                 break;
             }
             let start = self.i;

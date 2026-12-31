@@ -7,6 +7,11 @@ on:
     paths: ['native/**', '.github/workflows/native-i64-preflight.yml', 'verification/checked_i64_reference.mjs', 'verification/checked_i64_bounds.smt2', 'verification/checked_i64_wide_product.smt2', 'verification/checked_i64_add_reassociation.smt2', 'verification/checked_i64_reassociation_reference/**']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-i64-preflight-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04

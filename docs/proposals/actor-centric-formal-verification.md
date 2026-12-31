@@ -1,21 +1,17 @@
-# Actor-centric proof-based programming (draft proposal)
+# Verifying programs one actor at a time: libraries
 
-AI-assisted proposal; not yet normative or implemented.
+AI-assisted draft. The proposal, what is already proved and what is not are in
+[atto-spec](https://github.com/atto-lang/atto-spec/blob/main/docs/proposals/actor-centric-formal-verification.md).
+This page covers library work only.
 
-## Rationale
-Atto actors should be primary units of isolated computation, state ownership, failure recovery and compositional verification. Unlike conventional shared-heap OOP, one logical receive ingress, disjoint mutable heaps, actor-owned task stacks, typed messages, explicit effects and compiler-managed zero-tracing-GC reclamation constrain interference. Classes, structs, traits, interfaces and functions remain useful local proof units. Classes can also be verified; actor boundaries reduce cross-component alias reasoning, not computational expressiveness.
+Libraries can offer these once the specification has agreed syntax and types:
 
-Research precedent: Rebeca (Reactive Objects Language), https://rebeca-lang.org/, and Timed Rebeca: actor operational semantics, model checking, abstraction and reduction of internal steps to message transitions where sound. Study their semantics and reduction assumptions; do not import their serialized execution assumptions into concurrent Atto actors or claim equivalent verification.
+- Types for actor invariants, message conditions and typed protocols.
+- Data types for verification results and, later, proof receipts, with one
+  canonical encoding and an interface for an independent checker.
+- Example programs: a `serial` till, and an ordinary one that goes wrong because
+  it trusts a value read before an `await`. Runnable versions are in
+  [`fixtures/actor-turns`](https://github.com/atto-lang/atto-platform-conformance/tree/main/fixtures/actor-turns).
 
-## Semantic obligations
-Model actor configuration as identity, owned heap, task stacks/continuations, mailbox, capabilities and lifecycle state. For serial actors model receive as a transition relation T(S,M,S',E), with outgoing effects E. Prove initialization I(S0) and inductive preservation I(S) and valid input and T implies I(S'). Include invalid inputs, overflow, exceptional exits and cancellation. Example: bank balance >= 0; positive deposits must not overflow, withdrawals cannot exceed balance. A single receive ingress is not an atomicity guarantee; lifecycle events, timers and callbacks must be modeled too.
-Concurrent actors are default; define serial actor explicitly opts into serialized execution. Specify reentrancy and suspension semantics. Concurrent handlers require interference/ownership proofs, race freedom, invariant stability at observable and suspension boundaries, and linearizability where promised. Use rely-guarantee or concurrent separation logic. Never assume a single stack per concurrent actor.
-Disjoint mutable ownership domains; immutable data/code may share physical storage. Prove no cross-actor mutable alias, safe ownership transfer, borrow lifetime and reclamation, capability confinement, and explicit FFI/host assumptions. Actor heaps are not TenantVM security boundaries. No actor containment: actors may spawn actors under supervisors.
-Typed protocol contracts include pre/postconditions, message ordering/delivery assumptions, backpressure, cancellation and effects. Local proofs alone do not establish global deadlock freedom, liveness or distributed consistency. Compose assume-guarantee contracts with mailbox, scheduler, supervisor and network models. Model restart, stable identity/address and mailbox durability according to explicit policy; checkpoint/fork/migrate consistency, fencing, dedupe and recovery.
-Proof pipeline: typed HIR -> ownership MIR -> verified MIR -> backend IR -> AOT executable; no interpreter. Use Lean 4, Z3/cvc5, TLA+/TLC/Apalache and translation validation as appropriate. Proof receipts bind claims, assumptions, source/MIR, executable digest, target, compiler/runtime and dependency receipts; independently verify, fail closed for required claims, invalidate cache on contract/assumption changes. Atto Theatre/OresVM deployment policy may require receipts; TenantVM noninterference and Atto Fabric distributed protocol proofs are separate layers. Incremental verification keyed by actor and dependency contract hashes.
-
-## Common-source work
-Design portable contract and proof-support APIs for actor state invariants, message pre/postconditions, typed protocol descriptors, effect/capability declarations, receipt metadata and verification results. Provide bank-account serial example and concurrent counterexample; checked arithmetic, explicit cancellation and ownership transfer. Keep proof-only constructs distinct from runtime assertions; runtime checks are not proofs. Avoid duplicating compiler enforcement in libraries; use spec-defined syntax and types only after approval. Define receipt canonical encoding and independent checker interface with exact digest binding and transitive dependency verification; no unsafe bypass. Integrate checkpoint/migrate and supervisor contracts through existing APIs after audit. Acceptance: portable source examples and positive/negative tests coordinated with conformance, no interpreter or tracing GC introduced.
-
-## Actors as general state transition systems
-Treat every actor as an implicit state machine, not necessarily finite, deterministic or serial. Explicit named-state protocols are an optional abstraction, not a prerequisite. Model configuration C=(identity, incarnation, lifecycle, owned heap, mailbox, task continuations, capabilities, pending effects, durable metadata). Define labeled small-step transitions for ingress, dispatch, mutation, suspension/resumption, cancellation, send, checkpoint, migration and recovery. Serial receive may be abstracted as a macro-step only with a proven refinement and no observable intermediate interference; concurrent actors require interleaving semantics and stable invariants. Distinguish control state from data state and local state from environment. Explore Rebeca/Timed Rebeca, extended finite-state machines, communicating automata, temporal logic, refinement, partial-order reduction and assume-guarantee composition. Prove safety (unreachable bad states), protocol legality, progress under explicit fairness, deadlock freedom where established, and crash/recovery trace refinement. Never infer liveness from local safety or bounded checks. Extract transition models from verified MIR; compare source and AOT traces. Support explicit state-machine APIs only after specification review.
+A runtime check is not a proof, and library types must say which one they are.
+Enforcement belongs in the compiler, not here. Nothing on this page is built.

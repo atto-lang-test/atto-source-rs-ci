@@ -17,6 +17,7 @@ function project(body) {
     .replace(/(?:private )?(?:let mut|val) (?:int|byte_region\.ByteRegion) /g, 'let ')
     .replace(/(?:borrow!? (?:mut )?|take! |\b(?:bool|int|Utf8Source|Utf8Decoder|String|byte_region\.ByteRegion) (?=\w))/g, '')
     .replace(/\b(?:unicode|byte_bounds|string_growth|byte_region)\./g, '')
+    .replace(/\bset (\w+) <- /g, '$1 = ')
     .replace(/\bself\b/g, 'this')
     .replace(/\b(if|while) (.*?) (?:then|do)\b/g, '$1 ($2) {')
     .replace(/\b(fi|done)\b/g, '}')

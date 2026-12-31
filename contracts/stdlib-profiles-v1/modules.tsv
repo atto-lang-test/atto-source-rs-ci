@@ -14,8 +14,10 @@ stdlib/alloc/policy/arena_lifecycle.atto	alloc	-	general
 stdlib/alloc/policy/vec.atto	alloc	classes,mutable_receivers,collections_closures	general
 stdlib/alloc/reactive.atto	alloc	module_imports	general
 stdlib/alloc/secure.atto	alloc	classes,mutable_receivers,collections_closures	general
+stdlib/alloc/small_ascii_builder.atto	alloc	classes,mutable_receivers	general
 stdlib/alloc/stats.atto	alloc	classes,mutable_receivers	general
 stdlib/alloc/string.atto	alloc	classes,mutable_receivers,int64_exact,collections_closures	general
+stdlib/alloc/string_builder.atto	alloc	classes,mutable_receivers,exceptions,module_imports,int64_exact,collections_closures	general
 stdlib/alloc/task.atto	alloc	classes,mutable_receivers	general
 stdlib/alloc/text_convert.atto	alloc	int64_exact	general
 stdlib/alloc/text_fmt.atto	alloc	int64_exact,collections_closures	general
@@ -26,6 +28,7 @@ stdlib/core/borrow_ranges.atto	core	-	general
 stdlib/core/budget_growth_v2.atto	core	-	general
 stdlib/core/byte_bounds.atto	core	-	general
 stdlib/core/byte_budget.atto	core	-	general
+stdlib/core/canary_control.atto	core	-	hot_deployment
 stdlib/core/capacity_plan.atto	core	-	general
 stdlib/core/cell.atto	core	-	general
 stdlib/core/cmp.atto	core	-	general
@@ -55,6 +58,7 @@ stdlib/core/result.atto	core	-	general
 stdlib/core/shard_route.atto	core	int64_exact	actors,distributed
 stdlib/core/size_math.atto	core	-	general
 stdlib/core/strided_ranges.atto	core	int64_exact	scientific
+stdlib/core/string_growth.atto	core	int64_exact	general
 stdlib/core/time_index_aligned_layout.atto	core	int64_exact	time_series
 stdlib/core/time_index_fenwick_update.atto	core	int64_exact	time_series
 stdlib/core/time_index_partition.atto	core	-	time_series
@@ -105,6 +109,7 @@ stdlib/std/quic.atto	std	int64_exact	general
 stdlib/std/reactive.atto	std	-	general
 stdlib/std/reflect.atto	std	classes,mutable_receivers,collections_closures	general
 stdlib/std/stream_watermarks.atto	std	-	general
+stdlib/std/string_builder.atto	std	exceptions,module_imports	general
 stdlib/std/test_assert.atto	std	classes	general
 stdlib/std/thread.atto	std	-	general
 stdlib/std/time.atto	std	classes,mutable_receivers,int64_exact	general

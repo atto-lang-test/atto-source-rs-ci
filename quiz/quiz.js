@@ -25,7 +25,7 @@ const questions = [
     correct: ["atto"],
     alternatives: ["attoc", "atto-format"],
     hint: "Which tool can both build a program and launch it?",
-    explanation: "The main command-line interface (CLI) is atto. Type atto build to build the program or atto run to build and launch it. The attoc command invokes the compiler on supported backends, and atto-format formats source code.",
+    explanation: "The main command-line interface (CLI) is atto. Type atto build to build the program or atto run to build and launch it. The attoc command invokes the compiler on supported backends, and atto format invokes the atto-format tool to format source code.",
     diagram: `- **Terminal** → _build and run commands_ → atto
 - **Compiler** → _code generation_ → attoc
 - **Formatter** → _source formatting_ → atto-format`
@@ -525,13 +525,14 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "You want a compiled artifact for later use without starting the program. Which driver command fits?",
+    prompt: "You want to compile an Atto program now and run it later. Which CLI command builds the program without launching it?",
     correct: ["atto build"],
-    alternatives: ["atto run", "atto-format"],
-    hint: "Where should the workflow stop?",
-    explanation: "The build step produces the artifact. The run workflow goes on to launch it.",
-    diagram: `- **Source** → _compile and stop_ → atto build
-- **Source** → _compile and launch_ → atto run`,
+    alternatives: ["atto run", "atto format"],
+    hint: "Which command stops after producing a compiled program?",
+    explanation: "Use atto build to create the compiled output. On supported backends, the CLI invokes attoc to compile the source. The atto run command also launches the program, while atto format changes the layout of the source code.",
+    diagram: `- **Source code** → _compile for later_ → atto build
+- **Source code** → _compile and launch_ → atto run
+- **Source code** → _update code layout_ → atto format`,
     example: `| Step | Tool | Job |
 | --- | --- | --- |
 | 1 | atto build | Coordinate build |
@@ -898,13 +899,28 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A child panics while its supervisor’s DATA queue is full. What should the runtime do?",
-    correct: ["Capture a bounded failure record", "Notify the immediate supervisor through reserved CONTROL", "Fence the failed generation"],
-    alternatives: ["Queue the panic as ordinary DATA for a catch block"],
-    hint: "Which route must remain available during overload?",
-    explanation: "A panic ends that generation. A dedicated notification path lets the supervisor apply policy even when application mail cannot enter.",
-    diagram: `- **Panic** → _capture record_ → immutable snapshot
-- **Snapshot** → _reserved CONTROL_ → supervisor`
+    prompt: "Orders is an Atto actor that supervises a child actor called Payment. Orders’ mailbox is full of new order messages when Payment panics. How should the Atto runtime handle the failure?",
+    correct: [
+      "Record what went wrong in a failure report with a size limit",
+      "Notify Orders through the reserved CONTROL path* even though its ordinary mailbox is full",
+      "Prevent the failed Payment instance from processing more requests"
+    ],
+    alternatives: [
+      "Wait for a free slot in the order mailbox before reporting the failure",
+      "Discard the oldest order to make room for the failure report"
+    ],
+    hint: "If customers keep placing orders, should those orders be able to prevent a supervisor from learning that Payment failed?",
+    explanation: "Orders receives customer orders through its regular mailbox, also called the DATA queue. The runtime reserves separate capacity for supervision notices. That lets it report Payment’s failure without discarding an order or waiting for a mailbox slot. Orders can then apply its restart policy.\\n\\n* The CONTROL path carries trusted runtime notices such as a child actor’s failure. Ordinary application messages cannot use its reserved slots.",
+    marbles: {
+      title: "A failure notice gets through during overload",
+      lanes: [
+        ["Orders mailbox", "Full", "Full", "Full"],
+        ["Payment", "Panic", "Stopped", ""],
+        ["CONTROL", "", "Notify", "Orders acts"]
+      ]
+    },
+    diagram: `- **New order** → _ordinary mailbox full_ → no room for another order
+- **Payment panics** → _reserved CONTROL path_ → Orders receives the failure notice`
   },
   {
     level: "Intermediate",
@@ -1300,13 +1316,13 @@ const questions = [
   },
   {
     level: "Intermediate",
-    prompt: "A service loads a native library at startup. Which detail makes this compatible with AOT?",
-    correct: ["Its instructions were compiled before startup"],
-    alternatives: ["The loader receives source and compiles it on demand", "The loader interprets each function body"],
-    hint: "Separate the time of translation from the time of linking.",
-    explanation: "Dynamic linking can resolve addresses after compilation. It does not require translating guest source at startup.",
-    diagram: `- **Build** → _compile library_ → native image
-- **Startup** → _link symbols_ → call code`
+    prompt: "An Atto process loads a native image-resizing library at startup. Why is that compatible with ahead-of-time compilation (AOT)?",
+    correct: ["The library already contains machine code, so the loader only needs to make that code available to the Atto process"],
+    alternatives: ["AOT allows the process to compile the library from source the first time it resizes an image", "The Atto runtime interprets the library’s source code each time it resizes an image"],
+    hint: "When the process starts, does the library contain source code waiting to be compiled or instructions the CPU can already execute?",
+    explanation: "AOT describes when the code is compiled. The library’s resize function was compiled into machine code before the Atto process started. At startup, the operating system’s loader maps the library into the process and connects the program’s calls to that function. This is dynamic linking*. The process can now resize an image without running a compiler.\\n\\n* Dynamic linking connects a program to functions in a separately compiled library when the program loads or runs.",
+    diagram: `- **Before startup** → _compile the resize function_ → native library
+- **Atto process starts** → _load and link the library_ → resize function ready to call`
   },
   {
     level: "Intermediate",
@@ -2347,7 +2363,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requestReceipt|saveOrder|requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|atto format|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:requestReceipt|saveOrder|requires n >= 2|ensures result > 0|halve\([12]\)|do nb|JoinHandle|tokio::spawn|send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

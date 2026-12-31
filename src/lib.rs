@@ -146,6 +146,7 @@ mod contextual_specialization;
 pub mod pointer_local;
 /// Checked single-source module functions; external imports remain unlinked.
 pub mod module_lower;
+mod module_names;
 /// Bounded host-independent direct relative-file linker.
 pub mod const_import_link;
 pub mod import_link;

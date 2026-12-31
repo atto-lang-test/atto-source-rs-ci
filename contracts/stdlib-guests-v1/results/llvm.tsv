@@ -1,0 +1,110 @@
+# compiler revision: a5594f9351397ea71c5794b306d4877e06a289cc
+unit	status	detail	source	guest
+actor/actor_heap	rejected	oreslang-llvmc: expected val or final for native nested class field at byte 744 [file: main.atto]	b9ad1fb5e9820787	4d1e7b1455eccfd4
+actor/code_lease	rejected	oreslang-llvmc: native scalar constructor must be the last class member at byte 963 [file: main.atto]	4c67ff64352fca9f	f8e0b4407e80f659
+actor/deployment	rejected	oreslang-llvmc: NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED: native import namespace requires a verified manifest package index and per-provider linker at byte 1462 [	6b92487b133dd7b7	46170696d6c3bc32
+actor/perf_ids	pass		1a13765868717adb	3da112ebf461b275
+actor/policy	pass		df47d0510ee38fbb	4167889977167d47
+alloc/allocator	rejected	oreslang-llvmc: native projection requires a named owner [file: main.atto]	4e6019d79b11fc06	89844d10e59462e9
+alloc/arc	pass		48ca43ecc0b1f63b	3a3fc314be2c5a6e
+alloc/arena	rejected	oreslang-llvmc: native match needs an Option or Result subject [file: main.atto]	c7111295f7080bd8	1ee31b6ac2858321
+alloc/bounds	pass		ce7c526c96187170	85b75c556c38a1d1
+alloc/box	rejected	oreslang-llvmc: expected 'as' at byte 721 [file: main.atto]	229c879730d63b1a	5f999c6c88a2717c
+alloc/dense_index	pass		2d0aa78fa96add50	f34fad4ef1c5f039
+alloc/deque	rejected	oreslang-llvmc: native Array<int> field move requires straight-line ownership CFG at byte 3317 [file: main.atto]	34720b4fb17c9a6a	458074cc323f9043
+alloc/drop	pass		aca493b502a1b26f	a64b85317a31575e
+alloc/layout_policy	pass		d69e0af626a69a2f	65d6fe74f84dcef0
+alloc/linked_list	rejected	oreslang-llvmc: expected '{' at byte 4972 [file: main.atto]	e96b8f8edc8604ef	209f03fd73e98236
+alloc/perf_trace_buffer	rejected	oreslang-llvmc: expected ')' at byte 2832 [file: main.atto]	d6509af9dcc740cb	24cee99db5bf1a4f
+alloc/policy/arena_lifecycle	pass		e0b2941ef3158cd3	2ab2beffcbbdf695
+alloc/policy/vec	rejected	oreslang-llvmc: expected 'as' at byte 664 [file: main.atto]	7c182624a62dc494	01bbd0acbb96d528
+alloc/pool	rejected	oreslang-llvmc: native realtime source loop requires verified LLVM continuation lowering at byte 1138 [file: main.atto]	a4d78e9bfa0faf14	07a27b09ee702410
+alloc/reactive	rejected	oreslang-llvmc: NAMESPACE_RUNTIME_BACKEND_UNSUPPORTED: native import namespace requires a verified manifest package index and per-provider linker at byte 86 [fi	a8eb923e60467156	6aebdaf176dd1ccf
+alloc/region	pass		57d16911373c3f97	fde1ba4053b04d60
+alloc/secure	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 3138 [file: main.atto]	e6e767c225fbe313	4500aac09f437909
+alloc/set	pass		97d852ee02d36d16	0a2f9032216b5a73
+alloc/slab	rejected	oreslang-llvmc: expected val or final for native nested class field at byte 585 [file: main.atto]	c29c5cf916f3fe5c	479375ee2e202578
+alloc/small_ascii_builder	rejected	oreslang-llvmc: expected 'new' at byte 1572 [file: main.atto]	4fab8a0dc79fe5ce	87d26ee04a4d0bf4
+alloc/stats	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 3552 [file: main.atto]	ed6e43c08225411b	07d6c184a04be571
+alloc/task	rejected	oreslang-llvmc: native terminal try supports only return guards and final return at byte 4619 [file: main.atto]	4edfc9d313a5a953	6bb52d6f9dd309fd
+alloc/text_convert	rejected	oreslang-llvmc: native inferred scalar cannot reinterpret a nominal/aggregate/borrow handle [file: main.atto]	584d2891e12d4cc6	54bd0888523dbffc
+alloc/text_fmt	rejected	oreslang-llvmc: expected 'new' at byte 694 [file: main.atto]	18fa78c0f6cb0a90	f32aa76af764d16f
+alloc/vec	pass		952292521875da97	66c806ba9ed7abb7
+alloc/weak	pass		363011c8c5edb609	1cf087f17df4733f
+core/arena_plan	pass		b45b6b17b04ba081	00f5b62bb67ba3a0
+core/ascii	pass		fe83b6df871f7b1b	234456582ac6434e
+core/atomic	pass		61b2d95f840d4917	88f52974c0979573
+core/bits	rejected	oreslang-llvmc: native tilde map/record literal unsupported until typed aggregate and ownership lowering at byte 575 [file: main.atto]	ed5beca1b1bd14cb	5cfde1b26ccf722e
+core/borrow_admission	pass		0d47015b96360c8b	209c37a2125b367f
+core/borrow_ranges	pass		915d4c770a38ff69	8600c49138f451d5
+core/budget_growth_v2	pass		3158c6b1ebedb26f	2b6ec42242e0a317
+core/byte_bounds	pass		dbddba0c210c282b	ea9623aefca41eed
+core/byte_budget	pass		ba566c3c238ee9ce	60ed0d8b2bb9eb3f
+core/canary_control	pass		462663d2600800af	ce79bea8d10bd43b
+core/capacity_plan	pass		07f0bbb2f0a8624d	f8ba2ea76a900cb4
+core/cell	pass		42c745afadfbb421	ef6a72fa9fad5e82
+core/cmp	pass		24dce953bddd050e	b42c98f9f4f43b9b
+core/convert	pass		0a23defd51f6478f	8c472e7267ba99f2
+core/deploy_receipt	pass		83306aea7aad14a6	5d629677dcc48ee7
+core/deploy_route	pass		0059f30c9fd32836	88df93561737a8e1
+core/error	pass		79d758025e034387	528040a70a246ad5
+core/fmt	pass		125d2189af289d92	864eb6715b07acf7
+core/fp64_storage	pass		36ed62f0d3ba7c5e	56dd80a0eac0b0bc
+core/hash	pass		b0942164f89e277a	6fdc3ffffd6a170a
+core/html_text_width_v1	pass		550a7988bcd69878	4cf1a13928631966
+core/identity	pass		ff71155c2076d2f7	ec6546e173fe0978
+core/incremental_scalar	pass		2a1259726abc7300	6c224f6a83b76f05
+core/index_bounds	pass		78cb50ae2bb52e34	7ac296aa829d535f
+core/integer	pass		60e0235e2bad9da6	943f6546b7218638
+core/math	pass		89d4f17b54183cf5	00a2dcdecd6de2cc
+core/mem	pass		65580307d7e0e423	d11a9fd611d6246f
+core/num	pass		9ae24c59157afca6	13057e3e6e8e722b
+core/option	pass		cc43bdf19dfaa6f2	0aaae615486c6451
+core/perf_ids	pass		059e0fdd2c874f44	dbd914f55c74e444
+core/policy/arena_limits	pass		476fac938c9e59d4	d7deba6c440a245a
+core/policy/mem	pass		20d7795a59457437	ba15c80d88240f34
+core/process_policy	pass		d7aae6bdfae9d4f2	3e09596b97ea48ba
+core/ptr	pass		a644acad62cf9a10	a761b337b67b8497
+core/random_philox	pass		1bfdae62200b5f69	756cf2446a3ea8e9
+core/random_range	pass		253a206f96518260	aed4905b9478732d
+core/reactive	pass		f278b0ef9be02432	464455a02874c953
+core/result	pass		a894f48d410a674d	ee288e09a658f1dc
+core/shard_route	pass		a9b2f0023af3bb2a	5dae66b686639e82
+core/size_math	pass		080d21b799b90282	c304b45a6764f211
+core/strided_ranges	pass		b3a5a2b6f9062fb5	1bd887b18c0446ec
+core/string_growth	pass		51a9d5768a2ef116	bf850ff692ef9bbb
+core/time_index_aligned_layout	pass		f76cfa671cd35613	4fff283806a37678
+core/time_index_fenwick_update	pass		fb371c4f461e0566	52cbb80f33fe5284
+core/time_index_partition	pass		3719ebfa8a91bd52	6d4c3ea2ccdfe091
+core/time_index_positions	pass		7d96ab290c102579	5ec7068c455a6529
+core/time_index_rank4	pass		00e210bddce6d021	4e37fa405d42cc1f
+core/time_index_segment_range	pass		2b0eef2815d08b9d	eba2160c025097f5
+core/time_index_segment_ranges	pass		b815fe9e39619336	93b23706b4518f35
+core/time_index_storage_sizing	pass		14675535462c649a	9b6b890434bbed0b
+core/time_index_strided_storage	pass		fb8ef580d70cdccb	7c4d20c54a74c3d1
+core/time_index_tree_coordinates	pass		4778a28a461cc33e	212c35d00d7a708b
+core/timeseries_bounds	pass		0279264e17a9cc97	2917358150751905
+core/types	pass		d45fedd72a03b741	c6c185e45e4a2205
+core/u32_endian	pass		2e3760e579c55422	d73548e115b37576
+core/unicode	pass		201ce4f9059cd9a3	86729d15f34958c2
+core/utf8_width_v1	pass		f4f054c5d63628c7	4332cfed900702c6
+core/zorde	pass		b5321401a10fdb19	de6f0187a2717cd8
+std/fs_api_policy	pass		6857ab2cff28e170	2351c672a8cb0788
+std/fs_io_policy	pass		ac1eca00700804e9	62da5d20a368c2df
+std/fs_path_policy	rejected	oreslang-llvmc: native inferred scalar cannot reinterpret a nominal/aggregate/borrow handle [file: main.atto]	5a1eb3bbeee6916d	422bdbc682fee99f
+std/fs_text_policy	pass		d9cc2fd27eca7485	eae4691675719223
+std/http_response_policy	pass		3f33c2314c9d4ac1	4acb727291d1b849
+std/http_wire	rejected	oreslang-llvmc: native generic Result<T,E> requires source tagged-value lowering at byte 1665 [file: main.atto]	4250738286f179a6	0e14565bcbb54ca1
+std/incremental/count_delta	pass		4b7b33440282abf8	57ee99ca12e31797
+std/incremental/preflight	pass		ea4ecb29fc5d0086	626cfc32dd88963f
+std/incremental/single_key_transaction	rejected	oreslang-llvmc: native sum class/compound payload requires ownership and lifetime lowering at byte 850 [file: main.atto]	9d3f4708dea27ce7	cb48d6f2976c6f41
+std/log	pass		38cdcd6d69432c19	873564817a4d5b17
+std/net/http3_frames	pass		ebf2e915bc602f49	a61457bc7e62a607
+std/net/http_policy	pass		cb997c948bcba497	7ab87e9626373092
+std/net/quic_varint	pass		656354551b1984ad	ce1bdb5e69ef7982
+std/net/udp	pass		752c195823018a5b	2ee73c748122a3c0
+std/net/udp_stream_budget	rejected	oreslang-llvmc: E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default at byte 734 [file: main.atto]	6f1f4fe3d3d1c445	e6ff510e83d19b77
+std/path_posix	pass		1a6f95df7c56a21e	e4d841031b53d08a
+std/path_windows	pass		f4d4d8b296a2bc61	031b38c41bcfe215
+std/policy/io	rejected	oreslang-llvmc: expected 'int' at byte 1247 [file: main.atto]	3188af54aab0fad6	3548284f6b8e3205
+std/stream_watermarks	pass		d7bce410be18aedd	0097e6936332f209

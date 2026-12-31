@@ -7,7 +7,7 @@
 //! a non-empty message, a 1-based line inside the offending source, and the
 //! same value from both the plain and the `mtd` entry point.
 
-use oreslang_format::{format_source, format_source_with_mtd, is_formatted, FormatError};
+use oreslang_format::{format_source, format_source_with_mtd, is_formatted};
 
 fn err_line_count(source: &str) -> usize {
     source.lines().count()
@@ -47,9 +47,8 @@ fn empty_whitespace_and_comment_only_inputs_are_canonical_fixed_points() {
         let out = format_source(source)
             .unwrap_or_else(|e| panic!("{source:?} must format: {e:?}"));
         assert_eq!(out, expected, "{source:?} must normalize to {expected:?}");
-        assert_eq!(
+        assert!(
             is_formatted(&out).unwrap(),
-            true,
             "{source:?} must report formatted"
         );
         let again = format_source(&out).expect("reformat of output");

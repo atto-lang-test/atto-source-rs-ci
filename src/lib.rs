@@ -3118,7 +3118,6 @@ fn canonicalize_instance_method_prefix(line: &str, words: &[WordSpan]) -> Option
                 | "⧖"
                 | "∂"
                 | "suspend"
-                | "susp"
                 | "critical"
                 | "structural"
                 | "abstract"
@@ -5870,12 +5869,7 @@ fn canonicalize_ownership_aliases_line(line: &str, initial: LexState) -> String 
             && whitespace_only(&line[words[i].end..words[i + 1].start])
         {
             let (end, replacement, consumed) = if i + 2 < words.len()
-                && word(i + 1) == "mut" && word(i + 2) == "borrow"
-                && whitespace_only(&line[words[i + 1].end..words[i + 2].start])
-            {
-                (words[i + 2].end, Some("borrow! mut"), 3)
-            } else if i + 2 < words.len()
-                && word(i + 1) == "borrow" && word(i + 2) == "mut"
+                && matches!((word(i + 1), word(i + 2)), ("mut", "borrow") | ("borrow", "mut"))
                 && whitespace_only(&line[words[i + 1].end..words[i + 2].start])
             {
                 (words[i + 2].end, Some("borrow! mut"), 3)
@@ -6406,6 +6400,7 @@ mod tests {
         assert!(!ordinary.contains("private fnc ordinary"));
     }
 
+    #[test]
     fn return_separator_unit_matrix_preserves_suffix_bytes() {
         let cases = [
             ("return   x;", "return x;"),

@@ -1,0 +1,5 @@
+# How to run one guest program per compiler. {compiler} and {runner} come from the command line.
+# witness: "exit" = main's value is the process exit status; "stdout" = it is the last line printed.
+backend	compile	run	witness
+java	{compiler} --check {src}	{compiler} {src}	exit
+rs	{compiler} {src} -o {out}	{runner} {out}	stdout

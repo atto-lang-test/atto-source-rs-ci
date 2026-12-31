@@ -30,7 +30,7 @@ fnc limits_valid(int min_samples, int elapsed, int max_elapsed) -> bool {
 }
 
 fnc healthy_decision(int members, int samples, int min_samples, int elapsed, int max_elapsed) -> int {
-  if members == 0 || samples >= min_samples then
+  if members == 0 || samples >= min_samples do
     return 1;
   fi
   return elapsed >= max_elapsed ? 2 : 0;
@@ -40,7 +40,7 @@ pub fnc canary_decide(int members, int failures, int max_failures, int samples,
                       int min_samples, int elapsed, int max_elapsed) -> int {
   if evidence_valid(members, failures, max_failures, samples) == false
      || limits_valid(min_samples, elapsed, max_elapsed) == false
-     || failures > max_failures then
+     || failures > max_failures do
     return 2;
   fi
   return healthy_decision(members, samples, min_samples, elapsed, max_elapsed);

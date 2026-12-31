@@ -2,7 +2,7 @@
   "schema": "atto.generated.interfaces.v1",
   "generator": {
     "repository": "atto-lang/atto-source.rs",
-    "revision": "85349374c6f349f8248abda27df3ed530cd49e70"
+    "revision": "79cb34717bf50b61758445b7cb7814b63ce1eb2f"
   },
   "provider": {
     "repository": "atto-lang/atto-source.c",

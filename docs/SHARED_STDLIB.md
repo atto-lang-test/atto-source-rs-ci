@@ -73,14 +73,15 @@ cargo run --locked --manifest-path "$T" -- --compiler . audit \
 
 ## Generated interfaces
 
-Units listed in `contracts/generated-interfaces-v1.json` ship three files beside
+Units listed in `contracts/generated-interfaces-v1.json` ship four files beside
 their source. `attoc` from `atto-source.rs` writes them. Never edit them by hand.
 
 | File | Reader |
 | --- | --- |
 | `<unit>.attoh` | Atto declarations without bodies |
 | `<unit>.atto.h` | a C11 or C++17 header |
-| `<unit>.attoabi` | JSON for tools: symbols, parameter names and types |
+| `<unit>.attoabi` | JSON about the compiled side: C symbols, calling convention, machine types |
+| `<unit>.attoi` | JSON about meaning: Atto types, defaults, ownership, effects and an interface fingerprint |
 
 They sit beside the source because a unit's path is its identity here, and its
 public signatures are shared content, as its source is. Compiler locks pin only

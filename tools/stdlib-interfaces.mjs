@@ -19,6 +19,7 @@ export const KINDS = Object.freeze({
   '.attoh': ['--emit-header=atto'],
   '.atto.h': ['--emit-header=c'],
   '.attoabi': ['--emit-abi'],
+  '.attoi': ['--emit-interface'],
 });
 const UNIT = /^(core|alloc|std|actor)(\/[a-z][a-z0-9_]{0,63}){1,2}$/;
 const fail = (code, detail) => { throw new Error(`${code}: ${detail}`); };

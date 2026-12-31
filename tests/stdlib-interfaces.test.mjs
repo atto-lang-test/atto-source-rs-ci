@@ -54,7 +54,7 @@ test('written files pass, and a change that leaves the interface alone still pas
   const { root, put, run } = repo(t, { 'core/a': 'one\ntwo\n', 'core/policy/b': 'three\n' });
   assert.equal(run('check').status, 1);
   assert.equal(run('write').status, 0);
-  assert.deepEqual(committed(root).length, 6);
+  assert.equal(committed(root).length, 2 * Object.keys(KINDS).length);
   put('stdlib/core/a.atto', '// comment\none\ntwo\n');
   const ok = run('check');
   assert.equal(ok.status, 0, ok.text);

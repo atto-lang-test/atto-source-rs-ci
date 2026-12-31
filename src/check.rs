@@ -2250,7 +2250,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
 
-    let main = match g.sigs.get(&("main".to_string(), 0)) {
+    // Only a check-only index run can add LIBRARY_ENTRY, and only without a main.
+    let main = match g.sigs.get(&("main".to_string(), 0))
+        .or_else(|| g.sigs.get(&(crate::index_export::LIBRARY_ENTRY.to_string(), 0))) {
         Some((i, _, ret)) => {
             if !matches!(ret, Type::Int | Type::Void) {
                 return Err(Diagnostic::new(

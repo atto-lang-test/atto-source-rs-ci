@@ -59,7 +59,7 @@ struct FieldDecl {
 /// Native code for one handler. All share the scalar entry ABI.
 enum Handler {
     /// Cranelift JIT. For experiments only: a deployment must not need a JIT.
-    Jit(Compiled),
+    Jit(Box<Compiled>),
     /// Code compiled ahead of time, from an image the caller keeps mapped.
     Linked {
         entry: ScalarEntry,
@@ -636,7 +636,7 @@ fn run_handler(handler: &Handler, state: &[i64], value: i64) -> Result<i64, Stri
 }
 
 fn jit_handler(params: &[String], expr: &[Tok]) -> Result<Handler, String> {
-    backend::compile(&handler_program(params, expr)?).map(Handler::Jit)
+    backend::compile(&handler_program(params, expr)?).map(|code| Handler::Jit(Box::new(code)))
 }
 
 fn handler_program(params: &[String], expr: &[Tok]) -> Result<frontend::Program, String> {

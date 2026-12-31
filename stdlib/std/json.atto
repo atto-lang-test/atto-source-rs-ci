@@ -346,7 +346,7 @@ define module json as
     fi
     let int floor = -9223372036854775807;
     if negative; do set floor <- floor - 1; fi
-    let int threshold = floor / 10;
+    let int threshold = Integer.div_trunc(floor, 10);
     let int value = 0;
     for (let int j = start; j < chars.size; set j <- j + 1) {
       let int digit = chars.get(j) - 48;

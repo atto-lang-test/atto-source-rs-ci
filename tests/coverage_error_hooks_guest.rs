@@ -159,3 +159,32 @@ fn programs_with_unprobed_bodies_are_refused_without_guest_or_map() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn sequence_steps_are_probed_without_an_index() {
+    // Without --index the map must be just as complete: a step missing from it
+    // would read as covered.
+    let dir = temp("sequence");
+    std::fs::write(dir.join("s.atto"), "fnc pick(int n): int {\n  const int r = (> let x = n, (> let y = x + 3, y));\n  return r;\n}\npub fnc main(): int { return pick(5) + pick(6); }\n").unwrap();
+    ok(attoc(&dir, &["--coverage=full", "--coverage-map", "s.json", "s.atto", "-o", "s.wasm"]));
+    let counts = ok(Command::new("node").current_dir(&dir).args(["-e", r#"
+const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('s.wasm')),{}).exports;
+const r=e.main();const s=JSON.parse(fs.readFileSync('s.json')).sites;
+console.log(r+' '+s.map((x,i)=>[x,i]).filter(([x])=>x.kind==='region'&&x.symbol==='pick/1').map(([,i])=>e['__atto_cov_'+i].value).join());
+"#]).output().expect("Node required"));
+    // const r, let x, let y, return: each once per call.
+    assert_eq!(counts.trim(), "17 2,2,2,2");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn coverage_admits_protected_state_writes() {
+    let dir = temp("critical");
+    let source = include_str!("fixtures/pass/state-read-block-named-binders.atto");
+    std::fs::write(dir.join("c.atto"), source).unwrap();
+    ok(attoc(&dir, &["--coverage=full", "--coverage-map", "c.json", "c.atto", "-o", "c.wasm"]));
+    let map = std::fs::read_to_string(dir.join("c.json")).unwrap();
+    // Both assignments inside the critical section have a probe.
+    for line in [9, 10] { assert!(map.contains(&format!("\"line\":{line},")), "{map}"); }
+    std::fs::remove_dir_all(dir).unwrap();
+}

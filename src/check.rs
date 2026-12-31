@@ -3911,6 +3911,8 @@ fn state_write_ast(body: &[Stmt]) -> bool {
 fn state_write_ir(body: &[TStmt], receiver: Type) -> bool {
     let mut budget = 65536usize;
     for stmt in body {
+        // Compiler-owned coverage counters are not protected or program state.
+        if matches!(stmt, TStmt::GlobalSet(g, _) if crate::coverage_export::is_counter(*g)) { continue; }
         let TStmt::StateFieldWrite { obj, ty, value, .. } = stmt else { return false; };
         if obj.ty != receiver || !matches!(&obj.e, TExpr::Local(0))
             || !matches!(ty, Type::Int | Type::Bool) || value.ty != *ty {
@@ -6866,7 +6868,10 @@ impl<'a> FnCx<'a> {
                     Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::Expr(_) => {}
                     _ => return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid sequence prefix")),
                 }
-                checked.push(self.stmt(step)?);
+                let coverage_hit = self.cov_stmt(step);
+                let typed = self.stmt(step)?;
+                checked.extend(coverage_hit);
+                checked.push(typed);
             }
             let value = self.consume(tail)?;
             // Initial browser admission is scalar and immutable-string only.

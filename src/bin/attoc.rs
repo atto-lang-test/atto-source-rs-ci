@@ -731,7 +731,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         atto_compiler::index_export::begin();
-    } else if index_unit.is_some() && !full_coverage {
+    } else if full_coverage {
+        // Every coverage map is checked against the static inventory, so an
+        // unprobed statement fails the build even when no index is written.
+        atto_compiler::index_export::begin();
+    } else if index_unit.is_some() {
         return usage();
     }
     if report_path.is_some() {
@@ -977,6 +981,7 @@ fn main() -> ExitCode {
         }
         index_records = Some(records);
     }
+    let coverage_inventory = (full_coverage && index_records.is_none()).then(atto_compiler::index_export::finish);
     if let (Some(map_path), Ok(bytes), Some(source)) = (&coverage_map, &compiled, &report_source) {
         let (unit, sites) = atto_compiler::coverage_export::finish();
         if sites.is_empty() {
@@ -1001,11 +1006,12 @@ fn main() -> ExitCode {
         let artifact = hex(bytes);
         let compiler_digest = hex(&compiler_bytes);
         let config_digest = hex(config.as_bytes());
-        let manifest = if let Some(records) = &index_records {
-            if let Err(reason) = atto_compiler::coverage_export::verify_index_sites(&unit, &sites, records) {
-                eprintln!("coverage/index identity mismatch: {reason}");
-                return ExitCode::from(2);
-            }
+        let inventory = index_records.as_ref().or(coverage_inventory.as_ref()).map_or(&[][..], Vec::as_slice);
+        if let Err(reason) = atto_compiler::coverage_export::verify_index_sites(&unit, &sites, inventory) {
+            eprintln!("coverage/index identity mismatch: {reason}");
+            return ExitCode::from(2);
+        }
+        let manifest = if index_records.is_some() {
             if let Some(m) = static_manifest.clone() { Some(m) } else {
             match atto_compiler::coverage_export::single_unit_manifest_sha256(
                 &unit, &hex(source), env!("CARGO_PKG_VERSION"), compiler_sha.as_deref()) {

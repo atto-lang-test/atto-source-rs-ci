@@ -16,13 +16,13 @@
     <section id="welcome">
     <p class="eyebrow">Learn the language</p>
     <h1>How well do you know Atto?</h1>
-    <p>178 questions about Atto and its proposed features. Try predicting the missing steps in each hint, then check your answer to see the completed diagram. Some designs are still experimental.</p>
+    <p>184 questions about Atto and its proposed features. Try predicting the missing steps in each hint, then check your answer to see the completed diagram. Some designs are still experimental.</p>
       <button id="start" type="button">Start quiz</button>
     </section>
     <section id="game" hidden>
       <p id="progress"></p>
       <p id="difficulty"></p>
-      <progress id="bar" aria-label="Questions graded" max="178" value="0"></progress>
+      <progress id="bar" aria-label="Questions graded" max="184" value="0"></progress>
       <h2 id="question" tabindex="-1"></h2>
       <p id="hint"></p>
       <details id="hint-box">
@@ -39,6 +39,14 @@
         <summary>Explain the answer</summary>
         <p id="explanation"></p>
         <ul class="paths" id="text-diagram" aria-label="Completed paths"></ul>
+        <figure id="tenant-process" class="concept-map" hidden>
+          <figcaption>One operating-system process</figcaption>
+          <div class="orders-node"><strong>One OresVM</strong></div>
+          <div class="actor-pair">
+            <div><strong>TenantVM A</strong><small>Store A can read only A’s orders</small></div>
+            <div><strong>TenantVM B</strong><small>Store B can read only B’s orders</small></div>
+          </div>
+        </figure>
         <figure id="spawn-map" class="concept-map" hidden>
  <figcaption>Who supervises whom?</figcaption>
  <div class="orders-node"><strong>Orders supervisor</strong><small>Applies the restart policy for both actors</small></div>
@@ -61,7 +69,7 @@
   <li><strong>Verification</strong><small>How do we check the rules?</small>Test that an unpaid order stays unpaid even when an authorized caller tries to ship it.</li>
  </ol>
 </figure>
-<figure id="tenant-security-diagram" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and worker-pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure>
+<figure id="tenant-security-diagram" hidden><img src="tenant-security.svg" alt="Shared and isolated trusted actors have private heaps; untrusted actors require a TenantVM with validated execution, memory confinement and capability enforcement." width="640" height="530"><figcaption>Actor ownership isolation and thread-pool isolation are distinct from TenantVM security confinement. Target design, not implementation certification.</figcaption></figure>
         <figure id="actor-diagram" hidden><img src="actor-execution.svg" alt="Four actor execution modes showing independent messages on thread timelines" width="660" height="760"><figcaption>Each color identifies one distinct message invocation. Repeated colors indicate resumption after suspension. Only this actor’s work is shown.</figcaption>
         </figure>
         <figure id="rebind-diagram" hidden><img src="rebind.svg" alt="Java reference copy, Atto borrowed view, and explicit local rebinding" width="640" height="480"><figcaption>Semantic binding relationships, not guaranteed machine-level pointer operations.</figcaption>

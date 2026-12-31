@@ -14,7 +14,7 @@ try {
  const $=id=>document.getElementById(id);
  const check=(v,m)=>{if(!v)throw Error(m)};
  const count=Number($('bar').max);
- check(count>=178&&count===questions.length,'question count');
+ check(count>=184&&count===questions.length,'question count');
  check(document.querySelector('#welcome > p:not(.eyebrow)').textContent.startsWith(count+' questions'),'advertised question count');
  check(new Set(questions.map(q=>q.prompt)).size===count,'unique questions');
  check(!$('welcome').hidden && $('game').hidden,'welcome before play');
@@ -26,9 +26,26 @@ try {
  check(getComputedStyle(document.body).backgroundColor==='rgb(43, 49, 57)','dark gray page background');
  check(parseFloat(getComputedStyle(document.querySelector('.quiz')).fontSize)>=18,'larger default quiz text');
  check(questions.filter(q=>q.correct.length>1).length>=100,'multiple-answer coverage');
+ check(questions.filter(q=>q.marbles).length>=21,'marble diagram coverage');
  check(new Set(questions.map(q=>q.diagram)).size===count,'distinct walkthroughs');
+ for(const [prefix,total] of [['How does an Atto actor differ',4],['Go advises',3],
+  ['A server checks 100 delivery prices',2],['Checkout starts a task to save a receipt',2],
+  ['Checkout needs the current cart total',3],['A payment request arrives',3],
+  ['An ordinary (non-serial) Atto actor',3]]){
+  const q=questions.find(q=>q.prompt.startsWith(prefix));
+  check(q?.level==='Easy' && q.correct.length===total,'easy multi-answer question: '+prefix);
+ }
+ const launcher=questions.find(q=>q.prompt.includes('atto run') && q.prompt.includes('from source'));
+ check(launcher && launcher.correct.some(choice=>choice.includes('attoc')),'atto run answer names attoc');
+ const rootQuestion=questions.find(q=>q.prompt.includes('first top-level supervisor'));
+ check(rootQuestion?.correct.some(answer=>answer.includes('runtime creates the root') && answer.includes('request to register Orders')),'lazy root creation trigger');
  for(const q of questions){
+  check(!/(^|[^a-z])(?:worker|carrier)s?(?! (?:threads?|processes|process|actors?)(?![a-z]))(?![a-z])/i.test(JSON.stringify(q)),'identify the thread, process or actor in '+q.prompt);
   const choices=[...q.correct,...q.alternatives];
+  if([...choices,q.explanation].some(text=>text.includes('logical invocation stack'))){
+   check([...choices,q.explanation].some(text=>/logical invocation stacks?[*]/.test(text)) &&
+     q.explanation.includes('\\n\\n* A logical invocation stack'),'invocation stack footnote for '+q.prompt);
+  }
   check(q.correct.length && q.alternatives.length && choices.length>=3,'answer groups for '+q.prompt);
   check(choices.every(x=>x.trim()) && new Set(choices).size===choices.length,'unique choices for '+q.prompt);
  }
@@ -51,6 +68,7 @@ try {
   $('hint-box').open=true;check($('clue').textContent.length>0,'hint');
   const q=questions[n], choices=[...q.correct,...q.alternatives];
   check($('explanation-box').hidden&&!$('text-diagram').children.length,'solution hidden before grading');
+  check(!$('marble-diagram'),'timeline hidden until grading');
   checkPaths('hint-diagram',q,false);
   if(q.correct.length===1){
    const answer=q.correct[0].toLowerCase();
@@ -77,7 +95,27 @@ try {
   $('explanation-box').open=true;
   check($('explanation').textContent===q.explanation,'explanation matches question');
   checkPaths('text-diagram',q,true);
+  if(q===launcher){
+    for(const id of ['question','clue','options','explanation','text-diagram']){
+      check($(id).textContent.includes('attoc'),'atto run names attoc in '+id);
+    }
+  }
+  const timeline=$('marble-diagram');
+  check(!!timeline===!!q.marbles,'timeline visibility');
+  if(timeline){
+    check(timeline.caption.textContent===q.marbles.title,'timeline caption');
+    const lanes=[...timeline.tBodies[0].rows];
+    check(lanes.length===q.marbles.lanes.length,'timeline lane count');
+    lanes.forEach((lane,index)=>{
+      check(lane.cells.length===timeline.tHead.rows[0].cells.length,'aligned time steps');
+      check(JSON.stringify([...lane.cells].map(c=>c.textContent))===JSON.stringify(q.marbles.lanes[index]),'timeline events');
+      check(lane.querySelectorAll('span').length===q.marbles.lanes[index].slice(1).filter(Boolean).length,'one marble per event');
+    });
+    check(timeline.scrollWidth<=timeline.clientWidth+1,'timeline fits '+q.prompt);
+  }
   check($('difficulty').querySelector('.level-'+q.level.toLowerCase()),'level styling');
+  check($('tenant-process').hidden===(q.graphic!=='tenant-process'),'single process diagram visibility');
+  if(q.graphic==='tenant-process')check(document.querySelectorAll('#tenant-process .actor-pair > div').length===2,'two tenants inside one process');
   if(q.graphic)check(!$(q.graphic).hidden,'supplementary graphic');
   check(!!$('placement-tables')===!!q.example?.startsWith('| '),'table visibility');
   if($('placement-tables')){
@@ -134,7 +172,7 @@ try {
  document.body.dataset.quizTest='PASS';
 }catch(e){document.body.dataset.quizTest='FAIL';document.body.append(document.createTextNode(e.stack));}
 `;
-for(const width of [500,1100])test('Chromium completes quiz, diagrams, scoring and restart at '+width+'px',async t=>{
+for(const width of [360,500,1100])test('Chromium completes quiz, diagrams, scoring and restart at '+width+'px',async t=>{
  const files=new Map();
  for(const [path,type] of [['quiz/index.html','text/html'],['quiz/quiz.js','text/javascript'],['quiz/quiz.css','text/css'],['quiz/actor-execution.svg','image/svg+xml'],['quiz/tenant-security.svg','image/svg+xml'],['quiz/rebind.svg','image/svg+xml'],['assets/site.css','text/css']]){
   let bytes=await readFile(join(root,path));

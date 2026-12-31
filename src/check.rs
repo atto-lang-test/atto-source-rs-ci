@@ -510,6 +510,8 @@ pub struct TActor {
     pub payload: Type,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
+    /// The same fields by name, for the hot-upgrade state manifest.
+    pub state: Vec<crate::actor_state_manifest_v1::StateField>,
     /// Function index of `receive(value: i64, sequence: i64)`.
     pub receive: Option<u32>,
 }
@@ -2587,6 +2589,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             kind: a.kind,
             payload: info.payload,
             inits,
+            state: a.fields.iter().zip(&info.fields).map(|(f, fi)| crate::actor_state_manifest_v1::StateField {
+                name: fi.name.clone(),
+                ty: fi.ty,
+                literal: f.init.as_ref().is_some_and(crate::actor_state_manifest_v1::literal_initializer),
+            }).collect(),
             receive: info.receive_idx,
         });
     }

@@ -85,6 +85,8 @@ pub mod parametric_bundle;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+/// Compile-time admission of actor hot upgrades (CBC21 HU02, HU03).
+pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
@@ -1834,6 +1836,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         WasmOutput::CheckedWakes => return Err(output.unsupported()),
     };
     visibility_lower::metadata(&mut bytes, &visibility.exports);
+    actor_state_manifest_v1::emitted(&typed.actors, &bytes);
     if bytes.len() > wasm::MAX_OUTPUT {
         return Err(Diagnostic::new(
             Pos { line: 1, col: 1 },

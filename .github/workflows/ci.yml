@@ -1,0 +1,26 @@
+name: "ProxyLoopbackBridgeContractTest repeated, PR and base"
+on: [push]
+permissions: { contents: read }
+jobs:
+  repeat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: head, ref: d42cd7f6bab4b069832dfa4dd8d3cd6357f655d0 }
+          - { side: main, ref: 484fd6b51447c1099bac4d00ad884532e5fbb3c1 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { repository: atto-lang/atto-source.java, ref: "${{ matrix.ref }}", persist-credentials: false }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with: { distribution: graalvm, java-version: '25' }
+      - shell: bash
+        run: |
+          set -uo pipefail
+          mvn -B -ntp -q test-compile 2>&1 | tail -40 || exit 1
+          for i in $(seq 1 20); do
+            mvn -o -B -ntp -Dstyle.color=never -Dmaven.test.failure.ignore=true -Dtest=ProxyLoopbackBridgeContractTest,DirectActorStateTest surefire:test > r.log 2>&1
+            echo "RUN $i $(grep -aE 'Tests run: [0-9]+, F[^-]*$' r.log | tail -1)"; grep -aE '^\[ERROR\]   [A-Z]' r.log | cut -c1-200 || true
+          done

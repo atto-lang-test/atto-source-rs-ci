@@ -2718,6 +2718,19 @@ impl Declarations {
             _ => Err(error("sum payload type does not match variant")),
         }
     }
+    /// An `Option` or `Result` holding only plain values. Its record never
+    /// changes after construction, so any number of names may share it.
+    fn copy_sum(&self, ty: Ty) -> bool {
+        let copy = |ty: Ty| matches!(ty, Ty::Int | Ty::Bool | Ty::Text | Ty::Enum(_) | Ty::Data(_));
+        match ty {
+            Ty::Option(index) => copy(self.option_types.borrow()[index]),
+            Ty::Result(index) => {
+                let (ok, err) = self.result_types.borrow()[index];
+                copy(ok) && copy(err)
+            }
+            _ => false,
+        }
+    }
     fn future_type(&self, payload: Ty) -> Ty {
         let mut types = self.future_types.borrow_mut();
         if let Some(index) = types.iter().position(|existing| *existing == payload) {
@@ -7645,10 +7658,17 @@ impl Checker<'_> {
                             let contract = self.signature.named_lifetime.as_ref().unwrap();
                             Some(self.named_lifetime_return(scope, value, contract)?)
                         }
-                        Some(value) => Some(
-                            self.expression_expected(scope, value, Some(self.signature.result))?
-                                .expect(self.signature.result, true)?,
-                        ),
+                        Some(value) => {
+                            let value = self.expression_expected(
+                                scope,
+                                value,
+                                Some(self.signature.result),
+                            )?;
+                            Some(
+                                self.share_copy_sum(value)
+                                    .expect(self.signature.result, true)?,
+                            )
+                        }
                         None if self.signature.result == Ty::Void => None,
                         None => return Err(error("missing return value")),
                     };

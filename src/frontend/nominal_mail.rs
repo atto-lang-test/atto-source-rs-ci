@@ -638,12 +638,18 @@ impl Checker<'_> {
         target: &Expr,
         arms: &[(i64, Option<String>, Vec<Stmt>)],
     ) -> Result<(Vec<Instruction>, bool), String> {
-        let receipt = if let Expr::Name(name) = target {
-            self.consume(scope, name)?
-        } else {
-            self.expression(scope, target)?
+        let receipt = match target {
+            Expr::Name(name)
+                if !scope
+                    .get(name)
+                    .is_some_and(|binding| self.declarations.copy_sum(binding.ty)) =>
+            {
+                self.consume(scope, name)?
+            }
+            _ => self.match_subject(scope, target)?,
         };
-        if matches!(receipt.ty, Ty::Enum(_) | Ty::Data(_)) {
+        if matches!(receipt.ty, Ty::Enum(_) | Ty::Data(_)) || self.declarations.copy_sum(receipt.ty)
+        {
             return self.outcome_enum(scope, receipt, arms);
         }
         let [(first, _, _), (second, _, _)] = arms else {

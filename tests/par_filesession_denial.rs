@@ -51,10 +51,7 @@ fn canonical_filesession_denial_is_explicit_and_scalar_recovers() {
             _ => "E_PROTOCOL_RUNTIME_UNSUPPORTED",
         };
         let err = parse(source).expect_err(name);
-        assert!(
-            err.contains(expected),
-            "{name}: {err}"
-        );
+        assert!(err.contains(expected), "{name}: {err}");
         assert!(err.contains("DECL_KIND_UNSUPPORTED"), "{name}: {err}");
         parse("pub fnc main(): int { return 42; }").expect("scalar recovery");
     }
@@ -75,11 +72,24 @@ fn canonical_filesession_denial_is_explicit_and_scalar_recovers() {
 #[test]
 fn scalar_spawn_is_still_denied() {
     assert!(parse("pub fnc main(): int { return spawn Worker(); }").is_err());
-    let source = include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
+    let source =
+        include_str!("fixtures/actor-protocol-typestate-v1/file-session-static-valid.atto");
     for (before, after, code) in [
-        ("await opening?", "await opening", "E_PROTOCOL_REPLY_REQUIRED"),
-        ("closed.complete_protocol();", "", "E_PROTOCOL_TERMINAL_INCOMPLETE"),
-        ("opened_result: OpenResult", "opened_result: Key", "E_PROTOCOL_REPLY_MISMATCH"),
+        (
+            "await opening?",
+            "await opening",
+            "E_PROTOCOL_REPLY_REQUIRED",
+        ),
+        (
+            "closed.complete_protocol();",
+            "",
+            "E_PROTOCOL_TERMINAL_INCOMPLETE",
+        ),
+        (
+            "opened_result: OpenResult",
+            "opened_result: Key",
+            "E_PROTOCOL_REPLY_MISMATCH",
+        ),
     ] {
         let error = parse(&source.replace(before, after)).unwrap_err();
         assert!(error.contains(code), "{error}");

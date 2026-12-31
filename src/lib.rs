@@ -1860,6 +1860,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         bounded_set_guest::lower_queries(&mut program)
     } else { None };
     if let Some(contract) = policy { contract.verify(&program)?; }
+    index_export::enter_library(&mut program);
     let typed = if queries.is_some() {
         let empty = crate::project_body_origin::Bodies::default();
         let mut no_origin = None;
@@ -2083,7 +2084,7 @@ mod abi {
         let digest = crate::sha256::hex_digest(source.as_bytes());
         let ctx = FactsContext { unit, source, source_sha256: &digest,
             compiler: "atto-source.rs", compiler_version: super::COMPILER_VERSION,
-            compiler_git_sha: None, rejected: None };
+            compiler_git_sha: None, rejected: None, library: false };
         Ok(index_export::facts_lines(&records, &ctx).into_bytes())
     }
 

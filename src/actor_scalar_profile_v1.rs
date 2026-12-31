@@ -203,6 +203,9 @@ pub fn emit_image(source: &str) -> Result<ActorImageV1, String> {
 /// to this one (atto-cbc21 HU02, HU03). `older_manifest` is the manifest of the
 /// deployed image. A refusal gives every reason and compiles nothing. It
 /// applies the rule [`ScalarActorV1::upgrade`] applies, which still runs then.
+///
+/// Rebuilding the deployed version itself is accepted, so a repeated build does
+/// not fail. The live upgrade refuses that image, because it is installed.
 pub fn emit_upgrade_image(source: &str, older_manifest: &str) -> Result<ActorImageV1, String> {
     let decl = parse_actor(source)?;
     let older = parse_manifest(older_manifest)
@@ -356,8 +359,12 @@ fn parse_manifest(manifest: &str) -> Result<ManifestV1, String> {
     if !header(IMAGE_FORMAT)?.is_empty() {
         return Err(bad("unknown format"));
     }
-    if header("target\t")? != target() {
-        return Err(bad("compiled for another target"));
+    let built_for = header("target\t")?;
+    if built_for != target() {
+        return Err(bad(&format!(
+            "the image was built for {built_for}, this compiler builds for {}",
+            target()
+        )));
     }
     let image_id = header("image\t")?;
     let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));

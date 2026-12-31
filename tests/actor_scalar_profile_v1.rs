@@ -535,6 +535,14 @@ fn the_build_time_upgrade_verdict_equals_the_live_one() {
 #[test]
 fn a_refused_version_lists_every_reason() {
     let older = emit_image(V2_BONUS).unwrap().manifest;
+    assert_eq!(
+        emit_upgrade_image(V2_BONUS, &older).unwrap().manifest,
+        older,
+        "rebuilding the deployed version"
+    );
+    let elsewhere = older.replacen("target\t", "target\tother-", 1);
+    let why = emit_upgrade_image(V2_BONUS, &elsewhere).err().unwrap();
+    assert!(why.contains("the image was built for other-"), "{why}");
     let newer =
         "define actor Counter as let int total; receive(ActorMail<int> mail): void { return; } end";
     assert_eq!(

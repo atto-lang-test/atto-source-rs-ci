@@ -35,7 +35,7 @@ core/arena_plan	pass		b45b6b17b04ba081	00f5b62bb67ba3a0
 core/ascii	pass		fe83b6df871f7b1b	234456582ac6434e
 core/atomic	pass		61b2d95f840d4917	88f52974c0979573
 core/bits	pass		ed5beca1b1bd14cb	5cfde1b26ccf722e
-core/borrow_admission	pass		0d47015b96360c8b	209c37a2125b367f
+core/borrow_admission	pass		0d47015b96360c8b	a47e23102eddf7be
 core/borrow_ranges	pass		915d4c770a38ff69	8600c49138f451d5
 core/budget_growth_v2	pass		3158c6b1ebedb26f	2b6ec42242e0a317
 core/byte_bounds	pass		dbddba0c210c282b	ea9623aefca41eed

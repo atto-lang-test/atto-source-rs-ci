@@ -4892,7 +4892,11 @@ impl Parser {
                 self.advance();
                 // Retain the ordinary checked assignment path for '='.
                 if *self.peek_at(1) != Tok::LeftArrow {
-                    let s = self.parse_simple_assign()?;
+                    let mut s = self.parse_simple_assign()?;
+                    // The statement starts at `set`, as it does for every other form.
+                    if let Stmt::Assign { pos: at, .. } = &mut s {
+                        *at = pos;
+                    }
                     self.terminator()?;
                     return Ok(s);
                 }

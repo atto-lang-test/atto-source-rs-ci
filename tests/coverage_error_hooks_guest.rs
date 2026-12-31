@@ -222,14 +222,14 @@ fn a_staged_set_is_one_statement() {
     // The parser splits these forms into a capture and a store. Only the store
     // is a statement of the program.
     let dir = temp("staged-set");
-    std::fs::write(dir.join("p.atto"), "pub fnc main(): int {\n  let int n = 0;\n  for (let int i = 0; i < 4; set i <- i + 1) {\n    set n += i;\n  }\n  return n;\n}\n").unwrap();
+    std::fs::write(dir.join("p.atto"), "pub fnc main(): int {\n  let int n = 0;\n  for (let int i = 0; i < 4; set i <- i + 1) {\n    set n += i;\n  }\n  set n = n + 1;\n  return n;\n}\n").unwrap();
     ok(attoc(&dir, FULL));
     let script = r#"
 const fs=require('node:fs');const e=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('cov.wasm')),{}).exports;
-if(e.main()!==6n)throw Error('result');
+if(e.main()!==7n)throw Error('result');
 console.log(JSON.parse(fs.readFileSync('map.json')).sites.map((s,i)=>[s,i]).filter(([s])=>s.kind==='region')
   .map(([s,i])=>`${s.semantic_id.split('/').pop()}@${s.line}:${s.column}=${e['__atto_cov_'+i].value}`).join(' '));"#;
     let out = ok(Command::new("node").current_dir(&dir).args(["-e", script]).output().expect("Node required"));
-    assert_eq!(out.trim(), "0@2:3=1 1@3:3=1 2@3:8=1 3@4:5=4 4@3:30=4 5@6:3=1");
+    assert_eq!(out.trim(), "0@2:3=1 1@3:3=1 2@3:8=1 3@4:5=4 4@3:30=4 5@6:3=1 6@7:3=1");
     std::fs::remove_dir_all(dir).unwrap();
 }

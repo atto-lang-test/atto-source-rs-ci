@@ -27,9 +27,9 @@ define pub class SmallAsciiBuilder as
     let mut int word = self.bits;
     let mut int skip = self.used - index - 1;
     while skip > 0 do
-      set word <- word / 256;
+      set word <- Integer.div_trunc(word, 256);
       set skip <- skip - 1;
     done
-    return word - (word / 256) * 256;
+    return word - Integer.div_trunc(word, 256) * 256;
   }
 end

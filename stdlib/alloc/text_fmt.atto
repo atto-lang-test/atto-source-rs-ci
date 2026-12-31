@@ -57,7 +57,7 @@ define module text_fmt as
     fi
     val digits = arr["0", "1", "2", "3", "4", "5", "6", "7",
                      "8", "9", "a", "b", "c", "d", "e", "f"];
-    val int high = value / 16;
+    val int high = Integer.div_trunc(value, 16);
     val int low = value - high * 16;
     return Ok(digits.get(high) + digits.get(low));
   }

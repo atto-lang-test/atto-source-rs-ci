@@ -1,4 +1,4 @@
-// Browser-v2 compatibility example, not canonical sealed actor-state syntax.
+// Every actor reads and writes its state through handle_state.
 // A tenant uses one Web Worker; each actor has a distinct Wasm instance and private memory.
 // main finishes first; each actor mailbox drains FIFO, with round-robin scheduling.
 define serial actor Counter as

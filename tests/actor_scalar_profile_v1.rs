@@ -5,7 +5,8 @@
 #![cfg(unix)]
 
 use orescranelift::actor_scalar_profile_v1::{
-    ActorGenerationV1, ActorImageV1, ScalarActorV1, UpgradeStatus, emit_image, fnv1a64,
+    ActorGenerationV1, ActorImageV1, ScalarActorV1, UpgradeStatus, emit_image, emit_upgrade_image,
+    fnv1a64,
 };
 use std::{
     ffi::{CString, c_void},
@@ -458,5 +459,102 @@ fn images_are_deterministic_and_bad_manifests_are_refused() {
     ] {
         assert_ne!(&bad, m, "{label}: the case changes nothing");
         assert!(load(&bad, &library).is_err(), "{label} must be refused");
+    }
+}
+
+/// atto-cbc21 HU02, HU03: a version a live actor cannot become is refused when
+/// it is compiled, with the verdict the live upgrade gives, on every pair.
+#[test]
+fn the_build_time_upgrade_verdict_equals_the_live_one() {
+    let actor = |name: &str, fields: &str| {
+        format!(
+            "define actor {name} as {fields} receive(ActorMail<int> mail): void {{ return; }} end"
+        )
+    };
+    let mut versions = Vec::new();
+    for a in ["", "let int a;", "let int a = 1;", "val int a = 2;"] {
+        for b in ["", "let int b;", "let int b = -7;"] {
+            for order in [format!("{a} {b}"), format!("{b} {a}")] {
+                if !order.trim().is_empty() {
+                    versions.push(actor("Counter", &order));
+                }
+            }
+        }
+    }
+    versions.push(actor("Gauge", "let int a = 1;"));
+    versions.sort();
+    versions.dedup();
+    // The rule does not depend on how the code was compiled, so the live side
+    // uses the JIT and skips linking and loading a module for each version.
+    let jit = |source: &str| ActorGenerationV1::compile_jit(source).unwrap();
+    // A running actor has every field set, so start the older one that way.
+    let started = |source: &str| {
+        let start: String = ["a", "b"]
+            .iter()
+            .filter(|name| source.contains(&format!("int {name}")))
+            .map(|name| format!("self.{name} = 3; "))
+            .collect();
+        let on_start = format!("on_start(): void {{ {start}return; }} receive(");
+        jit(&source.replace("receive(", &on_start))
+    };
+    let candidates: Vec<_> = versions.iter().map(|source| jit(source)).collect();
+    let (mut accepted, mut refused) = (0, 0);
+    for older in &versions {
+        let manifest = emit_image(older).unwrap().manifest;
+        let running = started(older);
+        for (newer, candidate) in versions.iter().zip(&candidates) {
+            let live = ScalarActorV1::spawn(Rc::clone(&running))
+                .unwrap()
+                .upgrade(Rc::clone(candidate));
+            match (emit_upgrade_image(newer, &manifest), live) {
+                (Ok(image), Ok(_)) => {
+                    let plain = emit_image(newer).unwrap();
+                    assert_eq!(image.manifest, plain.manifest);
+                    assert_eq!(image.objects, plain.objects);
+                    accepted += 1;
+                }
+                (Err(why), Err((status, _))) => {
+                    assert!(why.starts_with("E_UPGRADE_"), "{why}");
+                    assert_ne!(status, UpgradeStatus::Ok);
+                    refused += 1;
+                }
+                (build, live) => panic!(
+                    "{older}\n{newer}\nbuild: {:?}\nlive: {live:?}",
+                    build.map(|image| image.manifest)
+                ),
+            }
+        }
+    }
+    assert!(accepted > versions.len() && refused > versions.len());
+    println!(
+        "versions={} accepted={accepted} refused={refused}",
+        versions.len()
+    );
+}
+
+#[test]
+fn a_refused_version_lists_every_reason() {
+    let older = emit_image(V2_BONUS).unwrap().manifest;
+    let newer =
+        "define actor Counter as let int total; receive(ActorMail<int> mail): void { return; } end";
+    assert_eq!(
+        emit_upgrade_image(newer, &older).err().unwrap(),
+        "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'count' was removed or renamed, which needs an explicit migrator\n\
+         E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'bonus' was removed or renamed, which needs an explicit migrator\n\
+         E_UPGRADE_FIELD_UNSOURCED: actor Counter: new field 'total' has no literal initializer to start from"
+    );
+    assert_eq!(
+        emit_upgrade_image(&V2_BONUS.replace("Counter", "Gauge"), &older)
+            .err()
+            .unwrap(),
+        "E_UPGRADE_ACTOR_REMOVED: actor Counter: not defined by this version"
+    );
+    for bad in [
+        "",
+        older.trim_end_matches("end\n"),
+        &older.replace("bonus", "count"),
+    ] {
+        let why = emit_upgrade_image(V2_BONUS, bad).err().unwrap();
+        assert!(why.starts_with("E_UPGRADE_MANIFEST_INVALID: "), "{why}");
     }
 }

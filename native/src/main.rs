@@ -78,16 +78,29 @@ fn publish_artifact(path: &str, bytes: &[u8]) -> Result<(), String> {
     Err("unable to allocate unique compiler artifact staging file".into())
 }
 
-#[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    feature = "native-session-v1",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
 mod native_session;
 
 fn main() -> ExitCode {
-    #[cfg(all(feature = "native-session-v1", target_os = "linux", target_arch = "x86_64"))]
-    if env::args_os().nth(1).is_some_and(|s| s == "--native-session-v1") {
+    #[cfg(all(
+        feature = "native-session-v1",
+        target_os = "linux",
+        target_arch = "x86_64"
+    ))]
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--native-session-v1")
+    {
         let args: Vec<_> = env::args_os().skip(1).collect();
         return match native_session::emit(&args).and_then(|bytes| {
             let mut out = std::io::stdout().lock();
-            out.write_all(&bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())
+            out.write_all(&bytes)
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -295,14 +308,27 @@ fn main() -> ExitCode {
         // Decide the byte budget before UTF-8 decoding, even when the bounded
         // read ends inside a multibyte character.
         let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-        if matches!(mode, "actor" | "--checkpoint-v1" | "--checkpoint-llvm-v1" | "--actor-counter-v3" | "--actor-counter-llvm-v3" | "--actor-receive-v2" | "--actor-receive-llvm-v2") {
+        if matches!(
+            mode,
+            "actor"
+                | "--checkpoint-v1"
+                | "--checkpoint-llvm-v1"
+                | "--actor-counter-v3"
+                | "--actor-counter-llvm-v3"
+                | "--actor-receive-v2"
+                | "--actor-receive-llvm-v2"
+        ) {
             if profile_seen || freestanding || checked_i64 {
                 return Err("actor receive has a dedicated checked profile".into());
             }
             let object = match mode {
-                "--checkpoint-v1" | "--checkpoint-llvm-v1" => frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?,
+                "--checkpoint-v1" | "--checkpoint-llvm-v1" => {
+                    frontend::checkpoint::compile(&source, mode == "--checkpoint-llvm-v1")?
+                }
                 "--actor-counter-v3" => frontend::actor_receive::compile_counter(&source, false)?,
-                "--actor-counter-llvm-v3" => frontend::actor_receive::compile_counter(&source, true)?,
+                "--actor-counter-llvm-v3" => {
+                    frontend::actor_receive::compile_counter(&source, true)?
+                }
                 "--actor-receive-v2" => frontend::actor_receive::compile_v2(&source)?,
                 "--actor-receive-llvm-v2" => frontend::actor_receive::emit_llvm_v2(&source)?,
                 _ => frontend::actor_receive::compile(&source)?,
@@ -327,13 +353,9 @@ fn main() -> ExitCode {
         let checked = profile::apply(checked, profile)?;
         // Parser/type checking can admit ternaries, but legacy analysis modes
         // have no branch-sensitive CFG or effect semantics. Do not certify them.
-        if mir::uses_typed_conditionals(&checked)
-            && mode != "object"
-            && mode != "--check"
-        {
+        if mir::uses_typed_conditionals(&checked) && mode != "object" && mode != "--check" {
             return Err(
-                "typed conditional branch effects are not modeled; refusing analyzer export"
-                    .into(),
+                "typed conditional branch effects are not modeled; refusing analyzer export".into(),
             );
         }
         if mode == "--compile-with-effects" {

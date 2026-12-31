@@ -81,9 +81,12 @@ fn static_preflight_preserves_checked_add_parentheses() {
     ] {
         let source = format!("pub fnc main(): int {{ return {expr}; }}");
         if overflow {
-            assert!(compile_preflight_checked_i64(&source)
-                .unwrap_err()
-                .starts_with("checked_overflow:"), "{source}");
+            assert!(
+                compile_preflight_checked_i64(&source)
+                    .unwrap_err()
+                    .starts_with("checked_overflow:"),
+                "{source}"
+            );
         } else {
             assert!(!compile_preflight_checked_i64(&source).unwrap().is_empty());
         }
@@ -96,15 +99,36 @@ fn canonical_java_overflow_fixtures_use_active_native_admission() {
     // Exact legacy Java scalar-core v1 bytes, recovered from Rust #452.
     // Static admission rejects; runtime-checked emission must remain available.
     for (name, source) in [
-        ("checked-add-overflow", include_str!("fixtures/atto_scalar_checked_v1/checked-add-overflow.atto")),
-        ("checked-sub-overflow", include_str!("fixtures/atto_scalar_checked_v1/checked-sub-overflow.atto")),
-        ("checked-mul-overflow", include_str!("fixtures/atto_scalar_checked_v1/checked-mul-overflow.atto")),
-        ("eager-unused-overflow", include_str!("fixtures/atto_scalar_checked_v1/eager-unused-overflow.atto")),
+        (
+            "checked-add-overflow",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-add-overflow.atto"),
+        ),
+        (
+            "checked-sub-overflow",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-sub-overflow.atto"),
+        ),
+        (
+            "checked-mul-overflow",
+            include_str!("fixtures/atto_scalar_checked_v1/checked-mul-overflow.atto"),
+        ),
+        (
+            "eager-unused-overflow",
+            include_str!("fixtures/atto_scalar_checked_v1/eager-unused-overflow.atto"),
+        ),
     ] {
         assert!(source.ends_with('\n'), "{name}: canonical source newline");
         let err = compile_static_admitted_i64(source).expect_err("static overflow");
         assert!(err.starts_with("checked_overflow:"), "{name}: {err}");
-        assert_eq!(compile_preflight_checked_i64(source).unwrap_err(), err, "{name}");
-        assert!(!compile_checked_i64(source).expect("runtime-checked object").is_empty(), "{name}");
+        assert_eq!(
+            compile_preflight_checked_i64(source).unwrap_err(),
+            err,
+            "{name}"
+        );
+        assert!(
+            !compile_checked_i64(source)
+                .expect("runtime-checked object")
+                .is_empty(),
+            "{name}"
+        );
     }
 }

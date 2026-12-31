@@ -260,7 +260,11 @@ fn compile_expr(
             let rhs = compile_expr(builder, b, vars, calls, mode)?;
             Ok(builder.ins().icmp(IntCC::Equal, lhs, rhs))
         }
-        Expr::Conditional { condition, when_true, when_false } => {
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
             let test = compile_expr(builder, condition, vars, calls, mode)?;
             let yes_block = builder.create_block();
             let no_block = builder.create_block();

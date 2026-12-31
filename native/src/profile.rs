@@ -38,7 +38,11 @@ fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
             collect_calls(a, out);
             collect_calls(b, out);
         }
-        Expr::Conditional { condition, when_true, when_false } => {
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
             collect_calls(condition, out);
             collect_calls(when_true, out);
             collect_calls(when_false, out);

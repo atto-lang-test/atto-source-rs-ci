@@ -35,8 +35,19 @@ fn explicit_mutable_rebinding_cannot_rename_existing_source_bindings() {
         "return prior + __atto_scalar_rebind_0; }"
     );
     let parsed = frontend::parse(source).unwrap();
-    let names: Vec<_> = parsed.functions[0].locals.iter().map(|local| local.name.as_str()).collect();
-    assert_eq!(names.len(), names.iter().copied().collect::<std::collections::HashSet<_>>().len());
+    let names: Vec<_> = parsed.functions[0]
+        .locals
+        .iter()
+        .map(|local| local.name.as_str())
+        .collect();
+    assert_eq!(
+        names.len(),
+        names
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    );
     assert!(mir::lower(parsed).is_ok());
     assert!(!compile(source).unwrap().is_empty());
 }

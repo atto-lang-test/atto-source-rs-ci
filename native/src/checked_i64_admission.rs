@@ -147,7 +147,10 @@ mod regression {
         assert!(pick(Expr::Bool(false), seven(), overflow()).is_err());
         assert_eq!(pick(is_zero(), overflow(), seven()), Ok(None));
         assert_eq!(pick(is_zero(), seven(), seven()), Ok(Some(7)));
-        assert_eq!(pick(is_zero(), seven(), Box::new(Expr::Integer(8))), Ok(None));
+        assert_eq!(
+            pick(is_zero(), seven(), Box::new(Expr::Integer(8))),
+            Ok(None)
+        );
         let missing = Box::new(Expr::Name("missing".into()));
         assert!(pick(Expr::Bool(true), seven(), missing).is_err());
     }

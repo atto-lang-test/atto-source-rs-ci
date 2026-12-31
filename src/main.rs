@@ -9,6 +9,7 @@ mod backend;
 mod callable_metadata_plan_v1;
 mod closed_metadata_scalar_v1;
 mod counted_static_ready;
+mod coverage_v1;
 pub mod critical_gate;
 mod frontend;
 mod guarded_i32;
@@ -119,6 +120,31 @@ fn open_source_file(path: &std::path::Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+fn has_pure_lane_syntax(source: &str) -> bool {
+    source.contains("|>") || source.contains("<|") || source.contains(": int ->")
+}
+
+// Which completely parsed .atto sources use the linked scalar graph rather
+// than the legacy single-function lane. Coverage applies the same choice.
+fn selects_linked_lane(
+    source: &str,
+    functions: &[functional_pipelines::Fn],
+    source_tuple_or_named: bool,
+) -> bool {
+    (source_tuple_or_named && functional_pipelines::requires_tuple_lowering(functions))
+        || (!has_pure_lane_syntax(source)
+            && (functions.len() > 1
+                || functional_pipelines::requires_named_boolean_lowering(functions)
+                // Keep the ordinary standalone scalar ABI and depth contract.
+                // The alternate typed lane is needed only for forms outside
+                // that grammar, not for a standalone depth-budget denial.
+                || (functions.first().is_some_and(|f| f.params.is_empty())
+                    && functional_pipelines::requires_named_integer_intrinsic_lowering(functions)
+                    && frontend::parse(source)
+                        .is_err_and(|error| error != "expression depth budget exceeded"))
+                || functional_pipelines::requires_closed_conditional_lowering(functions)))
+}
+
 // Only trusted native scalar programs enter this ABI. Imported modules and
 // standalone multi-function sources share exactly the same IR validator,
 // checked call-status propagation and non-executing IR inspection path.
@@ -157,6 +183,54 @@ fn run() -> Result<(), String> {
     let mode = argv.next().ok_or(
         "usage: orescranelift run|run-traced|ir|isolate|check|emit-object|emit-hosted-text-object-v1|emit-hosted-http-actor-object-v1|emit-hosted-http-actor-inventory-v1|emit-hosted-nominal-object-v1|check-nominal-source-v1|check-source-http-graph-v1|emit-object-i32|emit-object-static-i32|emit-object-static-i32-scale|emit-object-u64|emit-object-strict|emit-attached-struct-object|emit-contextual-object|emit-durable-counter-object|emit-durable-scalar-object|emit-counted-static-ready-object|emit-sequence-object|emit-sequence-heap32-object-v1|emit-growing-array-object-v1 <file.atto|file.ores> [i64 args...] or hotload-capabilities",
     )?.into_string().map_err(|_| "invalid command mode encoding")?;
+    if mode == "--emit-borrow-report" {
+        let usage = "--emit-borrow-report SOURCE.atto --out REPORT --compiler-git-sha SHA";
+        let args = argv.collect::<Vec<_>>();
+        let [source, out_flag, output, sha_flag, commit] = args.as_slice() else {
+            return Err(usage.into());
+        };
+        let (source, output) = (std::path::Path::new(source), std::path::Path::new(output));
+        if out_flag != "--out"
+            || sha_flag != "--compiler-git-sha"
+            || source
+                .extension()
+                .is_none_or(|extension| extension != "atto")
+        {
+            return Err(usage.into());
+        }
+        let mut bytes = Vec::new();
+        open_source_file(source)?
+            .take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|err| err.to_string())?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "invalid source UTF-8")?;
+        if module_link::source_with_import_header(text)?.is_some() {
+            return Err("borrow report currently requires a single-file source graph".into());
+        }
+        let report = nominal_frontend::borrow_report(
+            text,
+            source.to_str().ok_or("invalid source path")?,
+            &orescranelift::sha256::hex_digest(&bytes),
+            commit.to_str().ok_or("invalid compiler identity")?,
+            "cranelift",
+        )?;
+        std::fs::File::create_new(output)
+            .and_then(|mut file| file.write_all(report.as_bytes()))
+            .map_err(|err| err.to_string())?;
+        // Keep a report that covers only part of the source distinguishable
+        // from a complete one without reading every row.
+        let partial = report
+            .lines()
+            .filter(|row| row.contains("\"mirUnavailable\":"))
+            .count();
+        if partial != 0 {
+            eprintln!(
+                "partial borrow report: {partial} of {} functions have no ownership graph",
+                report.lines().count()
+            );
+        }
+        return Ok(());
+    }
     if mode == "emit-actor-bundle-v1" {
         let usage = "emit-actor-bundle-v1 <source.atto> <fresh-directory>";
         let source = std::path::PathBuf::from(argv.next().ok_or(usage)?);
@@ -195,6 +269,54 @@ fn run() -> Result<(), String> {
         writeln!(out, "atto-compiler-facts-v1\nbackend=cranelift\nversion={}\ncompiler_host_arch={}\ncompiler_host_os={}\noutput_family=scalar-jit-and-object-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized",
             env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
         return Ok(());
+    }
+    if mode == "--instrument-capabilities" {
+        if argv.next().is_some() {
+            return Err("--instrument-capabilities must be used alone".into());
+        }
+        return std::io::stdout()
+            .lock()
+            .write_all(coverage_v1::capabilities().as_bytes())
+            .map_err(|e| e.to_string());
+    }
+    if mode == "emit-coverage-object-v1" {
+        let usage = "emit-coverage-object-v1 <source.atto> <logical-unit> <new-map.json>";
+        let path = std::path::PathBuf::from(argv.next().ok_or(usage)?);
+        let unit = argv.next().ok_or(usage)?.into_string().map_err(|_| usage)?;
+        let map_path = std::path::PathBuf::from(argv.next().ok_or(usage)?);
+        if argv.next().is_some() || path.extension().is_none_or(|ext| ext != "atto") {
+            return Err(usage.into());
+        }
+        let mut source = String::new();
+        open_source_file(&path)?
+            .take(65537)
+            .read_to_string(&mut source)
+            .map_err(|e| e.to_string())?;
+        if source.len() > 65536 {
+            return Err("source exceeds 64 KiB limit".into());
+        }
+        if module_link::source_with_import_header(&source)?.is_some() {
+            return Err("E_COVERAGE_UNSUPPORTED: imported modules are not instrumented".into());
+        }
+        let (object, map) = coverage_v1::emit(&source, &unit, |functions, named| {
+            if selects_linked_lane(&source, functions, named) {
+                return Ok(());
+            }
+            match frontend::parse(&source) {
+                Err(_) if has_pure_lane_syntax(&source) => {
+                    functional_pipelines::parse(&source).map(drop)
+                }
+                parsed => parsed.map(drop),
+            }
+        })?;
+        // Never overwrite: a map belongs to exactly one object.
+        std::fs::File::create_new(&map_path)
+            .and_then(|mut file| file.write_all(map.as_bytes()))
+            .map_err(|e| format!("{}: {e}", map_path.display()))?;
+        return std::io::stdout()
+            .lock()
+            .write_all(&object)
+            .map_err(|e| e.to_string());
     }
     // Host-only declaration facts use the same bounded file admission as the
     // ordinary compiler, without creating executable code.
@@ -808,22 +930,7 @@ fn run() -> Result<(), String> {
                     standalone_budget_error = Some(reason.clone());
                 }
             })
-        && ((source_tuple_or_named && functional_pipelines::requires_tuple_lowering(&functions))
-            || (!source.contains("|>")
-                && !source.contains("<|")
-                && !source.contains(": int ->")
-                && (functions.len() > 1
-                    || functional_pipelines::requires_named_boolean_lowering(&functions)
-                    // Keep the ordinary standalone scalar ABI and depth contract.
-                    // The alternate typed lane is needed only for forms outside
-                    // that grammar, not for a standalone depth-budget denial.
-                    || (functions.first().is_some_and(|f| f.params.is_empty())
-                        && functional_pipelines::requires_named_integer_intrinsic_lowering(
-                            &functions,
-                        )
-                        && frontend::parse(source)
-                            .is_err_and(|error| error != "expression depth budget exceeded"))
-                    || functional_pipelines::requires_closed_conditional_lowering(&functions))))
+        && selects_linked_lane(source, &functions, source_tuple_or_named)
     {
         // Closed standalone graphs may use the same fully validated object
         // emitter as conditional-return graphs.
@@ -867,11 +974,7 @@ fn run() -> Result<(), String> {
     } else {
         match frontend::parse(source) {
             Ok(program) => program,
-            Err(original)
-                if source.contains("|>")
-                    || source.contains("<|")
-                    || source.contains(": int ->") =>
-            {
+            Err(original) if has_pure_lane_syntax(source) => {
                 // The independent pure parser must share the outer admission gates.
                 frontend::validate_source_envelope(source)?;
                 functional_pipelines::parse(source)

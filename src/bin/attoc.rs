@@ -24,6 +24,8 @@
 //!   __atto_cov_site_<n> functions and atto.coverage.sites.v1 metadata.
 //! PR analysis: --coverage-git-tree FULL_OID additionally requires --index and
 //!   --index-unit. This is an operator-declared tree, not Git membership proof.
+//! Actor hot upgrade (CBC21): --actor-state-manifest=PATH records actor state;
+//!   --upgrade-from=PATH refuses a version whose state cannot be derived from it.
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,7 +117,22 @@ fn usage() -> ExitCode {
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
     eprintln!("       attoc --mobile-step-v1 <input.atto> [-o out.wasm]");
     eprintln!("       attoc --single-source <input.atto> [-o out.wasm]");
+    eprintln!("       attoc [--actor-state-manifest=PATH] [--upgrade-from=PATH] [--check] <input.atto> [-o out.wasm]");
     ExitCode::from(2)
+}
+
+fn read_state_manifest(path: &str) -> Result<Vec<atto_compiler::actor_state_manifest_v1::ActorState>, String> {
+    use atto_compiler::actor_state_manifest_v1 as state;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(state::MAX_BYTES as u64 + 1).read_to_string(&mut text))
+        .map_err(|error| format!("cannot read the previous actor state manifest: {error}"))?;
+    state::parse(&text)
+}
+
+/// The same existing file, or the same spelling when neither exists yet.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 // Closed scalar check pilot: no imports, generated tokens or package-relative
@@ -568,6 +585,7 @@ fn main() -> ExitCode {
     let mut single_source = false;
     let (mut report_path, mut compiler_sha, mut case) = (None, None, None);
     let (mut index_path, mut index_unit): (Option<String>, Option<String>) = (None, None);
+    let (mut state_manifest, mut upgrade_from): (Option<String>, Option<String>) = (None, None);
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
         if a == "--coverage=full" || a == "--coverage" {
@@ -613,6 +631,13 @@ fn main() -> ExitCode {
                 _ => return usage(),
             };
             single_source = true;
+            continue;
+        }
+        let state_option = a.strip_prefix("--actor-state-manifest=").map(|path| (&mut state_manifest, path))
+            .or_else(|| a.strip_prefix("--upgrade-from=").map(|path| (&mut upgrade_from, path)));
+        if let Some((slot, path)) = state_option {
+            if path.is_empty() || slot.is_some() { return usage(); }
+            *slot = Some(path.to_string());
             continue;
         }
         if a == "--mobile-step-v1" {
@@ -801,12 +826,32 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let actor_upgrade = state_manifest.is_some() || upgrade_from.is_some();
+    // Read the old manifest before compiling: it may be the file to be replaced.
+    let previous = match &upgrade_from {
+        None => Vec::new(),
+        Some(path) => match read_state_manifest(path) {
+            Ok(actors) => actors,
+            Err(reason) => { eprintln!("{path}: {reason}"); return ExitCode::from(1); }
+        },
+    };
+    if let Some(manifest) = &state_manifest {
+        let sources = match &input {
+            Input::Single(p) | Input::Check(p) | Input::Discovered(p) => vec![PathBuf::from(p)],
+            Input::Package { root, entry } | Input::LockedPackage { root, entry, .. } => vec![Path::new(root).join(entry)],
+        };
+        if sources.iter().map(PathBuf::as_path).chain(output.as_deref().map(Path::new)).any(|p| same_file(p, Path::new(manifest))) {
+            eprintln!("{manifest}: the actor state manifest must not replace the source or the output");
+            return ExitCode::from(2);
+        }
+    }
+    if actor_upgrade { atto_compiler::actor_state_manifest_v1::begin(); }
     let cov_source_path = match &input { Input::Single(p) => Some(p.clone()), _ => None };
     if full_coverage || coverage_map.is_some() {
         if !full_coverage || coverage_map.is_none() || cov_source_path.is_none() || javascript || strict
-            || owned_unwind || report_path.is_some() {
+            || owned_unwind || actor_upgrade || report_path.is_some() {
             eprintln!("E_COVERAGE_UNSUPPORTED: --coverage=full requires --coverage-map MAP.json and a single-source Wasm compile \
-                       (not --check, --package, --emit=js, --verify=strict, --owned-unwind-v1 or borrow reports)");
+                       (not --check, --package, --emit=js, --verify=strict, --owned-unwind-v1, actor hot-upgrade manifests or borrow reports)");
             return ExitCode::from(2);
         }
         let unit = index_unit.clone().or_else(|| cov_source_path.clone()).unwrap_or_default();
@@ -1061,7 +1106,29 @@ fn main() -> ExitCode {
     }
     match compiled {
         Ok(bytes) => {
-            if check_only { return ExitCode::SUCCESS; }
+            let mut manifest = None;
+            if actor_upgrade {
+                use atto_compiler::actor_state_manifest_v1 as state;
+                let refused = match state::finish(&bytes) {
+                    Ok(actors) => {
+                        manifest = Some(state::render(&actors));
+                        state::refusals(&previous, &actors)
+                    }
+                    Err(reason) => vec![reason],
+                };
+                if !refused.is_empty() {
+                    for reason in refused { eprintln!("{label}: {reason}"); }
+                    return ExitCode::from(1);
+                }
+            }
+            let write_manifest = || match (&state_manifest, &manifest) {
+                (Some(path), Some(text)) if std::fs::write(path, text).is_err() => {
+                    eprintln!("{path}: cannot write actor state manifest");
+                    ExitCode::from(2)
+                }
+                _ => ExitCode::SUCCESS,
+            };
+            if check_only { return write_manifest(); }
             if let Some(output) = output {
                 let published = if javascript {
                     attoc_publish::publish_js(&output, &bytes)
@@ -1079,7 +1146,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
-            ExitCode::SUCCESS
+            write_manifest()
         }
         Err(d) => {
             eprintln!("{label}: {d}");

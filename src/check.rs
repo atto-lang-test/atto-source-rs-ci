@@ -510,6 +510,8 @@ pub struct TActor {
     pub payload: Type,
     /// `(state global, initializer)` in declaration order.
     pub inits: Vec<(u32, TE)>,
+    /// The same fields by name, for the hot-upgrade state manifest.
+    pub state: Vec<crate::actor_state_manifest_v1::StateField>,
     /// Function index of `receive(value: i64, sequence: i64)`.
     pub receive: Option<u32>,
 }
@@ -2118,7 +2120,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         if a.receive.is_none() {
             return Err(Diagnostic::new(a.pos, if a.receives.is_some() { "E_ACTOR_RECEIVES" } else { "E_TYPE" },
-                format!("actor '{}' requires exactly one typed receive(msg: T) or receive(ActorMail<T> mail) entrypoint", a.name)));
+                format!("actor '{}' requires exactly one receive(ActorMail<T> mail) entrypoint", a.name)));
         }
         let fields = fields_of(&a.name, &a.fields, true, globals.len() as u32)?;
         globals.extend(fields.iter().map(|f| f.ty));
@@ -2146,10 +2148,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
-                }
-                if !r.envelope && t != Type::Int {
-                    return Err(Diagnostic::new(r.pos, "E_UNSUPPORTED_TYPE",
-                        "direct receive(msg: T) currently lowers only int; use ActorMail<bool> for bool"));
                 }
                 t
             }
@@ -2532,16 +2530,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         if let (Some(r), Some(ridx)) = (&a.receive, info.receive_idx) {
             let label = format!("{}.receive", a.name);
-            let named = if r.envelope {
-                [("$value", Type::Int, false), ("$sequence", Type::Int, false)]
-            } else {
-                [(r.mail.as_str(), Type::Int, false), ("$sequence", Type::Int, false)]
-            };
+            let named = [("$value", Type::Int, false), ("$sequence", Type::Int, false)];
             let body = body_check(
                 &g,
                 BodyCheckInput {
                     owner, index: ridx, named: &named,
-                    mail: if r.envelope { Some((r.mail.as_str(), info.payload)) } else { None },
+                    mail: Some((r.mail.as_str(), info.payload)),
                     ret: Type::Void, body: &r.body, label: &label, pos: r.pos,
                 },
                 &mut imports, &mut data,
@@ -2595,6 +2589,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             kind: a.kind,
             payload: info.payload,
             inits,
+            state: a.fields.iter().zip(&info.fields).map(|(f, fi)| crate::actor_state_manifest_v1::StateField {
+                name: fi.name.clone(),
+                ty: fi.ty,
+                literal: f.init.as_ref().is_some_and(crate::actor_state_manifest_v1::literal_initializer),
+            }).collect(),
             receive: info.receive_idx,
         });
     }
@@ -4189,6 +4188,12 @@ impl<'a> FnCx<'a> {
     }
 
     /// Allocate the function's unwind slots once (top-level `fnc` only).
+    ///
+    /// Lifting this gate for actor methods (or E_ISOLATION for callables
+    /// reached from actors) must also implement atto-spec
+    /// defer-recover-unwind-v1 "Panic cleanup scope": a panic inside an actor
+    /// runs no `defer`/`finally`. Pinned by
+    /// tests/actor-panic-skips-cleanup-guest.test.mjs.
     fn unwind_frame(&mut self, pos: Pos, what: &str) -> R<()> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",

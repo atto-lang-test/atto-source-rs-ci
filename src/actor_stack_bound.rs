@@ -213,7 +213,7 @@ mod tests {
             heap: false, globals: vec![], strings: false, guest_eh: false,
             raise_tag: false, catch_depth: false,
             actors: vec![TActor { name: "Worker".into(), kind: crate::ast::ActorKind::Default,
-                                 payload: Type::Int, inits: vec![],
+                                 payload: Type::Int, inits: vec![], state: vec![],
                                  receive: Some(root) }],
         }
     }

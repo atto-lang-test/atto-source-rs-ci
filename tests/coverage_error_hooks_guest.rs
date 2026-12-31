@@ -205,3 +205,14 @@ console.log(r+' '+s.map((x,i)=>[x.semantic_id,e['__atto_cov_'+i].value]).filter(
     assert_eq!(counts.trim(), "7 g0=3,g1=2,g2=1,g3=2,g4=1");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn coverage_and_hot_upgrade_manifests_do_not_combine() {
+    let dir = temp("upgrade");
+    std::fs::write(dir.join("p.atto"), "pub fnc main(): int { return 1; }\n").unwrap();
+    let refused = attoc(&dir, &["--coverage=full", "--coverage-map", "m.json", "--actor-state-manifest=s.json", "p.atto", "-o", "w.wasm"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("E_COVERAGE_UNSUPPORTED"));
+    for file in ["m.json", "s.json", "w.wasm"] { assert!(!dir.join(file).exists(), "{file}"); }
+    std::fs::remove_dir_all(dir).unwrap();
+}

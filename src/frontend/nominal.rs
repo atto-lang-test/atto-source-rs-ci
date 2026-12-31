@@ -44,6 +44,7 @@ const MAX_ARGUMENTS: usize = 128;
 const MAX_FUNCTIONS: usize = 512;
 const MAX_CLASSES: usize = 512;
 const MAX_LOCALS: usize = 256;
+const MAX_FILE_MODULES: usize = 64;
 
 fn error(detail: impl std::fmt::Display) -> String {
     format!("E_NOMINAL_SOURCE: {detail}")
@@ -122,14 +123,14 @@ fn lex(source: &str) -> Result<Vec<String>, String> {
             while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b'_') {
                 at += 1;
             }
-        } else if source[at..].starts_with(">>>") {
+        } else if source[at..].starts_with(">>>") || source[at..].starts_with("<<<") {
             at += 3;
-        } else if ["->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>"]
+        } else if ["->", "<-", "==", "!=", "<=", ">=", "&&", "||", "++", "|>", "^^"]
             .iter()
             .any(|op| source[at..].starts_with(op))
         {
             at += 2;
-        } else if b"(){}[]:;,<>.+-*/!?=^|&#".contains(&bytes[at]) {
+        } else if b"(){}[]:;,<>.+-*/!?=^|&#~".contains(&bytes[at]) {
             at += 1;
         } else {
             return Err(error(format!("unexpected lexical token at byte {at}")));
@@ -323,6 +324,8 @@ enum Stmt {
 struct RawUnit {
     namespace: Option<String>,
     module: Option<(String, bool)>,
+    // Modules declared inside the program's own file, in source order.
+    file_modules: Vec<RawUnit>,
     classes: Vec<RawClass>,
     interfaces: Vec<RawInterface>,
     actors: Vec<RawActor>,
@@ -333,6 +336,24 @@ struct RawUnit {
     imports: HashMap<String, usize>,
     provider: Option<cli::Provider>,
     uses_http: bool,
+}
+/// Passed as the precedence, reads one operand and stops at any binary operator.
+/// It is below every operator rank, so it is never a rank plus one.
+const OPERAND: u8 = 8;
+/// Binary operator ranks, loosest first (atto-spec bitwise-and-stream-operators-v1).
+fn binary_rank(op: &str) -> Option<u8> {
+    Some(match op {
+        "||" | "or" | "|>" | "pipe" => 10,
+        "&&" | "and" => 11,
+        "^^" => 12,
+        "&" => 13,
+        "==" | "!=" | "eq" | "neq" | "is" => 14,
+        "<" | "<=" | ">" | ">=" => 15,
+        "<<<" | ">>>" | "ashr" => 16,
+        "+" | "-" => 17,
+        "*" | "/" => 18,
+        _ => return None,
+    })
 }
 struct Parser {
     tokens: Vec<String>,
@@ -935,6 +956,7 @@ impl Parser {
             self.peek(),
             "!" | "not"
                 | "-"
+                | "~"
                 | "share!"
                 | "take!"
                 | "copy!"
@@ -951,7 +973,7 @@ impl Parser {
             if op == "borrow!" && self.eat("mut") {
                 op = "borrow! mut".into();
             }
-            Expr::Prefix(op, Box::new(self.expr(8, depth + 1)?))
+            Expr::Prefix(op, Box::new(self.expr(OPERAND, depth + 1)?))
         } else if self.eat("true") {
             Expr::Bool(true)
         } else if self.eat("false") {
@@ -1048,17 +1070,10 @@ impl Parser {
                 value = Expr::Choose(Box::new(value), Box::new(yes), Box::new(no));
                 continue;
             }
-            let level = match self.peek() {
-                "||" | "or" | "|>" | "pipe" => 1,
-                "&&" | "and" => 2,
-                "==" | "!=" | "eq" | "neq" | "is" => 3,
-                "<" | "<=" | ">" | ">=" => 4,
-                "&" | ">>>" => 5,
-                "+" | "-" => 6,
-                "*" | "/" => 7,
-                _ => break,
+            let Some(level) = binary_rank(self.peek()) else {
+                break;
             };
-            if level < precedence {
+            if precedence == OPERAND || level < precedence {
                 break;
             }
             let op = self.peek().to_owned();
@@ -1068,9 +1083,29 @@ impl Parser {
         }
         Ok(value)
     }
+    /// `do`, or `; do`. A semicolon can only be followed by `do`.
+    fn block_do(&mut self) -> Result<bool, String> {
+        if self.eat(";") {
+            self.need("do")?;
+            return Ok(true);
+        }
+        Ok(self.eat("do"))
+    }
+    /// The body of a `for`: `do … done` or `{ … }`.
+    fn loop_body(&mut self, depth: usize) -> Result<Vec<Stmt>, String> {
+        let end = if self.eat("do") {
+            "done"
+        } else {
+            self.need("{")?;
+            "}"
+        };
+        let body = self.statements(&[end], depth + 1)?;
+        self.need(end)?;
+        Ok(body)
+    }
     fn branch(&mut self, depth: usize) -> Result<Stmt, String> {
         let condition = self.expr(0, 0)?;
-        if self.eat("do") {
+        if self.block_do()? {
             let yes = self.statements(&["elif", "else", "fi"], depth + 1)?;
             let no = if self.eat("elif") {
                 vec![self.branch(depth + 1)?]
@@ -1147,7 +1182,7 @@ impl Parser {
     fn set_statement(&mut self) -> Result<Stmt, String> {
         // `x = e` and `x++` mean `set x <- e` and `set x++`.
         let arrow = self.eat("set");
-        let target = self.expr(8, 0)?;
+        let target = self.expr(OPERAND, 0)?;
         let value = if self.eat("++") {
             Expr::Binary("+".into(), Box::new(target.clone()), Box::new(Expr::Int(1)))
         } else {
@@ -1169,10 +1204,7 @@ impl Parser {
             self.need("of")?;
             let array = self.expr(0, 0)?;
             self.need(")")?;
-            self.need("{")?;
-            let body = self.statements(&["}"], depth + 1)?;
-            self.need("}")?;
-            return Ok(Stmt::ForEach(name, array, body));
+            return Ok(Stmt::ForEach(name, array, self.loop_body(depth)?));
         }
         let init = self.binding_decl()?;
         self.need(";")?;
@@ -1180,9 +1212,7 @@ impl Parser {
         self.need(";")?;
         let step = self.set_statement()?;
         self.need(")")?;
-        self.need("{")?;
-        let body = self.statements(&["}"], depth + 1)?;
-        self.need("}")?;
+        let body = self.loop_body(depth)?;
         Ok(Stmt::For(Box::new(init), condition, Box::new(step), body))
     }
     fn statements(&mut self, terminators: &[&str], depth: usize) -> Result<Vec<Stmt>, String> {
@@ -1233,7 +1263,9 @@ impl Parser {
                 self.for_statement(depth)?
             } else if self.eat("while") {
                 let condition = self.expr(0, 0)?;
-                self.need("do")?;
+                if !self.block_do()? {
+                    self.need("do")?;
+                }
                 let body = self.statements(&["done"], depth + 1)?;
                 self.need("done")?;
                 let mut loop_body = vec![Stmt::If(
@@ -1504,6 +1536,9 @@ impl Parser {
         let mut constructor = None;
         while !self.eat("end") {
             let member_public = self.eat("pub");
+            if !member_public {
+                self.eat("private");
+            }
             if matches!(self.peek(), "val" | "final" | "let") {
                 let mutable = self.eat("let");
                 let permits_mut = mutable || self.eat("val");
@@ -1807,6 +1842,16 @@ impl Parser {
         Ok((read, write))
     }
     fn unit(mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
+        let unit = self.unit_body(module, allow_library)?;
+        self.need("<eof>")?;
+        Ok(unit)
+    }
+    fn at_module(&self) -> bool {
+        let word = |offset| self.tokens.get(self.at + offset).map(String::as_str);
+        word(0) == Some("define")
+            && (word(1) == Some("module") || (word(1) == Some("pub") && word(2) == Some("module")))
+    }
+    fn unit_body(&mut self, module: bool, allow_library: bool) -> Result<RawUnit, String> {
         let namespace_header = if self.eat("use") {
             self.need("namespace")?;
             true
@@ -1820,21 +1865,7 @@ impl Parser {
         } else {
             None
         };
-        let library_module = allow_library
-            && self.peek() == "define"
-            && (self
-                .tokens
-                .get(self.at + 1)
-                .is_some_and(|word| word == "module")
-                || (self
-                    .tokens
-                    .get(self.at + 1)
-                    .is_some_and(|word| word == "pub")
-                    && self
-                        .tokens
-                        .get(self.at + 2)
-                        .is_some_and(|word| word == "module")));
-        let module = if module || library_module {
+        let module = if module {
             self.need("define")?;
             let public = self.eat("pub");
             self.need("module")?;
@@ -1853,8 +1884,18 @@ impl Parser {
         let mut declared = Vec::new();
         let mut attached = Vec::new();
         let mut methods = Vec::new();
+        let mut file_modules: Vec<RawUnit> = Vec::new();
         let terminator = if module.is_some() { "end" } else { "<eof>" };
         while self.peek() != terminator {
+            if module.is_none() && self.at_module() {
+                if file_modules.len() == MAX_FILE_MODULES {
+                    return Err(error("file module limit"));
+                }
+                let outer = std::mem::take(&mut self.targets);
+                file_modules.push(self.unit_body(true, false)?);
+                self.targets = outer;
+                continue;
+            }
             let mut public = self.eat("pub");
             if self.eat("declare") {
                 self.need("actor")?;
@@ -1921,7 +1962,6 @@ impl Parser {
         if module.is_some() {
             self.need("end")?;
         }
-        self.need("<eof>")?;
         for name in declared {
             if !actors.iter().any(|actor| actor.name == name) {
                 return Err(error(format!("E_UNLINKED: actor {name} is never defined")));
@@ -1948,16 +1988,30 @@ impl Parser {
             .tokens
             .iter()
             .any(|token| matches!(token.as_str(), "http" | "HttpHandler" | "HttpRequest"));
+        // A file holding one module and nothing else is that module's library.
+        if allow_library
+            && file_modules.len() == 1
+            && classes.is_empty()
+            && enums.is_empty()
+            && interfaces.is_empty()
+            && actors.is_empty()
+            && functions.is_empty()
+        {
+            let mut library = file_modules.remove(0);
+            library.namespace = namespace;
+            return Ok(library);
+        }
         Ok(RawUnit {
             uses_http,
             namespace,
             module,
+            file_modules,
             classes,
             interfaces,
             actors,
             functions,
             enums,
-            targets: self.targets,
+            targets: std::mem::take(&mut self.targets),
             imports: HashMap::new(),
             provider: None,
         })
@@ -1971,6 +2025,19 @@ struct ModuleGraph {
     libraries: HashMap<String, usize>,
 }
 impl ModuleGraph {
+    /// Adds the program's file and the modules declared in it. A file module
+    /// sees the file's imports and the modules written before it.
+    fn add_root(&mut self, mut root: RawUnit) -> usize {
+        for mut module in std::mem::take(&mut root.file_modules) {
+            module.imports = root.imports.clone();
+            let name = module.module.as_ref().map(|(name, _)| name.clone());
+            root.imports
+                .extend(name.map(|name| (name, self.units.len())));
+            self.units.push(module);
+        }
+        self.units.push(root);
+        self.units.len() - 1
+    }
     fn imported(&mut self, unit: &LinkedUnit) -> Result<usize, String> {
         if unit.kind != LinkedImportKind::Module {
             return Err(error("nominal module imports only"));
@@ -2203,8 +2270,15 @@ pub(crate) enum Binary {
     Sub,
     Mul,
     Div,
+    /// Truncating remainder; the sign follows the dividend.
+    Rem,
+    /// Euclidean modulus; never negative.
+    Mod,
     BitAnd,
+    BitXor,
+    ShiftLeft,
     LogicalShiftRight,
+    ArithmeticShiftRight,
     Eq,
     Ne,
     Lt,
@@ -5705,6 +5779,14 @@ impl Checker<'_> {
                         Box::new(self.expression(scope, operand)?.expect(Ty::Int, false)?),
                     ),
                 ),
+                "~" => TypedValue::plain(
+                    Ty::Int,
+                    Value::Binary(
+                        Binary::BitXor,
+                        Box::new(self.expression(scope, operand)?.expect(Ty::Int, false)?),
+                        Box::new(Value::Int(-1)),
+                    ),
+                ),
                 _ => return Err(error("mutable loan or unsupported prefix")),
             },
             Expr::Binary(op, left, right) => {
@@ -5767,7 +5849,10 @@ impl Checker<'_> {
                     ("*", Ty::Int) => (Binary::Mul, Ty::Int),
                     ("/", Ty::Int) => (Binary::Div, Ty::Int),
                     ("&", Ty::Int) => (Binary::BitAnd, Ty::Int),
+                    ("^^", Ty::Int) => (Binary::BitXor, Ty::Int),
+                    ("<<<", Ty::Int) => (Binary::ShiftLeft, Ty::Int),
                     (">>>", Ty::Int) => (Binary::LogicalShiftRight, Ty::Int),
+                    ("ashr", Ty::Int) => (Binary::ArithmeticShiftRight, Ty::Int),
                     ("<", Ty::Int) => (Binary::Lt, Ty::Bool),
                     ("<=", Ty::Int) => (Binary::Le, Ty::Bool),
                     (">", Ty::Int) => (Binary::Gt, Ty::Bool),
@@ -6080,6 +6165,32 @@ impl Checker<'_> {
                 if matches!(receiver.as_ref(), Expr::Name(alias) if self.declarations.units[unit].imports.get(alias).is_some_and(|id|self.declarations.units[*id].provider == Some(cli::Provider::HttpClient)))
                 {
                     return self.http_client_global(scope, name, args);
+                }
+                if matches!(receiver.as_ref(), Expr::Name(module) if module == "Integer")
+                    && !scope.contains_key("Integer")
+                    && !self.declarations.units[unit]
+                        .imports
+                        .contains_key("Integer")
+                    && !self
+                        .declarations
+                        .class_names
+                        .contains_key(&(unit, "Integer".into()))
+                {
+                    let op = match name.as_str() {
+                        "div_trunc" => Binary::Div,
+                        "rem" => Binary::Rem,
+                        "mod" => Binary::Mod,
+                        _ => return Err(error(format!("unsupported Integer.{name}"))),
+                    };
+                    let [left, right] = args else {
+                        return Err(error(format!("Integer.{name} takes two arguments")));
+                    };
+                    let left = self.expression(scope, left)?.expect(Ty::Int, false)?;
+                    let right = self.expression(scope, right)?.expect(Ty::Int, false)?;
+                    return Ok(TypedValue::plain(
+                        Ty::Int,
+                        Value::Binary(op, Box::new(left), Box::new(right)),
+                    ));
                 }
                 if matches!(receiver.as_ref(), Expr::Name(alias) if alias == "http") {
                     return self.http_global(scope, name, args);
@@ -7871,13 +7982,21 @@ fn checked(
         && root.interfaces.is_empty()
         && root.actors.is_empty()
         && root.functions.is_empty()
+        && root.file_modules.is_empty()
     {
         return Err(error("source library has no declarations"));
     }
     targets::wrap_result_main(&mut root);
     root.imports = graph.imports(imports)?;
-    let root_id = graph.units.len();
-    graph.units.push(root);
+    let mut names: HashSet<&str> = root.imports.keys().map(String::as_str).collect();
+    for module in &root.file_modules {
+        if let Some((name, _)) = &module.module
+            && !names.insert(name)
+        {
+            return Err(error("duplicate module binding"));
+        }
+    }
+    let root_id = graph.add_root(root);
     let declarations = Declarations::build(graph.units)?;
     let entry = if library_module {
         None

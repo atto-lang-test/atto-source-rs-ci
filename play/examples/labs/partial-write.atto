@@ -1,3 +1,5 @@
+// A helper limits the request size. A guard prevents advancing beyond the confirmed write.
+// Expect 11. Try replacing `completed = 3` with `completed = 6` to get -4.
 // atto-common-source@18dfa911 stdlib/std/fs_io_policy.atto
 // Shared AttoLang std source: stdlib/std/fs_io_policy.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.

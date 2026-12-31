@@ -124,5 +124,5 @@ for (const [key, expected] of Object.entries(labs)) {
   const guest = await WebAssembly.instantiate(result.wasm, {});
   assert.equal(guest.instance.exports.main(), BigInt(expected), key);
 }
-assert.equal(Object.keys(labs).length, 31);
-console.log('PASS: all 31 labs executed as candidate projects');
+assert.equal(Object.keys(labs).length, 39);
+console.log('PASS: all 39 labs executed as candidate projects');

@@ -292,6 +292,13 @@ try {
       }
       executions++;
       assert.equal(await js("document.querySelector('#project-output').textContent"), (expectedOutput[name] ?? '') + 'main() → ' + expected, name);
+      if (name === 'patterns/abstract-factory') {
+        const compact = source.replace('return height(true, 2);', 'return height(false, 2);');
+        await editSource('file-0', compact);
+        await js("document.querySelector('#run-project').click()");
+        await until("['success','error'].includes(document.querySelector('#project-status').dataset.state)", 'compact controls');
+        assert.equal(await js("document.querySelector('#project-output').textContent"), 'main() → 64');
+      }
     }
     await editSource('file-0', starter);
     assert.equal(playCases.length, Object.keys(labs).length);

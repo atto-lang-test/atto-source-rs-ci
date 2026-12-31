@@ -1,11 +1,13 @@
 // DESIGN PATTERN — pinned browser guest
-// Iterator: Traverse a sequence through its generator interface without exposing storage.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Iterator — Find the first sensor reading above a threshold without inspecting later samples.
+// yield exposes readings in order. A for loop terminates early or reports exhaustion.
+// Expect 26. Try replacing `value > 20` with `value > 30` to get -1.
 
 fnc *gen values(): Generator<int> {
   yield 10;
   yield 12;
-  yield 42;
+  yield 26;
+  yield 29;
 }
 pub fnc main(): int {
   // Stop at the first item above the threshold.

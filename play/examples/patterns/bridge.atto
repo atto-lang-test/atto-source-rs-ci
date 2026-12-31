@@ -1,13 +1,24 @@
 // DESIGN PATTERN — pinned browser guest
-// Bridge: Separate abstraction from implementation behind a contract.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Bridge — Separate a framed line of text from the device that measures it.
+// The frame computes logical width. Two implementations convert that width into device pixels.
+// Expect 36. Try replacing `framed(7, true)` with `framed(7, false)` to get 18.
 
-define interface Renderer as
-  mtd draw(int size): int;
+define interface Device as
+  mtd pixels(int cells): int;
 end
-define class TextRenderer implements Renderer as
-  pub draw(int size): int { return size * 2; }
+define class Screen implements Device as
+  pub pixels(int cells): int { return cells * 2; }
 end
-// Use a concrete parameter here. The pinned compiler rejects interface-typed parameters.
-fnc shape(TextRenderer renderer, int size): int { return renderer.draw(size); }
-pub fnc main(): int { return shape(new TextRenderer(), 21); }
+define class Printer implements Device as
+  pub pixels(int cells): int { return cells * 4; }
+end
+fnc framed(int letters, bool printMode): int {
+  val cells = letters + 2;
+  if printMode do
+    val paper = new Printer();
+    return paper.pixels(cells);
+  fi
+  val screen = new Screen();
+  return screen.pixels(cells);
+}
+pub fnc main(): int { return framed(7, true); }

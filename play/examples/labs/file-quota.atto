@@ -1,3 +1,5 @@
+// Reclaim the previous length before testing the exact quota boundary and one byte beyond it.
+// Expect 40. Try replacing `quota = 100` with `quota = 110` to get 50.
 // atto-common-source@18dfa911 stdlib/std/fs_text_policy.atto
 // The host still has to authorize the write. Count UTF-8 bytes throughout.
 // Replace old file content under a tenant-wide size limit. No mutation occurs.

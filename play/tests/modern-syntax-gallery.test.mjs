@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const entries = {
   "pkg-import-forms": [
-    "import pkg 'telemetry';",
+    "import namespace assert from std.assert;",
     "import module math",
-    "import * as helpers"
+    "import * as shipping from pkg"
   ],
   "core-alloc-stdlib": [
     "can_fit_bytes(",
@@ -69,7 +69,7 @@ const entries = {
   "async-select-cancellation": [
     "select<int>",
     "readch queue",
-    "timeout(100ms)"
+    "when readch cancelled", "await select<int>"
   ],
   "gpu-simd-collections": [
     "layout=soa",

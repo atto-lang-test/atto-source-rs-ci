@@ -1,6 +1,7 @@
 // DESIGN PATTERN — pinned browser guest
-// Higher-order function: Pass a transformation to apply twice using a typed function object.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Higher-order function — Pass a configured time adjustment to a scheduler that applies it twice. This models a callback with a concrete object.
+// A constructor captures minutes. A typed parameter lets the scheduler invoke the call method twice.
+// Expect 50. Try replacing `Add(10)` with `Add(15)` to get 60.
 
 // The browser uses a concrete call method in place of an indirect fnc value.
 define class Add as
@@ -14,6 +15,6 @@ fnc apply_twice(Add transform, int value): int {
 }
 
 pub fnc main(): int {
-  val step = new Add(6);
+  val step = new Add(10);
   return apply_twice(step, 30);
 }

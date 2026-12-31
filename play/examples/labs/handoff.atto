@@ -1,3 +1,5 @@
+// Finish a mutable loan before transferring ownership. The new owner reads the delivered units.
+// Expect 16. Try replacing `writer.units = 16` with `writer.units = 20` to get 20.
 // Ownership • move after the last write
 define class Stock as
   pub let int units = 12;

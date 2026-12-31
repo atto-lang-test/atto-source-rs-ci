@@ -8,37 +8,62 @@
         {
           "id": "singleton",
           "title": "Singleton",
-          "description": "One explicitly scoped configuration instance, passed to clients; no unsafe process-global state.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Share one configuration across two clients in main. The scope controls the lifetime, with no global uniqueness guarantee.",
+          "expected": 12,
+          "stdout": "",
+          "exercise": {
+            "from": "Config(3)",
+            "to": "Config(5)",
+            "expected": 20
+          }
         },
         {
           "id": "factory-method",
           "title": "Factory Method",
-          "description": "Creator delegates construction to a specialized creator.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Create a shipping label with a service-specific transit time.",
+          "expected": 9,
+          "stdout": "",
+          "exercise": {
+            "from": "dispatch(7)",
+            "to": "dispatch(10)",
+            "expected": 12
+          }
         },
         {
           "id": "abstract-factory",
           "title": "Abstract Factory",
-          "description": "Create a coherent family of related components.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Compare compact and touch layouts built from matched toolbar and row heights.",
+          "expected": 112,
+          "stdout": "",
+          "exercise": {
+            "from": "height(true, 2)",
+            "to": "height(false, 2)",
+            "expected": 64
+          }
         },
         {
           "id": "builder",
           "title": "Builder",
-          "description": "Accumulate construction parameters before creating the product.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Configure a panel in stages and validate its dimensions before calculating area.",
+          "expected": 56,
+          "stdout": "",
+          "exercise": {
+            "from": "setup.width = 8",
+            "to": "setup.width = 0",
+            "expected": -1
+          }
         },
         {
           "id": "prototype",
           "title": "Prototype",
-          "description": "Copy a configured flat object before making independent changes through an exclusive loan.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Clone a print preset and increase its copy count without changing the original.",
+          "expected": 6,
+          "stdout": "",
+          "exercise": {
+            "from": "writer.copies = 6",
+            "to": "writer.copies = 9",
+            "expected": 9
+          }
         }
       ]
     },
@@ -48,51 +73,86 @@
         {
           "id": "adapter",
           "title": "Adapter",
-          "description": "Translate an existing service into a client's expected interface.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Convert a legacy meter reading in tenths of a degree into whole degrees, rounding positive values.",
+          "expected": 24,
+          "stdout": "",
+          "exercise": {
+            "from": "Meter(236)",
+            "to": "Meter(234)",
+            "expected": 23
+          }
         },
         {
           "id": "bridge",
           "title": "Bridge",
-          "description": "Separate abstraction from implementation behind a contract.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Separate a framed line of text from the device that measures it.",
+          "expected": 36,
+          "stdout": "",
+          "exercise": {
+            "from": "framed(7, true)",
+            "to": "framed(7, false)",
+            "expected": 18
+          }
         },
         {
           "id": "composite",
           "title": "Composite",
-          "description": "Treat leaf and compound values uniformly through a common component interface.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Count the pages in a folder by summing two documents.",
+          "expected": 17,
+          "stdout": "",
+          "exercise": {
+            "from": "Document(12)",
+            "to": "Document(18)",
+            "expected": 23
+          }
         },
         {
           "id": "decorator",
           "title": "Decorator",
-          "description": "Wrap a component to extend behavior without changing it.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Add a gift wrap fee while preserving the price contract of a book.",
+          "expected": 1550,
+          "stdout": "",
+          "exercise": {
+            "from": "return 1250",
+            "to": "return 1800",
+            "expected": 2100
+          }
         },
         {
           "id": "facade",
           "title": "Facade",
-          "description": "Expose a single operation over multiple subsystem steps.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Quote a basket in cents with free delivery at the spending threshold.",
+          "expected": 2700,
+          "stdout": "",
+          "exercise": {
+            "from": "total(3)",
+            "to": "total(4)",
+            "expected": 3200
+          }
         },
         {
           "id": "flyweight",
           "title": "Flyweight",
-          "description": "Reuse immutable intrinsic state and supply extrinsic state per use.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Measure two lines with the same fixed-width glyph metrics.",
+          "expected": 168,
+          "stdout": "",
+          "exercise": {
+            "from": "measure(11)",
+            "to": "measure(5)",
+            "expected": 120
+          }
         },
         {
           "id": "proxy",
           "title": "Proxy",
-          "description": "Gate access to a real service through a stand-in.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Check access before reading a document size. A denied request never reaches storage.",
+          "expected": 512,
+          "stdout": "",
+          "exercise": {
+            "from": "read(true)",
+            "to": "read(false)",
+            "expected": -1
+          }
         }
       ]
     },
@@ -102,100 +162,170 @@
         {
           "id": "chain-of-responsibility",
           "title": "Chain of Responsibility",
-          "description": "Try ordered handlers; each can decline and let the next handle the request.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Route refunds through a cashier and then a manager. Larger claims need manual review.",
+          "expected": 2,
+          "stdout": "",
+          "exercise": {
+            "from": "approve(80)",
+            "to": "approve(250)",
+            "expected": -1
+          }
         },
         {
           "id": "command",
           "title": "Command",
-          "description": "Represent a request as a value with a separate executor.",
+          "description": "Apply an inventory adjustment and verify that undo restores the starting stock.",
           "expected": 42,
-          "stdout": ""
+          "stdout": "",
+          "exercise": {
+            "from": "amount: 2",
+            "to": "amount: 5",
+            "expected": 45
+          }
         },
         {
           "id": "interpreter",
           "title": "Interpreter",
-          "description": "Interpret a small expression language using explicit operation tags.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Evaluate a small arithmetic expression encoded as nested opcode calls.",
+          "expected": 30,
+          "stdout": "",
+          "exercise": {
+            "from": "evaluate(2,",
+            "to": "evaluate(1,",
+            "expected": 11
+          }
         },
         {
           "id": "iterator",
           "title": "Iterator",
-          "description": "Traverse a sequence through its generator interface without exposing storage.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Find the first sensor reading above a threshold without inspecting later samples.",
+          "expected": 26,
+          "stdout": "",
+          "exercise": {
+            "from": "value > 20",
+            "to": "value > 30",
+            "expected": -1
+          }
         },
         {
           "id": "mediator",
           "title": "Mediator",
-          "description": "Route communication through a mediator rather than direct peer references.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Route a doorbell to the lobby during the day and to security at night.",
+          "expected": 307,
+          "stdout": "",
+          "exercise": {
+            "from": "route(7, true)",
+            "to": "route(7, false)",
+            "expected": 107
+          }
         },
         {
           "id": "memento",
           "title": "Memento",
-          "description": "Capture state in a snapshot and restore it after an edit.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Restore a saved editor zoom after previewing a different magnification.",
+          "expected": 125,
+          "stdout": "",
+          "exercise": {
+            "from": "zoom = 125",
+            "to": "zoom = 150",
+            "expected": 150
+          }
         },
         {
           "id": "observer",
           "title": "Observer",
-          "description": "Subject publishes the same change to two explicitly registered observer roles.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Publish a temperature to a display and an alarm. The publisher negates the reading when the alarm fires.",
+          "expected": -35,
+          "stdout": "",
+          "exercise": {
+            "from": "notify(35",
+            "to": "notify(25",
+            "expected": 25
+          }
         },
         {
           "id": "state",
           "title": "State",
-          "description": "Dispatch behavior according to the current explicit state.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Move an order from pending to paid to shipped. Shipping before payment fails.",
+          "expected": 2,
+          "stdout": "",
+          "exercise": {
+            "from": "ship(paid)",
+            "to": "ship(0)",
+            "expected": -1
+          }
         },
         {
           "id": "strategy",
           "title": "Strategy",
-          "description": "Choose between two concrete implementations of the same strategy contract.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Choose between a percentage discount and a fixed voucher for the same basket.",
+          "expected": 900,
+          "stdout": "",
+          "exercise": {
+            "from": "run(true, 1000)",
+            "to": "run(false, 1000)",
+            "expected": 850
+          }
         },
         {
           "id": "template-method",
           "title": "Template Method",
-          "description": "Keep algorithm ordering fixed while a hook supplies a variable step.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Add packing time after a service supplies its delivery estimate.",
+          "expected": 5,
+          "stdout": "",
+          "exercise": {
+            "from": "return 3",
+            "to": "return 6",
+            "expected": 8
+          }
         },
         {
           "id": "visitor",
           "title": "Visitor",
-          "description": "A number node delegates evaluation to a concrete visitor.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Calculate the area of a square by sending its side length to an external operation.",
+          "expected": 81,
+          "stdout": "",
+          "exercise": {
+            "from": "visit_square(9)",
+            "to": "visit_square(7)",
+            "expected": 49
+          }
         },
         {
           "id": "command-interface",
           "title": "Command — concrete receiver",
-          "description": "A request is a first-class object; execute and undo are inverse operations over a receiver value.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Post a deposit through a command and verify that reversing it restores the opening balance.",
+          "expected": 54,
+          "stdout": "",
+          "exercise": {
+            "from": "Deposit(12)",
+            "to": "Deposit(8)",
+            "expected": 50
+          }
         },
         {
           "id": "observer-subject",
           "title": "Observer — per-call subscribers",
-          "description": "The publisher receives both concrete subscribers on each call. Both implement Observer.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Notify two donation funds and total their matching contributions. One fund matches twice the gift.",
+          "expected": 45,
+          "stdout": "",
+          "exercise": {
+            "from": "notify(15",
+            "to": "notify(20",
+            "expected": 60
+          }
         },
         {
           "id": "visitor-multi-element",
           "title": "Visitor — multiple element types",
-          "description": "Two element types call different methods on a concrete score visitor.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Score a numeric response and a completion flag with separate visitor methods.",
+          "expected": 32,
+          "stdout": "",
+          "exercise": {
+            "from": "visit_flag(true)",
+            "to": "visit_flag(false)",
+            "expected": 30
+          }
         }
       ]
     },
@@ -205,86 +335,146 @@
         {
           "id": "function-composition",
           "title": "Function composition",
-          "description": "Combine independent transformations in a fixed pipeline.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Convert a temperature to Fahrenheit before subtracting the freezing point.",
+          "expected": 45,
+          "stdout": "",
+          "exercise": {
+            "from": "fahrenheit(25)",
+            "to": "fahrenheit(10)",
+            "expected": 18
+          }
         },
         {
           "id": "higher-order-function",
           "title": "Higher-order function",
-          "description": "Pass a transformation to apply twice using a typed function object.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Pass a configured time adjustment to a scheduler that applies it twice. This models a callback with a concrete object.",
+          "expected": 50,
+          "stdout": "",
+          "exercise": {
+            "from": "Add(10)",
+            "to": "Add(15)",
+            "expected": 60
+          }
         },
         {
           "id": "closure",
           "title": "Closure",
-          "description": "Capture immutable context in a local callable.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Charge the original postage rate even after entering a scope with a different local rate.",
+          "expected": 24,
+          "stdout": "",
+          "exercise": {
+            "from": "rate = 4",
+            "to": "rate = 5",
+            "expected": 30
+          }
         },
         {
           "id": "currying",
           "title": "Currying / partial application",
-          "description": "Fix one argument in a local closure before supplying the other.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Partially apply an hourly rate to price two shifts. The closure remains local.",
+          "expected": 144,
+          "stdout": "",
+          "exercise": {
+            "from": "hourly = 18",
+            "to": "hourly = 20",
+            "expected": 160
+          }
         },
         {
           "id": "functor",
           "title": "Functor (Option map)",
-          "description": "Lift a pure transform over an optional value without changing its structure.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Convert an optional number of minutes to seconds while preserving a missing measurement.",
+          "expected": 180,
+          "stdout": "",
+          "exercise": {
+            "from": "Some(3)",
+            "to": "None",
+            "expected": -1
+          }
         },
         {
           "id": "applicative",
           "title": "Applicative (Option lift2)",
-          "description": "Combine independent optional inputs; absence prevents the combination.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Compute an area only when both independent side measurements are available.",
+          "expected": 63,
+          "stdout": "",
+          "exercise": {
+            "from": "Some(9)",
+            "to": "None",
+            "expected": -1
+          }
         },
         {
           "id": "monad",
           "title": "Monad (Option bind)",
-          "description": "Sequence dependent computations with short-circuiting absence.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Check a positive balance and then check that it stays positive after a withdrawal.",
+          "expected": 15,
+          "stdout": "",
+          "exercise": {
+            "from": "compute(35)",
+            "to": "compute(20)",
+            "expected": -1
+          }
         },
         {
           "id": "lens",
           "title": "Lens",
-          "description": "A paired getter/setter updates an immutable data product.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Replace one coordinate and verify the untouched coordinate and original point.",
+          "expected": 6,
+          "stdout": "",
+          "exercise": {
+            "from": "set_x(p, 6)",
+            "to": "set_x(p, 12)",
+            "expected": 12
+          }
         },
         {
           "id": "continuation",
           "title": "Continuation / CPS",
-          "description": "Pass the remaining computation as an explicit continuation object.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Price two tickets, then pass the subtotal to a completion object that adds a booking fee.",
+          "expected": 37,
+          "stdout": "",
+          "exercise": {
+            "from": "Finish(3)",
+            "to": "Finish(5)",
+            "expected": 39
+          }
         },
         {
           "id": "fold",
           "title": "Fold",
-          "description": "Reduce a finite sequence recursively into an accumulated result.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Count seats in a triangular theater with one more seat per successive row.",
+          "expected": 21,
+          "stdout": "",
+          "exercise": {
+            "from": "fold_down(6, 0)",
+            "to": "fold_down(0, 0)",
+            "expected": 0
+          }
         },
         {
           "id": "unfold",
           "title": "Unfold",
-          "description": "Generate successive states from a seed until termination.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Find the first departure after minute 30 from a schedule seeded with a start time.",
+          "expected": 40,
+          "stdout": "",
+          "exercise": {
+            "from": "nextTrain(10, 3)",
+            "to": "nextTrain(15, 3)",
+            "expected": 45
+          }
         },
         {
           "id": "memoization",
           "title": "Memoization",
-          "description": "Reuse a previously computed pure result for the same key.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Reuse a saved triangular number and compute a second key on a miss.",
+          "expected": 31,
+          "stdout": "",
+          "exercise": {
+            "from": "lookup(4,",
+            "to": "lookup(6,",
+            "expected": 42
+          }
         }
       ]
     },
@@ -294,58 +484,98 @@
         {
           "id": "separate-code-data",
           "title": "Separate code from data",
-          "description": "A record represents facts while a standalone function interprets them.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Price a shipment by passing a line item to a separate calculation.",
+          "expected": 48,
+          "stdout": "",
+          "exercise": {
+            "from": "quantity: 6",
+            "to": "quantity: 2",
+            "expected": 16
+          }
         },
         {
           "id": "immutable-transform",
           "title": "Immutable data + pure transformations",
-          "description": "Return a new value while keeping the original intact.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Build a new counter after adding a pair of tickets and verify the old count.",
+          "expected": 14,
+          "stdout": "",
+          "exercise": {
+            "from": "value + 2",
+            "to": "value + 4",
+            "expected": 16
+          }
         },
         {
           "id": "schema-as-data",
           "title": "Schema as data / data contracts",
-          "description": "Represent a numeric field contract as data and validate input at the boundary.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Validate a brightness setting against a range passed as data. Zero signals rejection.",
+          "expected": 75,
+          "stdout": "",
+          "exercise": {
+            "from": "validate(schema, 75)",
+            "to": "validate(schema, 101)",
+            "expected": 0
+          }
         },
         {
           "id": "array-of-structs",
           "title": "Array of structs (AoS)",
-          "description": "Explicit fixed-size AOS particle layout; no measured performance or general array claim.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Move the first particle along x and read its updated coordinate through a column view.",
+          "expected": 15,
+          "stdout": "",
+          "exercise": {
+            "from": "x += 5",
+            "to": "x += 8",
+            "expected": 18
+          }
         },
         {
           "id": "struct-of-arrays",
           "title": "Struct of arrays (SoA)",
-          "description": "Explicit fixed-size SOA particle layout; no measured performance or general array claim.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Apply a velocity correction to the second particle and inspect the velocity column.",
+          "expected": 7,
+          "stdout": "",
+          "exercise": {
+            "from": "velocity += 3",
+            "to": "velocity += 6",
+            "expected": 10
+          }
         },
         {
           "id": "array-of-struct-of-arrays",
           "title": "Array of structures of arrays (AoSoA)",
-          "description": "Explicit fixed-size AoSoA(4) layout with a logical tail in a second block; no performance claim.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Read the first particle in the partially filled second block.",
+          "expected": 28,
+          "stdout": "",
+          "exercise": {
+            "from": "columns.x[4]",
+            "to": "columns.x[3]",
+            "expected": 4
+          }
         },
         {
           "id": "entity-component-system",
           "title": "Entity component system (ECS)",
-          "description": "Join position and velocity columns by entity in a movement system.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Advance two positions with matching velocity components and sum the new positions.",
+          "expected": 54,
+          "stdout": "",
+          "exercise": {
+            "from": "velocities, 2",
+            "to": "velocities, 0",
+            "expected": 30
+          }
         },
         {
           "id": "data-pipeline",
           "title": "Data transformation pipeline",
-          "description": "Apply staged filter/transform/reduce logic without object inheritance.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Discard negative readings, double the valid samples and sum the calibrated signal.",
+          "expected": 36,
+          "stdout": "",
+          "exercise": {
+            "from": "positive(-5)",
+            "to": "positive(5)",
+            "expected": 46
+          }
         }
       ]
     },
@@ -355,65 +585,110 @@
         {
           "id": "spectator",
           "title": "Spectator",
-          "description": "Observe an operation without changing its returned result; explicit advice wrapper, not weaving.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Observe a withdrawal without modifying its result. The trace reports a low balance.",
+          "expected": 65,
+          "stdout": "low balance\n",
+          "exercise": {
+            "from": "withdraw(100, 35)",
+            "to": "withdraw(100, 10)",
+            "expected": 90
+          }
         },
         {
           "id": "regulator",
           "title": "Regulator",
-          "description": "Enforce a constraint before invoking the core operation.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Limit the number of seats that can be booked before calculating a fare.",
+          "expected": 75,
+          "stdout": "",
+          "exercise": {
+            "from": "book(3)",
+            "to": "book(5)",
+            "expected": -1
+          }
         },
         {
           "id": "patch",
           "title": "Patch",
-          "description": "Wrap an existing operation with compatibility correction without changing its implementation.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Correct a legacy billing function that rounds partial hours down.",
+          "expected": 3,
+          "stdout": "",
+          "exercise": {
+            "from": "bill(121)",
+            "to": "bill(120)",
+            "expected": 2
+          }
         },
         {
           "id": "extension",
           "title": "Extension",
-          "description": "Add a secondary operation around an unchanged core result.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Add a weekend premium to a base hourly wage without changing payroll calculation.",
+          "expected": 120,
+          "stdout": "",
+          "exercise": {
+            "from": "pay(4, true)",
+            "to": "pay(4, false)",
+            "expected": 80
+          }
         },
         {
           "id": "heterarchical-design",
           "title": "Heterarchical design",
-          "description": "Compose independent cross-cutting concerns without an inheritance hierarchy.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Compare the same two pricing rules in opposite orders. Each rule is independent of the other.",
+          "expected": 88,
+          "stdout": "",
+          "exercise": {
+            "from": "quote(100, true)",
+            "to": "quote(100, false)",
+            "expected": 90
+          }
         },
         {
           "id": "logging-aspect",
           "title": "Logging aspect",
-          "description": "Explicit before/after wrapper illustrates logging advice; no native aspect weaving claimed.",
-          "expected": 42,
-          "stdout": "begin\nend\n"
+          "description": "Log the start and end of a parcel weighing operation while preserving its result.",
+          "expected": 3000,
+          "stdout": "begin\nend\n",
+          "exercise": {
+            "from": "logged(3)",
+            "to": "logged(2)",
+            "expected": 2000
+          }
         },
         {
           "id": "transaction-aspect",
           "title": "Transaction aspect",
-          "description": "Model commit/rollback with a pure snapshot; no actual database transaction.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Roll back a proposed debit if it would overdraw a wallet. This is a local transaction model.",
+          "expected": 55,
+          "stdout": "",
+          "exercise": {
+            "from": "debit(80, 25)",
+            "to": "debit(80, 90)",
+            "expected": 80
+          }
         },
         {
           "id": "authorization-aspect",
           "title": "Authorization aspect",
-          "description": "Check a supplied permission before invoking a domain operation.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Require the export permission before pricing an export by its page count.",
+          "expected": 24,
+          "stdout": "",
+          "exercise": {
+            "from": "exportCost(6, 8)",
+            "to": "exportCost(2, 8)",
+            "expected": -1
+          }
         },
         {
           "id": "caching-aspect",
           "title": "Caching aspect",
-          "description": "Reuse a cache entry around a pure operation without changing its result.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Serve a saved quote for one route and fetch a fresh price for another. Only misses print a trace.",
+          "expected": 95,
+          "stdout": "fetch\n",
+          "exercise": {
+            "from": "quote(5, 4, 45)",
+            "to": "quote(7, 4, 45)",
+            "expected": 115
+          }
         }
       ]
     },
@@ -423,51 +698,86 @@
         {
           "id": "repository",
           "title": "Repository",
-          "description": "Use a collection-like abstraction to query a domain value; in-memory illustration.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Look up inventory by product ID and distinguish an empty bin from a missing product.",
+          "expected": 17,
+          "stdout": "",
+          "exercise": {
+            "from": "repo.find(101)",
+            "to": "repo.find(999)",
+            "expected": -1
+          }
         },
         {
           "id": "unit-of-work",
           "title": "Unit of Work",
-          "description": "Stage related changes, then commit them together in a bounded model.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Stage two inventory reservations and apply both only if stock covers the whole request.",
+          "expected": 7,
+          "stdout": "",
+          "exercise": {
+            "from": "commit(20, 8, 5)",
+            "to": "commit(20, 8, 13)",
+            "expected": 20
+          }
         },
         {
           "id": "cqrs",
           "title": "CQRS",
-          "description": "Keep the command that changes state separate from the read projection.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Reserve seats through a command and query the updated occupancy percentage.",
+          "expected": 65,
+          "stdout": "",
+          "exercise": {
+            "from": "reserve(8, 5)",
+            "to": "reserve(8, 14)",
+            "expected": 40
+          }
         },
         {
           "id": "event-sourcing",
           "title": "Event Sourcing",
-          "description": "Reconstruct a projection by replaying immutable event deltas in order.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Replay deposits and withdrawals, then compare full replay with resuming from a checkpoint.",
+          "expected": 65,
+          "stdout": "",
+          "exercise": {
+            "from": "val fee = 5",
+            "to": "val fee = 10",
+            "expected": 60
+          }
         },
         {
           "id": "saga",
           "title": "Saga / Process Manager",
-          "description": "Model compensating a completed step when a later step fails.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Reserve ten credits and restore them if shipment fails.",
+          "expected": 90,
+          "stdout": "",
+          "exercise": {
+            "from": "saga(90, false)",
+            "to": "saga(90, true)",
+            "expected": 80
+          }
         },
         {
           "id": "dependency-injection",
           "title": "Dependency injection",
-          "description": "Supply a dependency at the boundary instead of hiding construction in the client.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Calculate time left before a deadline using a clock supplied by the caller.",
+          "expected": 15,
+          "stdout": "",
+          "exercise": {
+            "from": "FixedClock(45)",
+            "to": "FixedClock(61)",
+            "expected": 0
+          }
         },
         {
           "id": "ports-adapters",
           "title": "Ports and adapters",
-          "description": "Define a domain port and provide an in-memory adapter.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Convert a stored case count into units, then apply the domain reorder rule.",
+          "expected": 12,
+          "stdout": "",
+          "exercise": {
+            "from": "MemoryStore(3)",
+            "to": "MemoryStore(6)",
+            "expected": 0
+          }
         }
       ]
     },
@@ -477,44 +787,74 @@
         {
           "id": "publish-subscribe",
           "title": "Publish / subscribe",
-          "description": "Fan out a topic event to independently selected subscribers (synchronous model).",
-          "expected": 42,
-          "stdout": ""
+          "description": "Route a stock update to two subscribers and ignore unrelated topics. This model dispatches synchronously.",
+          "expected": 13,
+          "stdout": "",
+          "exercise": {
+            "from": "publish(1, 6)",
+            "to": "publish(2, 6)",
+            "expected": 0
+          }
         },
         {
           "id": "producer-consumer",
           "title": "Producer / consumer",
-          "description": "Pass a bounded produced value to its consumer; no concurrency claim.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Model a one-slot queue that rejects a second offer before the consumer processes the first item.",
+          "expected": 14,
+          "stdout": "",
+          "exercise": {
+            "from": "offer(-1, 7)",
+            "to": "offer(-1, 9)",
+            "expected": 18
+          }
         },
         {
           "id": "supervision",
           "title": "Supervision / restart policy",
-          "description": "Model bounded restart decisions as data; not a live actor supervisor.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Model a restart budget for a worker that fails twice. Return the surviving generation or report exhaustion.",
+          "expected": 3,
+          "stdout": "",
+          "exercise": {
+            "from": "supervise(1, 2)",
+            "to": "supervise(1, 1)",
+            "expected": -1
+          }
         },
         {
           "id": "backpressure",
           "title": "Backpressure",
-          "description": "Model refusing new work at a bounded queue capacity rather than silently dropping it.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Pause a producer at the high watermark and only resume it at the low watermark.",
+          "expected": 1,
+          "stdout": "",
+          "exercise": {
+            "from": "paused(2, waiting)",
+            "to": "paused(4, waiting)",
+            "expected": 0
+          }
         },
         {
           "id": "retry",
           "title": "Bounded retry",
-          "description": "Retry a failed operation with a fixed attempt budget; no timing or network claim.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Calculate total scheduled delay before the third attempt succeeds. No timer runs in this model.",
+          "expected": 30,
+          "stdout": "",
+          "exercise": {
+            "from": "retry(3, 10, 0)",
+            "to": "retry(2, 10, 0)",
+            "expected": -1
+          }
         },
         {
           "id": "circuit-breaker",
           "title": "Circuit breaker",
-          "description": "Stop calling an operation once a bounded failure threshold opens the circuit.",
-          "expected": 42,
-          "stdout": ""
+          "description": "Open after three failures, reject early requests and probe after cooldown. Return the new failure count.",
+          "expected": 0,
+          "stdout": "",
+          "exercise": {
+            "from": "request(3, 10, true)",
+            "to": "request(3, 10, false)",
+            "expected": 3
+          }
         }
       ]
     }
@@ -572,8 +912,8 @@
   },
   "parity_candidates": {
     "schema": "atto.play.pattern-parity-candidates.v1",
-    "source_head": "703c8958d57b6c2afe4c5f3602c806d5b2591f89",
-    "source_tree": "4f9d0f102a454ef15eefc93f292b3b4f84dc5e67",
+    "source_head": "04c6cfa555c66186f0c9e548f587190d042d73aa",
+    "source_tree": "12022faba7f133e6bce9fa3f168f7c296306464f",
     "scope": "Candidate source blobs only; backend targets are historical comparator pins, not current-head or execution evidence.",
     "backends": [
       {
@@ -658,342 +998,342 @@
       {
         "id": "singleton",
         "path": "play/examples/patterns/singleton.atto",
-        "blob": "f656bcb3939eec9cbb2fa45bcc4b03923e3d9424"
+        "blob": "07d6c1cabce97700c6dd9df461cc42e6b56bd614"
       },
       {
         "id": "factory-method",
         "path": "play/examples/patterns/factory-method.atto",
-        "blob": "e020147089e18f1ccb05db8737e30329ecb3a8b1"
+        "blob": "4301a48d8fa0256b35536e745e020c6cfb2347f1"
       },
       {
         "id": "abstract-factory",
         "path": "play/examples/patterns/abstract-factory.atto",
-        "blob": "45a482b4b50ef240c87aa0d2e54c29c3f5c230ce"
+        "blob": "18d4cd3152f68c51171811d3221e74e331c69ac8"
       },
       {
         "id": "builder",
         "path": "play/examples/patterns/builder.atto",
-        "blob": "70362ca7a63bc3b97f817ce6902c91c1782ccea8"
+        "blob": "a0b30c4bcbf080b98b7a5512cc2e9504be6c9058"
       },
       {
         "id": "prototype",
         "path": "play/examples/patterns/prototype.atto",
-        "blob": "d3be533cf332abf6fd3c6db90ae1a2ec7db0690b"
+        "blob": "a47f055627758e9890e36389182824382fc6319e"
       },
       {
         "id": "adapter",
         "path": "play/examples/patterns/adapter.atto",
-        "blob": "a8abb2129171b123a7aff93f6c41929ffca2781d"
+        "blob": "7f205a2c28636fc8f9e9ee36b2bd56762ad797b4"
       },
       {
         "id": "bridge",
         "path": "play/examples/patterns/bridge.atto",
-        "blob": "bba084394e7bddc28c843d4db317aea23a8122d2"
+        "blob": "335f19a497db88ddda9613877c2a454cede3fb6f"
       },
       {
         "id": "composite",
         "path": "play/examples/patterns/composite.atto",
-        "blob": "780b719387d90827c371e913cac4498af907ede1"
+        "blob": "91170d31deaa634108c4cc69d6f749299cb92ee2"
       },
       {
         "id": "decorator",
         "path": "play/examples/patterns/decorator.atto",
-        "blob": "406d5096cea247e5ff272a2e0819d6e18fc34c28"
+        "blob": "90c2d286ca1981d69fda68426cf7374edf056c16"
       },
       {
         "id": "facade",
         "path": "play/examples/patterns/facade.atto",
-        "blob": "7897164c59a2aa066f355573d993abd1fb8720c9"
+        "blob": "1847609e904000b74c22f8f21a0946afaafcc6aa"
       },
       {
         "id": "flyweight",
         "path": "play/examples/patterns/flyweight.atto",
-        "blob": "9755795d10f2bd232e190a27570683d90122b43f"
+        "blob": "2774ca1cbb40667e878551f6d4a12395dce4035d"
       },
       {
         "id": "proxy",
         "path": "play/examples/patterns/proxy.atto",
-        "blob": "7002b9a0c0e32b881119e644a615e3afd4d210bb"
+        "blob": "eb7fa3a94c85785f37eb160750d4b3e802543d64"
       },
       {
         "id": "chain-of-responsibility",
         "path": "play/examples/patterns/chain-of-responsibility.atto",
-        "blob": "c9e191eab17c423bfddc7a11153e6c21f971b7a7"
+        "blob": "8b6a418811880b7000791ee7df96ea67c3ea71ef"
       },
       {
         "id": "command",
         "path": "play/examples/patterns/command.atto",
-        "blob": "108031749662b0f0f0ffe331f41f6fa2d4ae9036"
+        "blob": "2956823c4d85c0676479144948cdfcb6b0d1335b"
       },
       {
         "id": "interpreter",
         "path": "play/examples/patterns/interpreter.atto",
-        "blob": "a83444681c0e463ee570d2ea0236063390e1cf3a"
+        "blob": "95061e38a9ba800160c91989dcfc73abe02763f6"
       },
       {
         "id": "iterator",
         "path": "play/examples/patterns/iterator.atto",
-        "blob": "ae7d7093c8f31b939755975161b62fb1ba9440fd"
+        "blob": "937809ea0e53a69eb2fcd33778923d928f03ddb3"
       },
       {
         "id": "mediator",
         "path": "play/examples/patterns/mediator.atto",
-        "blob": "4ae5d74cd825bca5d30d98004655bdf24b7ce53e"
+        "blob": "b7c9fe8629a7d12cb9665aebe8c4fb6faf705026"
       },
       {
         "id": "memento",
         "path": "play/examples/patterns/memento.atto",
-        "blob": "b2975fcd2a552bdca93c7402acc46dd5ac524813"
+        "blob": "d9ac9f095fb718b4e5eeea4a1f9bff30f42745e9"
       },
       {
         "id": "observer",
         "path": "play/examples/patterns/observer.atto",
-        "blob": "273d96bfd09ab72399ceacb6f8dc4dae4df92980"
+        "blob": "c495cd84af436a6a57b2633997375f203c3ce250"
       },
       {
         "id": "state",
         "path": "play/examples/patterns/state.atto",
-        "blob": "00574090517d5652b9d72df5617b2197dac7fd64"
+        "blob": "91ac9e5f1afd2f0d06ee2151b5ec8b50d6d24dd5"
       },
       {
         "id": "strategy",
         "path": "play/examples/patterns/strategy.atto",
-        "blob": "9d8c40d042f716384f7bb95039c710151a346221"
+        "blob": "b956ee2d6786e6c3c9db6d0612c637471e17cbaf"
       },
       {
         "id": "template-method",
         "path": "play/examples/patterns/template-method.atto",
-        "blob": "20787ece23d3f88b276afa434625c06ffb65c3cc"
+        "blob": "f5e8ccf04bedbada45044851c056cb06718b9545"
       },
       {
         "id": "visitor",
         "path": "play/examples/patterns/visitor.atto",
-        "blob": "efbf36055016b39aea880c6ef58d124a3a20a517"
+        "blob": "e14a772f0fc234a4d922cbfd8bc96539db001f46"
       },
       {
         "id": "command-interface",
         "path": "play/examples/patterns/command-interface.atto",
-        "blob": "895a57155477d080be3405be37830be955e050ce"
+        "blob": "17e3fffeff565a847ddebb098eee739b24bf44b9"
       },
       {
         "id": "observer-subject",
         "path": "play/examples/patterns/observer-subject.atto",
-        "blob": "17db71f166ffeb34e436440aded39668e1a9e560"
+        "blob": "1fe33f640c68cfde77c3cbff44979677bb5f759e"
       },
       {
         "id": "visitor-multi-element",
         "path": "play/examples/patterns/visitor-multi-element.atto",
-        "blob": "4423c95bfcc8b938a218d23f8adad803abaa8f8b"
+        "blob": "d66b202cd586aba2a17750fd41051f41ab1d8287"
       },
       {
         "id": "function-composition",
         "path": "play/examples/patterns/function-composition.atto",
-        "blob": "5e2b7af8717829b21092067707bd292189f59419"
+        "blob": "3d73ff4b5f90acdba3941f657120581b279cfda9"
       },
       {
         "id": "higher-order-function",
         "path": "play/examples/patterns/higher-order-function.atto",
-        "blob": "41bf09d75f53b14af0526e5b688537765681d31d"
+        "blob": "1d995d89392fb8113ed5d844aba9e11232f6851f"
       },
       {
         "id": "closure",
         "path": "play/examples/patterns/closure.atto",
-        "blob": "536403b4e6d0691ae4580bfbae0d62501d7e8e5e"
+        "blob": "41e5fa6482f166ea455c5306d120bb8b93af25a4"
       },
       {
         "id": "currying",
         "path": "play/examples/patterns/currying.atto",
-        "blob": "d0acabb295d429b41baa816b91418ef88625c24c"
+        "blob": "97fbe28fcce79267b3146ea6e2ec8b61ae94744d"
       },
       {
         "id": "functor",
         "path": "play/examples/patterns/functor.atto",
-        "blob": "35647d2e6d76351fc14c8927f58d5fff66e0149b"
+        "blob": "2eb14a1ae4d9a058e1bc61442008c7cb5d2bb95b"
       },
       {
         "id": "applicative",
         "path": "play/examples/patterns/applicative.atto",
-        "blob": "d2f76148016409427da761f801aad59a59dedfa7"
+        "blob": "9e5f02d74dc696d3927e4476a9dc1f3270ecf1be"
       },
       {
         "id": "monad",
         "path": "play/examples/patterns/monad.atto",
-        "blob": "256cf5240bd28b9da987285275f92349fc83ee38"
+        "blob": "be27b03a521870b1196537449fb5aa1f389414fc"
       },
       {
         "id": "lens",
         "path": "play/examples/patterns/lens.atto",
-        "blob": "265ddafac952b28ec1bce5317deb7deab1f43fef"
+        "blob": "0675b0829e404c0dcc5f017f981060e3da7fa756"
       },
       {
         "id": "continuation",
         "path": "play/examples/patterns/continuation.atto",
-        "blob": "d2a93e1b27a298755cff712198c9945b13a40601"
+        "blob": "111ae09f8a2a7bcb4033a47bac3551684fb7ce88"
       },
       {
         "id": "fold",
         "path": "play/examples/patterns/fold.atto",
-        "blob": "3cf5712f697fb6bbe8602778c0e166942366ed38"
+        "blob": "981856a49073e69c7dd4f11ab0649419889a68bd"
       },
       {
         "id": "unfold",
         "path": "play/examples/patterns/unfold.atto",
-        "blob": "d933dbc164ea72def9b24094f044b91266438fd9"
+        "blob": "dc46ef93364e838a8fa52eff17ed9d3dae6dc899"
       },
       {
         "id": "memoization",
         "path": "play/examples/patterns/memoization.atto",
-        "blob": "d5014a0ec5b3d794b6762fee98e47b442ae9b7f0"
+        "blob": "05343cdda53e103cb2884dbb60c429408cf34c67"
       },
       {
         "id": "separate-code-data",
         "path": "play/examples/patterns/separate-code-data.atto",
-        "blob": "d2daef8c2db85564fd1cc6bbda767841b6c7617e"
+        "blob": "eb48582a3aac3547b2ef5922158467115843503a"
       },
       {
         "id": "immutable-transform",
         "path": "play/examples/patterns/immutable-transform.atto",
-        "blob": "e815bffcb2f049304c25398941370a66c539bd7a"
+        "blob": "902a329a9547c3fd49333c572a9fdb2907fb4d41"
       },
       {
         "id": "schema-as-data",
         "path": "play/examples/patterns/schema-as-data.atto",
-        "blob": "28c4014aa15ddbe9a6500efd84ed8cd0e9103488"
+        "blob": "f16303fddcadc4f0e01e77ed302268a583c02e30"
       },
       {
         "id": "array-of-structs",
         "path": "play/examples/patterns/array-of-structs.atto",
-        "blob": "94e7a37c2632c49985bb9664b3e97910afe65da2"
+        "blob": "529e7f44e79496c4cb48ec2146db9c68f587e787"
       },
       {
         "id": "struct-of-arrays",
         "path": "play/examples/patterns/struct-of-arrays.atto",
-        "blob": "84b7e4841bd770ae92bb63c17865424b744d5ce5"
+        "blob": "5b39e5e1916103c538b383ddffdc7cdf4e455cb9"
       },
       {
         "id": "array-of-struct-of-arrays",
         "path": "play/examples/patterns/array-of-struct-of-arrays.atto",
-        "blob": "061ad20e8a993b6e18b8d197f35c12cc61778fee"
+        "blob": "c5710a6aa1781825fa8811a72d092a0705777e84"
       },
       {
         "id": "entity-component-system",
         "path": "play/examples/patterns/entity-component-system.atto",
-        "blob": "649a327387955a750063727f024a0b16ad3a9d50"
+        "blob": "54069c520230c6843e4966fc08c1d2797631ca32"
       },
       {
         "id": "data-pipeline",
         "path": "play/examples/patterns/data-pipeline.atto",
-        "blob": "9f1d36939b0f7a56c795ab6a925c1c3849ce5653"
+        "blob": "dfaa87670e5b1666bdd216878843fa441f029f28"
       },
       {
         "id": "spectator",
         "path": "play/examples/patterns/spectator.atto",
-        "blob": "efb5e5b6032791d622f82b6225da694bb6ae9819"
+        "blob": "835b82ea23542ac0c31dace5af5dff94774908b9"
       },
       {
         "id": "regulator",
         "path": "play/examples/patterns/regulator.atto",
-        "blob": "4f2d99c2a769f1e383bd5338134aabc922b29cf1"
+        "blob": "f553829239d672dc58cbc3c44fae47bca3d46b0e"
       },
       {
         "id": "patch",
         "path": "play/examples/patterns/patch.atto",
-        "blob": "a970880908fee898db2e019ad353ae1942b83be2"
+        "blob": "272056c24adddd7757a5af7b68d89a1755e62185"
       },
       {
         "id": "extension",
         "path": "play/examples/patterns/extension.atto",
-        "blob": "0f5e5cdc4d2d7fcae3d4afc9e4a158a63d46599d"
+        "blob": "fd5a702c456bb46d1b3921d94610f15208343db5"
       },
       {
         "id": "heterarchical-design",
         "path": "play/examples/patterns/heterarchical-design.atto",
-        "blob": "5b613a9321707d72797a55cb729b1f6d5a9ae00f"
+        "blob": "2ce2359253780beb63fd6e1556b8f5e2cc330a4d"
       },
       {
         "id": "logging-aspect",
         "path": "play/examples/patterns/logging-aspect.atto",
-        "blob": "993ecb42e44dbc0d08bf8d41b3437fb347a1d3f2"
+        "blob": "2e9fd2f53487ba669a39e261aae797abdf96bb52"
       },
       {
         "id": "transaction-aspect",
         "path": "play/examples/patterns/transaction-aspect.atto",
-        "blob": "3c1ded6c411456ffad2c73a341dbacd5acff54ef"
+        "blob": "0995b5a284ced0d7b50b4676e05d20304889b05b"
       },
       {
         "id": "authorization-aspect",
         "path": "play/examples/patterns/authorization-aspect.atto",
-        "blob": "b9dcf018aab91503d46628c45ae9e1ee34c921a7"
+        "blob": "41c3cfb04dc8549cb97c46cf18745bba479ee3d0"
       },
       {
         "id": "caching-aspect",
         "path": "play/examples/patterns/caching-aspect.atto",
-        "blob": "f15bfa6007b6cd9aa1b76d60c42897172a55da53"
+        "blob": "8bf792b1f5cd5c229f834a05bd7aca70fe8eb0de"
       },
       {
         "id": "repository",
         "path": "play/examples/patterns/repository.atto",
-        "blob": "c5dc82772d0498985bb6b6937b26c76192b6676c"
+        "blob": "e7c3c80fcddd908fcff7a6de9a6678fe2b80e00d"
       },
       {
         "id": "unit-of-work",
         "path": "play/examples/patterns/unit-of-work.atto",
-        "blob": "689ac7a6192db4306116502795ec7c9200e1b6bd"
+        "blob": "2fb1341364b81b1e11d3f67d5943d16c69041772"
       },
       {
         "id": "cqrs",
         "path": "play/examples/patterns/cqrs.atto",
-        "blob": "68cb26d8f24d3a446302a99b7424618402869af2"
+        "blob": "cc1431106a6d2f30fe964ea1420004d3b79898a1"
       },
       {
         "id": "event-sourcing",
         "path": "play/examples/patterns/event-sourcing.atto",
-        "blob": "6d30091d890299e99c072a41317be9af517c75f8"
+        "blob": "e9e8c92e0c1814a8655434476e2204740916df35"
       },
       {
         "id": "saga",
         "path": "play/examples/patterns/saga.atto",
-        "blob": "297436b7bbe395d8198f445d6ce64e847f41d697"
+        "blob": "796e3bf5fbbae2670e14ae2d021fe41cf45b412c"
       },
       {
         "id": "dependency-injection",
         "path": "play/examples/patterns/dependency-injection.atto",
-        "blob": "297c1fa184818d79943661154ea0fa46a0e42896"
+        "blob": "67e43d77d31adff4841eab90647fd243715ed11a"
       },
       {
         "id": "ports-adapters",
         "path": "play/examples/patterns/ports-adapters.atto",
-        "blob": "e12a969d346bb6fff39aaa730e7e9c1b8abce518"
+        "blob": "f1b0022092cc9b4e722e5d08fda2b63918732278"
       },
       {
         "id": "publish-subscribe",
         "path": "play/examples/patterns/publish-subscribe.atto",
-        "blob": "cc66faf70c61124ec76a3ae37c15ea593de239d3"
+        "blob": "9093670b9864a4b6793ecc30e7f5d6114fa98865"
       },
       {
         "id": "producer-consumer",
         "path": "play/examples/patterns/producer-consumer.atto",
-        "blob": "f2a115cf12c3679ef906858c44007cdb8c43c980"
+        "blob": "cedb173aaae4f7cf0dc2b4c83dc4f56e32668a26"
       },
       {
         "id": "supervision",
         "path": "play/examples/patterns/supervision.atto",
-        "blob": "56c722b16ef48525b1bcbca0714b9806409c58c2"
+        "blob": "6861c120e4589de89bc26a6fcb0dc07754b3cdce"
       },
       {
         "id": "backpressure",
         "path": "play/examples/patterns/backpressure.atto",
-        "blob": "71f1a82fe94043857c1033195ab628020cea2f37"
+        "blob": "27aa1617f4277bb0361a8a47cedd1fc861c41583"
       },
       {
         "id": "retry",
         "path": "play/examples/patterns/retry.atto",
-        "blob": "fb5c321d39eaec523134d2a1d29f1bec316aa1f5"
+        "blob": "b6dab30ae61e4b182c5a8b87232669d558fa27bb"
       },
       {
         "id": "circuit-breaker",
         "path": "play/examples/patterns/circuit-breaker.atto",
-        "blob": "71f501a19dd0cfa922c941c0dacc3e1becf690f2"
+        "blob": "39913ae71bfedc98a3e37d2d5e6f080cd111bdb2"
       }
     ]
   },

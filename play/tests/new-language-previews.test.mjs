@@ -28,8 +28,8 @@ const cases = {
   "package-namespace-imports": [
     "// SYNTAX PREVIEW — NOT browser-lowered",
     "// INVALID:",
-    "import pkg 'std.math'",
-    "import pkg 'std.time' as clock"
+    "import namespace byte_region from alloc.byte_region",
+    "import namespace byte_ops from std.byte_ops"
   ],
   "return-first-signatures": [
     "// SYNTAX PREVIEW — NOT browser-lowered",

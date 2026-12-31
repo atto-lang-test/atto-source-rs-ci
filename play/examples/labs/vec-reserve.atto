@@ -1,3 +1,5 @@
+// Guards test growth and rejection. Requesting one more slot than the cap fails.
+// Expect 12. Try replacing `return reserve(9)` with `return reserve(13)` to get -1.
 // Plan a bounded reserve before allocating. This calculation allocates nothing.
 // Adapted from atto-common-source@18dfa911 stdlib/alloc/policy/vec.atto.
 pub fnc next_capacity(int current, int needed, int max_capacity) -> Option<int> {

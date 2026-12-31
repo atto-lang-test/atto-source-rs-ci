@@ -505,6 +505,10 @@
       "expect": "preview-only"
     },
     {
+      "name": "result-explicit-capture",
+      "expect": "preview-only"
+    },
+    {
       "name": "result-patterns-typed",
       "expect": "preview-only"
     },

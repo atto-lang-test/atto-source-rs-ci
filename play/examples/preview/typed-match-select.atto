@@ -2,7 +2,7 @@
 // Every match arm starts with on; match<int> constrains all arm results.
 // A target result type may also arrive from expression context.
 // select<int> is a suspending alternative, not speculative evaluation.
-// All waiting arms require one winner; cancellation/timeout must be checked.
+// The default arm returns zero when there is no ready item.
 // Spec: https://github.com/atto-lang/atto-spec/pull/53
 // Spec: https://github.com/atto-lang/atto-spec/pull/145
 
@@ -14,10 +14,10 @@ fnc unwrap_or_zero(Result<int, Error> outcome): int {
 }
 
 susp fnc first_available(Channel<int> inbox): int {
-  return select<int> over
-    on readch inbox -> 42,
-    on timeout(100ms) -> 0,
-  end;
+  return await select<int> {
+    when readch inbox: int value -> value,
+    default: -> 0
+  };
 }
 
 pub fnc main(): int {

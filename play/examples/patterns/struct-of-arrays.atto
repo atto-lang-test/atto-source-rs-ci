@@ -1,6 +1,7 @@
 // DESIGN PATTERN — pinned browser guest
-// Struct of arrays (SoA): Explicit fixed-size SOA particle layout; no measured performance or general array claim.
-// Expected return: 42. Run manually with the pinned Rust/Wasm compiler.
+// Struct of arrays (SoA) — Apply a velocity correction to the second particle and inspect the velocity column.
+// A SoA layout groups fields. An indexed write is visible through the column view.
+// Expect 7. Try replacing `velocity += 3` with `velocity += 6` to get 10.
 
 define struct Particle {
   x: int;
@@ -12,6 +13,6 @@ fnc main() -> int {
     Particle(x=37, y=1, velocity=2),
     Particle(x=22, y=3, velocity=4)
   ];
-  particles[0].x += 5;
-  return particles.columns.x[0];
+  particles[1].velocity += 3;
+  return particles.columns.velocity[1];
 }

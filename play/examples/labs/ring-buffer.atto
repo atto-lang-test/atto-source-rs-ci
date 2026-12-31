@@ -1,3 +1,5 @@
+// Advance a mutable cursor using a loop. A bit mask wraps at the end of the buffer.
+// Expect 2. Try replacing `cursor = 6` with `cursor = 4` to get 0.
 // Ring buffer • wrap a cursor
 pub fnc main(): int {
   // A power-of-two capacity permits masking instead of division.

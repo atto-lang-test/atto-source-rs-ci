@@ -1,3 +1,5 @@
+// Track queued bytes as a mutable value. Guards distinguish pausing from resuming.
+// Expect 4. Try replacing `queued - 4` with `queued - 5` to get 3.
 // atto-common-source@18dfa911 stdlib/std/stream_watermarks.atto
 // Shared AttoLang std source: stdlib/std/stream_watermarks.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.

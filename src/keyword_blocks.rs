@@ -149,10 +149,10 @@ fn first_top_level_header_terminator(
                 brackets -= 1;
             }
             "{" if parens == 0 && brackets == 0 => return Some(HeaderTerminator::Brace),
-            "then" | "do" if parens == 0 && brackets == 0 => {
-                if is_keyword_delimiter(tokens, index) {
-                    return Some(HeaderTerminator::Keyword);
-                }
+            "then" | "do"
+                if parens == 0 && brackets == 0 && is_keyword_delimiter(tokens, index) =>
+            {
+                return Some(HeaderTerminator::Keyword);
             }
             _ => {}
         }

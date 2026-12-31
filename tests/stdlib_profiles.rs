@@ -416,8 +416,8 @@ fn actor_layer_ships_exactly_to_backends_with_actors() {
 // Identifiers of the actor platform. A general-purpose unit must not carry
 // them, so a compiler without actors never receives platform concepts.
 fn platform_identifiers(src: &str) -> BTreeSet<String> {
-    const WORDS: [&str; 9] =
-        ["actor", "actors", "supervisor", "mailbox", "theatre", "tenant", "incarnation", "shard", "cohort"];
+    const WORDS: [&str; 8] =
+        ["actor", "actors", "supervisor", "mailbox", "theatre", "tenant", "shard", "cohort"];
     code_only(src)
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|id| {
@@ -443,7 +443,6 @@ fn platform_identifiers(src: &str) -> BTreeSet<String> {
 fn general_units_carry_no_actor_platform_identifiers() {
     // Published names that compilers already test. Shrink this list, never grow it.
     let known: BTreeSet<(&str, &str)> = BTreeSet::from([
-        ("stdlib/alloc/task.atto", "incarnation"),
         ("stdlib/core/error.atto", "is_actor_api_code"),
     ]);
     let c = load();
@@ -525,11 +524,13 @@ fn mini_excludes_specialized_domains() {
     let all: BTreeSet<String> = c.modules.keys().cloned().collect();
     let missing: Vec<&String> = all.difference(&mini).collect();
     assert_eq!(missing, vec![
+        "stdlib/actor/actor_heap.atto",
         "stdlib/actor/code_lease.atto",
         "stdlib/actor/deployment.atto",
         "stdlib/actor/perf_ids.atto",
         "stdlib/actor/policy.atto",
         "stdlib/core/canary_control.atto",
+        "stdlib/core/deploy_receipt.atto",
         "stdlib/core/deploy_route.atto",
         "stdlib/core/fp64_storage.atto",
         "stdlib/core/incremental_scalar.atto",

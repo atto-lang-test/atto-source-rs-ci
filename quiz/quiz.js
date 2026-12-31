@@ -142,13 +142,19 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "A bounded channel is full and has no drop policy. Which send outcomes fit the operation used?",
-    correct: ["A suspending send waits for space", "A nonblocking send reports that it cannot enqueue"],
-    alternatives: ["A nonblocking send evicts the oldest item", "A suspending send expands the buffer"],
-    hint: "What can a caller do if it cannot wait?",
-    explanation: "Backpressure lets the caller react to overload. A waiting operation still observes cancellation and deadlines.",
-    diagram: `- **Full queue** → _try send_ → report full
-- **Full queue** → _suspending send_ → wait for space`
+    prompt: "An Atto channel called orders holds up to 10 orders. All 10 slots are full, and the channel never drops an order. What happens if Checkout tries to send an 11th order using send_async or try_send?",
+    correct: [
+      "With orders.send_async(order), Checkout’s task can pause until a receiver takes an order and frees a slot",
+      "With orders.try_send(order), Checkout immediately gets a Full error and keeps the unsent order to retry later"
+    ],
+    alternatives: [
+      "With orders.send_async(order), the channel grows to 11 slots so the send can finish immediately",
+      "With orders.try_send(order), the runtime queues the order automatically for a later retry"
+    ],
+    hint: "If Checkout needs to do something else right away, which method lets it find out immediately whether the order was accepted?",
+    explanation: "A full channel puts backpressure on the sender. With send_async, the sending task can wait for space while its worker thread runs other tasks. With try_send, the full channel rejects the order immediately. Checkout still owns that order and decides whether to retry. Neither method removes an existing order to make room.",
+    diagram: `- **send_async** → _all 10 slots full_ → task can wait for space
+- **try_send** → _all 10 slots full_ → Checkout gets Full and keeps the order`
   },
   {
     level: "Easy",
@@ -2063,7 +2069,7 @@ shuffleQuestions();
 
 // Render known language constructs as inline code, without parsing HTML.
 function formatCode(node,text){
- const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\b(?:take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
+ const pattern=/(?:\.atto\.pkg\.toml|\.atto\.toml|\.atto\.cli\.toml\b|\.oreslangc\.cfg\.toml\b|\bpackage\.json\b|\bCargo\.toml\b|\bgo\.mod\b|\b(?:checkpoint|fork|migrate|copy|shard|replicate)!!?|\bdefine serial actor\b|\bsuspends fnc\b|\b(?:atto build|atto run|attoc|atto-format|rebind|atto-source\.mini|actor-supervisor)\b|(?<![\w.])\.(?:attoi|attoh|atto\.h|atto|ores)\b|\b(?:set\s+[A-Za-z_]\w*\s*(?:<-|=)\s*[A-Za-z_]\w*;|rebind\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*;)|\borders\.(?:send_async|try_send)\(order\)|\b(?:send_async|try_send|take_init|actor_id|failure_epoch|DeepCopyable|Copyable|Sendable|Serializable|TenantWire|E_COPY_SHALLOW_ALIAS|PoolSize|TenantVM|TenantAdmission|ActorRef|Channel|Mailman|ActorGroup|Topic|Subscription|CONTROL|SocketBroker)\b)/g;
  node.replaceChildren();let offset=0;
  for(const match of text.matchAll(pattern)){
   node.append(document.createTextNode(text.slice(offset,match.index)));

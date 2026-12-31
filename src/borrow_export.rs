@@ -182,6 +182,8 @@ pub struct FnTrace {
     suppress_read: Option<u32>,
     /// Loans of the arguments of calls being evaluated, innermost call last.
     argument_loans: Vec<u32>,
+    /// Finished arms that wait for the join of their `if`, with their live loans.
+    waiting_arms: BTreeMap<usize, Vec<Loan>>,
 }
 
 impl Default for FnTrace {
@@ -199,6 +201,7 @@ impl Default for FnTrace {
             pending_dest: None,
             suppress_read: None,
             argument_loans: Vec::new(),
+            waiting_arms: BTreeMap::new(),
         }
     }
 }
@@ -579,6 +582,7 @@ impl FnTrace {
             return;
         }
         if let Some(arm) = self.current {
+            self.waiting_arms.insert(arm, self.live.clone());
             frame.fallthrough.push(arm);
             frame.arm_must.push(self.must_moved.clone());
         }
@@ -612,6 +616,7 @@ impl FnTrace {
         }
         let Some(join) = self.new_block() else { return };
         for from in frame.fallthrough {
+            self.waiting_arms.remove(&from);
             self.edge(from, join);
         }
         self.current = Some(join);
@@ -744,6 +749,18 @@ impl FnTrace {
         self.current = Some(exit);
     }
 
+    /// A function rejected inside an `if` never reaches the join, so the arms
+    /// that finished before the error leave the function here.
+    pub fn close_waiting_arms_for_prefix(&mut self, pos: Pos) {
+        let rejected = self.current;
+        for (arm, live) in std::mem::take(&mut self.waiting_arms) {
+            self.current = Some(arm);
+            self.live = live;
+            self.returned(pos);
+        }
+        self.current = rejected;
+    }
+
     /// Depth of the innermost open loop body, if any.
     pub fn loop_body_depth(&self) -> Option<usize> {
         self.loops.last().map(|frame| frame.body_depth)
@@ -854,6 +871,9 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
             }
             if t.active() {
                 t.returned(end);
+            }
+            if prefix {
+                t.close_waiting_arms_for_prefix(end);
             }
             match t.unavailable {
                 Some(reason) => (Err(reason), false),

@@ -693,3 +693,20 @@ fn lending_a_loan_on_is_exported_only_for_reading() {
     assert_eq!(code(&r), None);
     assert!(r.mir.is_err(), "there is no canonical reborrow");
 }
+
+/// The arm that finished before the error has no join to go to.
+#[test]
+fn an_error_in_else_leaves_no_block_without_an_exit() {
+    for body in [
+        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { k = v.x; } else { val d = take! c; } return v.x;",
+        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { k = 1; } else { if k > 2 { k = 2; } else { k = c.x; } } return k;",
+    ] {
+        let r = main_record(&format!("pub fnc main(): int {{ {body} }}"));
+        assert!(matches!(code(&r), Some("E_BORROW" | "E_MOVED")));
+        let graph = r.mir.as_ref().expect("exported");
+        for block in &graph.blocks {
+            let ends = block.events.last().is_some_and(|(e, _)| e.short() == "Return");
+            assert_eq!(ends, block.successors.is_empty(), "{:?}", graph.blocks);
+        }
+    }
+}

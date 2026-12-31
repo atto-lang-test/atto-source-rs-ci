@@ -81,7 +81,7 @@ permalink: /whitepapers/STATUS.html
 
 | 69 Rapid Deployment Through Hot-Swappable Actors | Candidate (design) | `atto deploy` design: prior art, base-plus-manifest composition, compatibility checks, canary routing, handover and code retirement; no implementation or benchmark claim |
 | 70 What AttoLang Can Learn from Par: Linear Sessions and Protocol-Typed Actors | Candidate (design) | Proposed linear sessions, duality and scoped progress; no implementation, proof or conformance claim |
-| 71 The Actor Boundary Law: Isolation as the Build System | Candidate (design) | Proposed actor-scoped compilation, compositional verification and live-upgrade identity; no compiler, proof-cache, benchmark, security or backend-qualification claim |
+| 71 The Actor Boundary Law: Isolation as the Build System | Candidate (design) | v0.2: private heaps and `receive` rules are specified and partly implemented; actor-scoped compilation, actor contracts, proof receipts and actor-scoped deployment are proposed; prototype models are not verification of a compiler or runtime |
 
 ## Evidence labels
 

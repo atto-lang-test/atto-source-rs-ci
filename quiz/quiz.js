@@ -1462,19 +1462,29 @@ const questions = [
   },
   {
     level: "Easy",
-    prompt: "What lets a runtime manage HTTP ingress and storage synchronization in the same way as application actors?",
-    correct: ["They provide services through messages", "They participate in supervised lifecycles"],
-    alternatives: ["They must run in dedicated operating-system processes", "They implicitly supervise every actor that uses them"],
-    hint: "How can the runtime manage an ingress service like other actors?",
-    explanation: "Infrastructure can be packaged as supervised services in the same process. Serving a client does not grant lifecycle authority over it.",
-    diagram: `- **Ingress actor** → _route request_ → application actor
-- **Supervisor** → _monitor ingress_ → restart on failure`,
+    prompt: "An Atto store could handle incoming HTTP requests and save orders with helper functions inside the Checkout actor. Instead, it uses two separate actors called HttpRouter and OrderStorage. What changes when those services are actors themselves?",
+    correct: [
+      "HttpRouter can send requests to Checkout, and Checkout can send SaveOrder messages to OrderStorage through its mailbox",
+      "OrderStorage can keep pending writes in its own private heap, separate from Checkout’s state",
+      "A supervisor can restart OrderStorage after a crash while leaving Checkout running"
+    ],
+    alternatives: [
+      "Each service actor needs its own operating-system process",
+      "OrderStorage automatically becomes Checkout’s supervisor because Checkout uses it",
+      "Restarting OrderStorage guarantees that every pending order was saved"
+    ],
+    hint: "If storage code crashes, can a supervisor restart just a helper function inside Checkout? What changes if OrderStorage has its own actor identity?",
+    explanation: "A helper function runs as part of Checkout. It has no mailbox or independent lifetime, so a supervisor cannot restart it separately. HttpRouter and OrderStorage are ordinary Atto actors with their own identities, mailboxes and private heaps. Their jobs make them services. If OrderStorage crashes before replying, its supervisor can restart it independently. Checkout still needs to find out whether the write succeeded before retrying, because a restart alone cannot recover an unsaved order.",
+    diagram: `- **HttpRouter** → _receives an HTTP request_ → sends Checkout a message
+- **Checkout** → _sends SaveOrder_ → OrderStorage writes the order
+- **OrderStorage crashes** → _supervisor restarts OrderStorage_ → Checkout can keep running`,
     example: `- Root supervisor · owned by OresVM
   - Platform supervisor
-    - Storage service actor
-    - Application supervisor
-      - Cart actor
-      - Checkout actor`
+    - HttpRouter actor
+    - OrderStorage actor
+  - Application supervisor
+    - Cart actor
+    - Checkout actor`
   },
   {
     level: "Intermediate",

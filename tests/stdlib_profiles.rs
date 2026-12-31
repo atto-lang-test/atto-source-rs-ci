@@ -449,6 +449,7 @@ fn mini_excludes_specialized_domains() {
     let all: BTreeSet<String> = c.modules.keys().cloned().collect();
     let missing: Vec<&String> = all.difference(&mini).collect();
     assert_eq!(missing, vec![
+        "stdlib/actor/actor_heap.atto",
         "stdlib/actor/code_lease.atto",
         "stdlib/actor/deployment.atto",
         "stdlib/actor/policy.atto",

@@ -561,7 +561,7 @@ fn build_tuple(values:&[Scalar],arm:&Arm)->R<TProgram> {
     Ok(TProgram {
         funcs:vec![TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals,body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
-        heap:false,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false
+        heap:false,globals:vec![],actors:vec![],strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None
     })
 }
 
@@ -637,7 +637,7 @@ fn build(values:&[i64],arm:&Arm)->R<TProgram>{
             locals,body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],
         heap:true,globals:vec![],actors:vec![],
-        strings:false,guest_eh:false,raise_tag:false,catch_depth:false
+        strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None
     })
 }
 /// Admit only an explicitly typed List<int> owned local, with the List.of

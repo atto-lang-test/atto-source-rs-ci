@@ -257,6 +257,11 @@ jobs:
           ATTOC: target/release/attoc
         run: node tests/defer_recover_guest.mjs
 
+      - name: Failed integer arithmetic is an ordinary guest error, not a panic
+        env:
+          ATTOC: target/release/attoc
+        run: node --test tests/arithmetic-errors-guest.test.mjs
+
       - name: Execute recursive guests against the logical call-depth quota (spec 25)
         env:
           ATTOC: target/release/attoc

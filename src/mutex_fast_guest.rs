@@ -293,7 +293,7 @@ fn lower_inline_main(p: &mut Cursor<'_>) -> R<TProgram> {
             locals:vec![Type::Int],body}],
         generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],heap:false,
         globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
-        guest_eh:false,raise_tag:false,catch_depth:false,
+        guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 
@@ -314,7 +314,7 @@ fn lower(inc: Increment, main: Main) -> R<TProgram> {
                 ] }],
             generators:vec![],tasks:vec![],task_main:false,main:0,imports:vec![],data:vec![],heap:false,
             globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
-            guest_eh:false,raise_tag:false,catch_depth:false,
+            guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
         });
     }
 
@@ -351,7 +351,7 @@ fn lower(inc: Increment, main: Main) -> R<TProgram> {
         ],
         generators:vec![],tasks:vec![],task_main:false,main:1,imports,data:vec![],heap:false,
         globals:vec![Type::Int,Type::Int],actors:vec![],strings:false,
-        guest_eh:false,raise_tag:false,catch_depth:false,
+        guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 

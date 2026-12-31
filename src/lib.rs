@@ -85,6 +85,7 @@ pub mod parametric_bundle;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod coverage_export;
 /// Compile-time admission of actor hot upgrades (CBC21 HU02, HU03).
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
@@ -661,9 +662,22 @@ pub fn compile_function_coverage(source: &str) -> Result<Vec<u8>, Diagnostic> {
     compile_inner_mode(&source, None, false, true, None)
 }
 
-fn coverage_unsupported() -> Diagnostic {
+/// Full coverage candidate: exact closed source only; no linked or expanded inputs.
+/// The CLI owns the recorder lifecycle and validates the emitted map before publication.
+pub fn compile_full_coverage(source: &str, logical_path: &std::path::Path) -> Result<Vec<u8>, Diagnostic> {
+    if !coverage_export::enabled() || library::expand(source)? != source {
+        return Err(coverage_unsupported());
+    }
+    let bytes = compile_inner_mode(source, Some(logical_path), false, false, None)?;
+    // Default deny: a specialized emitter that returns early never reached the
+    // instrumented path, so its output has no counters.
+    if !coverage_export::admitted() { return Err(coverage_unsupported()); }
+    Ok(bytes)
+}
+
+pub(crate) fn coverage_unsupported() -> Diagnostic {
     Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED",
-        "function coverage is limited to the checked synchronous scalar Wasm profile")
+        "coverage is not available for this program: generators, tasks, JavaScript output and specialized emitters are not instrumented, and --coverage=functions accepts only scalar programs")
 }
 
 /// Compile the checked scalar ESM profile; unsupported IR fails closed.
@@ -1036,7 +1050,7 @@ fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Pa
     if pair_local_lower::present(&tokens) {
         return compile_prelexed_mode_with_direct(CompilerInput::Linked(tokens), logical_path, javascript, output, capture, None, None, warnings, version);
     }
-    if output != WasmOutput::Plain && (measurement || contextual_specialization::present(&tokens)
+    if (output != WasmOutput::Plain || coverage_export::enabled()) && (measurement || contextual_specialization::present(&tokens)
         || raw_pointer_slot::present(&tokens)
         || allocation_guarantees::present(&tokens)
         || verified_quantities::scalar_contract_header(&tokens)
@@ -1312,6 +1326,9 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if direct.is_some() && parser::Parser::has_named_stage(&tokens) {
         return Err(Diagnostic::new(tokens[0].pos, "E_UNSUPPORTED", "named stages require a verified source identity census"));
     }
+    if coverage_export::enabled() && (contextual_specialization::present(&tokens) || allocation_guarantees::present(&tokens)) {
+        return Err(coverage_unsupported());
+    }
     // Preserve the ordinary checker and emitter; do not enable unqualified
     // alternate target, coverage or checked-IR export for the Pair profile.
     // The bounded lowering is an additional lane: sources outside its flat
@@ -1321,7 +1338,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         match pair_local_lower::lower(tokens.clone()) {
             Ok(lowered) => {
                 if javascript { return Err(js_scalar::unsupported()); }
-                if output != WasmOutput::Plain || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
+                if output != WasmOutput::Plain || coverage_export::enabled() || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
                 lowered
             }
             Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED") => tokens,
@@ -1510,6 +1527,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Closed scalar sequence source profile; no aggregate identity or escape.
     if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         if capture.is_some() {
             return Err(Diagnostic::new(source_tokens[0].pos, "E_UNSUPPORTED",
@@ -1526,6 +1544,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // and checked nominal field offsets are required before any Wasm bytes.
     if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1538,6 +1557,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Bounded List matching uses checked typed heap IR, not an alternate emitter.
     if let Some(program) = list_pattern_guest::try_lower(&source_tokens)? {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
+        if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
         actor_stack_bound::verify(&program)?;
         let bytes = wasm::emit(&program);
@@ -1705,6 +1725,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     if is_scoped_span_guest(&toks)? {
         if javascript { return Err(js_scalar::unsupported()); }
         if output != WasmOutput::Plain || capture.is_some() { return Err(output.unsupported()); }
+        if coverage_export::enabled() { return Err(coverage_unsupported()); }
         let bytes = v2::compile(toks)?;
         if bytes.len() > wasm::MAX_OUTPUT {
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
@@ -1853,6 +1874,23 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         if !visibility.exports.is_empty() { return Err(js_scalar::unsupported()); }
         return js_scalar::emit(&typed).map(String::into_bytes);
     }
+    // Full-site profile: synchronous programs, including strings, heap values,
+    // host imports and guest error handling (throw, raise, trap, catch, defer,
+    // recover, finally). Counters are the only permitted source globals: they sit
+    // after the heap pointer and before the catch-depth cell, so no runtime cell
+    // moves. An actor program runs one instance per actor, each with its own
+    // counters. Generator and task bodies have separate IR with no probes (or
+    // index facts), so admitting them would silently hide whole functions.
+    if coverage_export::enabled() && (output != WasmOutput::Plain || javascript
+        || !typed.generators.is_empty() || !typed.tasks.is_empty() || typed.task_main) {
+        return Err(coverage_unsupported());
+    }
+    // Not a limit of the profile: say so, or the bug reads as "unsupported".
+    if coverage_export::enabled() && coverage_export::emission_plan(typed.globals.len()).is_none() {
+        return Err(Diagnostic::new(Pos { line: 1, col: 1 }, "E_COVERAGE_INVENTORY",
+            "the compiler's own coverage sites are inconsistent for this program (compiler bug); nothing was emitted"));
+    }
+    coverage_export::admit();
     let mut bytes = match output {
         WasmOutput::Plain => wasm::emit(&typed),
         WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(

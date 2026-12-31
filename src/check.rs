@@ -517,6 +517,17 @@ pub struct TActor {
     pub receive: Option<u32>,
 }
 
+/// Payload of the ordinary throw that failed integer arithmetic raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithErrors {
+    /// Only cleanup can run and nothing can read the error: the payload is
+    /// the negated panic code, so the module needs no memory.
+    Coded,
+    /// A handler can read the error: allocate an Error record carrying one of
+    /// these packed messages (overflow, zero divisor, shift count).
+    Records([i64; 3]),
+}
+
 #[derive(Clone, Debug)]
 pub struct TProgram {
     pub funcs: Vec<TFunc>,
@@ -542,6 +553,9 @@ pub struct TProgram {
     /// A guest-global active-catch counter exists because some `recover`
     /// must defer to an outer caller's catch or trap (two-phase dispatch).
     pub catch_depth: bool,
+    /// How failed integer arithmetic throws its ordinary Error. `Some` only
+    /// when a guest handler or cleanup could run; see `wasm::arith_fault`.
+    pub arith_errors: Option<ArithErrors>,
 }
 
 /// Size in bytes of every field slot in a class instance.
@@ -828,6 +842,12 @@ struct FnCx<'a> {
     loan_census: Option<crate::loan_binding_census::Record>,
     /// Opt-in AttoIndex fact export (`index_export`); `None` normally.
     ix: Option<crate::index_export::FnIx>,
+    cov_fn: Option<(u32, String)>,
+    cov_next_statement: usize,
+    cov_next_event: usize,
+    /// Guard ordinal shared with AttoIndex (`<fn>/g<n>`), counted with or
+    /// without indexing so branch-arm probe keys match (atto.tool-hooks.v1).
+    guard_seq: u32,
     /// Checking the body of a top-level `susp` callable: await is legal.
     suspending: bool,
     /// Resolving the operand of `await`: the only admitted use of a Future.
@@ -2187,6 +2207,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let total = next as usize;
 
+    // Coverage counters (coverage_export) follow the actor-state globals.
+    crate::coverage_export::set_base(globals.len() as u32);
     let mut pure_indices: BTreeSet<_> = p.funcs.iter().enumerate()
         .filter_map(|(i, f)| f.is_pure.then_some(i as u32)).collect();
     if let (Some(proof), [class]) = (queries, classes.as_slice()) {
@@ -2695,12 +2717,38 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
     let raise_tag = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Raise(_))));
     let catch_depth = funcs.iter().any(|f| stmt_exists(&f.body, &|s| matches!(s, TStmt::Recover { .. })));
+    // Failed integer arithmetic is an ordinary guest error (atto-spec
+    // decisions/2026-12-22-arithmetic.md). Modules where nothing can observe
+    // it keep the plain trap and byte-identical output.
+    let reads_errors = catch_depth || funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { catch: Some(_), .. }))
+        || any_in_stmts(&f.body, &|e| matches!(e.e, TExpr::Trap { .. })));
+    let runs_cleanup = funcs.iter().any(|f|
+        stmt_exists(&f.body, &|s| matches!(s, TStmt::Try { .. } | TStmt::Defer { .. })));
+    let arith_errors = if !(reads_errors || runs_cleanup)
+        || !(!generators.is_empty() || !tasks.is_empty()
+            || funcs.iter().any(|f| any_in_stmts(&f.body, &may_fail_arithmetic)))
+    {
+        None
+    } else if !reads_errors {
+        Some(ArithErrors::Coded)
+    } else {
+        let mut packed = [0i64; 3];
+        let pos = p.funcs[main as usize].pos;
+        for (slot, text) in packed.iter_mut().zip(ARITHMETIC_DIAGNOSTICS) {
+            let (offset, len) = store_string(&mut data, text, pos)?;
+            *slot = (i64::from(offset) << 32) | i64::from(len);
+        }
+        Some(ArithErrors::Records(packed))
+    };
+    let mut globals = globals;
+    globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
         main,
         imports,
         data,
-        heap: !p.classes.is_empty() || concat || adt_memory_access || !generators.is_empty() || !tasks.is_empty(),
+        heap: !p.classes.is_empty() || concat || adt_memory_access || matches!(arith_errors, Some(ArithErrors::Records(_))) || !generators.is_empty() || !tasks.is_empty(),
         generators,
         tasks,
         task_main,
@@ -2710,6 +2758,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         guest_eh,
         raise_tag,
         catch_depth,
+        arith_errors,
     })
 }
 
@@ -2968,18 +3017,47 @@ mod cleanup_slot_integrity_tests {
     }
 }
 
+/// Messages of failed integer arithmetic, in `TProgram::arith_errors` order.
+/// The first two are the shared cross-backend diagnostics.
+const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
+    ["ORES_I64_OVERFLOW", "ORES_I64_DIVISION_BY_ZERO", "ORES_I64_SHIFT_COUNT"];
+
+/// Whether evaluating this node itself (not its operands) can fail with an
+/// ordinary arithmetic error.
+pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
+    match &value.e {
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+            | BinOp::Shl | BinOp::LShr | BinOp::AShr),
+        _ => false,
+    }
+}
+
 /// The source guest exception channels. Panic/trap is deliberately absent:
 /// it is a fatal runtime outcome, not a catchable or locally recoverable
 /// \`Error\`. These two bits are propagated through the typed call graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct EscapeEffects { throws: bool, raises: bool }
+struct EscapeEffects {
+    throws: bool,
+    raises: bool,
+    /// Integer arithmetic may throw its ordinary Error. Tracked apart from
+    /// `throws`: it keeps a handler reachable, but it neither has to be
+    /// declared nor makes a cleanup inadmissible (escaping a cleanup boundary
+    /// it becomes a panic).
+    arithmetic: bool,
+}
 
 impl EscapeEffects {
     fn union(self, other: Self) -> Self {
-        Self { throws: self.throws || other.throws, raises: self.raises || other.raises }
+        Self {
+            throws: self.throws || other.throws,
+            raises: self.raises || other.raises,
+            arithmetic: self.arithmetic || other.arithmetic,
+        }
     }
     fn without_throw(self) -> Self {
-        Self { throws: false, raises: self.raises }
+        Self { throws: false, raises: self.raises, arithmetic: false }
     }
     fn any(self) -> bool { self.throws || self.raises }
 }
@@ -2989,6 +3067,11 @@ impl EscapeEffects {
 /// Evaluation of arguments occurs outside the called function's handler,
 /// so argument effects must also be included in the result.
 fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
+    let own = EscapeEffects { arithmetic: may_fail_arithmetic(value), ..Default::default() };
+    own.union(operand_escape_effects(value, effects))
+}
+
+fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
     fn combine<'a>(values: impl IntoIterator<Item=&'a TE>, effects: &[EscapeEffects]) -> EscapeEffects {
         values.into_iter().fold(EscapeEffects::default(),
             |acc, v| acc.union(expr_escape_effects(v, effects)))
@@ -3030,7 +3113,7 @@ fn expr_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffects {
         TExpr::Call(target, args) => {
             let callee = effects.get(*target as usize).copied().unwrap_or(
                 // Unknown typed call targets must fail closed, not be assumed pure.
-                EscapeEffects { throws: true, raises: true });
+                EscapeEffects { throws: true, raises: true, arithmetic: true });
             combine(args.iter(), effects).union(callee)
         }
     }
@@ -3054,9 +3137,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
             TStmt::Suspend { op, .. } => suspend_operands(op).into_iter()
                 .fold(EscapeEffects::default(), |acc, v| acc.union(expr_escape_effects(v, effects))),
             TStmt::Throw(value) => expr_escape_effects(value.as_expr(), effects)
-                .union(EscapeEffects { throws: true, raises: false }),
+                .union(EscapeEffects { throws: true, ..Default::default() }),
             TStmt::Raise(value) => expr_escape_effects(value.as_expr(), effects)
-                .union(EscapeEffects { throws: false, raises: true }),
+                .union(EscapeEffects { raises: true, ..Default::default() }),
             TStmt::CollectionStore { array: obj, value, .. } |
             TStmt::FieldSet { obj, value, .. } |
             TStmt::StateFieldWrite { obj, value, .. } =>
@@ -3079,7 +3162,9 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
                     .union(stmts_escape_effects(body, effects))
                     .union(stmts_escape_effects(update, effects)),
             TStmt::ForIn { source, body, .. } =>
-                expr_escape_effects(source, effects)
+                // Pulling the generator runs its body, arithmetic included.
+                EscapeEffects { arithmetic: true, ..Default::default() }
+                    .union(expr_escape_effects(source, effects))
                     .union(stmts_escape_effects(body, effects)),
             TStmt::Try { body, catch, finally, .. } => {
                 let protected = stmts_escape_effects(body, effects);
@@ -3089,7 +3174,7 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
                 // An ordinary Error handler cannot execute when the
                 // protected region cannot emit an ordinary Error. Ignore
                 // unreachable handler effects, without discharging raises.
-                let caught = if protected.throws {
+                let caught = if protected.throws || protected.arithmetic {
                     catch.as_ref().map_or(EscapeEffects::default(),
                         |b| stmts_escape_effects(b, effects))
                 } else { EscapeEffects::default() };
@@ -3794,11 +3879,23 @@ fn body_check_with_return_origin(
     if crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
         cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],source_issues:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
     }
+    if crate::coverage_export::enabled() {
+        let qname = match owner {
+            Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
+            _ => label.to_string(),
+        };
+        let arity = if mail.is_some() { 1 } else {
+            named.iter().filter(|(n, _, _)| !n.starts_with('\0') && !n.starts_with('$') && *n != "self").count()
+        };
+        cx.cov_fn = Some((index, format!("{qname}/{arity}")));
+    }
+    let entry_hit = cx.cov_hit("function", "", pos);
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
     if let (Some(p), Err(d)) = (cx.project_return_mismatch, &checked) {
         if d.code == "E_TYPE" && d.pos == p { *return_origin = Some(p); }
     }
+    let checked = checked.map(|mut t| { if let Some(h) = entry_hit { t.insert(0, h); } t });
     let unwind = cx.unwind;
     let checked = checked.and_then(|mut tbody| {
         if let Some((ret, saved, msg, kind, pending)) = unwind {
@@ -3840,6 +3937,9 @@ fn body_check_with_return_origin(
         }, checked.as_ref().err());
     }
     let tbody = checked?;
+    if let Some((index, body)) = cx.cov_fn.as_ref() {
+        crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
+    }
     if let Some(mut r)=cx.loan_census.take(){
         let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
         r.source_issues=expected;
@@ -3901,6 +4001,8 @@ fn state_write_ast(body: &[Stmt]) -> bool {
 fn state_write_ir(body: &[TStmt], receiver: Type) -> bool {
     let mut budget = 65536usize;
     for stmt in body {
+        // Compiler-owned coverage counters are not protected or program state.
+        if matches!(stmt, TStmt::GlobalSet(g, _) if crate::coverage_export::is_counter(*g)) { continue; }
         let TStmt::StateFieldWrite { obj, ty, value, .. } = stmt else { return false; };
         if obj.ty != receiver || !matches!(&obj.e, TExpr::Local(0))
             || !matches!(ty, Type::Int | Type::Bool) || value.ty != *ty {
@@ -4017,6 +4119,8 @@ fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
             pure_stmts(body, pure_indices) && pure_stmts(update, pure_indices),
         TStmt::Block(body) => pure_stmts(body, pure_indices),
         TStmt::Break | TStmt::Continue | TStmt::Unreachable => true,
+        // Compiler-owned coverage counters are not observable program state.
+        TStmt::GlobalSet(g, _) if crate::coverage_export::is_counter(*g) => true,
         TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::StateFieldWrite { .. } |
         TStmt::StateCriticalWrite(_) | TStmt::StateRegister(_) |
         TStmt::GlobalSet(_, _) |
@@ -4165,6 +4269,10 @@ impl<'a> FnCx<'a> {
             trace: None,
             loan_census: None,
             ix: None,
+            cov_fn: None,
+            cov_next_statement: 0,
+            cov_next_event: 0,
+            guard_seq: 0,
             suspending: false,
             consuming_future: false,
             project_return_mismatch: None,
@@ -4581,6 +4689,8 @@ impl<'a> FnCx<'a> {
         // loop, call, loan operation or nested lexical scope.
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
         for (i, stmt) in body.iter().enumerate() {
+            // Preserve the semantic predecessor and ownership census.
+            let coverage_hit = self.cov_stmt(stmt);
             let staged_capture = matches!(stmt, Stmt::Bind { name, .. }
                 if name.starts_with(crate::parser::SCALAR_SET_TEMP_PREFIX));
             let staged_commit = i.checked_sub(1).and_then(|j| body.get(j))
@@ -4695,6 +4805,7 @@ impl<'a> FnCx<'a> {
                     else { ix.checked_new_overflow = true; }
                 }
             }
+            if let Some(hit) = coverage_hit { checked.push(hit); }
             checked.push(typed);
             // Never retire an outer-scope loan inside a child scope.
             // Count all syntactic possible uses, not only the straight line.
@@ -4736,7 +4847,15 @@ impl<'a> FnCx<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<TStmt> {
-        if self.ix.is_none() { return self.stmt_checked(s); }
+        // Same visitation boundary as ix_stmt, including for init/update.
+        if self.cov_fn.is_some() && crate::index_export::stmt_pos(s).is_some_and(|p| p.line != 0) {
+            self.cov_next_statement += 1;
+        }
+        if self.ix.is_none() {
+            // ix_stmt counts the match-subject guard; keep guard ordinals identical.
+            if matches!(s, Stmt::Match { .. }) { self.guard_seq += 1; }
+            return self.stmt_checked(s);
+        }
         self.ix_stmt(s)
     }
 
@@ -5088,13 +5207,15 @@ impl<'a> FnCx<'a> {
                             self.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
+                            if let Some(c) = self.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
                             Some(handler)
                         },
                         None => None,
                     };
                     let finally = match finally {
                         Some(cleanup) => {
-                            let cleanup = self.scoped(cleanup)?;
+                            let mut cleanup = self.scoped(cleanup)?;
+                            if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
                             if exits_anywhere(&cleanup) {
                                 return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
                                     "a finally block must not return, throw or raise: it would replace the pending outcome"));
@@ -5113,7 +5234,8 @@ impl<'a> FnCx<'a> {
                 self.unwind_frame(*pos, "defer")?;
                 let (sets, bound) = self.cleanup_factory_args(params, args, *pos, "defer")?;
                 let flag = self.temp(Type::Bool, *pos)?;
-                let body = self.isolated(bound, None, None, body)?;
+                let mut body = self.isolated(bound, None, None, body)?;
+                if let Some(c) = self.cov_hit("cleanup", "defer", *pos) { body.insert(0, c); }
                 TStmt::Defer { flag, args: sets, body, pos: *pos }
             }
             Stmt::Recover { params, err, cursor, body, args, pos } => {
@@ -5121,11 +5243,13 @@ impl<'a> FnCx<'a> {
                 self.unwind_frame(*pos, "recover")?;
                 let (sets, bound) = self.cleanup_factory_args(params, args, *pos, "recover")?;
                 let flag = self.temp(Type::Bool, *pos)?;
-                let body = self.isolated(bound, Some(cursor.clone()), Some(err.clone()), body)?;
+                let mut body = self.isolated(bound, Some(cursor.clone()), Some(err.clone()), body)?;
                 if !returns(&body) {
                     return Err(Diagnostic::new(*pos, "E_RETURN",
                         "a recovery handler must return a value or call the cursor's next() on every path"));
                 }
+                // atto.tool-hooks.v1 error.recover: the handler was entered.
+                if let Some(c) = self.cov_hit("error", "recover", *pos) { body.insert(0, c); }
                 TStmt::Recover { flag, args: sets, body, pos: *pos }
             }
             Stmt::Expr(e) => {
@@ -5266,8 +5390,11 @@ impl<'a> FnCx<'a> {
                     let c = self.cond(c, "if")?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
                     let at_cond = self.moved.clone();
+                    // Taken before the body: a nested if numbers its own guards.
+                    let guard = self.guard_seq;
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
-                    let body = self.scoped(b)?;
+                    let mut body = self.scoped(b)?;
+                    if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos, guard) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
@@ -5279,8 +5406,10 @@ impl<'a> FnCx<'a> {
                 }
                 let other = match otherwise {
                     Some(b) => {
+                        let guard = self.guard_seq;
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
-                        let body = self.scoped(b)?;
+                        let mut body = self.scoped(b)?;
+                        if let Some(h) = self.cov_branch("else", *if_pos, guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
                         if !returns(&body) {
                             join_moved_predecessor(&mut after, &self.moved);
@@ -5289,7 +5418,8 @@ impl<'a> FnCx<'a> {
                     }
                     None => {
                         join_moved_predecessor(&mut after, &self.moved);
-                        None
+                        // Coverage: the implicit empty else is its own outcome.
+                        self.cov_hit("branch", "else-implicit", *if_pos).map(|h| vec![h])
                     }
                 };
                 if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
@@ -5335,7 +5465,10 @@ impl<'a> FnCx<'a> {
                 let r = (|| {
                     let mut out = Vec::new();
                     if let Some(i) = init {
-                        out.push(self.stmt(i)?);
+                        let hit = self.cov_stmt(i);
+                        let init = self.stmt(i)?;
+                        out.extend(hit);
+                        out.push(init);
                     }
                     self.check_cooperative_loop_loan(*pos)?;
                     // The initializer executes once. By contrast the
@@ -5360,7 +5493,10 @@ impl<'a> FnCx<'a> {
                     }
                     self.loop_floors.push(repeated_floor);
                     let update_result = match update {
-                        Some(u) => self.stmt(u).map(|u| vec![u]),
+                        Some(u) => {
+                            let hit = self.cov_stmt(u);
+                            self.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                        }
                         None => Ok(Vec::new()),
                     };
                     self.loop_floors.pop();
@@ -6831,7 +6967,10 @@ impl<'a> FnCx<'a> {
                     Stmt::Bind { .. } | Stmt::Assign { .. } | Stmt::Expr(_) => {}
                     _ => return Err(Diagnostic::new(pos, "E_SYNTAX", "invalid sequence prefix")),
                 }
-                checked.push(self.stmt(step)?);
+                let coverage_hit = self.cov_stmt(step);
+                let typed = self.stmt(step)?;
+                checked.extend(coverage_hit);
+                checked.push(typed);
             }
             let value = self.consume(tail)?;
             // Initial browser admission is scalar and immutable-string only.
@@ -7192,31 +7331,7 @@ impl<'a> FnCx<'a> {
                 }
                 if a.ty == Type::Int && b.ty == Type::Int {
                     if *op == BinOp::Div {
-                        // Same proof boundary as the LLVM bundled frontend.
-                        // Never substitute a terminal Wasm trap for a guest
-                        // ordinary error on an unproven divisor.
-                        // A small closed, effect-free typed expression is
-                        // as safe as a literal when every intermediate
-                        // operation is checked. This does not fold the
-                        // executable expression or grant dynamic division.
-                        let safe = match proven_closed_i64(&b, &mut 64) {
-                            Some(0) => false,
-                            None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
-                            Some(-1) => proven_closed_i64(&a, &mut 64)
-                                .is_some_and(|n| n != i64::MIN),
-                            Some(_) => true,
-                        };
-                        if !safe {
-                            // Both operands have already been checked for
-                            // types, names and ownership. An unreachable arm
-                            // cannot execute this division. Do not emit a
-                            // target trap or relax the live proof boundary.
-                            if self.dead_division_arm {
-                                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
-                            }
-                            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
-                        }
+                        return self.checked_int_division(a, b, pos);
                     }
                 } else {
                     // Java binary numeric promotion: an int operand widens to float.
@@ -8090,32 +8205,61 @@ impl<'a> FnCx<'a> {
             && class.ctor_params.iter().all(|t| scalar(*t))
     }
 
+    /// Truncating i64 division, shared by int `/` and `Integer.div_trunc`.
+    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
+    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A small closed, effect-free typed expression is as safe as a literal
+    /// when every intermediate operation is checked. This does not fold the
+    /// executable expression or grant dynamic division.
+    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+        let safe = match proven_closed_i64(&b, &mut 64) {
+            Some(0) => false,
+            None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
+            Some(-1) => proven_closed_i64(&a, &mut 64).is_some_and(|n| n != i64::MIN),
+            Some(_) => true,
+        };
+        if !safe {
+            // Both operands have already been checked for types, names and
+            // ownership. An unreachable arm cannot execute this division. Do
+            // not emit a target trap or relax the live proof boundary.
+            if self.dead_division_arm {
+                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+            }
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+        }
+        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+    }
+
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         // The sealed named integer operations are not infix operators or
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
-        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod") {
+        if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod" | "div_trunc") {
             if self.lookup("Integer").is_some() || self.cleanup_io_shadow[2]
                 || self.catch_views.iter().any(|(binder, _)| binder == "Integer")
                 || self.g.names.contains_key("Integer") || self.g.class("Integer").is_some()
                 || self.g.actor("Integer").is_some() || self.g.enum_("Integer").is_some()
                 || self.g.type_names.iter().any(|(n, _)| n == "Integer")
                 || self.g.suspending.iter().any(|(n, _)| n == "Integer") {
-                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer remainder intrinsic is shadowed"));
+                return Err(Diagnostic::new(pos, "E_INTEGER_SHADOW", "Integer intrinsic is shadowed"));
             }
             if matches!(self.owner, Owner::FieldInit { .. }) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named remainder in a field initializer"));
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "named integer operation in a field initializer"));
             }
             self.arity(name, 2, args.len(), pos)?;
             let left = self.value(&args[0])?;
             if left.ty != Type::Int {
-                return Err(type_err(args[0].pos, "Integer.rem/mod requires exact int operands"));
+                return Err(type_err(args[0].pos, format!("Integer.{name} requires exact int operands")));
             }
             let right = self.value(&args[1])?;
             if right.ty != Type::Int {
-                return Err(type_err(args[1].pos, "Integer.rem/mod requires exact int operands"));
+                return Err(type_err(args[1].pos, format!("Integer.{name} requires exact int operands")));
             }
             if let Some(tr) = self.trace.as_mut() {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
+            }
+            if name == "div_trunc" {
+                return self.checked_int_division(left, right, pos);
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
@@ -9239,6 +9383,7 @@ impl FnCx<'_> {
         };
         // A match is indexed as one guard on its subject (arms are a gap).
         let match_guard = if let Stmt::Match { subject, pos, .. } = s {
+            self.guard_seq += 1;
             let (reads, _) = self.ix_slots(subject);
             self.ix.as_mut().map(|ix| {
                 ix.gap("match arms are guarded by the subject only");
@@ -9317,6 +9462,7 @@ impl FnCx<'_> {
 impl FnCx<'_> {
     /// Enter a guarded region (no-op unless indexing).
     fn ix_guard(&mut self, form: &'static str, cond: Option<&Expr>, pos: Pos, arm: u32, negates: &[u32]) -> Option<u32> {
+        self.guard_seq += 1;
         self.ix.as_ref()?;
         let reads = match cond { Some(c) => self.ix_slots(c).0, None => Vec::new() };
         let pos = cond.map(|c| c.pos).unwrap_or(pos);
@@ -9325,5 +9471,41 @@ impl FnCx<'_> {
 
     fn ix_unguard(&mut self, g: Option<u32>) {
         if g.is_some() { if let Some(ix) = self.ix.as_mut() { ix.pop_guard(); } }
+    }
+}
+
+impl FnCx<'_> {
+    /// Saturating coverage counter increment for a new (or re-checked) site;
+    /// `None` unless `--coverage` is active for this body.
+    fn cov_hit(&mut self, kind: &'static str, detail: &str, pos: Pos) -> Option<TStmt> {
+        self.cov_hit_at(kind, detail, pos, None, None)
+    }
+
+    /// Probe for the statement about to be checked, keyed like its index
+    /// site. Every caller of `stmt` must insert it before that statement.
+    fn cov_stmt(&mut self, stmt: &Stmt) -> Option<TStmt> {
+        self.cov_fn.as_ref()?;
+        let pos = crate::index_export::stmt_pos(stmt).filter(|p| p.line != 0)?;
+        let kind = if matches!(stmt, Stmt::Throw(..) | Stmt::Raise(..)) { "error" } else { "region" };
+        let ordinal = Some(self.cov_next_statement);
+        self.cov_hit_at(kind, "", pos, ordinal, None)
+    }
+
+    /// Branch-arm probe keyed by that arm's own guard (`<fn>/g<n>`).
+    fn cov_branch(&mut self, detail: &str, pos: Pos, guard: u32) -> Option<TStmt> {
+        self.cov_hit_at("branch", detail, pos, None, Some(guard))
+    }
+
+    fn cov_hit_at(&mut self, kind: &'static str, detail: &str, pos: Pos, statement: Option<usize>, guard: Option<u32>) -> Option<TStmt> {
+        let (index, f) = self.cov_fn.as_ref()?;
+        let event = self.cov_next_event;
+        self.cov_next_event += 1;
+        let g = crate::coverage_export::site(*index, f, event, statement, guard, kind, detail, pos)?;
+        let get = || TE { e: TExpr::GlobalGet(g), ty: Type::Int };
+        let max = TE { e: TExpr::I64(crate::coverage_export::MAX), ty: Type::Int };
+        let one = TE { e: TExpr::I64(1), ty: Type::Int };
+        let below = TE { e: TExpr::Bin(BinOp::Lt, Box::new(get()), Box::new(max)), ty: Type::Bool };
+        let inc = TE { e: TExpr::Bin(BinOp::Add, Box::new(get()), Box::new(one)), ty: Type::Int };
+        Some(TStmt::GlobalSet(g, TE { e: TExpr::Ternary(Box::new(below), Box::new(inc), Box::new(get())), ty: Type::Int }))
     }
 }

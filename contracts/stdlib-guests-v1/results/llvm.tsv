@@ -103,7 +103,7 @@ std/net/http3_frames	pass		ebf2e915bc602f49	a61457bc7e62a607
 std/net/http_policy	pass		cb997c948bcba497	7ab87e9626373092
 std/net/quic_varint	pass		656354551b1984ad	ce1bdb5e69ef7982
 std/net/udp	pass		752c195823018a5b	2ee73c748122a3c0
-std/net/udp_stream_budget	rejected	oreslang-llvmc: E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default at byte 734 [file: main.atto]	6f1f4fe3d3d1c445	2e001d91489d5ef5
+std/net/udp_stream_budget	rejected	oreslang-llvmc: E_CONSTRUCTOR_FIELD_INIT: requires a blank scalar int field or a mutable scalar int literal default at byte 734 [file: main.atto]	6f1f4fe3d3d1c445	e6ff510e83d19b77
 std/path_posix	pass		1a6f95df7c56a21e	e4d841031b53d08a
 std/path_windows	pass		f4d4d8b296a2bc61	031b38c41bcfe215
 std/policy/io	rejected	oreslang-llvmc: expected 'int' at byte 1247 [file: main.atto]	3188af54aab0fad6	3548284f6b8e3205

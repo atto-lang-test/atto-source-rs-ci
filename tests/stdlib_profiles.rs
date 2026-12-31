@@ -772,18 +772,27 @@ fn guest_fixtures_call_every_public_function() {
     let guests = root.join("tests/fixtures/guests");
     let mut files = BTreeSet::new();
     stdlib_files(&guests, &guests, &mut files);
+    let stdlib = root.join("stdlib");
+    let mut units = BTreeSet::new();
+    stdlib_files(&stdlib, &stdlib, &mut units);
     for file in files {
         // <name>.atto, or <layer>/<name>.atto when two layers share a name.
+        // A unit may sit in a folder below its layer, such as std/incremental.
         let path = guests.join(&file);
         let named = Path::new(&file).with_extension("");
         let guest = fs::read_to_string(&path).expect("guest source");
         let sources: Vec<String> = if layers.iter().any(|layer| named.starts_with(layer)) {
             fs::read_to_string(root.join("stdlib").join(&named).with_extension("atto")).into_iter().collect()
         } else {
-            layers
-                .iter()
-                .filter_map(|layer| fs::read_to_string(root.join("stdlib").join(layer).join(&named).with_extension("atto")).ok())
-                .collect()
+            let named_alike = |unit: &&String| {
+                Path::new(unit.as_str()).file_name() == path.file_name()
+                    && layers.iter().any(|layer| Path::new(unit.as_str()).starts_with(layer))
+            };
+            let alike: Vec<&String> = units.iter().filter(named_alike).collect();
+            // A unit directly in its layer goes before one in a folder below it.
+            let direct: Vec<&String> = alike.iter().copied().filter(|unit| Path::new(unit.as_str()).components().count() == 2).collect();
+            let chosen = if direct.is_empty() { alike } else { direct };
+            chosen.iter().filter_map(|unit| fs::read_to_string(stdlib.join(unit)).ok()).collect()
         };
         assert_eq!(sources.len(), 1, "{}: a guest names exactly one shared unit", named.display());
         let unit = path.file_stem().and_then(|s| s.to_str()).expect("unit name").to_string();

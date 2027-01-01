@@ -6,6 +6,7 @@
 //! import cycles, conflicting local bindings and untrusted re-exports before Wasm.
 use crate::borrow_export::{self, LinkedOrigins, SourceOrigin};
 use crate::diag::{Diagnostic, Pos};
+use crate::import_v2::Kind;
 use crate::lexer::{self, Tok, Token};
 use crate::{module_lower, package_graph, parser, visibility_lower};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,8 @@ const MAX_UNITS: usize = 64;
 const MAX_IMPORTS: usize = 32;
 const BUILTIN_ALLOC_PREFIX: &str = "__atto_builtin/alloc/";
 const BUILTIN_ALIGNED_PATH: &str = "__atto_builtin/alloc/aligned.atto";
+/// Prefix of every linked module identity; source cannot spell it.
+pub(crate) const MODULE_ID: &str = "__atto_q_";
 const MANIFEST_BINDING_PREFIX: &str = "__atto_manifest_import_";
 
 #[derive(Clone, Copy, Debug)]
@@ -41,15 +44,22 @@ struct Import {
 }
 
 #[derive(Clone)]
+struct ExtensionImport { path: String, export: String, local: String, pos: Pos }
+
+#[derive(Clone)]
 struct Header {
     /// Declared namespace, or the folder-derived default when undeclared.
     namespace: Option<String>,
     /// True only for an explicit `use [default] namespace` header.
     explicit_namespace: bool,
     imports: Vec<Import>,
-    /// Typed fnc/class selections: (provider path, export, is_class, pos).
+    /// Typed selections: (provider path, export, kind, pos).
     /// Checked against the provider's real declarations even when unused.
-    selected: Vec<(String, String, bool, Pos)>,
+    selected: Vec<(String, String, Kind, Pos)>,
+    /// `import extension` bindings. They never enter the binding table.
+    extensions: Vec<ExtensionImport>,
+    /// Names from the older `import fnc { a }` form: (provider path, name, pos).
+    braced: Vec<(String, String, Pos)>,
     body: String,
 }
 
@@ -276,10 +286,11 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         spans.push(span(source, &raw, 0, raw_semi)?);
         i = at + 1;
     }
+    let mut braced_names: Vec<(String, String, Pos)> = Vec::new();
     let mut fnc_bindings: Vec<(Vec<String>, String)> = Vec::new();
     // Typed v2 selections (atto-spec static-imports-v2 §2/§2.1) that bind a
     // member of a file's namespace view: (path, kind, export, local, pos).
-    let mut member_bindings: Vec<(String, crate::import_v2::Kind, String, String, Pos)> = Vec::new();
+    let mut member_bindings: Vec<(String, Kind, String, String, Pos)> = Vec::new();
     while word(&t, i, "import") {
         let pos = t[i].pos;
         // Spec v2 typed, homogeneous-list, aliased and mixed forms, e.g.
@@ -297,13 +308,14 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         let kind_led = ((word(&t, i + 1, "fnc") || word(&t, i + 1, "class"))
                 && !matches!(t.get(i + 2).map(|x| &x.tok), Some(Tok::Ident(s)) if s == "from" || s == "as"))
             || (["module", "namespace"].iter().any(|k| word(&t, i + 1, k))
-                && crate::import_v2::is_mixed(&t, i + 1));
+                && crate::import_v2::is_mixed(&t, i + 1))
+            || crate::import_v2::extension_kind(&t, i + 1);
         let shorthand = matches!(t.get(i + 1).map(|x| &x.tok), Some(Tok::Ident(s))
                 if !matches!(s.as_str(), "fnc" | "class" | "module" | "namespace" | "pkg" | "const"
                     | "actor" | "enum" | "type" | "trait" | "interface"))
             && (word(&t, i + 2, "from") || (word(&t, i + 2, "as") && word(&t, i + 4, "from")));
         if !braced_fnc && (delimited || kind_led || shorthand) {
-            use crate::import_v2::{Kind, Source};
+            use crate::import_v2::Source;
             let (parsed, end) = if shorthand {
                 let mut sel = vec![ident(&t, i + 1)?];
                 let alias = word(&t, i + 2, "as");
@@ -344,10 +356,10 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                         imports.push(Import { name: sel.path.clone(), local: sel.binding.clone(), path: path.clone(),
                             pos, namespace: sel.kind == Kind::Namespace, star: false });
                     }
-                    Kind::Fnc | Kind::Class => member_bindings.push(
+                    Kind::Fnc | Kind::Class | Kind::Extension => member_bindings.push(
                         (path.clone(), sel.kind, sel.path.clone(), sel.binding.clone(), pos)),
                     _ => return Err(err(pos, "E_UNSUPPORTED",
-                        "only namespace, module, fnc and class selections are linked in projects")),
+                        "only namespace, module, fnc, class and extension selections are linked in projects")),
                 }
             }
             spans.push(span(source, &t, i, end - 1)?);
@@ -391,6 +403,7 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
             if imports.iter().any(|x: &Import| x.path == path) {
                 return Err(err(pos, "E_DUPLICATE", "duplicate imported module alias or path"));
             }
+            braced_names.extend(fnames.iter().map(|name| (path.clone(), name.clone(), pos)));
             let local = format!("AttoFnImport{}", imports.len());
             imports.push(Import { name: String::new(), local: local.clone(), path, pos,
                 namespace: true, star: true });
@@ -474,12 +487,13 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     }
     let mut members: Vec<MemberBinding> = Vec::new();
     let mut selected = Vec::new();
+    let mut extensions = Vec::new();
     for (path, kind, export, local, pos) in member_bindings {
-        selected.push((path.clone(), export.clone(), kind == crate::import_v2::Kind::Class, pos));
+        selected.push((path.clone(), export.clone(), kind, pos));
         let edge = match imports.iter().find(|x| x.path == path) {
             Some(existing) if existing.namespace => existing.local.clone(),
             Some(_) => return Err(err(pos, "E_UNSUPPORTED",
-                "fnc/class selections cannot be combined with a module import of the same file")),
+                "fnc, class and extension selections cannot be combined with a module import of the same file")),
             None => {
                 if imports.len() >= MAX_IMPORTS {
                     return Err(err(pos, "E_SOURCE_LIMIT", "too many module imports"));
@@ -490,12 +504,16 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
                 hidden
             }
         };
+        if kind == Kind::Extension {
+            extensions.push(ExtensionImport { path, export, local, pos });
+            continue;
+        }
         if members.iter().any(|m| m.local == local)
             || imports.iter().any(|x| x.local == local)
             || fnc_bindings.iter().any(|(names, _)| names.contains(&local)) {
             return Err(err(pos, "E_DUPLICATE", format!("duplicate import binding '{local}'")));
         }
-        members.push(MemberBinding { local, export, edge, class: kind == crate::import_v2::Kind::Class });
+        members.push(MemberBinding { local, export, edge, class: kind == Kind::Class });
     }
     let explicit_namespace = namespace.is_some();
     let mut body = erase(source.to_string(), spans);
@@ -510,14 +528,21 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         explicit_namespace,
         imports,
         selected,
+        extensions,
+        braced: braced_names,
         body,
     })
 }
 
-/// Top-level declarations of a namespace-file body: name -> (is_class, public).
+/// Top-level declarations of a namespace-file body: name -> (kind, public).
 /// Class bodies are skipped so their members never look like file exports.
-fn top_level_declarations(body: &str) -> R<BTreeMap<String, (bool, bool)>> {
-    let t = lexer::lex(body)?;
+fn top_level_declarations(body: &str) -> R<BTreeMap<String, (Kind, bool)>> {
+    let mut tokens = lexer::lex(body)?;
+    crate::extension_methods::lower(&mut tokens)?;
+    declarations(&tokens)
+}
+
+fn declarations(t: &[Token]) -> R<BTreeMap<String, (Kind, bool)>> {
     let mut out = BTreeMap::new();
     let (mut i, mut depth) = (0usize, 0usize);
     while i < t.len() {
@@ -527,29 +552,33 @@ fn top_level_declarations(body: &str) -> R<BTreeMap<String, (bool, bool)>> {
             _ => {}
         }
         if depth == 0 {
-            let public = word(&t, i, "pub");
+            let public = word(t, i, "pub");
             let at = if public { i + 1 } else { i };
-            let class_at = if word(&t, at, "define") && word(&t, at + 1, "class") { Some(at + 2) }
-                else if !public && word(&t, at, "define") && word(&t, at + 1, "pub") && word(&t, at + 2, "class") { Some(at + 3) }
+            let class_at = if word(t, at, "define") && word(t, at + 1, "class") { Some(at + 2) }
+                else if !public && word(t, at, "define") && word(t, at + 1, "pub") && word(t, at + 2, "class") { Some(at + 3) }
                 else { None };
             if let Some(name_at) = class_at {
-                let public = public || word(&t, at + 1, "pub");
+                let public = public || word(t, at + 1, "pub");
                 if let Some(Tok::Ident(name)) = t.get(name_at).map(|x| &x.tok) {
-                    out.insert(name.clone(), (true, public));
+                    out.insert(name.clone(), (Kind::Class, public));
                 }
                 // Skip to the class's own `end` at brace depth zero.
                 let (mut j, mut d) = (name_at + 1, 0usize);
                 while j < t.len() {
                     match t[j].tok { Tok::LBrace => d += 1, Tok::RBrace => d = d.saturating_sub(1), _ => {} }
-                    if d == 0 && word(&t, j, "end") { break; }
+                    if d == 0 && word(t, j, "end") { break; }
                     j += 1;
                 }
                 i = j + 1;
                 continue;
             }
-            if word(&t, at, "fnc") {
+            if word(t, at, "fnc") {
                 if let Some(Tok::Ident(name)) = t.get(at + 1).map(|x| &x.tok) {
-                    out.insert(name.clone(), (false, public));
+                    let (name, kind) = match crate::extension_methods::method_name(name) {
+                        Some(method) => (method, Kind::Extension),
+                        None => (name.as_str(), Kind::Fnc),
+                    };
+                    out.insert(name.to_owned(), (kind, public));
                 }
                 i = at + 2; // never re-read `fnc` as a second, non-public head
                 continue;
@@ -564,15 +593,21 @@ fn top_level_declarations(body: &str) -> R<BTreeMap<String, (bool, bool)>> {
 /// actual declarations: missing, wrong kind and private selections fail even
 /// when the binding is never used.
 fn check_selections(hdr: &Header, files: &BTreeMap<&str, &LinkUnit<'_>>) -> R<()> {
-    for (path, export, class, pos) in &hdr.selected {
+    for (path, name, pos) in &hdr.braced {
+        let Some(dep) = files.get(path.as_str()).filter(|dep| dep.source.contains("extension")) else { continue };
+        if matches!(top_level_declarations(&header(dep.source, path)?.body)?.get(name), Some((Kind::Extension, _))) {
+            return Err(err(*pos, "E_IMPORT_KIND", format!("'{name}' in '{path}' is not a function")));
+        }
+    }
+    for (path, export, wanted, pos) in &hdr.selected {
         let dep = files.get(path.as_str())
             .ok_or_else(|| err(*pos, "E_UNBOUND", format!("missing imported source '{path}'")))?;
         let decls = top_level_declarations(&header(dep.source, path)?.body)?;
-        let what = if *class { "class" } else { "function" };
+        let what = match wanted { Kind::Class => "class", Kind::Extension => "extension method", _ => "function" };
         match decls.get(export) {
             None => return Err(err(*pos, "E_UNBOUND", format!("'{path}' declares no {what} '{export}'"))),
-            Some((is_class, _)) if is_class != class => return Err(err(*pos, "E_IMPORT_KIND",
-                format!("'{export}' in '{path}' is not a {what}"))),
+            Some((kind, _)) if kind != wanted => return Err(err(*pos, "E_IMPORT_KIND",
+                format!("'{export}' in '{path}' is not {} {what}", if *wanted == Kind::Extension { "an" } else { "a" }))),
             Some((_, false)) => return Err(err(*pos, "E_PRIVATE",
                 format!("{what} '{export}' in '{path}' is not public"))),
             Some(_) => {}
@@ -600,7 +635,8 @@ fn qualify_member_imports(body: &str, bindings: &[MemberBinding]) -> R<String> {
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(name) = &token.tok else { continue };
         let Some(b) = bindings.iter().find(|b| &b.local == name) else { continue };
-        if i > 0 && tokens[i - 1].tok == Tok::Dot { continue; }
+        // Extension names have their own table.
+        if i > 0 && tokens[i - 1].tok == Tok::Dot || crate::extension_methods::is_header_name(&tokens, i) { continue; }
         // `let P p = ...` uses P as a type; `let P = ...` / `let P: T` binds it.
         let binder = i > 0 && ["let", "val", "var"].iter().any(|w| word(&tokens, i - 1, w))
             && !matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
@@ -648,7 +684,8 @@ fn qualify_function_imports(body: &str, bindings: &[(Vec<String>, String)]) -> R
                 format!("local function '{name}' conflicts with an imported function")));
         }
         let call = tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::LParen)
-            && (i == 0 || tokens[i - 1].tok != Tok::Dot);
+            && (i == 0 || tokens[i - 1].tok != Tok::Dot)
+            && !crate::extension_methods::is_header_name(&tokens, i);
         if call {
             edits.push((byte_at(body, token.pos)?, format!("{local}.")));
         }
@@ -865,9 +902,77 @@ pub(crate) fn resolve_manifest_imports(source: &str, file: &str,
     Ok(result)
 }
 
+/// Only a file owns extensions: classes and modules do not.
+fn check_extension_scope(hdr: &Header) -> R<()> {
+    let mut tokens = unit_memo::lex_body(&hdr.body)?;
+    let headers = crate::extension_methods::lower(&mut tokens)?;
+    if headers.is_empty() { return Ok(()); }
+    // Flattening renames every member of a module, so a generated name that
+    // is still a top-level function belongs to the file itself.
+    let tokens = module_lower::lower(tokens)?;
+    let declared = declared_extensions(&tokens);
+    match headers.into_iter().find(|(name, _)| !declared.contains_key(name)) {
+        Some((_, pos)) => Err(err(pos, "E_SCOPE", "extension methods must be declared at file level")),
+        None => Ok(()),
+    }
+}
+
+/// Generated extension names declared outside any class -> public.
+fn declared_extensions(t: &[Token]) -> BTreeMap<String, bool> {
+    let mut out = BTreeMap::new();
+    let (mut depth, mut class) = (0usize, false);
+    for (i, token) in t.iter().enumerate() {
+        match &token.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth = depth.saturating_sub(1),
+            Tok::Ident(s) if depth == 0 => match s.as_str() {
+                "class" => class = true,
+                "end" => class = false,
+                "fnc" if !class => if let Some(Tok::Ident(name)) = t.get(i + 1).map(|t| &t.tok) {
+                    if crate::extension_methods::is_generated(name) {
+                        out.insert(name.clone(), i > 0 && word(t, i - 1, "pub"));
+                    }
+                },
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One file of the linked program, for resolving `import extension`.
+struct ExtensionScope { path: String, header: Header, declared: BTreeMap<String, bool> }
+
+/// Names a file's linked text declares as extensions, with final identities.
+fn linked_extensions(piece: &str) -> R<BTreeMap<String, bool>> {
+    if !piece.contains("extension") { return Ok(BTreeMap::new()); }
+    let mut tokens = lexer::lex(piece)?;
+    crate::extension_methods::lower(&mut tokens)?;
+    Ok(declared_extensions(&tokens))
+}
+
+/// Records that tell the checker which extensions each file named.
+fn extension_activations(scopes: &[ExtensionScope], identities: &BTreeMap<&str, String>) -> R<Vec<Token>> {
+    let mut out = Vec::new();
+    for file in scopes {
+        let scope = identities.get(file.path.as_str()).map_or("", String::as_str);
+        let mut active = crate::extension_methods::declared(file.declared.keys());
+        for import in &file.header.extensions {
+            let provider = scopes.iter().find(|s| s.path == import.path)
+                .ok_or_else(|| err(import.pos, "E_INTERNAL", "validated extension import has no linked provider"))?;
+            out.extend(crate::extension_methods::activate(scope, &identities[import.path.as_str()],
+                &provider.declared, &[(import.export.clone(), import.local.clone())], &mut active, import.pos)?);
+        }
+    }
+    Ok(out)
+}
+
 /// A file's body tokens, with its declared and imported module names joined.
 fn body_tokens(hdr: &Header) -> R<Vec<Token>> {
-    crate::module_names::join(unit_memo::lex_body(&hdr.body)?, hdr.imports.iter().map(|i| i.local.as_str()))
+    let mut tokens = crate::module_names::join(unit_memo::lex_body(&hdr.body)?, hdr.imports.iter().map(|i| i.local.as_str()))?;
+    crate::extension_methods::lower(&mut tokens)?;
+    Ok(tokens)
 }
 
 fn check_import_visibility(imp: &Import, public: bool, provider: &str, entry_package: &str) -> R<()> {
@@ -1057,6 +1162,7 @@ fn visit<'a>(
     states.insert(path, 1);
     let hdr = header_bound(unit.source, path, files).map_err(|d| d.in_file(path))?;
     check_selections(&hdr, files).map_err(|d| d.in_file(path))?;
+    check_extension_scope(&hdr).map_err(|d| d.in_file(path))?;
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
@@ -1139,7 +1245,7 @@ fn preflight_file_authority(
     }
     for (i, token) in tokens.iter().enumerate() {
         let Tok::Ident(ref name) = token.tok else { continue };
-        if name.starts_with("__atto_q_") {
+        if name.starts_with(MODULE_ID) {
             return Err(err(
                 token.pos,
                 "E_RESERVED",
@@ -1455,14 +1561,22 @@ fn compile_linked_impl(
         pieces.push(piece);
         Ok(())
     };
+    let mut scopes = Vec::new();
     for (index, (path, data)) in ordered.into_iter().enumerate() {
         let unit = files
             .get(path.as_str())
             .ok_or_else(|| err(Pos::default(), "E_UNBOUND", "linked unit vanished"))?;
-        let map = file_aliases(&path, &header_bound(unit.source, path.as_str(), &files)?)?;
-        push_piece(qualify_bound_modules(&data, &map)?, unit, index + 2)?;
+        let file_header = header_bound(unit.source, path.as_str(), &files)?;
+        let map = file_aliases(&path, &file_header)?;
+        let piece = qualify_bound_modules(&data, &map)?;
+        scopes.push(ExtensionScope { path, header: file_header, declared: linked_extensions(&piece)? });
+        push_piece(piece, unit, index + 2)?;
     }
-    push_piece(qualify_bound_modules(&hdr.body, &file_aliases(entry_path, &hdr)?)?, root, 1)?;
+    let piece = qualify_bound_modules(&hdr.body, &file_aliases(entry_path, &hdr)?)?;
+    scopes.push(ExtensionScope { path: entry_path.to_owned(), header: hdr.clone(), declared: linked_extensions(&piece)? });
+    push_piece(piece, root, 1)?;
+    let activations = extension_activations(&scopes, &identities)?;
+    let uses_extensions = scopes.iter().any(|s| !s.declared.is_empty());
     let linked = pieces.join("\n");
     if linked.len() > crate::SOURCE_CAP {
         return Err(err(
@@ -1476,8 +1590,12 @@ fn compile_linked_impl(
         crate::library::expand(&linked).and_then(|expanded| {
             // The segment map is valid only for the linked source itself.
             if expanded != linked { origins.clear(); }
-            borrow_export::with_linked_origins(origins, || crate::compile_inner(&expanded, None))
+            borrow_export::with_linked_origins(origins, || if uses_extensions {
+                compile_with_extensions(&expanded, activations)
+            } else { crate::compile_inner(&expanded, None) })
         })
+    } else if uses_extensions {
+        crate::library::expand(&linked).and_then(|expanded| compile_with_extensions(&expanded, activations))
     } else { crate::compile(&linked) };
     compiled.map_err(|mut diagnostic| {
         original_place(&mut diagnostic, &linked, &places);
@@ -1519,6 +1637,16 @@ fn same_token(linked: &str, col: u32, original: &str) -> u32 {
     };
     let before = found[..at].iter().filter(|(_, word)| *word == found[at].1).count();
     words(original).into_iter().filter(|(_, word)| *word == found[at].1).nth(before).map_or_else(first, |(c, _)| c)
+}
+
+/// Generated extension names and activation records exist only as tokens.
+fn compile_with_extensions(linked: &str, activations: Vec<Token>) -> R<Vec<u8>> {
+    let mut tokens = lexer::lex(linked)?;
+    // Each file already proved that its extensions are file-level.
+    crate::extension_methods::lower(&mut tokens)?;
+    let eof = tokens.iter().rposition(|t| t.tok == Tok::Eof).unwrap_or(tokens.len());
+    tokens.splice(eof..eof, activations);
+    crate::compile_prelexed(tokens, None)
 }
 
 /// Rewrite flattened `__atto_internal_module_<n>_<owner>_<m>_<member>` names

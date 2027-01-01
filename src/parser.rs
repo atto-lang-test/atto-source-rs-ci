@@ -823,6 +823,16 @@ fn guard_has_invalid_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Whether evaluating this index a second time changes nothing.
+fn reads_twice(index: &Expr) -> bool {
+    match &index.kind {
+        ExprKind::Int(_) | ExprKind::Var(_) => true,
+        ExprKind::Unary(_, a) | ExprKind::Member(a, _) => reads_twice(a),
+        ExprKind::Binary(_, a, b) => reads_twice(a) && reads_twice(b),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
         Self::with_version(toks, LanguageVersion::Legacy)
@@ -5404,6 +5414,15 @@ impl Parser {
                                 },
                                 pos,
                             }),
+                        ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Var(_)) && reads_twice(&index) => {
+                            let old = Expr { kind: ExprKind::Index(base.clone(), index.clone()), pos };
+                            let sum = Expr { kind: ExprKind::Binary(BinOp::Add, Box::new(old), Box::new(value)), pos: at };
+                            Ok(Stmt::Expr(Expr {
+                                kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, sum]), pos,
+                            }))
+                        }
+                        ExprKind::Index(..) => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
+                            "'+=' on an element needs a named array and an index without calls; put the index in a local first")),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
                             "compound '+=' currently requires a mutable local variable or a field of 'self'")),
                     };

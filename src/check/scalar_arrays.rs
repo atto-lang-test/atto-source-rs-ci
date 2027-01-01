@@ -26,8 +26,8 @@ fn store(array: u32, index: u32, value: TE) -> TStmt {
     TStmt::Expr(TE { e: TExpr::ArrayCell { array, index, store: Some(Box::new(value)) }, ty: Type::Void })
 }
 /// Address of new cells that start with the elements of `from`.
-fn storage(from: u32, cells: TE, tmp: u32) -> TE {
-    TE { e: TExpr::ArrayStorage { from, cells: Box::new(cells), tmp }, ty: Type::Int }
+fn storage(from: u32, cells: TE, tmp: u32, grow: bool) -> TE {
+    TE { e: TExpr::ArrayStorage { from, cells: Box::new(cells), tmp, grow }, ty: Type::Int }
 }
 
 /// The array types that the literals of a program may need, as
@@ -41,15 +41,14 @@ pub(super) fn literal_types(p: &Program) -> u8 {
             && matches!(args.as_slice(), [Expr { kind: ExprKind::Array(_), .. }]) => args.clear(),
         ExprKind::Array(items) => {
             let bit = |element| scalar_array::class_of(element).expect("element type").1;
-            types |= if items.iter().any(|i| matches!(i.kind, ExprKind::Float(_))) { bit("float") } else {
-                match items.first().map(|i| &i.kind) {
-                    Some(ExprKind::Int(_)) => bit("int"),
-                    Some(ExprKind::Bool(_)) => bit("bool"),
-                    Some(ExprKind::Str(_)) => bit("string"),
-                    // Its declared type is named in the source.
-                    None => 0,
-                    Some(_) => scalar_array::ALL,
-                }
+            types |= match items.first().map(|i| &i.kind) {
+                Some(ExprKind::Int(_)) => bit("int"),
+                Some(ExprKind::Float(_)) => bit("float"),
+                Some(ExprKind::Bool(_)) => bit("bool"),
+                Some(ExprKind::Str(_)) => bit("string"),
+                // Its declared type is named in the source.
+                None => 0,
+                Some(_) => scalar_array::ALL,
             };
         }
         _ => {}
@@ -91,7 +90,7 @@ pub(super) fn method(class: &str, me: Type, m: &MethodInfo) -> TFunc {
                     Box::new(int(FIRST_CAPACITY)),
                     Box::new(bin(BinOp::Mul, capacity(), int(2), Type::Int)),
                 ), ty: Type::Int }),
-                set_field(&array, DATA, storage(0, local(room, Type::Int), tmp)),
+                set_field(&array, DATA, storage(0, local(room, Type::Int), tmp, true)),
                 set_field(&array, CAPACITY, local(room, Type::Int)),
             ];
             (vec![Type::Int, Type::Int, me], vec![
@@ -116,7 +115,7 @@ pub(super) fn copier(class: &str, name: &str, me: Type) -> TFunc {
         params: vec![me], ret: me, locals: vec![me, me],
         body: vec![
             TStmt::Set(1, TE { e: TExpr::Alloc(3 * FIELD_BYTES), ty: me }),
-            set_field(&made, DATA, storage(0, field(&source, SIZE), 2)),
+            set_field(&made, DATA, storage(0, field(&source, SIZE), 2, false)),
             set_field(&made, CAPACITY, field(&source, SIZE)),
             set_field(&made, SIZE, field(&source, SIZE)),
             TStmt::Return(Some(made)),
@@ -168,16 +167,10 @@ impl FnCx<'_> {
     pub(super) fn array_literal(&mut self, items: &[Expr], want: Option<Type>, pos: Pos) -> R<TE> {
         let mut values = Vec::with_capacity(items.len());
         let mut element = want.and_then(|ty| is_array(self.g, ty));
-        if element.is_none() && items.iter().any(|item| matches!(item.kind, ExprKind::Float(_))) {
-            element = Some(Type::Float);
-        }
         for item in items {
             self.type_name_is_no_value(item)?;
-            let mut v = self.consume(item)?;
+            let v = self.consume(item)?;
             let element = *element.get_or_insert(v.ty);
-            if element == Type::Float && v.ty == Type::Int {
-                v = TE { e: TExpr::IntToFloat(Box::new(v)), ty: Type::Float };
-            }
             if v.ty != element {
                 return Err(type_err(item.pos, format!(
                     "this array holds {} values, found {}", self.tn(element), self.tn(v.ty))));
@@ -200,7 +193,7 @@ impl FnCx<'_> {
         let add = self.g.classes[c as usize].methods.iter().find(|m| m.name == "add").expect("array method").idx;
         let mut steps = vec![
             TStmt::Set(slot, new),
-            set_field(&array, DATA, storage(slot, int(count), tmp)),
+            set_field(&array, DATA, storage(slot, int(count), tmp, false)),
             set_field(&array, CAPACITY, int(count)),
         ];
         steps.extend(values.into_iter().map(|v| TStmt::Expr(TE {

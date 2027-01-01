@@ -1623,7 +1623,9 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let (layout_program, source_tokens) = match collection_layout_guest::try_lower(&source_tokens) {
         Ok(Some(program)) => (Some(program), source_tokens),
         Ok(None) => (None, source_tokens),
-        Err(_) if scalar_array::only_scalar(&source_tokens) => (None, source_tokens),
+        // The bounded profile proves some indexes wrong before the program runs.
+        Err(bounded) if bounded.code != "E_LAYOUT_BOUNDS" && scalar_array::only_scalar(&source_tokens) =>
+            (None, source_tokens),
         Err(bounded) => match layout_array_lower::lower(&source_tokens) {
             Ok(Some(lowered)) => (None, lowered),
             Err(general) if (general.pos.line, general.pos.col) > (bounded.pos.line, bounded.pos.col) =>
@@ -1682,12 +1684,15 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         // In particular, let (a: Array<int>, b) must fail as an unsupported
         // tuple-element type, not a misleading generic E_SYNTAX.
         let _ = tuple_binding_admission::inspect(&source_tokens)?;
-        let mut parser = parser::Parser::with_version(source_tokens.clone(), version);
-        let parsed = parser.parse_program()?;
-        if !parsed.array_types.is_empty() {
-            let _ = check::check(&parsed)?;
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-                "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
+        // Arrays of plain values continue on the ordinary path, which also
+        // joins the modules of a program.
+        if !scalar_array::only_scalar(&source_tokens) {
+            let parsed = parser::Parser::with_version(source_tokens.clone(), version).parse_program()?;
+            if !parsed.array_types.is_empty() {
+                let _ = check::check(&parsed)?;
+                return Err(Diagnostic::new(Pos { line: 1, col: 1 },
+                    "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
+            }
         }
     }
     // A nominal struct is a value; never accidentally dispatch a new

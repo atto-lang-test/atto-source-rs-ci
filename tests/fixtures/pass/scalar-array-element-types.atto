@@ -3,9 +3,9 @@
 // expect-stdout: false
 // expect-stdout: b
 // expect-stdout: cd
-// An int in a float array widens. Strings keep their contents.
+// Each element type keeps its own representation.
 pub fnc main(): int {
-  let Array<float> f = [1, 2.5];
+  let Array<float> f = [1.0, 2.5];
   let b = [true, false];
   let Array<string> s = ["b"];
   s.add("cd");

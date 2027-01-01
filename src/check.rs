@@ -296,8 +296,10 @@ pub enum TExpr {
     /// is outside the array. With `store`, writes the element instead.
     ArrayCell { array: u32, index: u32, store: Option<Box<TE>> },
     /// Address of `cells` new cells that start with the elements of `from`, a
-    /// `scalar_array` object in a local. `tmp` is an i32 scratch local.
-    ArrayStorage { from: u32, cells: Box<TE>, tmp: u32 },
+    /// `scalar_array` object in a local. `tmp` is an i32 scratch local. With
+    /// `grow`, `from` gives up its own cells, which stay in place when nothing
+    /// was allocated after them.
+    ArrayStorage { from: u32, cells: Box<TE>, tmp: u32, grow: bool },
     /// ordinary class field read
     FieldGet {
         obj: Box<TE>,
@@ -5226,7 +5228,11 @@ impl<'a> FnCx<'a> {
                 } else {
                     None
                 };
-                let permissions = BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_)));
+                let permissions = match kind {
+                    // `val` is `const mut`: a fixed name, and contents that may change.
+                    BindKind::Val if scalar_arrays::is_array(self.g, v.ty).is_some() => BindingPermissions::receiver(true),
+                    _ => BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_))),
+                };
                 let slot = self.declare_local(name, v.ty, permissions, *pos, true)?;
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
@@ -9017,7 +9023,7 @@ impl<'a> FnCx<'a> {
             });
             if !exclusive {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
-                    "cannot change this array through this name; declare the array with let"
+                    "cannot change this array through this name; declare the array with let or val"
                 } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }

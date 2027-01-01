@@ -181,9 +181,6 @@ impl Scan<'_> {
     }
 }
 
-/// A unit's module name, if it has one, and its exports with their positions.
-type Declarations = (Option<String>, Vec<(Function, Pos)>);
-
 /// Read every declaration of the unit. Public functions become exports,
 /// private functions are skipped, and any other declaration is an error.
 fn declarations(toks: &[Token]) -> R<Declarations> {

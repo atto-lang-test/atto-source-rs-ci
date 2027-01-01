@@ -2,6 +2,19 @@
 
 # atto-source.rs: AttoLang Rust compiler
 
+## Guest execution requirements
+
+[Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
+
+JIT may only optimize existing compiled paths or instrument authorized side effects such as logs and traces. Sealed images forbid both forms of JIT. Test the same artifact with JIT disabled first. Compare results, errors, application effects and cleanup after enabling and removing optional probes. Qualify guest and process zero-GC separately.
+
+**Dependency linkage and call dispatch are independent.** Static linkage includes a dependency in the image. Dynamic linkage binds an authenticated, ABI-compatible precompiled module before its initializers run. Either can use a fixed call target or select among admitted compiled targets at runtime. For example, a shared library can export one fixed function, and a static executable can use a vtable. Mixed linkage chooses per dependency. Sealed builds require static guest linkage but still permit closed dynamic dispatch. Neither choice authorizes runtime compilation or live rebinding. Only actors may upgrade under the separate generation protocol. See [package linkage](https://github.com/atto-lang/atto-spec/blob/main/language/package-linkage-profiles-v1.md).
+
+Wasm emission is a build stage. Bind the emitted module to an offline-precompiled image and exercise it in a compiler-free host. Browser execution alone cannot establish full AOT.
+
+
+## Collection indexing, slicing and spread (syntax-only candidate)
+
 ## WebAssembly architecture and repository relationships
 
 AttoLang uses **one shared Rust compiler for WebAssembly and multiple execution hosts**, not a separate compiler for each JavaScript engine.
@@ -209,6 +222,11 @@ See [atto-spec PR #98](https://github.com/atto-lang/atto-spec/pull/98) for the t
 The browser compiler admits `declare class Name;` followed by exactly one local concrete `define class Name as ... end`; an out-of-line `constructor (Name)(args): self { ... }` is lowered into that class's existing checked constructor path. Existing **immutable class** `mtd` receiver methods remain executable only within their restricted supported subset. The new code has **not** yet received executed exact-head compiler/guest CI evidence, so it remains a draft implementation.
 
 Protected `define state on class` is recognized as a bounded nominal attachment but fails closed with `E_UNSUPPORTED`, because no per-instance guard runtime has been proven for this construct. Struct receiver methods/custom constructors are also rejected before the scalar-shape preview could represent them as identity-bearing classes. `declare struct` is a nominal forward marker, not an executable value layout. Actor constructors remain forbidden; this change does not introduce synchronous `ActorRef` method dispatch. No Java/LLVM/.NET/Forge parity is claimed.
+## Collection indexing, slicing and spread (syntax-only candidate)
+
+The parser now recognizes `arr[index]`, `arr[start:end]`, `arr[::step]`, `arr[::-1]` and contextual `...` expansion inside array/list literals and call argument lists. It produces separate AST nodes and specific malformed-slice errors; literal zero strides are rejected. **The browser checker still returns `E_UNSUPPORTED` for collection indexing, slicing and spread**, and array literals themselves remain unlowered on this main-derived branch. Do not treat a parsing test as a guest execution test or a claim of cross-backend parity. See `atto-lang/atto-spec/language/collection-slice-spread-v1.md` for the candidate contract and conformance repository for planned vectors. The open array implementation PRs #111 and #112 require separate reconciliation.
+
+A Rust compiler from `.atto` source to WebAssembly. It is built for `wasm32-unknown-unknown`, so the [atto-playground](https://github.com/atto-lang/atto-playground) compiles and runs programs entirely in the browser. No server sees user source.
 
 ## Namespace and out-of-line receiver syntax (parse-only)
 
@@ -435,7 +453,7 @@ pinned separately and has not been replaced or relabeled by this change.
 The compiler does not define any syntax of its own:
 
 - **Syntax** follows the current AttoLang language specification and checked-in parser grammar. That includes binding forms, the `const mut` / `let mut` referent qualifier, statement terminators with implicit newline termination, condition `,` / `|`, and arity overloading.
-- **`int`** is a signed 64-bit integer with checked arithmetic. Overflow is a panic, never a silent wrap. This matches the LLVM backend's trap and spec chapter 17 (TARGET, decided).
+- **`int`** is a signed 64-bit integer with checked arithmetic. Overflow, a zero divisor and a shift count outside 0..63 are ordinary errors that `catch`, `trap` and `recover` can handle, never a silent wrap (atto-spec `decisions/2026-12-22-arithmetic.md`). If nothing handles one, the module traps with its `panic_code`.
 - **Spec:** normative language decisions are maintained in the current [atto-spec](https://github.com/atto-lang/atto-spec), including versioned feature contracts. The table here reports only this compiler profile, not a frozen cross-backend specification.
 
 ## Admitted subset
@@ -454,7 +472,7 @@ The compiler does not define any syntax of its own:
 | Match | legacy `match [first] x  P -> { } … end` with `else`, and canonical `match x over on P -> { } … end` / `do match x over …` / `over { on P { } }`. Patterns: `_`, int and bool literals, a lower-case binding, `Enum.Variant` (LLVM design spelling); `when` guards on literals and `_`, evaluated only after the pattern matched. Unreachable arms and non-exhaustive matches are `E_MATCH`; a match whose arms all return is a definite return |
 | Output | `stdio.print(x)` / `stdio.println(x)` for `int`, `bool`, `float` (Java `Double.toString`: `3.5`, `1.0E7`, `1.0E-4`, `NaN`, `Infinity`, `-0.0`), strings and objects (`P{a=1, b=true}`) |
 | Classes | `[pub] define class Name as … end`. Fields of type int, bool, float, string or an enum: `T name: e`, `mut T name = e`, `let T name = e` (assignable in the constructor) and `name: T = e`, `final …`, `val`/`const` (fixed). One `constructor(…)`; instance methods `[pub] [fnc] name(…)`; `[pub] static fnc name(…)`, always called qualified as `Name.f(…)`. Construction is `new Name(…)` |
-| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
+| Actors | `define actor Name as … end` or `actor Name … end`. State `let T name = e` (mutable) and `val`/`const`/`final` (fixed), one `receive(ActorMail<int\|bool> mail): void` reading `mail.value` and `mail.sequence`, and helper methods called as `self.f(…)`. Every actor, `define serial actor` included, reads and writes its state with `self.handle_state(critical-read \|s\| -> s.f)` and `self.handle_state(critical-write \|s\| -> { s.f = e; })`; a direct `self.field` is `E_SEALED`. `val r = spawn Name();` gives a copyable `ActorRef<Name>`, and `r.send(v)` enqueues mail |
 | Enums | `define enum Name as A B C end` and `Name.A` values compared with `eq`/`neq`. This spelling comes from an earlier LLVM design contract (`contracts/v1/design/enum_pattern_cases.json`). The Java parser does not admit it yet, and the fixtures record that |
 
 ### Confirmed callable body syntax (accepted by atto-spec #19)
@@ -506,9 +524,8 @@ The following are rejected, with the code shown:
 
 - Removed `%`, `^` and `^^` give `E_UNSUPPORTED` with no artifact emitted.
 - Condition `,` / `|` evaluate **both** boolean operands left-to-right (eager), including observable side effects.
-- `int / int` gives `E_UNSUPPORTED` here. Consult atto-spec for the current language contract, without assuming other compiler behavior.
+- `int / int` is a double: `7 / 2` is `3.5`, `1 / 0` is infinity. Whole-number division is `Integer.div_trunc(a, b)`. Profiles without floating point reject `/` on two ints with `E_INT_DIVISION`.
 - `|>` is functional composition only: receiver stages, actor pipelines and computed callees remain `E_UNSUPPORTED`; stage call arity and types are checked normally. `|` outside a condition gives `E_UNSUPPORTED`. Other backends must follow the current bitwise and stream operator specification.
-- `int / int` stays `E_UNSUPPORTED` (S-25, below); write a float operand.
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
 - `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
@@ -524,16 +541,16 @@ These are recorded in fixtures and checked by the differential run:
 - Conditions. `,` and `|` are eager here (PR #4); Java short-circuits. Fixtures pin Java's output with `// java: diverges` and `// java-stdout:` lines.
 - An `int` where a `float` is required (`val f: float = 3;`, a float parameter). Java keeps the int and prints `3`; here it is `E_TYPE`.
 - `let s = "";` then `s = s + "x"`. Java infers the singleton literal type `""` and rejects the assignment; here the binding has type `string`.
-- Integer overflow. This subset panics on overflow; verify other backend behavior through executed parity tests.
+- Integer overflow. This subset throws an ordinary error on overflow; verify other backend behavior through executed parity tests.
 - Object references. Java compares them by identity, but here comparison is not admitted yet.
-- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap that is never freed, and exhausting it panics with code 3.
+- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap, and exhausting it panics with code 3. An actor's heap is zeroed and reused after each receive; `main` never frees.
 - Cross-actor output order. Different actors run concurrently in both runtimes, so lines from different actors may interleave in any order. Within one actor, mail is processed in FIFO order.
 
 ## Guest contract `atto.browser.guest.v2`
 
 v2 extends v1. Every v1 guest is still a valid v2 guest.
 
-- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = checked integer overflow; 2 reserved; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
+- **Exports:** `main: () -> i64` (a `void` main returns 0) and `panic_code: mut i32` (1 = unhandled integer overflow; 2 = unhandled zero divisor; 8 = unhandled shift count error; 3 = heap exhausted; 4 = invalid generator handle/state; 5 = generator dispatch budget; 6 = logical stack exhausted: a call on a recursive cycle would exceed 1024 live recursive frames per `main` or receive invocation, the same quota as the Java backend. Only calls on a recursive cycle of the call graph are counted, so modules without recursion are byte-identical to before). `memory` is exported when strings, classes, **or actors** exist. Scalar-only actor modules export one bounded 64 KiB Wasm32 memory per instance; allocating classes or concatenating strings uses the existing fixed 16-page (1 MiB) memory. This is guest linear memory, not a suspended Wasm execution stack. A string value is an `i64` `offset << 32 | len` into that memory.
 - **Imports:** only the ones used, from module `atto`: `print_i64(i64)`, `print_bool(i32)`, `print_str(i32, i32)`, `print_newline()` and `print_f64(f64)` (the host renders Java `Double.toString`; `tests/java-double.mjs`), plus, when the program spawns actors, `actor_spawn(i32 type) -> i32 ref` and `actor_send(i32 ref, i64 value)`. Scoped telemetry adds `trace_span_begin(i32 offset, i32 length) -> i64` and `trace_span_end(i64 token)` for compiled scope sites.
 - **Actors:** a program with actors also exports `actor_init(i32 type)` and `actor_receive(i32 type, i64 value, i64 sequence)`, and carries a custom section `atto.actors` listing actor type names in type order. The host runs each spawned actor in its own instance of the same compiled module. Worker topology is a separate host concern; an upgraded tenant host can schedule multiple actor instances within one Worker. It calls `actor_init` once and then `actor_receive` once per message, in FIFO order with sequence numbers from 0. Actor state lives in that instance's globals, so actors share no memory. Bool mail is passed as 0 or 1.
 - **Determinism:** output is a pure function of the source. The native and wasm32 hosts emit byte-identical modules.
@@ -767,3 +784,60 @@ empty storage in #425/#429.
 
 Ten guest fixtures require actual Wasm execution with exit values 60, 0, 30, 7, 1, 3, 32, 11 (full-length standalone rest), 9 (empty exact List), and 13 (empty standalone rest); one additional guest must trap on checked i64 overflow (panic_code=1). Ten rejected sources must create no **new** artifact at absent output paths, including reserved captures and malformed adjacent rests. The CLI preserves an existing caller-owned output file unchanged on failed compilation, and the harness separately verifies that preservation. The Rust test suite covers empty Lists, standalone rests, the 16-atom budget, ill-scoped captures and max-sized collection matching. The Node suite also verifies imports=0 and an actual contiguous list header/cell payload in guest memory for nonempty Lists; an empty List has only a zero-length header and cannot be uniquely identified by scanning otherwise zeroed linear memory. **Prior exact-head guest proof passed at f49283ac; current-main integration requires fresh qualification.** Source Actions and checked alternate carriers previously had zero-step runner failures; no PASS can be inferred. Only source-compiled, independently executed guests justify enabling the profile in release builds.
 
+
+<!-- shared-stdlib:begin -->
+## Shared core, alloc and std source
+
+Portable library code for this compiler is maintained once in
+[atto-lang/atto-common-source/stdlib](https://github.com/atto-lang/atto-common-source/tree/main/stdlib)
+and shared by every `atto-source.*` compiler. The target is that 50–80% of this
+repository's `core`, `alloc` and `std` code comes from there
+([plan](https://github.com/atto-lang/atto-common-source/blob/main/docs/STDLIB_SHARING_PLAN_V1.md)).
+
+* **Write new portable library code in atto-common-source, not here.** That covers
+  algorithms, data structures, policies, codecs and checked arithmetic written in Atto.
+  This repository keeps only compiler-specific code: compiler primitive bindings,
+  runtime adapters, backend-only exports (an `extension`) and workarounds for a
+  language feature this compiler lacks (a `variant_reason` naming the feature).
+* **Files listed in [`vendor/atto-stdlib/lock.json`](vendor/atto-stdlib/lock.json) are
+  pinned copies.** Fix them in atto-common-source, then update the pin. CI rejects
+  local edits to them.
+* Before adding a library file, check whether atto-common-source already has it.
+  Never copy a library file from another compiler. Move it to atto-common-source instead.
+
+```sh
+T=../atto-common-source/tools/atto-stdlib/Cargo.toml
+cargo run -q --manifest-path "$T" -- --compiler . sync --upstream ../atto-common-source --revision <common-commit>
+cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-common-source
+cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
+```
+
+Pinned at atto-common-source `f3a44e2a`: 41 shared units, 57.2% of library code lines.
+For extensions, variants and the lock format, see
+[shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
+<!-- shared-stdlib:end -->
+## Browser tenant worker artifact (experimental)
+
+`atto_compiler::browser_worker::compile_browser_tenant(source)` compiles the existing AttoLang subset to real Wasm and reads the compiler-produced `atto.actors` custom section into a bounded actor-name list. It exposes `atto.browser.guest.v2` plus the `atto.browser.tenants.v1` worker envelope contract for bundlers targeting [atto-browser](https://github.com/atto-lang/atto-browser). The original `compile` ABI remains unchanged.
+
+The browser host runs one Web Worker per tenant and may instantiate several actor-specific Wasm instances within it. This helper does not bundle workers or provide a security boundary; actual Wasm admission, capability grants, worker termination, and runtime conformance remain responsibilities of the host. Run `cargo test` for the manifest tests; no Rust execution proof is claimed until CI verifies the branch.
+
+### Cross-tenant browser route v1 ABI
+
+The browser host can deliver a tenant-authorized signed `i64` message to a live compiled actor. The **external** route payload is 8 little-endian bytes, decoded in the destination Web Worker and passed to the compiler-emitted `actor_receive(i32 type, i64 value, i64 sequence)` export. The broker, not the Wasm guest, controls target actor ID, generation, and capability validation. The Rust contract test `tests/browser_route_wire.rs` verifies the actual emitted Wasm receiver signature and signed wire representation.
+
+This is **not yet compiler lowering for cross-tenant AttoLang `actor.send` expressions**: routing is initiated via the application-controlled `BrowserTenantClient.grant_route/send_route` API in `atto-browser`. `rt take` and `rt copy` in the host are `ArrayBuffer` transfer/copy modes and do not yet extend the compiler's ownership analysis across Web Worker boundaries.
+
+### Native AttoLang source-level remote actor sending (experimental browser profile)
+
+A narrow, typed `remote_actor(ActorType, slot)` expression yields an `ActorRef<ActorType>` without embedding any tenant token or browser route capability into Wasm. The actor type must be declared with a `receive(ActorMail<int>)` handler, and the slot must be a literal integer 1–16. Normal `.send(int)` compiles through the existing `atto.actor_send(i32 ref, i64 value)` guest import. The browser host interprets negative actor references as opaque, supervisor-bound remote slots; positive actor references remain local actors.
+
+`tests/fixtures/browser/remote-actor-source-send.atto` defines a real `Sender` actor whose receive method calls `remote_actor(Counter, 1).send(mail.value)`. The application must explicitly grant and bind slot 1 using `BrowserTenantClient.grant_route()` and `bind_route()` before invoking the sender guest. `tests/fixtures/browser/remote-actor-receiver.atto` supplies an isolated receiver.
+
+This v1 integration **does not yet provide per-send `Result<T,E>`, guest suspension, guaranteed delivery after crash, dynamic route acquisition, or compiler-checked cross-worker `rt take`/`rt copy`**. The supervisor returns a batch-level completion acknowledgement only after the destination handler finishes each send; failures restart the source tenant. This is an intentional, limited bridge, not full remote actor semantics.
+
+### Typed host send receipts (not guest async yet)
+
+`browser_worker::SEND_RECEIPT_PROTOCOL` identifies `atto.browser.send-receipt.v1`. `RemoteReceiptOutcome`, `RemoteReceiptCode`, and `RemoteReceiptHeader` give the Rust compiler/build tools typed metadata matching the JS host and Wasm admission contracts. `BrowserTenantArtifact.send_receipt_protocol` advertises the version. `processed` means handler completion; `rejected` means no delivery was dispatched; `unknown` indicates uncertain processing after dispatch. The final case must never be treated as a safe implicit retry.
+
+**The emitted `actor_send` guest ABI still returns `void`, and `await remote.send_async(...)` is intentionally rejected.** Compiler-owned suspension frames, guest-visible `Result<int,string>`, per-send completion propagation and ownership checking across `await` are separate next milestones. The new tests enforce this limitation rather than pretending the feature exists.

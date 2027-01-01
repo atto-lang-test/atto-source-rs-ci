@@ -35,7 +35,12 @@ pub enum Type {
     /// First executable ADT profiles; their payloads use the checked module heap.
     /// Other generic instantiations reject without emitting an artifact.
     OptionInt,
+    OptionStr,
     ResultIntStr,
+    /// Interned source-level Result<Ok,Err> instantiation in Program::generic_results.
+    /// The normal checker preserves both type arguments and enforces nominal
+    /// identities; unsupported guest layouts cannot be erased to ResultIntStr.
+    GenericResult(u32),
     /// Result<int,int>: integer error codes (core/result v1).
     ResultIntInt,
     /// First nested ADT profile: Some(Result<int,string>) or None.
@@ -61,7 +66,9 @@ impl Type {
             Type::Float => "float",
             Type::Str => "string",
             Type::OptionInt => "Option<int>",
+            Type::OptionStr => "Option<string>",
             Type::ResultIntStr => "Result<int,string>",
+            Type::GenericResult(_) => "Result<T,E>",
             Type::ResultIntInt => "Result<int,int>",
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
@@ -87,6 +94,7 @@ pub struct ArrayType {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub classes: Vec<ClassDecl>,
+    pub contracts: Vec<ContractDecl>,
     pub enums: Vec<EnumDecl>,
     pub actors: Vec<ActorDecl>,
     /// Optional non-executable out-of-line actor interface in the production AST.
@@ -99,6 +107,48 @@ pub struct Program {
     pub array_types: Vec<ArrayType>,
     /// `import extension` bindings resolved by the file linker.
     pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
+    /// Real nominal declarations retained by the regular production AST
+    /// instead of being silently reinterpreted as scalar classes.
+    pub newtypes: Vec<NewtypeDecl>,
+    /// Canonically interned parameterized Result types; each argument is a
+    /// real AST Type and retains the source position for diagnostics.
+    pub generic_results: Vec<GenericResultType>,
+    /// What bases and interfaces that were lowered before parsing require of
+    /// a method's receiver. Checked once the bodies show which methods write.
+    pub receiver_rules: Vec<ReceiverRule>,
+}
+
+/// `class.method` stands in for `origin.method`, whose receiver is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiverRule {
+    pub class: String,
+    pub method: String,
+    pub origin: String,
+    /// An interface method states its receiver exactly. An inherited method
+    /// only has a rule when it is written `(self)`.
+    pub interface: bool,
+    pub mutable: bool,
+}
+
+/// Bounded opaque i64 newtype descriptor. Physical guest layout and an
+/// owned RangeError runtime must both be proven before this can be emitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewtypeDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub representation: Type,
+    pub low: i64,
+    pub high: i64,
+    pub public: bool,
+}
+
+/// Source-order stable generic Result instantiation. Argument erasure is
+/// forbidden: Result<Port,RangeError> is not Result<int,string>.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenericResultType {
+    pub ok: Type,
+    pub err: Type,
+    pub pos: Pos,
 }
 
 
@@ -170,6 +220,9 @@ pub struct Field {
     pub mode: FieldMode,
     /// Binding mode is independent of primitive/nonprimitive field type.
     pub binding: FieldBinding,
+    /// Declared without let, val, final or const. A method may not write it
+    /// (atto-spec decisions/2026-12-31-method-receivers-and-field-writes.md).
+    pub implicit_binding: bool,
     /// Requests writes through the referent; does not grant name rebinding.
     pub referent_mutable: bool,
     /// Initializer is optional only for a class `final` field whose exact
@@ -180,6 +233,12 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    /// The method changes its object, so a call needs a writable owner.
+    /// Written as `(mut self)` or worked out by check::receiver_effects.
+    pub mutable_receiver: bool,
+    /// Written as `(self)`: a checked promise not to change the object.
+    pub readonly_receiver: bool,
+    pub override_member: bool,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
@@ -199,6 +258,8 @@ pub struct Constructor {
 /// `[pub] define class Name as { member } end` (grammar.ebnf `class_decl`).
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
+    pub bases: Vec<(String, Pos)>,
+    pub implements: Vec<(String, Pos)>,
     pub name: String,
     pub pos: Pos,
     pub public: bool,
@@ -220,15 +281,13 @@ pub struct EnumDecl {
     pub variants: Vec<(String, Pos)>,
 }
 
-/// One sealed actor ingress. Direct typed payloads and ActorMail<T> are
-/// semantically distinct: only the latter exposes envelope metadata.
+/// One sealed actor ingress. Its single parameter is always ActorMail<T>.
 #[derive(Clone, Debug)]
 pub struct Receive {
     pub pos: Pos,
     pub mail: String,
+    /// The T of the ActorMail<T> parameter.
     pub payload: Type,
-    /// True for receive(ActorMail<T> mail), false for receive(msg: T).
-    pub envelope: bool,
     pub body: Vec<Stmt>,
 }
 
@@ -319,11 +378,21 @@ pub struct Func {
 #[derive(Clone, Debug)]
 pub enum DefaultLiteral {
     Int(i64),
+    Str(String),
     None,
+}
+
+/// `mut` or `rebind` in front of a parameter: the caller may write `take!`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Receives {
+    pub rebind: bool,
+    /// `mut`: the body may write through the parameter.
+    pub writes: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Param {
+    pub receives: Option<Receives>,
     /// Independent name-position omission marker; never an Option type tag.
     pub omittable: bool,
     pub none_default: Option<DefaultLiteral>,
@@ -336,12 +405,21 @@ pub struct Param {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
+    /// `let mut`, kept apart from `let` only when owner permissions are checked.
+    LetMutOwner,
     /// `val`
     Val,
     /// `const`: initializer must be a compile-time constant
     Const,
     /// `let`
     Let,
+}
+
+impl BindKind {
+    /// Whether the name can be assigned again. Independent of object writes.
+    pub const fn can_rebind(self) -> bool {
+        matches!(self, Self::Let | Self::LetMutOwner)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -517,6 +595,9 @@ pub enum BinOp {
     And,
     /// `|` inside an if/while condition: eager, left-to-right OR
     Or,
+    /// `xor`: eager Boolean exclusive or, bool operands only. `^^` parses as
+    /// `BitXor` and the checker selects its meaning from the operand types.
+    Xor,
 }
 
 impl BinOp {
@@ -528,7 +609,8 @@ impl BinOp {
             BinOp::Div => "/",
             BinOp::BitAnd => "&",
             BinOp::BitOr => "|",
-            BinOp::BitXor => "^",
+            BinOp::BitXor => "^^",
+            BinOp::Xor => "xor",
             BinOp::Shl => "<<<",
             BinOp::LShr => ">>>",
             BinOp::AShr => "ashr",
@@ -580,6 +662,7 @@ pub enum ExprKind {
     /// Syntax does not confer runtime rights: unproven operations fail closed.
     Ownership(OwnershipOp, bool, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    Sequence(Vec<Stmt>, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Expression-level `: T` (static ascription) or `as T` (checked explicit cast).
     /// The expected type is propagated into contextual ADT constructors;
@@ -603,6 +686,17 @@ pub enum ExprKind {
     Member(Box<Expr>, String),
     /// `base.name(args)`: method, `Class.static(args)` or `ref.send(v)`.
     MethodCall(Box<Expr>, String, Vec<Expr>),
+    /// Syntax-only checked element access; browser guest lowering is gated.
+    Index(Box<Expr>, Box<Expr>),
+    /// Syntax-only half-open, optionally strided slice; bounds have distinct AST nodes.
+    Slice {
+        base: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
+    /// Contextual expansion inside arrays or argument lists only.
+    Spread(Box<Expr>),
     /// Syntax-only sequence literal. Browser guest allocation is not lowered.
     Array(Vec<Expr>),
     /// Parsed lambda signature/body. The browser backend deliberately rejects
@@ -635,4 +729,54 @@ pub enum ExprKind {
 pub struct Expr {
     pub kind: ExprKind,
     pub pos: Pos,
+}
+
+impl Expr {
+    /// The operands of `Integer.div_trunc`, `Integer.rem` or `Integer.mod`.
+    pub(crate) fn integer_operation(&self) -> Option<(&Expr, &Expr)> {
+        match &self.kind {
+            ExprKind::MethodCall(base, name, args)
+                if matches!(&base.kind, ExprKind::Var(n) if n == "Integer")
+                    && matches!(name.as_str(), "div_trunc" | "rem" | "mod") =>
+            {
+                match args.as_slice() {
+                    [a, b] => Some((a, b)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The parser spells `x && y` as `x ? y : false` and `x || y` as
+    /// `x ? true : y`, giving the literal the position of the whole
+    /// expression. A literal written in source has a position of its own.
+    pub fn is_short_circuit(&self) -> bool {
+        matches!(&self.kind, ExprKind::Ternary(_, yes, no)
+            if (matches!(no.kind, ExprKind::Bool(false)) && no.pos == self.pos)
+                || (matches!(yes.kind, ExprKind::Bool(true)) && yes.pos == self.pos))
+    }
+
+    /// Move the reported position, for example to an opening parenthesis,
+    /// without losing the short-circuit spelling.
+    pub fn at(mut self, pos: Pos) -> Expr {
+        let short_circuit = self.is_short_circuit();
+        if let ExprKind::Ternary(_, yes, no) = &mut self.kind {
+            if short_circuit {
+                let literal = if matches!(no.kind, ExprKind::Bool(false)) && no.pos == self.pos { no } else { yes };
+                literal.pos = pos;
+            }
+        }
+        self.pos = pos;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ContractDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub public: bool,
+    pub interface: bool,
+    pub methods: Vec<Method>,
 }

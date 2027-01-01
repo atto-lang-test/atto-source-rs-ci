@@ -10,8 +10,9 @@
 //! structured control flow (`if`/`elif`/`else`, `while`, `loop`, `for`,
 //! `break`, `continue`) exported as real CFG blocks. The master checker
 //! judges branches and loops with its hybrid V0 + cyclic_v1 verdict.
+//! Assigning to a scalar local is its operand reads, then a `Write`.
 //! Anything else sets `mirUnavailable` with a reason, never a partial graph:
-//! `match`, ternaries, method calls, closures, reassignment, actors,
+//! `match`, ternaries, method calls, closures, reassigned owners, actors,
 //! generators, class/actor bodies and so on.
 //!
 //! Mapping rules (see the conformance plan's M1 notes):
@@ -46,6 +47,7 @@ const MAX_BLOCKS: usize = 1024;
 pub enum Ev {
     Init { owner: u32, copy: bool },
     Read { owner: u32 },
+    Write { owner: u32 },
     Borrow { owner: u32, loan: u32, mutable: bool },
     WriteThrough { owner: u32, loan: u32 },
     EndBorrow { loan: u32 },
@@ -63,6 +65,7 @@ impl Ev {
         match self {
             Ev::Init { owner, copy } => format!("Init({owner}{})", if *copy { ",copy" } else { "" }),
             Ev::Read { owner } => format!("Read({owner})"),
+            Ev::Write { owner } => format!("Write({owner})"),
             Ev::Borrow { owner, loan, mutable } =>
                 format!("Borrow({owner},{loan},{})", if *mutable { "mut" } else { "shared" }),
             Ev::WriteThrough { owner, loan } => format!("WriteThrough({owner},{loan})"),
@@ -80,6 +83,7 @@ impl Ev {
             Ev::Init { owner, copy } =>
                 format!(r#"{{"op":"Init","owner":{owner},"copy":{copy},"send":false}}"#),
             Ev::Read { owner } => format!(r#"{{"op":"Read","owner":{owner}}}"#),
+            Ev::Write { owner } => format!(r#"{{"op":"Write","owner":{owner}}}"#),
             Ev::Borrow { owner, loan, mutable } => format!(
                 r#"{{"op":"Borrow","owner":{owner},"loan":{loan},"kind":"{}"}}"#,
                 if *mutable { "Mutable" } else { "Shared" }),
@@ -176,6 +180,10 @@ pub struct FnTrace {
     pending_dest: Option<(usize, usize)>,
     /// Skip the next Read of this owner (drop! records its own final read).
     suppress_read: Option<u32>,
+    /// Loans of the arguments of calls being evaluated, innermost call last.
+    argument_loans: Vec<u32>,
+    /// Finished arms that wait for the join of their `if`, with their live loans.
+    waiting_arms: BTreeMap<usize, Vec<Loan>>,
 }
 
 impl Default for FnTrace {
@@ -192,6 +200,8 @@ impl Default for FnTrace {
             next_temp: 0,
             pending_dest: None,
             suppress_read: None,
+            argument_loans: Vec::new(),
+            waiting_arms: BTreeMap::new(),
         }
     }
 }
@@ -290,6 +300,17 @@ impl FnTrace {
         }
     }
 
+    pub fn field_write(&mut self, slot: u32, through_loan: bool, pos: Pos) {
+        let id = owner_id(slot);
+        if !through_loan {
+            return self.push(Ev::Write { owner: id }, pos);
+        }
+        match self.live.iter().find(|l| l.loan == id).copied() {
+            Some(Loan { owner, loan, .. }) => self.push(Ev::WriteThrough { owner, loan }, pos),
+            None => self.unavailable("write through a loan that has no recorded start"),
+        }
+    }
+
     fn temp(&mut self) -> u32 {
         self.next_temp += 1;
         TEMP_BASE + self.next_temp
@@ -360,6 +381,11 @@ impl FnTrace {
         self.live.iter().any(|l| l.loan == id)
     }
 
+    pub fn is_shared_loan(&self, slot: u32) -> bool {
+        let id = owner_id(slot);
+        self.live.iter().any(|l| l.loan == id && !l.mutable)
+    }
+
     /// A loan binder was transferred (returned, aliased, passed on): the loan
     /// leaves its lexical scope. Records no op; the loan stays live.
     pub fn escape_binder(&mut self, slot: u32) {
@@ -375,6 +401,10 @@ impl FnTrace {
     pub fn borrow_escaping(&mut self, owner_slot: u32, mutable: bool, pos: Pos) {
         if !self.active() {
             return;
+        }
+        if self.is_loan_binder(owner_slot) {
+            // Lending a loan on: the loan itself leaves its scope.
+            return self.escape_binder(owner_slot);
         }
         let (owner, loan) = (owner_id(owner_slot), self.temp());
         self.push(Ev::Borrow { owner, loan, mutable }, pos);
@@ -394,6 +424,47 @@ impl FnTrace {
         self.push(Ev::Borrow { owner, loan, mutable }, pos);
         if self.active() {
             self.live.push(Loan { loan, owner, mutable, escaped: false });
+        }
+    }
+
+    /// A parameter that holds a loan. Its owner is the caller's storage, which
+    /// this function must not release: a Copy owner without a name.
+    pub fn lent_parameter(&mut self, slot: u32, mutable: bool, pos: Pos) {
+        if !self.active() {
+            return;
+        }
+        let (owner, loan) = (self.temp(), owner_id(slot));
+        self.push(Ev::Init { owner, copy: true }, pos);
+        self.push(Ev::Borrow { owner, loan, mutable }, pos);
+        if self.active() {
+            self.live.push(Loan { loan, owner, mutable, escaped: false });
+        }
+    }
+
+    /// A named owner is lent to a parameter. The loan lasts until the call
+    /// ends, see `arguments_ended`.
+    pub fn lend_argument(&mut self, slot: u32, mutable: bool, pos: Pos) {
+        if !self.active() {
+            return;
+        }
+        let (owner, loan) = (owner_id(slot), self.temp());
+        self.push(Ev::Borrow { owner, loan, mutable }, pos);
+        if self.active() {
+            self.live.push(Loan { loan, owner, mutable, escaped: false });
+            self.argument_loans.push(loan);
+            self.suppress_read = Some(owner);
+        }
+    }
+
+    pub fn argument_loan_count(&self) -> usize { self.argument_loans.len() }
+
+    /// The call returned: end the loans made since `argument_loan_count`
+    /// answered `floor`.
+    pub fn arguments_ended(&mut self, floor: usize, pos: Pos) {
+        while self.active() && self.argument_loans.len() > floor {
+            let Some(loan) = self.argument_loans.pop() else { return };
+            self.live.retain(|l| l.loan != loan);
+            self.push(Ev::EndBorrow { loan }, pos);
         }
     }
 
@@ -515,6 +586,7 @@ impl FnTrace {
             return;
         }
         if let Some(arm) = self.current {
+            self.waiting_arms.insert(arm, self.live.clone());
             frame.fallthrough.push(arm);
             frame.arm_must.push(self.must_moved.clone());
         }
@@ -548,6 +620,7 @@ impl FnTrace {
         }
         let Some(join) = self.new_block() else { return };
         for from in frame.fallthrough {
+            self.waiting_arms.remove(&from);
             self.edge(from, join);
         }
         self.current = Some(join);
@@ -680,6 +753,18 @@ impl FnTrace {
         self.current = Some(exit);
     }
 
+    /// A function rejected inside an `if` never reaches the join, so the arms
+    /// that finished before the error leave the function here.
+    pub fn close_waiting_arms_for_prefix(&mut self, pos: Pos) {
+        let rejected = self.current;
+        for (arm, live) in std::mem::take(&mut self.waiting_arms) {
+            self.current = Some(arm);
+            self.live = live;
+            self.returned(pos);
+        }
+        self.current = rejected;
+    }
+
     /// Depth of the innermost open loop body, if any.
     pub fn loop_body_depth(&self) -> Option<usize> {
         self.loops.last().map(|frame| frame.body_depth)
@@ -790,6 +875,9 @@ pub(crate) fn record(function: &str, trace: Option<FnTrace>, why_untraced: &str,
             }
             if t.active() {
                 t.returned(end);
+            }
+            if prefix {
+                t.close_waiting_arms_for_prefix(end);
             }
             match t.unavailable {
                 Some(reason) => (Err(reason), false),

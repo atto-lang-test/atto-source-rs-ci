@@ -7,12 +7,19 @@ on:
       - 'tests/fixtures/conditional-return-boundaries-v1.json'
       - 'tests/fixtures/conditional-return-selector-corpus*'
       - 'src/**'
+      - 'tests/pure-conditionals.mjs'
+      - 'tests/fixtures/pure-conditionals-scalar-v1.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/conditional-return-browser.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: conditional-return-browser-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   conditional-return-browser:
     runs-on: ubuntu-24.04
@@ -53,6 +60,7 @@ jobs:
           compiler=target/wasm32-unknown-unknown/release/atto_compiler.wasm
           wc -c "$compiler"
           sha256sum "$compiler"
+          node tests/pure-conditionals.mjs target/release/attoc
           node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
           ATTO_SHARED_SELECTOR_CORPUS=1 node --test tests/conditional-return-browser.mjs
           echo 'NON_RELEASE_SEMANTIC_TEST_ONLY; no upload, publication, or change to release size gate'

@@ -112,6 +112,9 @@ pub fn export(module: &Module, source: &str) -> Result<Value, String> {
             }
             match expr {
                 Expr::Integer(_) | Expr::Name(_) => {}
+                Expr::Bool(_) | Expr::Equals(_, _) | Expr::Conditional { .. } => {
+                    return Err("static-facts v0 has no typed conditional control flow".into());
+                }
                 Expr::Negate(e) => stack.push((e, depth + 1)),
                 Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
                     stack.push((a, depth + 1));
@@ -194,9 +197,21 @@ pub fn static_call_sites_v1(source: &str) -> Result<Value, String> {
                 return Err("fact traversal budget exceeded".into());
             }
             match expr {
-                Expr::Integer(_) | Expr::Name(_) => {}
+                Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => {}
                 Expr::Negate(e) => stack.push((e, depth + 1)),
-                Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) => {
+                Expr::Conditional {
+                    condition,
+                    when_true,
+                    when_false,
+                } => {
+                    stack.push((when_false, depth + 1));
+                    stack.push((when_true, depth + 1));
+                    stack.push((condition, depth + 1));
+                }
+                Expr::Add(a, b)
+                | Expr::Subtract(a, b)
+                | Expr::Multiply(a, b)
+                | Expr::Equals(a, b) => {
                     stack.push((b, depth + 1));
                     stack.push((a, depth + 1));
                 }

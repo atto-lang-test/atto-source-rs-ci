@@ -49,6 +49,102 @@ test('editable package manifest selects the source provider and retires invalid 
   assert.equal(api.project_error_file_v1(), 0);
 });
 
+test('entry-owned records link in packages and stay private to the entry', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const packageBuild = (records, entry = 0) => compile(
+    Buffer.concat([header, manifest, pack(records, entry)]), api.compile_project_package_v1);
+  async function execute(bytes, value = 42n) {
+    const diagnostics = new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.error_ptr(), 512)).split('\0', 1)[0];
+    assert.ok(bytes, diagnostics || 'compilation did not emit a guest');
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), value);
+  }
+
+  const record = 'define record Reading as int value; end';
+  await execute(packageBuild([['main.atto', record + ' pub fnc main(): int { let entry = Reading{value: 42}; return entry.value; }']]));
+  const root = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { let entry = Reading{value: 40}; return entry.value + amount(); }';
+  const records = [['main.atto', root], ['provider.atto', 'pub fnc amount(): int { return 2; }']];
+  const expected = packageBuild(records);
+  await execute(expected);
+  assert.deepEqual(packageBuild([...records].reverse(), 1), expected);
+  const capture = "import fnc amount from './provider.atto'; " + record +
+    ' pub fnc main(): int { return 42; }';
+  assert.equal(packageBuild([
+    ['main.atto', capture], ['provider.atto', 'pub fnc amount(Reading item): int { return item.value; }'],
+  ]), null);
+  await execute(packageBuild(records));
+});
+
+test('constant and function import groups resolve one provider with checked visibility and kinds', async () => {
+  const provider = 'use namespace config; define pub const int limit = 19; define const int offset = 3; pub fnc add(int n): int { return offset + n; }';
+  const body = 'pub fnc main(): int { return increase(threshold) + 20; }';
+  const clauses = [
+    'import const (limit as threshold), fnc (add as increase) from "./config.atto";',
+    'import [fnc add as increase, const limit as threshold] from "./config.atto";',
+    'import fnc add as increase from "./config.atto"; import const limit as threshold from "./config.atto";',
+  ];
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const build = (root, source = provider) => {
+    const project = pack([['main.atto', root], ['config.atto', source]]);
+    return [compile(project), compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1)];
+  };
+  for (const clause of clauses) {
+    for (const bytes of build(`${clause} ${body}`)) {
+      assert.ok(bytes, clause);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), 42n);
+    }
+  }
+  for (const clause of [
+    clauses[0].replace('limit as threshold', 'offset as threshold'),
+    clauses[0].replace('limit as threshold', 'add as threshold'),
+    clauses[0].replace('add as increase', 'limit as increase'),
+    clauses[2].replace('limit as threshold', 'limit as increase'),
+    clauses[0].replace('./config.atto', '../config.atto'),
+  ]) {
+    assert.deepEqual(build(`${clause} ${body}`), [null, null], clause);
+  }
+  assert.deepEqual(build(`${clauses[0]} ${body}`, provider.replace('offset + n', 'threshold + n')), [null, null]);
+});
+
+test('package entry can combine builtin and local imports without sharing its builtin authority', async () => {
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  const build = (root, provider) => compile(Buffer.concat([
+    header, manifest, pack([['main.atto', root], ['math.atto', provider]]),
+  ]), api.compile_project_package_v1);
+  const local = "import fnc (answer) from './math.atto';";
+  const builtin = 'import core.num.{fnc clamp as bound};';
+  const body = 'pub fnc main(): int { return bound(answer(), 0, 100); }';
+  const publicProvider = 'pub fnc answer(): int { return 42; }';
+  for (const root of [
+    `${builtin} ${local} ${body}`,
+    `${local} ${builtin} ${body}`,
+    `${local} import namespace num from core.num; pub fnc main(): int { return num.clamp(answer(), 0, 100); }`,
+  ]) {
+    const bytes = build(root, publicProvider);
+    assert.ok(bytes, root);
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.main(), 42n);
+  }
+  assert.equal(build(`${builtin} ${local} ${body}`,
+    'pub fnc answer(): int { return num.clamp(42, 0, 100); }'), null);
+  assert.equal(build(`${builtin} import fnc (answer as bound) from "./math.atto"; ${body}`, publicProvider), null);
+  assert.equal(build(`${builtin} ${local} ${body}`, 'fnc answer(): int { return 42; }'), null);
+});
+
 test('five files compile and execute with deterministic output; failed request retires old artifact',async()=>{
   const bytes=compile(pack(files));assert.ok(bytes,'project compilation failed');
   assert.ok(WebAssembly.validate(bytes));
@@ -508,4 +604,248 @@ test('editable manifest links and executes every local import kind together',asy
     await run(build(cases[0][0],M));
   }
   assert.deepEqual([guests,denials],[36,12]);
+});
+
+test('persistent integer sequences keep prior snapshots and distinguish List from Vector', async () => {
+  const guests = [
+    ['val Map<string,int> original = {"a" => 1}; val Map<string,int> next = original.updated("b",42); val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(3); return next.get("b").unwrap();', 42n],
+    ['val Map<string,int> m = {"x" => 6}; val Map<string,int> n = m.updated("x",7); return m.get("x").unwrap() * n.get("x").unwrap();', 42n],
+    ['val Set<int> s = Set.of(1,1,2); val Set<int> t = s.inserted(3); val Set<int> u = t.inserted(3); return s.len()*100 + t.len()*10 + u.len();', 233n],
+    ['val Vector<int> a = [1,2,3,4]; val Vector<int> b = a.map(|x| -> x * 2); val Vector<int> c = b.filter(|x| -> x > 4); val total = c.reduce(0, |acc,v| -> acc + v); return total;', 14n],
+    ['val Vector<int> a = [1,2,3]; val Vector<int> b = a.filter(|x| -> x == 2); val total = b.reduce(0, |acc,v| -> acc + 10 * v); return total + a[2];', 23n],
+    ['val Vector<int> a = [9223372036854775807]; val Vector<int> b = a.filter(|x| -> x < 0); val total = b.reduce(1, |acc,v| -> acc + v); return total;', 1n],
+    ['const Vector<int> empty = []; val Vector<int> next = empty.appended(42); return next[0];', 42n],
+    ['const Vector<int> seed = [1,2]; val Vector<int> next = seed.appended(3); let Vector<int> current = next; set current <- current.updated(0,9); return seed[0]+current[0];', 10n],
+    ['val Vector<int> original = [10,20,30]; val changed: Vector<int> = original.updated(1,42); return original[1]+changed[1];', 62n],
+    ['val List<int> original = [2,3]; val List<int> prefixed = original.prepended(1); val List<int> empty = []; return prefixed[0]+original[0];', 3n],
+    ['let Vector<int> a = [4,8]; val Vector<int> old = a; set a <- a.updated(0,a[1]); return old[0]+a[0];', 12n],
+    ['val Vector<int> _items = [42]; return _items[0];', 42n],
+  ];
+  const rejected = [
+    'val Vector<int> _ = [42]; return _[0];',
+    'val Map<string,int> m = {"x" => 1}; return m.get("absent").unwrap();',
+    'val Map<string,int> m = {"x" => 1, "x" => 2}; return m.len();',
+    'val Map<string,int> m = {"x" => true}; return m.len();',
+    'val Set<int> s = Set.of(1,2); val Set<int> t = s.inserted(false); return t.len();',
+    'val Set<int> s = Set.of(1,2); val Vector<int> t = s; return t[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.map(|x| -> x > 0); return b[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.filter(|x| -> x + 1); return 0;',
+    'val Vector<int> a = [1]; val Vector<int> b = a.filter(|x| -> x > 0); return b[0];',
+    'val Vector<int> a = [1]; val total = a.reduce(0, |x| -> x + 1); return total;',
+    'val Vector<int> a = [1]; val Vector<int> b = a.map(|x| -> unknown + 1); return b[0];',
+    'val Vector<int> a = []; return a[0];',
+    'val Vector<int> a = [1]; return a[1];',
+    'val Vector<int> a = [1]; val i = 0; return a[i];',
+    'let Vector<int> a = [1]; val Vector<int> b = [2]; set a <- b; return a[0];',
+    'val Vector<int> a = [1]; set a <- a.updated(0,2); return a[0];',
+    'let Vector<int> a = [1]; a[0] = 2; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.updated(1,3); return a[0];',
+    'const Vector<int> a = [true]; return 1;',
+    'val n = 42; const Vector<int> a = [n]; return a[0];',
+    'val List<int> a = [1]; val Vector<int> b = a; return b[0];',
+    'let Vector<int> a = [1]; val List<int> b = [2]; a = b; return a[0];',
+    'val Vector<int> a = [1]; val Vector<int> b = a.prepended(2); return b[0];',
+    'val List<int> a = [1]; return a;',
+    'val Vector<int> a = [' + Array(17).fill(0).join(',') + ']; return a[0];',
+  ];
+  for (const build of [
+    src => compile(Buffer.from(src), api.compile),
+    src => compile(pack([['main.atto', src]])),
+    src => compile(pack([['main.atto', src]]), api.compile_project_transitive_v1),
+  ]) {
+    for (const body of rejected) assert.equal(build('pub fnc main(): int {' + body + '}'), null, body);
+    for (const [body, expected] of guests) {
+      const bytes = build('pub fnc main(): int {' + body + '}');
+      assert.ok(bytes, body);
+      const {instance, module} = await WebAssembly.instantiate(bytes, {});
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.main(), expected, body);
+    }
+  }
+});
+
+// Keep the source identical across the editor, project and manifest entry points.
+function* browserBuilds(source) {
+  const project = pack([['main.atto', source]]);
+  const manifest = Buffer.from('[package]\nname = "demo"\nversion = "0.1.0"\n');
+  const header = Buffer.alloc(6);
+  header.write('ATM1');
+  header.writeUInt16LE(manifest.length, 4);
+  yield ['single', compile(Buffer.from(source), api.compile)];
+  yield ['direct', compile(project)];
+  yield ['transitive', compile(project, api.compile_project_transitive_v1)];
+  yield ['package', compile(Buffer.concat([header, manifest, project]), api.compile_project_package_v1)];
+}
+
+async function* browserGuests(source) {
+  for (const [mode, bytes] of browserBuilds(source)) {
+    if (!bytes) {
+      const message = new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.error_ptr(), 512)).split('\0', 1)[0];
+      assert.fail(`${mode} rejected ${source} with ${message}`);
+    }
+    const {instance, module} = await WebAssembly.instantiate(bytes, {});
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    yield instance.exports;
+  }
+}
+
+async function expectResult(source, value = 42n) {
+  for await (const guest of browserGuests(source)) assert.equal(guest.main(), value, source);
+}
+
+function expectRejected(source) {
+  for (const [mode, bytes] of browserBuilds(source)) assert.equal(bytes, null, `${mode} accepted ${source}`);
+}
+
+test('hexadecimal integers share signed boundaries and work with defaulted scalar calls', async () => {
+  const identity = 'fnc answer<T=int>(T n): T { return n; }';
+  await expectResult(`${identity} pub fnc main(): int { val n = 0x2a; return answer(n); }`);
+  await expectResult('pub fnc main(): int { return 0X2_0 + 0b1010; }');
+  await expectResult('pub fnc main(): int { return -0x8000_0000_0000_0000; }', -9223372036854775808n);
+  await expectResult('pub fnc main(): int { return 0x7fff_ffff_ffff_ffff; }', 9223372036854775807n);
+  for (const literal of ['0x', '0x_', '0x2g', '0x8000_0000_0000_0000', '-0x8000_0000_0000_0001']) {
+    expectRejected(`pub fnc main(): int { return ${literal}; }`);
+  }
+  expectRejected(`${identity} pub fnc main(): int { val n = true; return answer(n); }`);
+  expectRejected(`${identity} pub fnc main(): int { val n = 42; return answer<_>(n); }`);
+});
+
+test('bounded string-keyed maps distinguish presence, absence and proved lookups', async () => {
+  const root = body => `pub fnc main(): int { val m: Map<string,int> = {"answer" => 42}; ${body} }`;
+  await expectResult('pub fnc main(): int { val m = Map.of(Entry.of("answer", 42)); return m.get_or("answer", 0); }');
+  expectRejected('pub fnc main(): int { val Entry = 2; val m = Map.of(Entry.of("answer", 42)); return m.get_or("answer", 0); }');
+  await expectResult(root('val string key = "answer"; return m.get(key).expect("missing");'));
+  await expectResult(root('return m.get("other").is_none() ? m.get_or("other", 42) : 0;'));
+  await expectResult(root('return m.contains_key("answer") && m.get("answer").is_some() ? m.get_or("answer", 0) : 0;'));
+  for (const body of [
+    'return m.get("other").expect("missing");',
+    'return m.get("answer").expect(1);',
+    'return m.get_or(1, 0);',
+    'val bad = true; return m.get_or("answer", bad);',
+    'return m.get_or("answer", unknown);',
+    'return m;',
+  ]) expectRejected(root(body));
+});
+
+test('map replacement and insertion preserve every prior snapshot', async () => {
+  const root = `pub fnc main(): int {
+    val Map<string,int> original = {"a" => 20};
+    val changed: Map<string,int> = original.updated("a", 22);
+    val added = changed.updated("b", 2);
+    return original.get_or("a", 0) + changed.get_or("a", 0) + added.get_or("b", 0) - added.len();
+  }`;
+  await expectResult(root);
+  for (const bad of [
+    root.replace('updated("b", 2)', 'updated(1, 2)'),
+    root.replace('updated("b", 2)', 'updated("b", true)'),
+    root.replace('changed: Map<string,int>', 'changed: Map<int,int>'),
+    root.replaceAll('added', '_'),
+    root.replace('{"a" => 20}', '{' + Array.from({length: 16}, (_, i) => `"k${i}" => 1`).join(',') + '}'),
+  ]) expectRejected(bad);
+});
+
+test('mutable scalar class methods require an exclusive caller and change the same instance', async () => {
+  const constructor = 'define class Counter as pub let int value = 40; end';
+  const method = 'pub mtd (mut self: Counter) add(int increment): int { self.value = self.value + increment; return self.value; }';
+  const declarations = `${constructor} ${method}`;
+  const root = `${declarations} pub fnc main(): int {
+    let counter = new Counter();
+    val first = counter.add(1);
+    val second = counter.add(1);
+    return first + second + counter.value - 83;
+  }`;
+  await expectResult(root);
+  const forbidden = [
+    root.replace('let counter', 'val counter'),
+    root.replace('let int value', 'val int value'),
+    root.replace('self.value = self.value + increment;', 'set self <- new Counter();'),
+    root.replace('(mut self:', '(self:'),
+    `${declarations} fnc hidden(Counter counter): int { return counter.add(2); } pub fnc main(): int { return 42; }`,
+    `${declarations} pub fnc main(): int { let counter = new Counter(); val loan = borrow! counter; val n = counter.add(2); return loan.value + n; }`,
+  ];
+  for (const source of forbidden) expectRejected(source);
+});
+
+test('a typed scalar lambda can be passed to a local forwarding function', async () => {
+  const root = `fnc apply(fnc(int)->int transform, int value): int { return transform(value); }
+    pub fnc main(): int { val double = |n| : int -> n * 2; return apply(double, 21); }`;
+  await expectResult(root);
+  await expectResult(root.replace('fnc(int)->int', 'fnc(bool)->int').replace('int value', 'bool value')
+    .replace('n * 2', 'n ? 42 : 0').replace('apply(double, 21)', 'apply(double, true)'));
+  for (const bad of [
+    root.replace('apply(double, 21)', 'apply(double, true)'),
+    root.replace('fnc(int)->int', 'fnc(bool)->int'),
+    root.replaceAll('double', '_'),
+    root.replace('int value', 'int transform').replace('transform(value)', 'transform(transform)'),
+    root.replace('|n| : int -> n * 2', '|n| : bool -> n * 2'),
+    root.replace('return apply(double, 21);', 'return double;'),
+    root.replace('return transform(value);', 'return transform(value) + 1;'),
+  ]) expectRejected(bad);
+});
+
+test('standard sleep spellings emit one bounded task timer and preserve effect checks', async () => {
+  for (const [call, ms] of [['sleep(0ms)', 0n], ['time.sleep(1ms)', 1n], ['std.time.sleep(1s)', 1000n]]) {
+    const root = `pub susp fnc main(): int { await ${call}; return 42; }`;
+    for await (const task of browserGuests(root)) {
+      const handle = task.atto_task_main();
+      assert.equal(task.atto_task_resume(handle, 0n), 5);
+      assert.equal(task.atto_task_request(handle), ms);
+      assert.equal(task.atto_task_resume(handle, 0n), 0);
+      assert.equal(task.atto_task_result(handle), 42n);
+      task.atto_task_close(handle);
+    }
+  }
+  for (const root of [
+    'pub fnc main(): int { await sleep(1ms); return 42; }',
+    'pub susp fnc main(): int { await sleep(1); return 42; }',
+    'pub susp fnc main(): int { val time = 1; await time.sleep(1ms); return 42; }',
+    'pub susp fnc main(): int { await std.time.sleep(); return 42; }',
+  ]) expectRejected(root);
+  const shadow = 'susp fnc sleep(int value): int { return value; } pub susp fnc main(): int { return await sleep(42); }';
+  const {instance} = await WebAssembly.instantiate(compile(Buffer.from(shadow), api.compile), {});
+  const task = instance.exports;
+  const root = task.atto_task_main();
+  assert.equal(task.atto_task_resume(root, 0n), 1);
+  const child = task.atto_task_request(root);
+  assert.equal(task.atto_task_resume(child, 0n), 0);
+  const value = task.atto_task_result(child);
+  assert.equal(task.atto_task_resume(root, value), 0);
+  assert.equal(task.atto_task_result(root), 42n);
+  task.atto_task_close(child);
+  task.atto_task_close(root);
+});
+
+test('ordinary playground builds recover a typed error from a dynamic zero divisor', async () => {
+  const handler = (kind, body, fallback) => `{
+    try { return ${body}; }
+    catch (err) { if err is type ${kind} { return ${fallback}; } else { throw err; } }
+    finally {}
+  }`;
+  const ratio = 'fnc ratio(int numerator, int denominator): int { return Integer.div_trunc(numerator, denominator); }';
+  const source = operand => `${ratio}
+    fnc checked(int denominator): int ${handler('DivisionByZeroError', 'ratio(84, denominator)', 73)}
+    pub fnc main(): int { return checked(${operand}); }`;
+  const overflow = `${ratio}
+    fnc checked(int n): int ${handler('DivisionByZeroError', 'ratio(n, -1)', 73)}
+    pub fnc main(): int ${handler('ArithmeticOverflowError', 'checked(-9223372036854775808)', 27)}`;
+  const unmatched = `${ratio}
+    pub fnc main(): int ${handler('DivisionByZeroError', 'ratio(-9223372036854775808, -1)', 73)}`;
+  for (const [root, expected] of [[source(2), 42n], [source(0), 73n], [overflow, 27n], [unmatched, null]]) {
+    for await (const guest of browserGuests(root)) {
+      if (expected === null) {
+        assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+        assert.equal(guest.panic_code.value, 1);
+      } else {
+        assert.equal(guest.main(), expected);
+        assert.equal(guest.panic_code.value, 0);
+      }
+    }
+  }
+  for (const bad of [
+    source(0).replace('throw err;', 'return 42;'),
+    source(0).replaceAll('err', '_'),
+    source(0).replace('throw err;', 'throw other;'),
+    source(0).replace('finally {}', 'finally { return 42; }'),
+    `import fnc ratio from './ratio.atto'; ${source(0)}`,
+  ]) expectRejected(bad);
 });

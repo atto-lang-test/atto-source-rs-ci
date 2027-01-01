@@ -9,6 +9,7 @@ on:
       - 'tests/fixtures/pass/**'
       - 'tests/fixtures/fail/**'
       - 'tests/rust_browser_compiler_e2e.mjs'
+      - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
   push:
@@ -18,11 +19,17 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'tests/rust_browser_compiler_e2e.mjs'
+      - 'tests/explicit-scalar-set-guest.mjs'
       - 'ci/verify-rust-browser-wasm.sh'
       - '.github/workflows/rust-browser-wasm-compiler.yml'
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: rust-browser-wasm-compiler-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   real-rust-browser-compiler:

@@ -10,7 +10,7 @@ pub extension mtd (int self) add_twice(int amount): int {
 }
 
 extension mtd (int self) half(): int {
-    return self / 2;
+    return Integer.div_trunc(self, 2);
 }
 
 pub fnc double(int n): int {

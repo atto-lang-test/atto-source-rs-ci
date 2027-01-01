@@ -51,4 +51,18 @@ path = "src/bin/atto-shared-class-loan-wire.rs"
 # Recognize this cfg value in the root crate without enabling it or importing
 # Loom into the dependency-free browser compiler. Other unknown cfgs still warn.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("loom"))', 'cfg(kani)'] }
+
+
+[features]
+# Preserve the complete existing ABI by default. Reduced profiles are explicit
+# measurement candidates only, not compatible replacements for full artifacts.
+default = ["browser-strict-export", "browser-js-export", "browser-index-export"]
+browser-strict-export = []
+browser-js-export = []
+browser-index-export = []
+# Direct local class owners under local bindings v2 (`val` is `const mut`).
+local-owner-permissions = []
+isolated-scalar-abi = []
+# Requires separately built canonical native provider; never enabled by browser defaults.
+sqlite-native-host-v1 = []

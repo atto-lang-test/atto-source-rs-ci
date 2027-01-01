@@ -111,6 +111,21 @@ pub struct Program {
     /// Canonically interned parameterized Result types; each argument is a
     /// real AST Type and retains the source position for diagnostics.
     pub generic_results: Vec<GenericResultType>,
+    /// What bases and interfaces that were lowered before parsing require of
+    /// a method's receiver. Checked once the bodies show which methods write.
+    pub receiver_rules: Vec<ReceiverRule>,
+}
+
+/// `class.method` stands in for `origin.method`, whose receiver is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiverRule {
+    pub class: String,
+    pub method: String,
+    pub origin: String,
+    /// An interface method states its receiver exactly. An inherited method
+    /// only has a rule when it is written `(self)`.
+    pub interface: bool,
+    pub mutable: bool,
 }
 
 /// Bounded opaque i64 newtype descriptor. Physical guest layout and an
@@ -203,6 +218,9 @@ pub struct Field {
     pub mode: FieldMode,
     /// Binding mode is independent of primitive/nonprimitive field type.
     pub binding: FieldBinding,
+    /// Declared without let, val, final or const. A method may not write it
+    /// (atto-spec decisions/2026-12-31-method-receivers-and-field-writes.md).
+    pub implicit_binding: bool,
     /// Requests writes through the referent; does not grant name rebinding.
     pub referent_mutable: bool,
     /// Initializer is optional only for a class `final` field whose exact
@@ -213,8 +231,11 @@ pub struct Field {
 
 #[derive(Clone, Debug)]
 pub struct Method {
-    /// An out-of-line class method requiring exclusive access to its receiver.
+    /// The method changes its object, so a call needs a writable owner.
+    /// Written as `(mut self)` or worked out by check::receiver_effects.
     pub mutable_receiver: bool,
+    /// Written as `(self)`: a checked promise not to change the object.
+    pub readonly_receiver: bool,
     pub override_member: bool,
     pub name: String,
     pub pos: Pos,
@@ -361,8 +382,17 @@ pub enum DefaultLiteral {
     None,
 }
 
+/// `mut` or `rebind` in front of a parameter: the caller may write `take!`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Receives {
+    pub rebind: bool,
+    /// `mut`: the body may write through the parameter.
+    pub writes: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Param {
+    pub receives: Option<Receives>,
     /// Independent name-position omission marker; never an Option type tag.
     pub omittable: bool,
     pub none_default: Option<DefaultLiteral>,
@@ -698,6 +728,22 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The operands of `Integer.div_trunc`, `Integer.rem` or `Integer.mod`.
+    pub(crate) fn integer_operation(&self) -> Option<(&Expr, &Expr)> {
+        match &self.kind {
+            ExprKind::MethodCall(base, name, args)
+                if matches!(&base.kind, ExprKind::Var(n) if n == "Integer")
+                    && matches!(name.as_str(), "div_trunc" | "rem" | "mod") =>
+            {
+                match args.as_slice() {
+                    [a, b] => Some((a, b)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The parser spells `x && y` as `x ? y : false` and `x || y` as
     /// `x ? true : y`, giving the literal the position of the whole
     /// expression. A literal written in source has a position of its own.

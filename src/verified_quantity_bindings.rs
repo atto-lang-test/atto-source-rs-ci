@@ -882,6 +882,9 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
     if matches!(p.token().tok, Tok::Int(_)) { return literal(p,false); }
     let pos = p.token().pos;
     let name = identifier(p)?;
+    if name == "Integer" && p.token().tok == Tok::Dot && !locals.contains_key(&name) && !aliases.contains_key(&name) && !funcs.contains_key(&name) {
+        return div_trunc(p, aliases, locals, funcs, pos, depth);
+    }
     if p.take(Tok::LParen) {
         let sig = funcs.get(&name).ok_or_else(|| error(pos,"E_REFINEMENT_CALL","unknown, recursive or forward quantity call"))?;
         let mut args = Vec::new();
@@ -936,6 +939,25 @@ fn atom_base(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Fun
     }
     Ok(Checked { width:unit.width,unit:unit.unit.clone(), range: unit.range, ir:int(TExpr::Local(*slot)) })
 }
+/// `Integer.div_trunc(a, b)` on two plain ints. A strict program must prove
+/// that the divisor is not zero and that the quotient fits.
+fn div_trunc(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Functions, pos: Pos, depth: usize) -> R<Checked> {
+    p.expect(Tok::Dot)?;
+    if p.name()? != "div_trunc" { return Err(error(pos,"E_UNSUPPORTED","this profile has Integer.div_trunc only")); }
+    p.expect(Tok::LParen)?;
+    let left = expr(p,aliases,locals,funcs,0,depth+1)?;
+    p.expect(Tok::Comma)?;
+    let right = expr(p,aliases,locals,funcs,0,depth+1)?;
+    p.expect(Tok::RParen)?;
+    if left.width == 32 || right.width == 32 || left.unit != Unit::scalar() || right.unit != Unit::scalar() {
+        return Err(error(pos,"E_TYPE","Integer.div_trunc requires exact int operands"));
+    }
+    if p.strict && !left.range.proves_binary(right.range,BinOp::Div) {
+        return Err(error(pos,"E_VERIFY_UNPROVEN","signed arithmetic may overflow or divide by zero"));
+    }
+    let range = left.range.binary(right.range,BinOp::Div);
+    Ok(Checked { width: 64, unit: Unit::scalar(), range, ir: int(TExpr::Bin(BinOp::Div,Box::new(left.ir),Box::new(right.ir))) })
+}
 fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Functions, precedence: u8, depth: usize) -> R<Checked> {
     let mut left = atom(p,aliases,locals,funcs,depth)?;
     loop {
@@ -951,8 +973,9 @@ fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Function
             BinOp::Add | BinOp::Sub => { compatible(&left.unit,&right.unit,pos)?; left.unit.clone() }
             BinOp::Mul => left.unit.combine(&right.unit,false,pos)?,
             BinOp::Div => {
-                if !p.strict && aliases.is_empty() && !p.scalar_contract_profile && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
-                    return Err(error(pos,"E_UNIT_SCALAR_DIVISION","ordinary int division remains outside quantity profile"));
+                // i32 is a sized integer and keeps its own `/`.
+                if left.width != 32 && right.width != 32 && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
+                    return Err(error(pos,"E_INT_DIVISION","'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
                 }
                 left.unit.combine(&right.unit,true,pos)?
             }

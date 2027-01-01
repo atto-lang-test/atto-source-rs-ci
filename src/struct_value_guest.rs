@@ -90,6 +90,13 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(
             Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
             Box::new(member_expr(b, params, fields)?)),
+        // A parameter named Integer shadows the intrinsic.
+        ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+            && !params.contains_key("Integer") => {
+            let (a, b) = e.integer_operation().unwrap();
+            ExprKind::MethodCall(base.clone(), name.clone(),
+                vec![member_expr(a, params, fields)?, member_expr(b, params, fields)?])
+        }
         _ => return Err(denied(pos, "attached member requires a closed scalar expression")),
     };
     Ok(Expr { kind, pos })
@@ -248,12 +255,12 @@ fn flatten_declarations(source: &[StructWithTarget], names: &[(String, Pos)]) ->
             let orig_params = ctor.params.clone();
             let mut flat_params = Vec::new();
             for p in &orig_params {
-                if p.mutable { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
+                if p.mutable || p.receives.is_some() { return Err(denied(p.pos, "mutable constructor parameter outside nested value profile")); }
                 if matches!(p.ty, Type::Int | Type::Bool) { flat_params.push(p.clone()); }
                 else {
                     let child = nominal_owner(p.ty, names, source, p.pos)?;
                     for (leaf, ty) in &plans[child] {
-                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+                        flat_params.push(Param { omittable: false, name: format!("{}.{leaf}", p.name), ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
                     }
                 }
                 if flat_params.len() > MAX_PARAMS { return Err(denied(p.pos, "nested constructor scalar parameter budget exceeded")); }
@@ -433,7 +440,7 @@ impl MainLower<'_> {
                 return Err(denied(pos, "invalid method adapter slot"));
             };
             params.push(Param { name: internal("slot", idx, slot), ty, mutable: false,
-                none_default: None, omission_default: None, omittable: false, pos });
+                none_default: None, receives: None, omission_default: None, omittable: false, pos });
         }
         for slot in 0..entry.arity { actual.push(variable(&internal("slot", idx, slot), pos)); }
         let call = Expr { kind: ExprKind::Call(entry.function.clone(), actual), pos };
@@ -456,7 +463,8 @@ impl MainLower<'_> {
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = (self.scalar_type(a)?, self.scalar_type(b)?);
                 match (op, a, b) {
-                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                    (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul |
                      BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                      BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                     (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -469,6 +477,10 @@ impl MainLower<'_> {
                 let (c, y, n) = (self.scalar_type(cond)?, self.scalar_type(yes)?, self.scalar_type(no)?);
                 if c == Type::Bool && y == n { Ok(y) } else { Err(invalid()) }
             }
+            ExprKind::MethodCall(..) => match e.integer_operation() {
+                Some((a, b)) if self.scalar_type(a)? == Type::Int && self.scalar_type(b)? == Type::Int => Ok(Type::Int),
+                _ => Err(invalid()),
+            },
             ExprKind::Call(name, _) => self.methods.values().flatten()
                 .find(|entry| &entry.function == name).map(|entry| entry.result)
                 .ok_or_else(invalid),
@@ -500,6 +512,12 @@ impl MainLower<'_> {
                 Box::new(self.expr(b)?)),
             ExprKind::Ternary(c, a, b) => ExprKind::Ternary(Box::new(self.expr(c)?),
                 Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            // A local value named Integer shadows the intrinsic.
+            ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+                && !self.values.contains_key("Integer") => {
+                let (a, b) = e.integer_operation().unwrap();
+                ExprKind::MethodCall(base.clone(), name.clone(), vec![self.expr(a)?, self.expr(b)?])
+            }
             ExprKind::MethodCall(base, name, args) => {
                 let ExprKind::Var(owner) = &base.kind else {
                     return Err(denied(pos, "attached method requires a named initialized local struct"));
@@ -945,7 +963,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (method_index, m) in decl.methods.iter().enumerate() {
         let i = lowered.len();
         let is_mutable = decl.mutable_methods.contains(&method_index);
-        if m.is_static || m.params.iter().any(|p| p.mutable) || (is_mutable != (m.ret == Type::Void))
+        if m.is_static || m.params.iter().any(|p| p.mutable || p.receives.is_some()) || (is_mutable != (m.ret == Type::Void))
             || decl.fields.len() + m.params.len() > MAX_PARAMS {
             return Err(denied(m.pos, "attached method outside scalar readonly profile"));
         }
@@ -955,7 +973,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, (name, ty)) in decl.fields.iter().enumerate() {
             let local = internal("receiver", i, j);
             fields.insert(name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, omission_default: None, pos: m.pos });
+            flat.push(Param { omittable: false, name: local, ty: *ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: m.pos });
         }
         let physical = decl.method_defaults[method_index].physical(&m.params, m.pos)?;
         if physical.len() + decl.fields.len() > MAX_PARAMS {
@@ -964,7 +982,7 @@ pub(crate) fn lower(tokens: Vec<Token>) -> R<Program> {
         for (j, p) in physical.iter().enumerate() {
             let local = internal("param", i, j);
             params.insert(p.name.clone(), local.clone());
-            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, omission_default: None, pos: p.pos });
+            flat.push(Param { omittable: false, name: local, ty: p.ty, mutable: false, none_default: None, receives: None, omission_default: None, pos: p.pos });
         }
         let function = internal("method", i, 0);
         let entry = MethodEntry { function: function.clone(), arity: flat.len(),

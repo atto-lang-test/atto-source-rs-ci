@@ -524,9 +524,8 @@ The following are rejected, with the code shown:
 
 - Removed `%`, `^` and `^^` give `E_UNSUPPORTED` with no artifact emitted.
 - Condition `,` / `|` evaluate **both** boolean operands left-to-right (eager), including observable side effects.
-- `int / int` gives `E_UNSUPPORTED` here. Consult atto-spec for the current language contract, without assuming other compiler behavior.
+- `int / int` is a double: `7 / 2` is `3.5`, `1 / 0` is infinity. Whole-number division is `Integer.div_trunc(a, b)`. Profiles without floating point reject `/` on two ints with `E_INT_DIVISION`.
 - `|>` is functional composition only: receiver stages, actor pipelines and computed callees remain `E_UNSUPPORTED`; stage call arity and types are checked normally. `|` outside a condition gives `E_UNSUPPORTED`. Other backends must follow the current bitwise and stream operator specification.
-- `int / int` stays `E_UNSUPPORTED` (S-25, below); write a float operand.
 - `f32`, sized integers, unsupported generic ADT instantiations, arrays and collections give `E_UNSUPPORTED_TYPE`. Admitted profiles are `Option<int>`, `Result<int,string>`, and `Option<Result<int,string>>`.
 - `string + int` is `E_TYPE`, as in Java (no implicit conversion). `string.replace_literal`, `split_literal`, `is_identifier` and `is_route_segment` give `E_UNSUPPORTED`; unknown string members are `E_UNBOUND`.
 - `maybe ... else ... end` remains reserved and rejected with `E_UNSUPPORTED` until typed matching and `defer` unwind semantics are compiled. A failed `?=` must not become `throw`, and `else` must not become `catch`.
@@ -544,7 +543,7 @@ These are recorded in fixtures and checked by the differential run:
 - `let s = "";` then `s = s + "x"`. Java infers the singleton literal type `""` and rejects the assignment; here the binding has type `string`.
 - Integer overflow. This subset throws an ordinary error on overflow; verify other backend behavior through executed parity tests.
 - Object references. Java compares them by identity, but here comparison is not admitted yet.
-- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap that is never freed, and exhausting it panics with code 3.
+- Object heap. Java has a garbage collector. Here objects come from a fixed 1 MiB bump heap, and exhausting it panics with code 3. An actor's heap is zeroed and reused after each receive; `main` never frees.
 - Cross-actor output order. Different actors run concurrently in both runtimes, so lines from different actors may interleave in any order. Within one actor, mail is processed in FIFO order.
 
 ## Guest contract `atto.browser.guest.v2`

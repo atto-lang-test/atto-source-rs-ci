@@ -821,7 +821,7 @@ test('ordinary playground builds recover a typed error from a dynamic zero divis
     catch (err) { if err is type ${kind} { return ${fallback}; } else { throw err; } }
     finally {}
   }`;
-  const ratio = 'fnc ratio(int numerator, int denominator): int { return numerator / denominator; }';
+  const ratio = 'fnc ratio(int numerator, int denominator): int { return Integer.div_trunc(numerator, denominator); }';
   const source = operand => `${ratio}
     fnc checked(int denominator): int ${handler('DivisionByZeroError', 'ratio(84, denominator)', 73)}
     pub fnc main(): int { return checked(${operand}); }`;

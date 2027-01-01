@@ -36,21 +36,21 @@ define serial actor VirtualMovingAverage as
             self.second = mail.value;
             self.sum = self.sum + mail.value;
             self.used = 2;
-            stdio.println(self.sum / 2);
+            stdio.println(Integer.div_trunc(self.sum, 2));
             return;
         fi
         if self.used == 2 then
             self.third = mail.value;
             self.sum = self.sum + mail.value;
             self.used = 3;
-            stdio.println(self.sum / 3);
+            stdio.println(Integer.div_trunc(self.sum, 3));
             return;
         fi
         self.sum = self.sum - self.first + mail.value;
         self.first = self.second;
         self.second = self.third;
         self.third = mail.value;
-        stdio.println(self.sum / 3);
+        stdio.println(Integer.div_trunc(self.sum, 3));
         return;
     }
 end

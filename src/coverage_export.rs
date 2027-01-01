@@ -207,6 +207,7 @@ pub(crate) fn is_counter(g: u32) -> bool {
 
 /// Allocate (or reuse, when a body is re-checked) a site; returns its
 /// `TProgram::globals` index.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn site(index: u32, func: &str, event: usize, statement: Option<usize>, guard: Option<u32>, kind: &'static str, detail: &str, pos: Pos) -> Option<u32> {
     STATE.with(|s| {
         let mut b = s.borrow_mut();

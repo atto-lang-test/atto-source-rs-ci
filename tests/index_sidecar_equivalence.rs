@@ -176,7 +176,7 @@ fn canonical_unit_identity_admission(){
 }
 
 #[test]
-fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build() {
+fn emitting_index_lane_refuses_linked_source_without_altering_normal_build() {
     let temp = Temp::new();
     let root = &temp.0;
     std::fs::write(root.join("math.atto"), "pub fnc square(int x): int { return x * x; }").unwrap();
@@ -184,7 +184,8 @@ fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build(
     let ordinary = run(root, &["main.atto", "-o", "linked.wasm"]);
     assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
     assert!(std::fs::read(root.join("linked.wasm")).unwrap().starts_with(b"\0asm"));
-    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl"],
+    // Check-only indexing of linked sources is covered by index_imports.rs.
+    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl", "--index-dependency-evidence"],
                  vec!["main.atto", "--index", "facts.jsonl", "-o", "indexed.wasm"]] {
         let result = run(root, &args);
         assert_eq!(result.status.code(), Some(2));
@@ -313,4 +314,25 @@ fn library_mode_checks_every_body_and_stays_out_of_other_modes() {
         assert!(!out.status.success(), "{args:?} accepted a file with no main");
     }
     assert!(!root.join("lib.wasm").exists());
+}
+
+#[test]
+fn a_library_cannot_name_the_entry_it_was_given() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    for source in [
+        "fnc f() -> void { main(); }\n",
+        "fnc f() -> void { main(1); }\n",
+        "fnc f() -> int { let g = main; return 0; }\n",
+        "pub susp fnc f(): void { await main(); return; }\n",
+    ] {
+        let (out, facts) = check_index(root, source);
+        assert_eq!(out.status.code(), Some(1), "accepted {source}{facts:?}");
+        assert!(facts.len() == 1 && facts[0].contains("\"outcome\":\"rejected\"")
+            && facts[0].contains("E_UNBOUND") && facts[0].contains("unknown name 'main'"), "{facts:?}");
+    }
+    // A program that declares main may still call it.
+    let (out, facts) = check_index(root, "fnc main() -> int { return 0; }\nfnc f() -> int { return main(); }\n");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!facts[0].contains("library"));
 }

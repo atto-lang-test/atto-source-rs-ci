@@ -302,7 +302,7 @@ mod tests {
         ] {
             assert!(memoryless_sections(&crate::compile(source).unwrap()), "{source}");
         }
-        assert!(crate::compile("@noalloc\nfnc f(int x):int { return x / 2; } pub fnc main():int { return f(1); }").is_err());
+        assert!(crate::compile("@noalloc\nfnc f(int x):int { return Integer.div_trunc(x, 2); } pub fnc main():int { return f(1); }").is_err());
     }
     #[test]
     fn rejects_forbidden_sections_and_truncation() {

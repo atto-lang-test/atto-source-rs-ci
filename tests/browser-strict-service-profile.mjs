@@ -7,7 +7,9 @@ test('actual retained strict service accepts, rejects without stale bytes, and r
   const {instance} = await WebAssembly.instantiate(await readFile(process.env.ATTO_COMPILER_WASM), {});
   const api = instance.exports;
   assert.equal(typeof api.compile_strict_i64, 'function');
-  const positive = await readFile(new URL('./fixtures/strict_aot_negative/positive-scalar.atto', import.meta.url));
+  // Strict mode admits only typed quantity programs.
+  const positive = Buffer.from('type Bounded = int where self >= 1 and self <= 42; ' +
+    'pub fnc main() -> int { let Bounded x=1; while x<42 { x=x+1; } return x; }');
   const negative = await readFile(new URL('./fixtures/strict_aot_negative/unknown-callee.atto', import.meta.url));
   function stage(source) {
     assert.ok(source.length <= api.input_capacity());

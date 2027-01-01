@@ -179,7 +179,7 @@ impl Cx {
                 return Err(err(e.pos, "E_TASK_CAPTURE", format!(
                     "cannot infer the type of captured '{name}'; annotate its binding")));
             };
-            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, omission_default: None });
+            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, receives: None, omission_default: None });
             args.push(Expr { kind: ExprKind::Var(name.clone()), pos: e.pos });
         }
         if let Some(name) = assigned.iter().find(|a| !bound.contains(*a) && env.contains_key(*a)) {
@@ -271,8 +271,8 @@ impl Cx {
                 captures.push((c.clone(), ty));
             }
             let synthetic = format!("{parent}__susplambda{}", index + 1);
-            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }).collect();
-            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }));
+            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }).collect();
+            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }));
             self.generated.push(Func {
                 name: synthetic.clone(), pos, is_generator: false, is_suspending: true, is_pure: false,
                 declared_effects: None, params: fparams, ret, body: lambda_body,
@@ -627,6 +627,19 @@ fn find_expr(e: &Expr, pred: &dyn Fn(&Expr) -> bool, depth: usize) -> Option<Pos
     found
 }
 
+/// Visit every expression of a callable body until `f` returns true. Task and
+/// lambda bodies are separate callables and are not entered.
+pub(super) fn any_method_expr(body: &[Stmt], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    fn walk(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool, found: &mut bool) {
+        if *found { return; }
+        if f(e) { *found = true; return; }
+        for_child_exprs(e, &mut |c| walk(c, f, found));
+    }
+    let mut found = false;
+    visit_stmts(body, &mut |s| for_stmt_exprs(s, &mut |e| walk(e, f, &mut found)));
+    found
+}
+
 fn contains_await(e: &Expr) -> bool {
     find_expr(e, &|x| matches!(x.kind, ExprKind::Await(_)), 0).is_some()
 }
@@ -812,7 +825,7 @@ fn stmt_pos(s: &Stmt) -> Pos {
 }
 
 /// Pre-order visit of every statement, including nested bodies.
-fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {

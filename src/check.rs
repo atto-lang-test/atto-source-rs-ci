@@ -8235,7 +8235,7 @@ impl<'a> FnCx<'a> {
                 }
                 None => return Err(Diagnostic::unresolved_value(pos, name)),
             },
-            ExprKind::Unary(..) | ExprKind::Trap(_, ..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
+            ExprKind::Unary(..) | ExprKind::Trap(..) | ExprKind::Ownership(..) | ExprKind::Binary(..) | ExprKind::Ternary(..)
             | ExprKind::Propagate(..) | ExprKind::Ascribe(..) => unreachable!("handled by expr"),
             ExprKind::Call(name, _) if crate::prelude::core_constructor(name) =>
                 return Err(type_err(pos, format!("'{name}' requires a contextual Result/Option type"))),

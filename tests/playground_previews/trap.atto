@@ -1,4 +1,5 @@
 // LANGUAGE PREVIEW — compiles and runs in this browser playground.
+// Runs on the pinned Rust/Wasm compiler; Java/LLVM parity is not claimed.
 // trap! turns a failure into a value that you can match on.
 //
 //   trap! of                 gives
@@ -45,19 +46,19 @@ pub fnc main(): int {
   let int failures = 0;
 
   val Result<int, Error> valid = trap! unreserved_id(5);
-  failures = failures + report(valid);      // 5
+  set failures = failures + report(valid);      // 5
 
   val Result<int, Error> negative = trap! unreserved_id(-1);
-  failures = failures + report(negative);   // a returned Err
+  set failures = failures + report(negative);   // a returned Err
 
   val Result<int, Error> reserved = trap! unreserved_id(13);
-  failures = failures + report(reserved);   // a thrown Error
+  set failures = failures + report(reserved);   // a thrown Error
 
   val Result<int, Error> following = trap! next_id(7);
-  failures = failures + report(following);  // 8
+  set failures = failures + report(following);  // 8
 
   val Result<int, Error> exhausted = trap! next_id(100);
-  failures = failures + report(exhausted);  // a thrown Error
+  set failures = failures + report(exhausted);  // a thrown Error
 
   return failures;
 }

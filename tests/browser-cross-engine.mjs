@@ -48,7 +48,7 @@ const program = fixture.slice(previewStart);
 const sourceBlob = createHash('sha1')
   .update('blob ' + Buffer.byteLength(program, 'utf8') + '\0')
   .update(program).digest('hex');
-assert.equal(sourceBlob, 'ff31f0245c7844b462b3bd314c772fb361f91ff2');
+assert.equal(sourceBlob, '6b60d6e293fa630ad476d7553c866c491facaa99');
 
 const tests = [
   ['actual public trap preview', program,

@@ -5629,7 +5629,7 @@ impl Parser {
 
     fn pure_state_value(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
             ExprKind::Var(name) => name != "s",
             ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
                 || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),

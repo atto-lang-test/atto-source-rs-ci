@@ -1,4 +1,4 @@
-//! File-local extension methods on `int` and `bool` (atto-spec S-64, v1 slice 1).
+//! Extension methods on `int`, `bool` and `string` (atto-spec S-64).
 //!
 //! `extension mtd (int self) name(...)` is a static function, never an
 //! attachment to the receiver type. This pass rewrites only the declaration
@@ -23,6 +23,11 @@ type R<T> = Result<T, Diagnostic>;
 pub(crate) const RECEIVER: &str = "extension self";
 const PREFIX: &str = "extension ";
 
+/// Built-in `string` members, including those this compiler cannot lower yet:
+/// a program must not change meaning once they are supported.
+const STRING_MEMBERS: [&str; 11] = ["trim", "starts_with", "ends_with", "contains_literal", "replace_literal",
+    "split_literal", "is_identifier", "is_route_segment", "size", "utf8_bytes", "codepoints"];
+
 fn word(t: &[Token], i: usize) -> Option<&str> {
     match t.get(i).map(|t| &t.tok) {
         Some(Tok::Ident(s)) => Some(s),
@@ -39,6 +44,7 @@ pub(crate) fn callable_name(receiver: Type, method: &str) -> Option<String> {
     match receiver {
         Type::Int => Some(format!("{PREFIX}int.{method}")),
         Type::Bool => Some(format!("{PREFIX}bool.{method}")),
+        Type::Str => Some(format!("{PREFIX}string.{method}")),
         _ => None,
     }
 }
@@ -98,8 +104,8 @@ pub(crate) fn activate(scope: &str, module: &str, exports: &BTreeMap<String, boo
         if !public {
             return Err(Diagnostic::new(pos, "E_PRIVATE", format!("private imported extension method '{export}'")));
         }
-        require_free_member_name(local, pos)?;
         let receiver = &generated[..generated.len() - export.len()];
+        require_free_member_name(receiver.trim_start_matches(PREFIX).trim_end_matches('.'), local, pos)?;
         let name = format!("{receiver}{local}");
         if !active.insert(name.clone()) {
             return Err(Diagnostic::new(pos, "E_DUPLICATE", format!(
@@ -112,10 +118,16 @@ pub(crate) fn activate(scope: &str, module: &str, exports: &BTreeMap<String, boo
     Ok(out)
 }
 
-fn require_free_member_name(name: &str, pos: Pos) -> R<()> {
+/// Rules D4, D6 and I4: a member always wins, so an extension may not take its name.
+fn require_free_member_name(receiver: &str, name: &str, pos: Pos) -> R<()> {
     if matches!(name, "call" | "apply" | "init" | "receive") {
         return Err(Diagnostic::new(pos, "E_EXTENSION_SHADOWS_MEMBER",
             format!("'{name}' is a compiler-owned member name")));
+    }
+    // Every admitted receiver has `to_string`.
+    if name == "to_string" || receiver == "string" && STRING_MEMBERS.contains(&name) {
+        return Err(Diagnostic::new(pos, "E_EXTENSION_SHADOWS_MEMBER",
+            format!("{receiver} already has a member named '{name}'")));
     }
     Ok(())
 }
@@ -216,6 +228,7 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
     let receiver = match (ty, types.get(ty)) {
         ("int", _) => "int",
         ("bool" | "boolean", _) => "bool",
+        ("string" | "String", _) => "string",
         (_, Some(kind @ (&"actor" | &"interface" | &"trait"))) =>
             return Err(receiver_error(at(type_at), format!("{kind} '{ty}' cannot be an extension receiver"))),
         (_, Some(kind)) => return Err(Diagnostic::new(at(type_at), "E_EXTENSION_OWNED",
@@ -223,17 +236,17 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
         ("void" | "Option" | "Result" | "ActorRef" | "ActorMail" | "Future" | "Task" | "fnc", _) =>
             return Err(receiver_error(at(type_at), format!("'{ty}' cannot be an extension receiver"))),
         _ => return Err(Diagnostic::new(at(type_at), "E_UNSUPPORTED",
-            format!("extension methods currently support only int and bool receivers, not '{ty}'"))),
+            format!("extension methods currently support only int, bool and string receivers, not '{ty}'"))),
     };
     if mutable {
-        return Err(receiver_error(at(type_at), format!("scalar receiver '{receiver}' cannot be 'mut'")));
+        return Err(receiver_error(at(type_at), format!("receiver '{receiver}' is immutable and cannot be 'mut'")));
     }
     let name = word(t, i).ok_or_else(|| syntax(i))?;
     if crate::parser::is_reserved(name) {
         return Err(Diagnostic::new(at(i), "E_RESERVED",
             format!("'{name}' is a reserved word and cannot be used as an extension method name")));
     }
-    require_free_member_name(name, at(i))?;
+    require_free_member_name(receiver, name, at(i))?;
     if is(t, i + 1, &Tok::Lt) {
         return Err(Diagnostic::new(at(i), "E_UNSUPPORTED", "generic extension methods are not supported yet"));
     }

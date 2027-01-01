@@ -1,4 +1,4 @@
-//! Extension methods on int and bool (atto-spec S-64).
+//! Extension methods on int, bool and string (atto-spec S-64).
 //! Guest results are checked by tests/extension_methods_guest.mjs and
 //! tests/extension_imports_guest.mjs.
 use atto_compiler::{compile, compile_with_imports};
@@ -18,7 +18,7 @@ fn fixtures(prefix: &str) -> Vec<(String, String)> {
 #[test]
 fn accepted_programs_compile_deterministically() {
     let found = fixtures("accept-");
-    assert_eq!(found.len(), 10);
+    assert_eq!(found.len(), 11);
     for (name, source) in found {
         let wasm = compile(&source).unwrap_or_else(|d| panic!("{name}: {d}"));
         assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0", "{name}");
@@ -29,7 +29,7 @@ fn accepted_programs_compile_deterministically() {
 #[test]
 fn rejected_programs_report_the_intended_code_and_line() {
     let found = fixtures("reject-");
-    assert_eq!(found.len(), 30);
+    assert_eq!(found.len(), 35);
     for (name, source) in found {
         let expected = source.lines().next().unwrap().strip_prefix("// expect-error: ").unwrap();
         let (code, line) = expected.rsplit_once(':').unwrap();

@@ -437,7 +437,7 @@ syntax-preview labels.
 `Ok(value)`, `None` becomes `Err` with the message "value is None", and a
 thrown `Error` becomes `Err` with that same `Error`. An existing
 `Result<T, Error>` passes through. `raise` and panics are not caught.
-`T` is `int`, `bool`, `double`, `string` or `void`. `trap!?` and
+`T` is `int`, `bool`, `float`, `string` or `void`. `trap!?` and
 `trap!` of a `Result<int, string>` are refused.
 
 Plain `trap`, described next, still gives an `Option`.

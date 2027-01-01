@@ -109,6 +109,7 @@ class Tenant {
       const kind = this.kinds.at(-1);
       if (what === 'state_bytes') this.stateBytes = Number(rest[0]);
       else if (what === 'actor') this.kinds.push({ name: rest[0], messages: [], replies: [], export: `atto_turn_${this.kinds.length}` });
+      else if (what === 'state') { ok(!kind.init && !kind.messages.length); kind.state = rest[0]; }
       else if (what === 'init') kind.init = new Type(rest);
       else if (what === 'message') kind.messages.push(new Type(rest));
       else if (what === 'reply') kind.replies.push(new Type(rest));
@@ -376,6 +377,19 @@ const checks = {
     same(vm.sent('Clerk'), [[2, 'boss'], [0, 'job', 1], [0, 'job', 1]]);
     vm.settle();
     same(vm.sent('Printer'), [[0xc0], ['boss>job', 101003], ['job>job', 201006]]);
+  },
+
+  'an actor goes on with another version of its code'() {
+    const vm = new Tenant(join(folder, 'shop.wasm')), next = new Tenant(join(folder, 'shop_next.wasm'));
+    same(next.kinds[0].state, vm.kinds[0].state);
+    const cart = vm.start('Cart', 100);
+    same(vm.ask(cart, 0, ['tea', 2]), [2, 102, 'tea']);
+    // The host's part of a hot upgrade: no turn without a message, which would be a start.
+    vm.module = next.module;
+    vm.actors[cart - 1].live = vm.instance(vm.actors[cart - 1]);
+    same(vm.ask(cart, 0, ['milk', 3]), [3, 1105, 'teamilk']); // the new code adds 1000 more
+    same(vm.ask(cart, 0, ['jam', -1]), 'failed');
+    same(vm.ask(cart, 0, ['', 0]), [4, 2105, 'teamilk']);     // and a restart is one on the new code
   },
 
   'main runs once, as an actor of its own'() {

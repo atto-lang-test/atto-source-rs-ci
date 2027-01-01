@@ -177,6 +177,7 @@ fn stmts(body: &[TStmt], out: &mut String, void_main: bool, loops: &mut Vec<usiz
             }
             // Exhaustive match lowering includes a terminal impossible arm.
             TStmt::Unreachable => out.push_str("throw new WebAssembly.RuntimeError('unreachable');\n"),
+            TStmt::Panic(code) => out.push_str(&format!("panic_code.value={code};throw new Error('E_PANIC:{code}');\n")),
             TStmt::Block(body) => {
                 out.push_str("{\n");
                 stmts(body, out, void_main, loops, next, recursive)?;

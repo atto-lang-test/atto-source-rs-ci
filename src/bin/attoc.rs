@@ -108,36 +108,6 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
-/// Every component of an import must equal its directory entry. macOS and Windows
-/// open `Lib.atto` for `lib.atto`, and the same source would then fail on Linux
-/// (language/import-path-resolution-v1.md, section 2).
-fn require_exact_spelling(root: &Path, path: &Path) -> std::io::Result<()> {
-    let mut directory = root.to_path_buf();
-    for component in path.components() {
-        let name = component.as_os_str();
-        let (mut exact, mut similar) = (false, None);
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?.file_name();
-            if entry == name { exact = true; break; }
-            if entry.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase() {
-                similar = Some(entry);
-            }
-        }
-        if !exact {
-            let found = match similar {
-                Some(entry) => format!("'{}'", entry.to_string_lossy()),
-                // A missing file keeps its own error. The disk can also open a name
-                // it lists differently, such as another Unicode form.
-                None => std::fs::symlink_metadata(directory.join(name)).map(|_| "different".into())?,
-            };
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                format!("import spells '{}', but the name on disk is {found}", name.to_string_lossy())));
-        }
-        directory.push(name);
-    }
-    Ok(())
-}
-
 /// The first folder on the way to a file that holds its own manifest. It is
 /// another package, which a file import may not enter (section 3).
 fn nested_package(root: &Path, file: &Path) -> Option<PathBuf> {
@@ -163,7 +133,7 @@ fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
 /// admitted, and never more than the compiler's own source byte cap.
 fn read_import(root: &Path, path: &Path) -> std::io::Result<String> {
     let denied = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
-    require_exact_spelling(root, path)?;
+    atto_compiler::project_root_import::require_exact_spelling(root, path)?;
     let resolved = root.join(path).canonicalize()?;
     let inside = resolved.strip_prefix(root)
         .map_err(|_| denied("import resolves outside project root".into()))?;
@@ -1084,7 +1054,18 @@ fn main() -> ExitCode {
                 Ok(found) => {
                     no_manifest_root = !found.manifest;
                     let (root, name) = (found.root, found.logical);
-                    if let Some(result) = closed_regex(&source) { result }
+                    // Without a manifest there is no package root to start from.
+                    let no_root = || "an import that starts with '+' needs a package root: no .atto.pkg.toml was found in or above this folder";
+                    let rooted = |text: &str| if no_manifest_root { atto_compiler::project_root_import::first(text) } else { None };
+                    let read_import = |root: &Path, path: &Path| {
+                        let text = read_import(root, path)?;
+                        if rooted(&text).is_some() {
+                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, no_root()));
+                        }
+                        Ok::<_, std::io::Error>(text)
+                    };
+                    if let Some(pos) = rooted(&source) { Err(atto_compiler::Diagnostic::new(pos, "E_IMPORT_PATH", no_root())) }
+                    else if let Some(result) = closed_regex(&source) { result }
                     else if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
                     else if check_only && index_path.is_some() && !dependency_evidence {
                         // Nothing is emitted here, so the facts may describe one

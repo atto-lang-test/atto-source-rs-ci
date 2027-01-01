@@ -42,6 +42,7 @@ mod errors;
 #[path = "nominal_function.rs"]
 mod function;
 pub use function::Targets;
+pub use interface::{ActorInterface, ActorKind, ActorType};
 #[path = "nominal_actor.rs"]
 mod generic_actor;
 #[path = "nominal_generics.rs"]
@@ -50,6 +51,8 @@ mod generics;
 mod held;
 #[path = "nominal_inference.rs"]
 mod inference;
+#[path = "nominal_interface.rs"]
+mod interface;
 #[path = "nominal_inverted.rs"]
 mod inverted;
 #[path = "nominal_mail.rs"]
@@ -3447,6 +3450,8 @@ pub struct Program {
     pub threads: Vec<ThreadEntry>,
     pub serve_callbacks: Vec<usize>,
     pub mail_actors: Vec<MailActorProgram>,
+    /// The actors another host could run, in source order.
+    pub actor_interfaces: Vec<ActorInterface>,
     /// The code word and name of each error class, to report an uncaught one.
     pub errors: Vec<(i64, String)>,
 }
@@ -10709,10 +10714,12 @@ fn checked_units(
         ));
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
+    let actor_interfaces = declarations.actor_interfaces()?;
     let array_free = declarations.array_free_types();
     let threads = declarations.thread_entries.take();
     Ok(entry.map(|entry| Program {
         mail_actors,
+        actor_interfaces,
         errors: declarations.error_identities(),
         functions,
         array_free,

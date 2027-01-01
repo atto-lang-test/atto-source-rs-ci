@@ -45,13 +45,18 @@ fn within(path: &Path, d: &Diagnostic) -> Diagnostic {
 
 struct ModuleImport { name: String, path: PathBuf, pos: Pos }
 
-/// Resolve `./x` or `../x` (`.atto` optional) against the importing file.
+/// Resolve `./x` or `../x` against the importing file, or `+x` against the
+/// package root. `.atto` is optional.
 fn module_path(importer: &Path, value: &str, pos: Pos) -> R<PathBuf> {
     if value.contains('\\') || value.contains('\0') {
         return Err(err(pos, "E_IMPORT_PATH", "file import requires a relative ./ or ../ path"));
     }
+    let (folder, value) = match crate::project_root_import::below_root(value, pos)? {
+        Some(path) => (Path::new(""), path),
+        None => (importer.parent().unwrap_or(Path::new("")), value),
+    };
     let mut path = PathBuf::new();
-    for c in importer.parent().unwrap_or(Path::new("")).components().chain(Path::new(value).components()) {
+    for c in folder.components().chain(Path::new(value).components()) {
         match c {
             Component::CurDir => {}
             Component::Normal(s) => path.push(s),
@@ -86,7 +91,7 @@ fn split_module_imports(source: &str, logical: &Path) -> R<(Vec<ModuleImport>, S
         let end = (i..t.len()).find(|&n| t[n].tok == Tok::Semi).unwrap_or(t.len());
         if let ([_, _, _, _, Token { tok: Tok::Str(value), .. }], Some(name)) = (&t[i..end], name_at(&t, i + 2)) {
             if word(t.get(i + 1), "module") && word(t.get(i + 3), "from")
-                && (value.starts_with("./") || value.starts_with("../")) {
+                && crate::project_root_import::is_file(value) {
                 let pos = t[i].pos;
                 found.push(ModuleImport { name: name.to_owned(), path: module_path(logical, value, pos)?, pos });
                 spans.push((pos, t[end].pos));

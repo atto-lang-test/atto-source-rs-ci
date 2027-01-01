@@ -197,6 +197,7 @@ pub mod layout_plan;
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
+pub mod project_root_import;
 mod verified_quantities;
 mod measure_prelude;
 mod allocation_guarantees;

@@ -175,7 +175,7 @@ impl Lower {
         }
     }
 
-    fn body(&mut self, params: &mut [Param], ret: &mut Type, body: &mut Vec<Stmt>, outer: BTreeSet<String>) -> R<()> {
+    fn body(&mut self, params: &mut [Param], ret: &mut Type, body: &mut [Stmt], outer: BTreeSet<String>) -> R<()> {
         let mut scope = Scope {
             frames: vec![BTreeMap::new()],
             outer,
@@ -190,8 +190,8 @@ impl Lower {
         self.surveyed(body, &mut scope)
     }
 
-    fn surveyed(&mut self, body: &mut Vec<Stmt>, scope: &mut Scope) -> R<()> {
-        survey_body(&mut body.clone(), scope, 0)?;
+    fn surveyed(&mut self, body: &mut [Stmt], scope: &mut Scope) -> R<()> {
+        survey_body(&mut body.to_vec(), scope, 0)?;
         self.statements(body, scope, true)
     }
 

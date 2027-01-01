@@ -1266,6 +1266,31 @@ impl Emit<'_> {
                 self.expr(array);
                 field_op(&mut self.code, v.ty, *offset, false);
             }
+            TExpr::LayoutCell { obj, index, map, store } => {
+                // Address = obj + 8 * cell; the accessor checked the index, so
+                // every step fits in 32 bits. `add` becomes the static offset.
+                self.expr(obj);
+                self.get(*index);
+                self.op(0xA7); // i32.wrap_i64
+                if map.shift > 0 {
+                    self.i32c(map.shift as i32);
+                    self.op(0x76); // i32.shr_u
+                }
+                self.i32c((map.mul * 8) as i32);
+                self.op(0x6C); // i32.mul
+                self.op(0x6A); // i32.add
+                if map.mask > 0 {
+                    self.get(*index);
+                    self.op(0xA7);
+                    self.i32c(map.mask as i32);
+                    self.op(0x71); // i32.and
+                    self.i32c(3);
+                    self.op(0x74); // i32.shl
+                    self.op(0x6A);
+                }
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, Type::Int, map.add * 8, store.is_some());
+            }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);
                 field_op(&mut self.code, v.ty, *offset, false);

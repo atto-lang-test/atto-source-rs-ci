@@ -1983,7 +1983,8 @@ impl Parser {
                     let l = scalar(l, fields, params, initialized)?;
                     let r = scalar(r, fields, params, initialized)?;
                     match (op, l, r) {
-                        (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                        (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                        (BinOp::Add | BinOp::Sub | BinOp::Mul |
                          BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                          BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                         (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -1992,6 +1993,11 @@ impl Parser {
                         _ => Err(invalid()),
                     }
                 }
+                ExprKind::MethodCall(..) => match e.integer_operation() {
+                    Some((a, b)) if scalar(a, fields, params, initialized)? == Type::Int
+                        && scalar(b, fields, params, initialized)? == Type::Int => Ok(Type::Int),
+                    _ => Err(invalid()),
+                },
                 ExprKind::Ternary(cond, yes, no) => {
                     let c = scalar(cond, fields, params, initialized)?;
                     let y = scalar(yes, fields, params, initialized)?;
@@ -6070,6 +6076,8 @@ impl Parser {
                 Self::nested_set_pure_rhs(a, depth + 1),
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
                 Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1),
+            ExprKind::MethodCall(..) => e.integer_operation().is_some_and(|(a, b)|
+                Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1)),
             _ => false,
         }
     }
@@ -8405,8 +8413,11 @@ impl Parser {
             if depth >= 128 {
                 return Err(Diagnostic::new(e.pos, "E_NESTING", "named stage expression nesting limit"));
             }
+            let named_operation = e.integer_operation().is_some() && param != "Integer" && name != "Integer";
             match &mut e.kind {
                 ExprKind::Int(_) => Ok(()),
+                ExprKind::MethodCall(_, _, args) if named_operation => args.iter_mut()
+                    .try_for_each(|arg| closed(arg, param, name, hidden, depth + 1)),
                 ExprKind::Var(n) if n == param => Ok(()),
                 ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) =>
                     closed(inner, param, name, hidden, depth + 1),

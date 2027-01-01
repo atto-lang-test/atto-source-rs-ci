@@ -49,8 +49,8 @@ printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type Error{retu
 printf '%s\n' 'pub fnc main():int{try{return 1;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
 printf 'pub fnc main():int{try{return missing(1);%s\n' "$handler" > bad-callee.atto
 printf 'pub fnc main():int{try{return 1;%s trailing\n' "$handler" > bad-trailing.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
-printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
+printf '%s\n' 'pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
 for source in bad-*.atto; do
     status=0
     "$compiler" --typed-overflow-recovery-v1 "$source" -o denied.wasm > out 2> err || status=$?

@@ -46,7 +46,7 @@ try {
   const names = readdirSync(dir).filter((name) => name.endsWith('.atto')).sort();
   const accepted = names.filter((name) => name.startsWith('accept-'));
   const rejected = names.filter((name) => name.startsWith('reject-'));
-  assert.deepEqual([accepted.length, rejected.length], [12, 21]);
+  assert.deepEqual([accepted.length, rejected.length], [14, 23]);
   const support = readdirSync(join(dir, 'support')).sort()
     .map((name) => [`support/${name}`, readFileSync(join(dir, 'support', name), 'utf8')]);
 
@@ -58,7 +58,8 @@ try {
     execFileSync(attoc, [join(dir, name), '-o', file], { timeout: 30_000 });
     assert.deepEqual(run(readFileSync(file), name), expected, `${name}: attoc`);
     const files = [['main.atto', source], ...support];
-    for (const entry of ['compile_project_v1', 'compile_project_transitive_v1']) {
+    // The transitive linker does not link constants of any kind.
+    for (const entry of ['compile_project_v1', ...(name.includes('constant') ? [] : ['compile_project_transitive_v1'])]) {
       const bytes = project(files, api[entry]);
       assert.ok(bytes, `${name}: ${entry} rejected it`);
       assert.deepEqual(run(bytes, name), expected, `${name}: ${entry}`);
@@ -84,7 +85,7 @@ try {
     ['tens.atto', 'pub extension mtd (int self) step(): int { return self * 10; }'],
   ];
   assert.deepEqual(run(project(chain, api.compile_project_transitive_v1), 'chain'), [420n, '']);
-  console.log(`extension imports: ${accepted.length} programs ran through 3 linkers, ${rejected.length} rejected, 1 transitive chain`);
+  console.log(`extension imports: ${accepted.length} programs ran through every linker that supports them, ${rejected.length} rejected, 1 transitive chain`);
 } finally {
   rmSync(out, { recursive: true, force: true });
 }

@@ -133,7 +133,8 @@ struct Binding {
 pub(crate) fn file_scope(symbol: &str) -> Option<String> {
     if symbol.starts_with('$') && !symbol.starts_with(LIFTED) { return None; }
     Some(crate::module_lower::member_owner(symbol)
-        .filter(|owner| owner.starts_with(RESERVED)).unwrap_or_default().to_owned())
+        .filter(|owner| owner.starts_with(RESERVED) || owner.starts_with(crate::linker::MODULE_ID))
+        .unwrap_or_default().to_owned())
 }
 
 /// A file's parsed declarations as a typed export view.
@@ -326,6 +327,23 @@ pub(crate) fn check_const_bindings(tokens: &[Token], logical: &Path, constants: 
         }
     }
     Ok(())
+}
+
+/// Method names that an import header or the file's own `extension mtd`
+/// declarations make callable.
+pub(crate) fn extension_bindings(header: &[Token], logical: &Path, body: &[Token]) -> R<BTreeSet<String>> {
+    let (imports, _) = imports(header, logical)?;
+    let mut names: BTreeSet<String> = imports.into_iter()
+        .flat_map(|import| import.extensions).map(|(_, local)| local).collect();
+    for i in 0..body.len() {
+        if word(body.get(i), "extension") && word(body.get(i + 1), "mtd") {
+            let after = body[i..].iter().position(|t| t.tok == Tok::RParen).map(|end| i + end + 1);
+            if let Some(Token { tok: Tok::Ident(name), .. }) = after.and_then(|at| body.get(at)) {
+                names.insert(name.clone());
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Preserve file namespace identity validation, then expose only direct functions
@@ -591,6 +609,9 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         for (export, local) in &imp.names {
             require_function(&file.funcs, export, imp.pos)?;
             add(local.clone(), Some(export.clone()))?;
+        }
+        if let Some((name, _)) = imp.extensions.iter().find(|(name, _)| file.constants.contains_key(name)) {
+            return Err(diagnostic(imp.pos, "E_IMPORT_KIND", format!("'{name}' is a constant, not an extension method")));
         }
         activations.extend(crate::extension_methods::activate(
             "", &file.module, &file.funcs, &imp.extensions, &mut active, imp.pos)?);

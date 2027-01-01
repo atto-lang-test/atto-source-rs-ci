@@ -27,6 +27,8 @@ pub const SEMANTIC: &str = "atto-semantic-interface-scalar-v1";
 const MAX_UNIT: usize = 128;
 
 type R<T> = Result<T, Diagnostic>;
+/// The module name, if any, and each public function with its position.
+type Declarations = (Option<String>, Vec<(Function, Pos)>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar { Int, Bool }
@@ -181,7 +183,7 @@ impl Scan<'_> {
 
 /// Read every declaration of the unit. Public functions become exports,
 /// private functions are skipped, and any other declaration is an error.
-fn declarations(toks: &[Token]) -> R<(Option<String>, Vec<(Function, Pos)>)> {
+fn declarations(toks: &[Token]) -> R<Declarations> {
     let mut s = Scan { toks, at: 0 };
     let mut module: Option<String> = None;
     let mut braced = false;

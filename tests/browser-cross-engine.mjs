@@ -13,6 +13,8 @@ assert.ok(names.length > 0 && names.every(n => n in engines), 'unknown browser e
 const entries = new Map([
   ['/index.html', [new URL('./browser/index.html', import.meta.url), 'text/html; charset=utf-8']],
   ['/worker.mjs', [new URL('./browser/worker.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/state-runtime.mjs', [new URL('./browser/state-runtime.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
+  ['/state-turn.mjs', [new URL('./browser/state-turn.mjs', import.meta.url), 'text/javascript; charset=utf-8']],
   ['/atto_compiler.wasm', [new URL('../target/wasm32-unknown-unknown/release/atto_compiler.wasm', import.meta.url), 'application/wasm']],
 ]);
 const requests = [];
@@ -51,9 +53,9 @@ assert.equal(sourceBlob, '71d22c2365c687fbce044cea7d7d2927c3fb6e86');
 const tests = [
   ['actual public trap preview', program,
     'main() -> 7', /^5\nid must be nonnegative\nan ordinary throw was caught\nmain\(\) -> 7$/],
-  ['panic bypasses trap',
+  ['trap turns overflow into None',
     'pub fnc main(): int { val n: int = 9223372036854775807; match trap (n + 1) over on Some(v) -> { return v; } on None -> { return 0; } end }',
-    'E_PANIC', /E_PANIC: integer overflow/],
+    'main() -> 0', /^main\(\) -> 0$/],
   ['raw non-Error throw fails compilation',
     'pub fnc main(): int { throw "bad"; }',
     'E_TYPE', /E_TYPE: throw requires an Error subclass/],

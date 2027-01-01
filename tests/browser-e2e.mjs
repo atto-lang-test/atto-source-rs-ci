@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -177,7 +176,7 @@ try{
   assert.match(await run(ordinaryThrow, 'main() -> 9'), /main\(\) -> 9$/);
   console.log('PASS browser: private guest Error unwinds across calls to None');
 
-  const trappedPanic =
+  const trappedOverflow =
     'pub fnc main(): int {\n' +
     '  val n: int = 9223372036854775807;\n' +
     '  match trap (n + 1) over\n' +
@@ -185,8 +184,8 @@ try{
     '    on None -> { return 0; }\n' +
     '  end\n' +
     '}';
-  assert.match(await run(trappedPanic, 'E_PANIC'), /E_PANIC: integer overflow/);
-  console.log('PASS browser: trap never catches checked arithmetic panic');
+  assert.match(await run(trappedOverflow, 'main() -> 0'), /main\(\) -> 0$/);
+  console.log('PASS browser: trap turns checked arithmetic overflow into None');
 
   assert.match(await run('pub fnc main(): int { return 6 * 7; }','main() -> 42'),/42/);
   console.log('PASS browser: error recovery restores valid execution');

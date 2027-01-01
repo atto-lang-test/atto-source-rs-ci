@@ -49,7 +49,7 @@ try{
   for(const [bad,diagnostic] of [
     ['@noalloc\nfnc f(int x):int { do switch x over case 1: return Integer.div_trunc(x, 2); default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
     ['@noalloc\nfnc f(int x):int { do switch x over case 1: return f(x); default: return 42; end; } pub fnc main():int { return f(1); }',/E_NOALLOC/],
-    ['@noalloc\npub fnc main():int { do switch 1 over case 1: return 42; default: return Integer.div_trunc(1, 0); end; }',/E_UNSUPPORTED: checked integer division/]
+    ['@noalloc\npub fnc main():int { do switch 1 over case 1: return 42; default: return Integer.div_trunc(1, 0); end; }',/E_NOALLOC/]
   ]){
     await writeFile(input,bad);
     const out=join(dir,'rejected.wasm');

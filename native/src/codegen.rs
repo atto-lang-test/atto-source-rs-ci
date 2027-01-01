@@ -63,6 +63,22 @@ fn emit_object_with_arithmetic_mode(
     mode: ArithmeticMode,
     guard: Option<&crate::frontend::Guard>,
 ) -> Result<Vec<u8>, String> {
+    emit(program, mode, guard, None)
+}
+
+pub(crate) fn emit_separate(
+    program: &Module,
+    boundary: &crate::separate::Boundary,
+) -> Result<Vec<u8>, String> {
+    emit(program, ArithmeticMode::CheckedI64, None, Some(boundary))
+}
+
+fn emit(
+    program: &Module,
+    mode: ArithmeticMode,
+    guard: Option<&crate::frontend::Guard>,
+    boundary: Option<&crate::separate::Boundary>,
+) -> Result<Vec<u8>, String> {
     // Do not let callers constructing MIR directly turn package metadata
     // into a public native symbol or use the implicit main exception.
     for export in &program.exports {
@@ -80,10 +96,22 @@ fn emit_object_with_arithmetic_mode(
             ));
         }
     }
-    verify_scalar_execution(program)?;
-    let isa = native::builder()
+    let imports: &[(String, usize, String)] = match boundary {
+        Some(
+            crate::separate::Boundary::Consumer(imports)
+            | crate::separate::Boundary::Producer(_, imports),
+        ) => imports,
+        None => &[],
+    };
+    verify_scalar_execution(program, imports)?;
+    let mut flags = settings::builder();
+    if boundary.is_some() {
+        use settings::Configurable;
+        flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+    }
+    let isa = native::builder_with_options(boundary.is_none())
         .map_err(|e| e.to_string())?
-        .finish(settings::Flags::new(settings::builder()))
+        .finish(settings::Flags::new(flags))
         .map_err(|e| e.to_string())?;
     let obj_builder = ObjectBuilder::new(
         isa,
@@ -94,7 +122,16 @@ fn emit_object_with_arithmetic_mode(
     let mut module = ObjectModule::new(obj_builder);
 
     // Declare every function before compiling any bodies: forward calls work.
-    let mut ids = HashMap::<String, FuncId>::new();
+    let mut ids = std::collections::BTreeMap::<String, FuncId>::new();
+    for (name, arity, link_name) in imports {
+        let mut sig = module.make_signature();
+        sig.params.resize(*arity, AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let id = module
+            .declare_function(link_name, Linkage::Import, &sig)
+            .map_err(|e| e.to_string())?;
+        ids.insert(name.clone(), id);
+    }
     for function in &program.functions {
         let mut signature = module.make_signature();
         for _ in &function.params {
@@ -111,10 +148,17 @@ fn emit_object_with_arithmetic_mode(
         } else {
             Linkage::Local
         };
+        let qualified;
         let id = module
             .declare_function(
                 if mode.observer_entry() && function.symbol == "main" {
                     "atto_guest_main"
+                } else if let Some(crate::separate::Boundary::Producer(prefix, _)) =
+                    boundary.filter(|_| function.exported)
+                {
+                    qualified =
+                        crate::separate::symbol(prefix, &function.symbol, function.params.len());
+                    &qualified
                 } else {
                     &function.symbol
                 },
@@ -372,8 +416,13 @@ fn compile_expr(
 /// All current object modes share this closed scalar language. Derive edges
 /// from the actual retained expressions, including nested arguments. There
 /// are no host imports or indirect calls. A new opcode needs an explicit rule.
-/// Guard-only expressions are validated call-free by lower_guarded_i32.
-fn verify_scalar_execution(program: &Module) -> Result<(), String> {
+/// Imported library functions are leaves: their ABI is synchronous, without
+/// blocking or heap use. Guard-only expressions are validated call-free by
+/// lower_guarded_i32.
+fn verify_scalar_execution(
+    program: &Module,
+    imports: &[(String, usize, String)],
+) -> Result<(), String> {
     use crate::execution_boundary_v1::{check_calls, Callable, Effect, Profile};
     if program.functions.is_empty() || program.functions.len() > 4096 {
         return Err("E_EXECUTION_GRAPH: invalid function count".into());
@@ -383,6 +432,13 @@ fn verify_scalar_execution(program: &Module) -> Result<(), String> {
         if f.symbol.is_empty() || ids.insert(f.symbol.as_str(), id).is_some() {
             return Err(format!("E_EXECUTION_GRAPH: invalid or duplicate symbol '{}'", f.symbol));
         }
+    }
+    let mut arities: Vec<_> = program.functions.iter().map(|f| f.params.len()).collect();
+    for (name, arity, _) in imports {
+        if name.is_empty() || ids.insert(name.as_str(), arities.len()).is_some() {
+            return Err(format!("E_EXECUTION_GRAPH: invalid or duplicate symbol '{name}'"));
+        }
+        arities.push(*arity);
     }
     let mut budget = 100_000usize;
     let mut edges = vec![Vec::new(); ids.len()];
@@ -410,7 +466,7 @@ fn verify_scalar_execution(program: &Module) -> Result<(), String> {
                         let target = *ids.get(name.as_str()).ok_or_else(|| {
                             format!("E_EXECUTION_GRAPH: '{}' calls unresolved target '{name}'", f.symbol)
                         })?;
-                        if args.len() != program.functions[target].params.len() {
+                        if args.len() != arities[target] {
                             return Err(format!("E_EXECUTION_GRAPH: wrong argument count for '{name}'"));
                         }
                         edges[id].push(target);
@@ -462,6 +518,16 @@ mod execution_tests {
     }
 
     #[test]
+    fn imported_functions_are_known_by_name_and_argument_count() {
+        let mut m = sample();
+        m.functions[1].return_value = Expr::Call { name: "lib.twice".into(), args: vec![Expr::Integer(21)] };
+        let import = |arity| [("lib.twice".to_string(), arity, "link".to_string())];
+        verify_scalar_execution(&m, &import(1)).unwrap();
+        assert!(verify_scalar_execution(&m, &import(2)).unwrap_err().contains("wrong argument count"));
+        assert!(verify_scalar_execution(&m, &[]).unwrap_err().contains("unresolved target"));
+    }
+
+    #[test]
     fn both_conditional_arms_are_checked() {
         for arm in [0, 1] {
             let mut m = sample();
@@ -479,7 +545,7 @@ mod execution_tests {
     fn recursive_scalar_graph_terminates_and_missing_nested_target_fails() {
         let mut m = sample();
         m.functions[1].return_value = Expr::Call { name: "main".into(), args: vec![] };
-        verify_scalar_execution(&m).unwrap();
+        verify_scalar_execution(&m, &[]).unwrap();
         m.functions[1].params.push("x".into());
         m.functions[0].return_value = Expr::Call {
             name: "helper".into(),

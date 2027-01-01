@@ -219,7 +219,7 @@ fn line_break_width(bytes: &[u8], at: usize) -> usize {
 
 /// Strip nested block comments without moving token offsets. Unsupported Unicode
 /// inside a comment becomes ASCII whitespace; outside stays byte-identical.
-fn without_block_comments(source: &str) -> Result<String, ParseError> {
+pub(crate) fn without_block_comments(source: &str) -> Result<String, ParseError> {
     let mut bytes = source.as_bytes().to_vec();
     let src = source.as_bytes();
     let mut i = 0;
@@ -461,26 +461,35 @@ fn is_ownership_bang(source: &str, offset: usize) -> bool {
 }
 
 pub fn parse(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, false).map(|p| p.0)
+    parse_scalar(source, false, false, false, false, false).map(|p| p.0)
 }
 
 // The unsigned AST is intentionally internal: its integer payloads store exact
 // bits, not signed mathematical values. Only the unsigned MIR path consumes it.
 pub(crate) fn parse_unsigned(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, true, false, false, false).map(|p| p.0)
+    parse_scalar(source, true, false, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_i32(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, true, false, false).map(|p| p.0)
+    parse_scalar(source, false, true, false, false, false).map(|p| p.0)
 }
 
 pub(crate) fn parse_guarded_i32(source: &str) -> Result<(Program, Option<Guard>), ParseError> {
-    parse_scalar(source, false, true, true, false)
+    parse_scalar(source, false, true, true, false, false)
 }
 
 /// Explicit opt-in scalar mutation profile; no ordinary parser relaxation.
 pub(crate) fn parse_explicit_ssa_i64(source: &str) -> Result<Program, ParseError> {
-    parse_scalar(source, false, false, false, true).map(|p| p.0)
+    parse_scalar(source, false, false, false, true, false).map(|p| p.0)
+}
+
+pub(crate) fn parse_modules(source: &str) -> Result<Program, ParseError> {
+    parse_scalar(source, false, false, false, false, true).map(|p| p.0)
+}
+
+pub(crate) fn import_identifier(name: &str) -> bool {
+    let mut lexer = Kind::lexer(name);
+    lexer.next() == Some(Ok(Kind::Identifier)) && lexer.slice() == name
 }
 
 fn parse_scalar(
@@ -489,6 +498,7 @@ fn parse_scalar(
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
 ) -> Result<(Program, Option<Guard>), ParseError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ParseError {
@@ -609,6 +619,7 @@ fn parse_scalar(
         narrow_i32,
         guarded,
         explicit_ssa,
+        qualified_calls,
         guard: None,
         expression_depth: 0,
     };
@@ -682,6 +693,7 @@ struct Parser {
     narrow_i32: bool,
     guarded: bool,
     explicit_ssa: bool,
+    qualified_calls: bool,
     guard: Option<Guard>,
     expression_depth: usize,
 }
@@ -1403,11 +1415,6 @@ impl Parser {
         Ok(lhs)
     }
     fn primary(&mut self) -> Result<Expr, ParseError> {
-        // Consume a run of identity prefixes iteratively. The existing
-        // token budget bounds work without introducing recursive stack use.
-        while self.peek() == Some(Kind::Plus) {
-            self.expect(Kind::Plus)?;
-        }
         if self.primary_depth >= MAX_PRIMARY_DEPTH {
             return Err(ParseError {
                 offset: self.pos(),
@@ -1421,11 +1428,10 @@ impl Parser {
         result
     }
     fn primary_inner(&mut self) -> Result<Expr, ParseError> {
+        while self.peek() == Some(Kind::Plus) {
+            self.expect(Kind::Plus)?;
+        }
         match self.peek() {
-            Some(Kind::Plus) => {
-                self.expect(Kind::Plus)?;
-                self.primary()
-            }
             Some(Kind::True) => {
                 self.expect(Kind::True)?;
                 Ok(Expr::Bool(true))
@@ -1465,8 +1471,12 @@ impl Parser {
                 Ok(Expr::Integer(integer))
             }
             Some(Kind::Identifier) => {
-                let name = self.expect(Kind::Identifier)?.text;
-                if self.peek() != Some(Kind::LParen) {
+                let mut name = self.expect(Kind::Identifier)?.text;
+                if self.qualified_calls && self.peek() == Some(Kind::Dot) {
+                    self.expect(Kind::Dot)?;
+                    name.push('.');
+                    name.push_str(&self.expect(Kind::Identifier)?.text);
+                } else if self.peek() != Some(Kind::LParen) {
                     return Ok(Expr::Name(name));
                 }
                 self.expect(Kind::LParen)?;

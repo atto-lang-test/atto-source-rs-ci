@@ -16,6 +16,7 @@ pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
 mod scalar_wrapper_elision;
+pub mod separate;
 mod source_identity;
 pub mod static_facts;
 pub mod tiering;

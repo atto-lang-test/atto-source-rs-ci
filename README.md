@@ -109,6 +109,19 @@ zero destinations approved; do not use cross-org Git-tree mirroring
 without a separately authenticated, reviewed authorization and active
 export guard.
 
+## Package-root import paths
+
+Linked imports accept these forms as well as `./` and `../` paths:
+
+```atto
+import ns math from "+src/math.atto";
+import tools from "+src/tools";
+```
+
+- `"+src/math.atto"` starts at the package root, the folder with `.atto.pkg.toml`. `attoc` refuses it when there is no manifest.
+- `ns` means `namespace`. An import of a `+` path without a kind is a namespace import.
+- A path may leave out `.atto`.
+
 ## Named callable return annotations (strict target)
 
 Under the new strict named-callable rule, every function, routine, class/actor method (including static and out-of-line methods) and actor `receive` handler must explicitly specify a result. Write `-> int`, `-> void`, or opt into `-> infer`. The `: T` / `: infer` spelling is also legal; concrete types are preferred. Missing annotations produce `E_RETURN_ANNOTATION`, never a silently inferred `void`. Constructors and contextual lambdas are separate grammar categories.
@@ -256,9 +269,6 @@ namespace header must still occur first. The target-only parser now accepts
 and comma-separated names/aliases such as `import span, tracer as make_tracer from pkg "core.telemetry";`.
 Dotted public export selectors such as `import telemetry.span as span from pkg "core";`
 are parsed with bounded path length; brace-style named imports are not canonical.
-`"+src/math.atto"` starts at the package root, the folder with `.atto.pkg.toml`. Without a manifest it is refused.
-`ns` means `namespace`, and `import math from "+src/math.atto";` is a namespace import. A path may leave out `.atto`.
-
 Legacy `import module math from "./math.atto";` and `import pkg p from "+/pkg";`
 remain parseable for migration. Imports are **not linked or executable** in this profile.
 The parser rejects duplicate imported local bindings and duplicate actor

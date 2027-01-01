@@ -54,7 +54,7 @@ impl Analyzer<'_>{
                     for (guard,body) in arms{n=add(n,self.expr(guard,depth)?)?;n=add(n,self.stmts(body,depth)?)?;}
                     if let Some(b)=other{n=add(n,self.stmts(b,depth)?)?;}n
                 },
-                TStmt::Unreachable=>0,
+                TStmt::Unreachable|TStmt::Panic(_)=>0,
                 _=>return Err(deny("opaque statement, loop, cleanup or iterator in synchronous segment")),
             };
             sum=add(sum,add(1,cost)?)?;

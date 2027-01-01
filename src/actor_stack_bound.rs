@@ -54,7 +54,7 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     work.extend(update.iter().map(Work::Stmt));
                 }
                 TStmt::Block(body) => work.extend(body.iter().map(Work::Stmt)),
-                TStmt::Break | TStmt::Continue | TStmt::Unreachable |
+                TStmt::Break | TStmt::Continue | TStmt::Unreachable | TStmt::Panic(_) |
                 TStmt::RecoverNext | TStmt::UnwindFrame { .. } => {}
             },
             Work::Expr(expr) => match &expr.e {

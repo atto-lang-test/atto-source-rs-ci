@@ -82,12 +82,16 @@ fn import_path(source_file: &Path, value: &str, pos: Pos) -> R<PathBuf> {
         return Err(diagnostic(pos, "E_STDLIB_UNLINKED",
             "compiler-owned Atto library requires verified profile resolver"));
     }
-    if !(value.starts_with("./") || value.starts_with("../")) || value.contains('\\') || value.contains('\0') {
-        return Err(diagnostic(pos, "E_IMPORT_PATH", "file import requires a relative ./ or ../ path"));
+    if !crate::project_root_import::is_file(value) || value.contains('\\') || value.contains('\0') {
+        return Err(diagnostic(pos, "E_IMPORT_PATH", "a file import starts with ./, ../ or + (the package root)"));
     }
+    let (folder, value) = match crate::project_root_import::below_root(value, pos)? {
+        Some(path) => (Path::new(""), path),
+        None => (source_file.parent().unwrap_or_else(|| Path::new("")), value),
+    };
+    let value = crate::project_root_import::with_extension(value);
     let mut path = PathBuf::new();
-    for c in source_file.parent().unwrap_or_else(|| Path::new("")).components()
-        .chain(Path::new(value).components()) {
+    for c in folder.components().chain(Path::new(&*value).components()) {
         match c {
             Component::CurDir => {}
             Component::Normal(s) => path.push(s),
@@ -274,7 +278,7 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         }
         require_word(toks, &mut i, "from", pos)?;
         if word(toks.get(i), "pkg") {
-            return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver"));
+            return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver: build with attoc --package"));
         }
         let value = match toks.get(i).map(|t| &t.tok) {
             Some(Tok::Str(s)) => s,

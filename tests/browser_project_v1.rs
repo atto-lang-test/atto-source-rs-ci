@@ -39,7 +39,9 @@ fn package_request_resolves_the_current_manifest_without_ambient_dependencies() 
     for end in 0..valid.len() {
         assert!(compile_package_request(&valid[..end]).is_err(), "accepted prefix {end}");
     }
-    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_UNSUPPORTED");
+    assert_eq!(compile_package_request(&request(&manifest.replace("demo", "other"))).unwrap_err().code, "E_PACKAGE_UNDECLARED");
+    let depends = format!("{manifest}[dependencies]\n\"@acme.bar.baz\" = {{ path = \"../baz\" }}\n");
+    assert_eq!(compile_package_request(&request(&depends)).unwrap_err().code, "E_UNSUPPORTED");
     assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "missing.atto"))).unwrap_err().code, "E_IMPORT_PATH");
     assert_eq!(compile_package_request(&request(&manifest.replace("math.atto", "../math.atto"))).unwrap_err().code, "E_MANIFEST");
     assert_eq!(compile_package_request(&request(&" ".repeat(8193))).unwrap_err().code, "E_MANIFEST");

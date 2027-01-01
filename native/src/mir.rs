@@ -350,7 +350,7 @@ pub(crate) fn lower_guarded_i32(source: &str) -> Result<GuardedI32Module, String
                     check(a, &vars)?;
                     check(b, &vars)?;
                 }
-                Condition::And(a, b) | Condition::Or(a, b) => {
+                Condition::And(a, b) | Condition::Or(a, b) | Condition::Xor(a, b) => {
                     pending.push(a);
                     pending.push(b);
                 }

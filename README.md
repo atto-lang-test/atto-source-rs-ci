@@ -109,6 +109,45 @@ zero destinations approved; do not use cross-org Git-tree mirroring
 without a separately authenticated, reviewed authorization and active
 export guard.
 
+## Package-root import paths
+
+Linked imports accept these forms as well as `./` and `../` paths:
+
+```atto
+import ns math from "+src/math.atto";
+import tools from "+src/tools";
+```
+
+- `"+src/math.atto"` starts at the package root, the folder with `.atto.pkg.toml`. `attoc` refuses it when there is no manifest.
+- `ns` means `namespace`. An import of a `+` path without a kind is a namespace import.
+- A path may leave out `.atto`.
+
+## Packages that use other packages
+
+`attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:
+
+```toml
+[package]
+name = "@acme.bar.app"
+version = "1.0.0"
+
+[dependencies]
+"@acme.bar.baz" = { path = "../baz" }
+```
+
+```atto
+import default as baz from pkg '@acme.bar.baz';       // its default namespace
+import http as web from pkg '@acme.bar.baz';          // a namespace it publishes
+import fnc http.connect from pkg '@acme.bar.baz';
+import class http.Client from pkg '@acme.bar.baz';
+import module http.pool as pool from pkg '@acme.bar.baz';
+```
+
+- The rules are in atto-spec `language/package-dependencies-v1.md`. The whole graph is checked before any source is read.
+- A package can import only what its own manifest lists, and only from namespaces that the other package publishes under `[namespaces]`.
+- Only `path` dependencies are followed. A version alone needs `.atto.lock` and is refused with `E_PACKAGE_LOCK`.
+- A build without `--package`, a locked source snapshot and the browser project API refuse packages with dependencies.
+
 ## Named callable return annotations (strict target)
 
 Under the new strict named-callable rule, every function, routine, class/actor method (including static and out-of-line methods) and actor `receive` handler must explicitly specify a result. Write `-> int`, `-> void`, or opt into `-> infer`. The `: T` / `: infer` spelling is also legal; concrete types are preferred. Missing annotations produce `E_RETURN_ANNOTATION`, never a silently inferred `void`. Constructors and contextual lambdas are separate grammar categories.

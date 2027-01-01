@@ -2315,6 +2315,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
 
+    check_extension_members(p, &g)?;
     let marked = marked_bodies(p, &g)?;
     receives::settle(&mut g, &marked);
     let g = g;
@@ -3937,6 +3938,42 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
         }
     }
     Ok(out)
+}
+
+/// Extension rules D1, D4 and I4 that need the resolved receiver type.
+fn check_extension_members(p: &Program, g: &Globals) -> R<()> {
+    use crate::extension_methods::method_name;
+    let receiver = |f: &Func| g.sigs.get(&(f.name.clone(), f.params.len()))
+        .and_then(|(_, types, _)| types.first().copied());
+    let declared = p.funcs.iter().filter_map(|f| Some((f, method_name(&f.name)?, f.pos)));
+    let imported = p.extension_imports.iter().filter_map(|import| {
+        let f = p.funcs.iter().find(|f| f.name == import.symbol)?;
+        Some((f, method_name(&import.name)?, import.pos))
+    });
+    for (f, name, pos) in declared.chain(imported) {
+        match receiver(f) {
+            Some(Type::Int | Type::Bool | Type::Str) => {}
+            Some(Type::Class(c)) => {
+                let class = &g.classes[c as usize];
+                if class.state_container {
+                    return Err(Diagnostic::new(pos, "E_EXTENSION_RECEIVER",
+                        format!("state '{}' cannot be an extension receiver", class.name)));
+                }
+                if accessible_member(class, name, false) {
+                    return Err(Diagnostic::new(pos, "E_EXTENSION_SHADOWS_MEMBER",
+                        format!("class '{}' already has a member named '{name}'", class.name)));
+                }
+            }
+            _ => return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                "extension methods currently support only int, bool, string and imported class receivers")),
+        }
+    }
+    Ok(())
+}
+
+fn accessible_member(class: &ClassInfo, name: &str, inside: bool) -> bool {
+    class.fields.iter().any(|f| f.name == name && (inside || f.visibility != FieldVisibility::Private))
+        || class.methods.iter().any(|m| m.name == name && (inside || m.public))
 }
 
 struct BodyCheckInput<'a> {
@@ -7459,16 +7496,13 @@ impl<'a> FnCx<'a> {
                 Ok(projected)
             }
             // receivers that are not names recurse; keep that path thin.
-            // An extension's `self` is an ordinary value.
-            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
-                || self.is_extension_self(base) => {
+            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
-            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
-                || self.is_extension_self(base) => {
+            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
                 let recv = self.value(base)?;
-                self.method_on(recv, name, args, e.pos)
+                self.method_on(base, recv, name, args, e.pos)
             }
             _ => self.expr_cold(e),
         }
@@ -7979,9 +8013,6 @@ impl<'a> FnCx<'a> {
                 checked?
             }
             ExprKind::SelfRef => {
-                if let Some(receiver) = self.lookup(crate::extension_methods::RECEIVER) {
-                    return Ok(TE { e: TExpr::Local(receiver.slot), ty: receiver.ty });
-                }
                 return Err(match self.owner {
                     Owner::Class { is_static: false, .. } | Owner::Actor { .. } => Diagnostic::new(
                         pos,
@@ -8816,11 +8847,11 @@ impl<'a> FnCx<'a> {
             }
         }
         let recv = self.value(base)?;
-        self.method_on(recv, name, args, pos)
+        self.method_on(base, recv, name, args, pos)
     }
 
     #[inline(never)]
-    fn method_on(&mut self, recv: TE, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+    fn method_on(&mut self, base: &Expr, recv: TE, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         let predicate = match (recv.ty, name) {
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_none") => Some(0),
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_some") => Some(1),
@@ -8856,7 +8887,7 @@ impl<'a> FnCx<'a> {
             return self.string_method(recv, name, args, pos);
         }
         match recv.ty {
-            Type::Class(c) => {
+            Type::Class(c) if self.class_member(c, name).is_some() || self.extension(recv.ty, name).is_none() => {
                 if matches!(&recv.e, TExpr::Local(slot) if self.shared_handles.contains(slot)) {
                     return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
                         "method dispatch through a frozen shared handle is not yet effect-proven"));
@@ -8919,20 +8950,21 @@ impl<'a> FnCx<'a> {
                 })
             }
             t => match self.extension(t, name) {
-                Some(target) => self.extension_call(recv, target, name, args, pos),
+                Some(target) => self.extension_call(base, recv, target, name, args, pos),
                 None => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
             },
         }
     }
 
-    fn is_extension_self(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::SelfRef)
-            && self.lookup(crate::extension_methods::RECEIVER).is_some()
+    /// The field or method of this name that the current code may use.
+    fn class_member(&self, c: u32, name: &str) -> Option<()> {
+        accessible_member(&self.g.classes[c as usize], name, self.inside_class() == Some(c)).then_some(())
     }
 
     /// The extension active in this file for exactly this static receiver type and name.
     fn extension(&self, receiver: Type, name: &str) -> Option<(u32, Vec<Type>, Type)> {
-        let generated = crate::extension_methods::callable_name(receiver, name)?;
+        let class = match receiver { Type::Class(c) => Some(self.g.classes[c as usize].name.as_str()), _ => None };
+        let generated = crate::extension_methods::callable_name(receiver, class, name)?;
         let scope = self.extension_scope.as_deref()?;
         let symbol = match self.g.extension_imports.iter().find(|a| a.scope == scope && a.name == generated) {
             Some(import) => import.symbol.clone(),
@@ -8944,7 +8976,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Lower `recv.name(args)` to a direct call; `recv` is evaluated first.
-    fn extension_call(&mut self, recv: TE, (idx, params, ret): (u32, Vec<Type>, Type),
+    fn extension_call(&mut self, base: &Expr, recv: TE, (idx, params, ret): (u32, Vec<Type>, Type),
         name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if matches!(self.owner, Owner::FieldInit { .. }) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
@@ -8953,8 +8985,17 @@ impl<'a> FnCx<'a> {
             return Err(isolation(pos, me, "file/module callable", name));
         }
         self.arity(name, params.len() - 1, args.len(), pos)?;
+        // A class receiver is lent until the last argument is evaluated.
+        let g = self.g;
+        let floor = self.call_loans;
+        let recv = match g.receives.get(&idx).and_then(|passing| passing[0]) {
+            Some(passing) => self.lend_receiver(name, base, recv, passing)?,
+            None => recv,
+        };
+        let checked = self.args_of(idx, None, name, args, &params[1..]);
+        while self.call_loans > floor { self.release(); }
         let mut targs = vec![recv];
-        targs.extend(self.args(name, args, &params[1..])?);
+        targs.extend(checked?);
         Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 

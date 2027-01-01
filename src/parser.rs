@@ -489,6 +489,8 @@ pub struct Parser {
     state_method: bool,
     /// Parsing an actor's members, where self.handle_state(...) is compiler-owned.
     in_actor: bool,
+    /// Parsing an extension method, whose `self` is its first parameter.
+    in_extension: bool,
     state_binder: Option<String>,
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
@@ -866,6 +868,7 @@ impl Parser {
             keyword_if_depth: 0,
             state_method: false,
             in_actor: false,
+            in_extension: false,
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
@@ -3719,12 +3722,14 @@ impl Parser {
         let previous_stage = self.named_stage_allowed;
         self.named_stage_allowed = ordinary_fnc && !is_generator && !is_suspending && !infer
             && declared_effects.is_none() && *self.peek() == Tok::LBrace;
-        let body = self.parse_callable_body(arrow_type, colon_type, return_first,
+        self.in_extension = params.first().is_some_and(|p| p.name == crate::extension_methods::RECEIVER);
+        let parsed = self.parse_callable_body(arrow_type, colon_type, return_first,
             if infer { Type::Int } else { ret });
+        self.in_extension = false;
         self.named_stage_allowed = previous_stage;
         self.in_generator = false;
         self.in_suspending = false;
-        let body = body?;
+        let body = parsed?;
         if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
             (clause, body_start, self.return_clause_sites.as_mut()) {
             if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
@@ -4247,6 +4252,10 @@ impl Parser {
     /// Braces, explicit begin/end and return-first bare statement/end use
     /// ordinary statement semantics. Preserve legacy arrow-type comma/end
     /// tail-expression behavior as a distinct, compatible body family.
+    fn self_value(&self) -> ExprKind {
+        if self.in_extension { ExprKind::Var(crate::extension_methods::RECEIVER.into()) } else { ExprKind::SelfRef }
+    }
+
     fn parse_callable_body(
         &mut self, arrow_type: bool, colon_type: bool,
         return_first: bool, ret: Type,
@@ -5382,6 +5391,10 @@ impl Parser {
                     self.terminator()?;
                     return Ok(binding);
                 }
+                let receiver = |e: &Expr| matches!(&e.kind, ExprKind::Var(name) if name == crate::extension_methods::RECEIVER);
+                if receiver(&e) && matches!(self.peek(), Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) {
+                    return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET", "'self' cannot be given a new value"));
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Other field and index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -5402,7 +5415,7 @@ impl Parser {
                         }),
                         // 'self' and a guard's binder name one place, so reading it
                         // twice evaluates nothing twice.
-                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) =>
+                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) || receiver(&target) =>
                             Ok(Stmt::FieldAssign {
                                 target: (*target).clone(),
                                 field: field.clone(),
@@ -8344,7 +8357,7 @@ impl Parser {
             }
         }
         let kind = if callable_value {
-            let kind = if receiver == "self" { ExprKind::SelfRef } else { ExprKind::Var(receiver) };
+            let kind = if receiver == "self" { self.self_value() } else { ExprKind::Var(receiver) };
             ExprKind::MethodCall(Box::new(Expr { kind, pos }), marker, args)
         } else {
             ExprKind::Call(receiver, args)
@@ -10315,7 +10328,7 @@ impl Parser {
                             "state fields are sealed; use a critical state lease"));
                     }
                     self.advance();
-                    ExprKind::SelfRef
+                    self.self_value()
                 }
                 name if self.state_method && Self::is_state_intrinsic(name) => self.parse_state_critical_read()?,
                 _ if self.struct_value_bindings.is_some() &&

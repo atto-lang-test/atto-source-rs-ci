@@ -1639,7 +1639,7 @@ fn demangle_linked_names(message: &str, owners: &BTreeMap<String, &str>) -> Stri
     out.push_str(rest);
     // Only exact generated identities are demangled, never arbitrary prefixes.
     for (alias, name) in owners { out = out.replace(alias.as_str(), name); }
-    out
+    crate::extension_methods::written_names(&out)
 }
 
 /// Interface and source identity of one unit in a linked package graph.

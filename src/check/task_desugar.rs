@@ -322,10 +322,10 @@ impl Cx {
             Stmt::Return(Some(e), pos) => Stmt::Return(Some(self.top(e, out, true)?), pos),
             Stmt::Throw(e, pos) => Stmt::Throw(self.top(e, out, false)?, pos),
             Stmt::Raise(e, pos) => Stmt::Raise(self.top(e, out, false)?, pos),
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
                 let target = self.top(target, out, false)?;
                 let value = self.top(value, out, false)?;
-                Stmt::FieldAssign { target, field, value, pos }
+                Stmt::FieldAssign { target, field, value, arrow, pos }
             }
             Stmt::If { arms, otherwise, pos } => {
                 let mut new_arms = Vec::with_capacity(arms.len());

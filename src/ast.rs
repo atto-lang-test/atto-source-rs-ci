@@ -445,6 +445,8 @@ pub enum Stmt {
         target: Expr,
         field: String,
         value: Expr,
+        /// Written `set target.field <- value`, where `=` may mean something else.
+        arrow: bool,
         pos: Pos,
     },
     Expr(Expr),

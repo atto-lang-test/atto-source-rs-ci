@@ -3565,7 +3565,7 @@ fn ctor_init_stmts(
             Stmt::Assign { value, .. } => {
                 ctor_init_expr(value, flow, fields)?; true
             }
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, pos, .. } => {
                 if !matches!(target.kind, ExprKind::SelfRef) {
                     ctor_init_expr(target, flow, fields)?;
                 }
@@ -5396,7 +5396,15 @@ impl<'a> FnCx<'a> {
                 }
                 TStmt::StateCriticalWrite(checked)
             }
-            Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
+                // `self.f = p;`, as in a constructor, keeps its meaning.
+                if *arrow && matches!(self.place_type(value), Some(Type::Class(_) | Type::Array(_))) {
+                    return Err(Diagnostic::new(value.pos, "E_OWNERSHIP", format!(
+                        "field '{field}' can outlive this object, so a plain name cannot set it; \
+                         write take! to move the object or copy! to copy it")));
+                }
+                self.field_assign(target, field, value, *pos)?
+            }
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
                 if method == "next" && args.is_empty()
                     && matches!(&base.kind, ExprKind::Var(n) if self.recover_cursor.as_deref() == Some(n.as_str())) =>
@@ -6412,17 +6420,6 @@ impl<'a> FnCx<'a> {
     }
 
     fn field_assign(&mut self, target: &Expr, field: &str, value: &Expr, pos: Pos) -> R<TStmt> {
-        let value = match &value.kind {
-            ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
-                if matches!(self.place_type(rhs), Some(Type::Class(_) | Type::Array(_))) {
-                    return Err(Diagnostic::new(rhs.pos, "E_OWNERSHIP", format!(
-                        "field '{field}' can outlive this object, so a plain name cannot set it; \
-                         write take! to move the object or copy! to copy it")));
-                }
-                rhs
-            }
-            _ => value,
-        };
         if self.trace.as_ref().is_some_and(|trace| trace.active())
             && !self.can_export_field_write(target, field)
         {
@@ -9689,7 +9686,7 @@ fn is_value(t: Type) -> bool {
 }
 
 fn arrow_field_loan(pos: Pos) -> Diagnostic {
-    Diagnostic::new(pos, "E_BORROW", "'<-' cannot borrow an object held by a field yet")
+    Diagnostic::new(pos, "E_BORROW", "'<-' can borrow only an object that a local names, not one in a field yet")
 }
 
 /// The right side of a local's `<-`.

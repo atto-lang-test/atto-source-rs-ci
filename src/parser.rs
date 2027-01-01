@@ -2024,7 +2024,7 @@ impl Parser {
         ) -> R<()> {
             for stmt in body {
                 match stmt {
-                    Stmt::FieldAssign { target, field, value, pos: at }
+                    Stmt::FieldAssign { target, field, value, pos: at, .. }
                         if matches!(&target.kind, ExprKind::SelfRef) => {
                         let expected = fields.get(field.as_str()).copied().ok_or_else(||
                             Diagnostic::new(*at, "E_STRUCT_INIT", "unknown struct field"))?;
@@ -5387,6 +5387,7 @@ impl Parser {
                                     }), Box::new(value)),
                                     pos: at,
                                 },
+                                arrow: false,
                                 pos,
                             }),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
@@ -5415,6 +5416,7 @@ impl Parser {
                                 target: *target,
                                 field,
                                 value,
+                                arrow: false,
                                 pos,
                             })
                         }
@@ -5966,25 +5968,18 @@ impl Parser {
         let (field, _) = self.ident("a field name")?;
         let target = Expr { kind: owner, pos };
         let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
+        let arrow = *self.peek() == Tok::LeftArrow;
         let (op, value) = if self.eat(&Tok::PlusPlus) {
             (Some(BinOp::Add), one)
         } else if self.eat(&Tok::MinusMinus) {
             (Some(BinOp::Sub), one)
         } else {
-            let arrow = *self.peek() == Tok::LeftArrow;
             let op = self.parse_set_operator()?;
             // A compound form puts the value under one more node.
             self.grow(1)?;
             let value = self.parse_expr();
             self.height -= 1;
-            let value = value?;
-            // A field outlives a name, so the checker must see that the
-            // arrow came from a plain place and not from `take!` or `copy!`.
-            let place = matches!(value.kind, ExprKind::Var(_) | ExprKind::Member(..));
-            (op, if arrow && place {
-                Expr { pos: value.pos, kind: ExprKind::Ownership(
-                    OwnershipOp::BindingTransfer, false, Box::new(value)) }
-            } else { value })
+            (op, value?)
         };
         self.terminator()?;
         let value = match op {
@@ -5994,7 +5989,7 @@ impl Parser {
                 Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at }
             }
         };
-        Ok(Stmt::FieldAssign { target, field, value, pos })
+        Ok(Stmt::FieldAssign { target, field, value, arrow, pos })
     }
 
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {

@@ -48,6 +48,8 @@ pub mod actor_slab_temporal_heap;
 pub mod mailbox_receipt_ledger_v1;
 /// Restricted compiler-host identity-aware temporal CFG analysis.
 pub mod temporal_identity_plan_v2;
+/// Conservative compiler-host exclusive lexical candidate planner; no codegen authority.
+pub mod exclusive_lexical_plan_v1;
 /// Restricted compiler-host temporal CFG analysis, not guest lowering.
 pub mod temporal_check_plan_v1;
 /// Bounded static synchronous actor call graphs; not continuation lowering.
@@ -67,6 +69,7 @@ pub mod collection_storage_placement;
 pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
+pub mod layout_array_lower;
 /// Bounded source-compiled immutable List<int> pattern guest.
 pub mod list_pattern_guest;
 /// Compile-time typed pattern fragment reference; not general guest lowering.
@@ -648,14 +651,29 @@ pub fn compile_with_checked_trap_frame(source: &str) -> Result<(Vec<u8>, check::
 
 /// Diagnostic provenance for actual checked straight-line main loan bindings.
 /// Normal compile semantics and guest bytes are unchanged.
+/// Compatibility diagnostic: closed generic loan specializations may use
+/// a separately parsed lowered witness. For original-source qualification,
+/// use compile_with_original_source_loan_binding_census instead.
 pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
+    compile_loan_binding_census_mode(source,false)
+}
+
+/// Strict original-source diagnostic: no specialization witness fallback.
+/// Still a narrow diagnostic, not a production source-to-emission proof.
+pub fn compile_with_original_source_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    compile_loan_binding_census_mode(source,true)
+}
+fn compile_loan_binding_census_mode(source:&str,original_only:bool)->Result<(Vec<u8>,Vec<loan_binding_census::Binding>),Diagnostic>{
+    if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    let witness=if original_only{loan_binding_census::source_witness(source)?}
+        else{loan_binding_census::compatibility_witness(source)?};
+    let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let bindings=loan_binding_census::reconcile_with_source(&p,_guard.finish()?,&witness)?;
     Ok((bytes,bindings))
 }
 
@@ -663,13 +681,16 @@ pub fn compile_with_loan_binding_census(source:&str)->Result<(Vec<u8>,Vec<loan_b
 /// This returns the same guest bytes as ordinary compilation. The manifest
 /// is not a production safety certificate or a complete program effect census.
 pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String),Diagnostic>{
-    let _guard=loan_binding_census::Guard::begin()?;
+    if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
-    if expanded!=source||source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
+    // The two closed generic loan forms have a wire too, so accept their lowered witness.
+    let witness=loan_binding_census::compatibility_witness(source)?;
+    let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;
     let p=typed.ok_or_else(||Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","specialized emission unavailable"))?;
-    let bindings=loan_binding_census::reconcile(&p,_guard.finish()?)?;
+    let bindings=loan_binding_census::reconcile_with_source(&p,_guard.finish()?,&witness)?;
     let wire=loan_binding_census::export_shared_class_wire(&p,&bindings)?;
     Ok((bytes,wire))
 }
@@ -1588,7 +1609,19 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
-    if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+    // A source outside that grammar may still use layout arrays in ordinary
+    // functions. Report whichever reading of it got further.
+    let (layout_program, source_tokens) = match collection_layout_guest::try_lower(&source_tokens) {
+        Ok(Some(program)) => (Some(program), source_tokens),
+        Ok(None) => (None, source_tokens),
+        Err(bounded) => match layout_array_lower::lower(&source_tokens) {
+            Ok(Some(lowered)) => (None, lowered),
+            Err(general) if (general.pos.line, general.pos.col) > (bounded.pos.line, bounded.pos.col) =>
+                return Err(general),
+            _ => return Err(bounded),
+        },
+    };
+    if let Some(program) = layout_program {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }

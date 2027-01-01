@@ -34,6 +34,7 @@ mod direct_lambda;
 mod function_values;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
+mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
@@ -285,6 +286,9 @@ pub enum TExpr {
     /// Checked physical-array cell load at a compiler-planned in-bounds
     /// byte offset. Never represented as a class field or untrusted pointer.
     CollectionLoad { array: Box<TE>, offset: u32 },
+    /// Integer cell of a layout array at a computed address, for an index the
+    /// generated accessor already checked. With `store`, writes it instead.
+    LayoutCell { obj: Box<TE>, index: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
     /// Bounded source-compiled Array allocation in guest linear memory.
     CollectionAlloc(u32),
     /// ordinary class field read
@@ -1765,6 +1769,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
             }
         }
     }
+    let specialized = static_callback::specialize(p);
+    let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
     let valued = function_values::lower(&desugared)?;
     let lowered = direct_lambda::lower(&valued)?;
@@ -3134,12 +3140,14 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         | TExpr::AdtPayload(v) | TExpr::AdtPropagate { source: v, .. } | TExpr::AdtExpect { source: v, .. }
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::CollectionLoad { array: v, .. }
+        | TExpr::LayoutCell { obj: v, store: None, .. }
         | TExpr::StateFieldRead { obj: v, .. }
         | TExpr::PrintObj { obj: v, .. } | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
         TExpr::Trap { value: v, .. } =>
             expr_escape_effects(v, effects).without_throw(),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b)
+        | TExpr::LayoutCell { obj: a, store: Some(b), .. }
         | TExpr::Send { target: a, value: b } =>
             combine([a.as_ref(), b.as_ref()], effects),
         TExpr::Sequence(steps, tail) =>
@@ -4033,7 +4041,13 @@ fn body_check_with_return_origin(
         crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
     }
     if let Some(mut r)=cx.loan_census.take(){
-        let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
+        let expected:Vec<(usize,bool)>=body.iter().enumerate().filter_map(|(i,s)|match s{
+            Stmt::Bind{init,..}=>match &init.kind{
+                ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=>Some((i,*mutable)),
+                _=>None,
+            },
+            _=>None,
+        }).collect();
         r.source_issues=expected;
         crate::loan_binding_census::record(r);
     }
@@ -4188,7 +4202,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Print { .. } | TExpr::PrintStr { .. } |
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
-        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
+        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) | TExpr::LayoutCell { .. } |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
@@ -4281,6 +4295,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::FieldGet { obj, .. } | TExpr::StateFieldRead { obj, .. } |
         TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::CollectionLoad { array, .. } => any_in(array, f),
+        TExpr::LayoutCell { obj, store, .. } => any_in(obj, f) || store.as_ref().is_some_and(|v| any_in(v, f)),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
@@ -8843,11 +8858,33 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
+    /// `CELL(i, shift, mul, mask, add [, value])` inside a generated accessor.
+    fn layout_cell(&mut self, args: &[Expr], pos: Pos) -> R<TE> {
+        let denied = || Diagnostic::new(pos, "E_INTERNAL", "malformed layout array accessor");
+        let Owner::Class { c, ctor: false, is_static: false } = self.owner else { return Err(denied()) };
+        if !self.g.classes[c as usize].name.starts_with(crate::layout_array_lower::CLASS_PREFIX) || args.len() < 5 {
+            return Err(denied());
+        }
+        let TExpr::Local(index) = self.expr(&args[0])?.e else { return Err(denied()) };
+        let mut part = [0u32; 4];
+        for (slot, arg) in part.iter_mut().zip(&args[1..5]) {
+            let TExpr::I64(n) = self.expr(arg)?.e else { return Err(denied()) };
+            *slot = u32::try_from(n).map_err(|_| denied())?;
+        }
+        let map = crate::layout_array_lower::CellMap { shift: part[0], mul: part[1], mask: part[2], add: part[3] };
+        let store = match args.get(5) { Some(v) => Some(Box::new(self.expr(v)?)), None => None };
+        if store.as_ref().is_some_and(|v| v.ty != Type::Int) { return Err(denied()); }
+        let ty = if store.is_some() { Type::Void } else { Type::Int };
+        Ok(TE { e: TExpr::LayoutCell {
+            obj: Box::new(TE { e: TExpr::Local(0), ty: Type::Class(c) }), index, map, store }, ty })
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if crate::bounded_sequence_guest::is_marker(name) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "expected a bounded local collection with valid static keys and persistent operations"));
         }
+        if name == crate::layout_array_lower::CELL { return self.layout_cell(args, pos); }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));

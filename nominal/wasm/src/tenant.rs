@@ -35,6 +35,10 @@ use atto_nominal_source::{ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, Program
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+/// Spec chapter 30: a tenant VM refuses threads, whatever its limit. Other programs cannot suspend here yet,
+/// so they never get this far.
+pub(super) const NO_THREADS: &str = "E_THREAD: a tenant VM cannot start threads";
+
 /// Makes the host start an actor that has nothing to do yet.
 const NO_MESSAGE: u8 = 0xc0;
 const WRONG_MESSAGE: i64 = -2;
@@ -650,6 +654,9 @@ impl Lower<'_, '_> {
             CliOp::ActorStop => {
                 self.all(arguments)?;
                 put!(self, "call atto_vm_stop drop i64.const 0");
+            }
+            CliOp::ThreadCreate(..) | CliOp::ThreadRun | CliOp::ThreadRunResult(..) => {
+                return Err(NO_THREADS.into());
             }
             _ => return unsupported("a host input, file, task or this actor operation"),
         }

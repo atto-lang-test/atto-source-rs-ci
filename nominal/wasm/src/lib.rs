@@ -16,7 +16,9 @@ mod sha256;
 mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
-use atto_nominal_source::{Binary, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, ProcessOp, Program, TrapLayers, Ty, Unary, Value};
+use atto_nominal_source::{
+    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, TrapLayers, Ty, Unary, Value,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 pub use tenant::compile_tenant;
@@ -714,6 +716,9 @@ impl Lower<'_, '_> {
             Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => return unsupported("select"),
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
+            }
+            Value::Await(_, pending) if matches!(&**pending, Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _)) => {
+                return Err(tenant::NO_THREADS.into());
             }
             Value::SuspCall(..) | Value::HeldAwait(..) | Value::TrapAwait(..) | Value::Await(..) => {
                 return unsupported("await");

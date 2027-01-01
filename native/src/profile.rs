@@ -38,7 +38,11 @@ fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
             collect_calls(a, out);
             collect_calls(b, out);
         }
-        Expr::Conditional { condition, when_true, when_false } => {
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
             collect_calls(condition, out);
             collect_calls(when_true, out);
             collect_calls(when_false, out);
@@ -191,27 +195,39 @@ pub fn apply_with_execution_profile(
     use crate::execution_boundary_v1::{check_calls, Callable, Effect};
     let module = apply(module, build)?;
     let edges = call_graph(&module);
-    let ids: HashMap<_, _> = module.functions.iter().enumerate()
-        .map(|(id, f)| (f.symbol.as_str(), id)).collect();
+    let ids: HashMap<_, _> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, f)| (f.symbol.as_str(), id))
+        .collect();
     if ids.len() != module.functions.len() || ids.is_empty() {
         return Err("invalid execution symbol set".into());
     }
     let mut links = Vec::new();
     for function in &module.functions {
-        let targets = edges[&function.symbol].iter().map(|name| {
-            ids.get(name.as_str()).copied()
-                .ok_or_else(|| format!("missing execution target '{name}'"))
-        }).collect::<Result<Vec<_>, _>>()?;
+        let targets = edges[&function.symbol]
+            .iter()
+            .map(|name| {
+                ids.get(name.as_str())
+                    .copied()
+                    .ok_or_else(|| format!("missing execution target '{name}'"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         links.push(targets);
     }
     let roots: Vec<_> = (0..links.len()).collect();
     let mut nodes = Vec::new();
     for (f, callees) in module.functions.iter().zip(&links) {
-        let effects = summaries.get(&f.symbol)
+        let effects = summaries
+            .get(&f.symbol)
             .ok_or_else(|| format!("missing execution summary for '{}'", f.symbol))?;
         nodes.push(Callable { effects, callees });
     }
-    nodes.push(Callable { effects: &[Effect::Pure], callees: &roots });
+    nodes.push(Callable {
+        effects: &[Effect::Pure],
+        callees: &roots,
+    });
     check_calls(&nodes, roots.len(), execution, blocking_allowed)
         .map_err(|reason| format!("execution profile denied: {reason:?}"))?;
     Ok(module)
@@ -262,11 +278,21 @@ mod tests {
             ("middle".into(), vec![Effect::Pure]),
         ]);
         let check = |profile, summaries: &HashMap<String, Vec<Effect>>| {
-            apply_with_execution_profile(module.clone(), BuildProfile::Release, profile, true, summaries)
+            apply_with_execution_profile(
+                module.clone(),
+                BuildProfile::Release,
+                profile,
+                true,
+                summaries,
+            )
         };
-        assert!(check(Profile::TenantVm, &effects).unwrap_err().contains("missing execution summary"));
+        assert!(check(Profile::TenantVm, &effects)
+            .unwrap_err()
+            .contains("missing execution summary"));
         effects.insert("leaf".into(), vec![Effect::NativeThread]);
-        assert!(check(Profile::TenantVm, &effects).unwrap_err().contains("NativeThread"));
+        assert!(check(Profile::TenantVm, &effects)
+            .unwrap_err()
+            .contains("NativeThread"));
         assert!(check(Profile::TrustedNative, &effects).is_ok());
         effects.insert("leaf".into(), vec![Effect::Pure]);
         assert!(check(Profile::TenantVm, &effects).is_ok());

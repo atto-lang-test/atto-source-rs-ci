@@ -305,7 +305,11 @@ fn compile_expr(
             let rhs = compile_expr(builder, b, vars, calls, mode)?;
             Ok(builder.ins().icmp(IntCC::Equal, lhs, rhs))
         }
-        Expr::Conditional { condition, when_true, when_false } => {
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
             let test = compile_expr(builder, condition, vars, calls, mode)?;
             let yes_block = builder.create_block();
             let no_block = builder.create_block();
@@ -430,13 +434,18 @@ fn verify_scalar_execution(
     let mut ids = HashMap::new();
     for (id, f) in program.functions.iter().enumerate() {
         if f.symbol.is_empty() || ids.insert(f.symbol.as_str(), id).is_some() {
-            return Err(format!("E_EXECUTION_GRAPH: invalid or duplicate symbol '{}'", f.symbol));
+            return Err(format!(
+                "E_EXECUTION_GRAPH: invalid or duplicate symbol '{}'",
+                f.symbol
+            ));
         }
     }
     let mut arities: Vec<_> = program.functions.iter().map(|f| f.params.len()).collect();
     for (name, arity, _) in imports {
         if name.is_empty() || ids.insert(name.as_str(), arities.len()).is_some() {
-            return Err(format!("E_EXECUTION_GRAPH: invalid or duplicate symbol '{name}'"));
+            return Err(format!(
+                "E_EXECUTION_GRAPH: invalid or duplicate symbol '{name}'"
+            ));
         }
         arities.push(*arity);
     }
@@ -444,7 +453,12 @@ fn verify_scalar_execution(
     let mut edges = vec![Vec::new(); ids.len()];
     for (id, f) in program.functions.iter().enumerate() {
         let mut pending = Vec::new();
-        for root in f.locals.iter().map(|(_, value)| value).chain(std::iter::once(&f.return_value)) {
+        for root in f
+            .locals
+            .iter()
+            .map(|(_, value)| value)
+            .chain(std::iter::once(&f.return_value))
+        {
             pending.push((root, 1usize));
             while let Some((expr, depth)) = pending.pop() {
                 if depth > crate::frontend::MAX_EXPRESSION_DEPTH || budget == 0 {
@@ -455,22 +469,35 @@ fn verify_scalar_execution(
                     Expr::Name(_) | Expr::Integer(_) | Expr::Bool(_) => {}
                     Expr::Negate(e) => pending.push((e, depth + 1)),
                     // Either arm may run, so both count.
-                    Expr::Conditional { condition, when_true, when_false } => {
-                        pending.extend([condition, when_true, when_false].map(|e| (&**e, depth + 1)));
+                    Expr::Conditional {
+                        condition,
+                        when_true,
+                        when_false,
+                    } => {
+                        pending
+                            .extend([condition, when_true, when_false].map(|e| (&**e, depth + 1)));
                     }
-                    Expr::Add(a,b) | Expr::Subtract(a,b) | Expr::Multiply(a,b) | Expr::Equals(a,b) => {
-                        pending.push((a,depth + 1));
-                        pending.push((b,depth + 1));
+                    Expr::Add(a, b)
+                    | Expr::Subtract(a, b)
+                    | Expr::Multiply(a, b)
+                    | Expr::Equals(a, b) => {
+                        pending.push((a, depth + 1));
+                        pending.push((b, depth + 1));
                     }
                     Expr::Call { name, args } => {
                         let target = *ids.get(name.as_str()).ok_or_else(|| {
-                            format!("E_EXECUTION_GRAPH: '{}' calls unresolved target '{name}'", f.symbol)
+                            format!(
+                                "E_EXECUTION_GRAPH: '{}' calls unresolved target '{name}'",
+                                f.symbol
+                            )
                         })?;
                         if args.len() != arities[target] {
-                            return Err(format!("E_EXECUTION_GRAPH: wrong argument count for '{name}'"));
+                            return Err(format!(
+                                "E_EXECUTION_GRAPH: wrong argument count for '{name}'"
+                            ));
                         }
                         edges[id].push(target);
-                        pending.extend(args.iter().map(|a| (a,depth + 1)));
+                        pending.extend(args.iter().map(|a| (a, depth + 1)));
                     }
                 }
             }
@@ -479,9 +506,13 @@ fn verify_scalar_execution(
     // All retained symbols (even unexported helpers) must be admissible.
     let roots: Vec<_> = (0..edges.len()).collect();
     edges.push(roots);
-    let nodes: Vec<_> = edges.iter().map(|callees| Callable {
-        effects: &[Effect::Pure], callees,
-    }).collect();
+    let nodes: Vec<_> = edges
+        .iter()
+        .map(|callees| Callable {
+            effects: &[Effect::Pure],
+            callees,
+        })
+        .collect();
     check_calls(&nodes, ids.len(), Profile::Unsupported, false)
         .map_err(|why| format!("E_EXECUTION_GRAPH: {why:?}"))
 }
@@ -499,9 +530,13 @@ mod execution_tests {
     fn all_retained_bodies_checked_before_emission() {
         let mut m = sample();
         m.functions[0].return_value = Expr::Integer(42);
-        m.functions[1].locals.push(("unused".into(), Expr::Call {
-            name: "std.thread.spawn".into(), args: vec![],
-        }));
+        m.functions[1].locals.push((
+            "unused".into(),
+            Expr::Call {
+                name: "std.thread.spawn".into(),
+                args: vec![],
+            },
+        ));
         for emit in [emit_object, emit_object_checked_i64] {
             let error = emit(&m).unwrap_err();
             assert!(error.contains("E_EXECUTION_GRAPH") && error.contains("std.thread.spawn"));
@@ -512,7 +547,9 @@ mod execution_tests {
     fn direct_mir_cannot_spoof_call_shape_or_symbol_identity() {
         let mut m = sample();
         m.functions[1].params.push("x".into());
-        assert!(emit_object(&m).unwrap_err().contains("wrong argument count"));
+        assert!(emit_object(&m)
+            .unwrap_err()
+            .contains("wrong argument count"));
         m.functions[1].symbol = "main".into();
         assert!(emit_object(&m).unwrap_err().contains("duplicate symbol"));
     }
@@ -520,11 +557,18 @@ mod execution_tests {
     #[test]
     fn imported_functions_are_known_by_name_and_argument_count() {
         let mut m = sample();
-        m.functions[1].return_value = Expr::Call { name: "lib.twice".into(), args: vec![Expr::Integer(21)] };
+        m.functions[1].return_value = Expr::Call {
+            name: "lib.twice".into(),
+            args: vec![Expr::Integer(21)],
+        };
         let import = |arity| [("lib.twice".to_string(), arity, "link".to_string())];
         verify_scalar_execution(&m, &import(1)).unwrap();
-        assert!(verify_scalar_execution(&m, &import(2)).unwrap_err().contains("wrong argument count"));
-        assert!(verify_scalar_execution(&m, &[]).unwrap_err().contains("unresolved target"));
+        assert!(verify_scalar_execution(&m, &import(2))
+            .unwrap_err()
+            .contains("wrong argument count"));
+        assert!(verify_scalar_execution(&m, &[])
+            .unwrap_err()
+            .contains("unresolved target"));
     }
 
     #[test]
@@ -532,10 +576,15 @@ mod execution_tests {
         for arm in [0, 1] {
             let mut m = sample();
             let mut arms = [Expr::Integer(1), Expr::Integer(2)];
-            arms[arm] = Expr::Call { name: "unknown".into(), args: vec![] };
+            arms[arm] = Expr::Call {
+                name: "unknown".into(),
+                args: vec![],
+            };
             let [yes, no] = arms;
             m.functions[1].return_value = Expr::Conditional {
-                condition: Box::new(Expr::Bool(true)), when_true: Box::new(yes), when_false: Box::new(no),
+                condition: Box::new(Expr::Bool(true)),
+                when_true: Box::new(yes),
+                when_false: Box::new(no),
             };
             assert!(emit_object(&m).unwrap_err().contains("unknown"));
         }
@@ -544,12 +593,18 @@ mod execution_tests {
     #[test]
     fn recursive_scalar_graph_terminates_and_missing_nested_target_fails() {
         let mut m = sample();
-        m.functions[1].return_value = Expr::Call { name: "main".into(), args: vec![] };
+        m.functions[1].return_value = Expr::Call {
+            name: "main".into(),
+            args: vec![],
+        };
         verify_scalar_execution(&m, &[]).unwrap();
         m.functions[1].params.push("x".into());
         m.functions[0].return_value = Expr::Call {
             name: "helper".into(),
-            args: vec![Expr::Call { name: "unknown".into(), args: vec![] }],
+            args: vec![Expr::Call {
+                name: "unknown".into(),
+                args: vec![],
+            }],
         };
         assert!(emit_object(&m).unwrap_err().contains("unknown"));
     }

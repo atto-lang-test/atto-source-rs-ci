@@ -13,7 +13,7 @@ define class Parcel as
 end
 
 pub fnc main(): int {
-  let parcel = new Parcel();
+  let mut parcel = new Parcel();
 
   // Two immutable loans: readers coexist without transferring ownership.
   block {

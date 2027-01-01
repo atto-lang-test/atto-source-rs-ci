@@ -781,9 +781,8 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: Langu
                                 matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
                                     && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
                             });
-                        if !package && !path.starts_with("./") && !path.starts_with("../")
-                            && !dotted_namespace {
-                            return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                        if !package && !crate::project_root_import::is_file(&path) && !dotted_namespace {
+                            return Err(c.err("E_SYNTAX", "file imports start with ./, ../ or +; bare packages require a dotted namespace or pkg"));
                         }
                         c.next();
                     }

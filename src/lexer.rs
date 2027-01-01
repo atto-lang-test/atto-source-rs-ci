@@ -648,6 +648,7 @@ fn lex_profile(source: &str, regex_guest: bool) -> Result<Vec<Token>, Diagnostic
         pos: Pos { line, col },
     });
     reject_unsafe_guest_tokens(&out)?;
+    crate::project_root_import::normalize(&mut out)?;
     Ok(out)
 }
 

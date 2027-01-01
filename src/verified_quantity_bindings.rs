@@ -973,9 +973,9 @@ fn expr(p: &mut Parser<'_>, aliases: &Aliases, locals: &Locals, funcs: &Function
             BinOp::Add | BinOp::Sub => { compatible(&left.unit,&right.unit,pos)?; left.unit.clone() }
             BinOp::Mul => left.unit.combine(&right.unit,false,pos)?,
             BinOp::Div => {
-                // i32 is a sized integer and keeps its own `/`.
-                if left.width != 32 && right.width != 32 && left.unit == Unit::scalar() && right.unit == Unit::scalar() {
-                    return Err(error(pos,"E_INT_DIVISION","'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
+                // Quantities with units keep their own division; plain integers of any width do not.
+                if left.unit == Unit::scalar() && right.unit == Unit::scalar() {
+                    return Err(error(pos,"E_INT_DIVISION","'/' on two integers gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
                 }
                 left.unit.combine(&right.unit,true,pos)?
             }

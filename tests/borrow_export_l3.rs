@@ -633,3 +633,80 @@ fn pipeline_cleanup_registration_has_explicit_unavailable_borrow_mir() {
             "unrepresented cleanup cannot be certified: {:?}", stage.mir);
     }
 }
+
+/// The caller owns what a lent parameter reaches, so the function starts with
+/// an unnamed Copy owner that it never has to release.
+#[test]
+fn a_lent_parameter_is_a_loan_from_the_caller() {
+    let records = export("fnc read(rebind C c): int { return c.x; }
+fnc write(mut C c): void { c.x = 2; }
+fnc keep(rebind C c): C { return take! c; }
+pub fnc main(): int { return 0; }");
+    let of = |name: &str| ops(records.iter().find(|r| r.function == name).unwrap());
+    assert_eq!(of("read"), ["Init(1000001,copy)", "Borrow(1000001,1,shared)", "Read(1000001)", "EndBorrow(1)", "Return"]);
+    assert_eq!(of("write"), ["Init(1000001,copy)", "Borrow(1000001,1,mut)", "WriteThrough(1000001,1)", "EndBorrow(1)", "Return"]);
+    assert_eq!(of("keep"), ["Init(1)", "Read(1)", "Move(1->1000001)", "Return"]);
+}
+
+const LENDING: &str = "fnc read(rebind C c): int { return c.x; }
+fnc both(rebind C a, rebind C b): int { return a.x + b.x; }
+fnc mixed(rebind C a, mut C b): int { b.x = 2; return a.x; }
+fnc keep(C c): int { return c.x; }
+fnc read_and_keep(rebind C a, C b): int { return a.x + b.x; }
+";
+
+fn lending(body: &str) -> Record {
+    main_record(&format!("{LENDING}pub fnc main(): int {{ {body} }}"))
+}
+
+#[test]
+fn argument_loans_overlap_during_the_call_and_end_after_it() {
+    let r = lending("val c = new C(); return both(c, borrow! c) + c.x;");
+    assert_eq!(code(&r), None);
+    assert_eq!(ops(&r), ["Init(1)", "Borrow(1,1000001,shared)", "Borrow(1,1000002,shared)",
+        "EndBorrow(1000002)", "EndBorrow(1000001)", "Read(1)", "Return"]);
+    // An inner call returns before the outer one starts.
+    let r = lending("val c = new C(); val d = new C(); return keep(take! d) + mixed(c, new C()) + read(c);");
+    assert_eq!(code(&r), None);
+}
+
+#[test]
+fn a_rejected_argument_is_the_last_event_of_the_prefix() {
+    let r = lending("let c = new C(); return mixed(c, borrow! c);");
+    assert_eq!(code(&r), Some("E_BORROW"));
+    assert_eq!(ops(&r), ["Init(1)", "Borrow(1,1000001,shared)", "Borrow(1,1000002,mut)",
+        "EndBorrow(1000002)", "EndBorrow(1000001)", "Return"]);
+    let r = lending("val c = new C(); return read_and_keep(c, take! c);");
+    assert_eq!(code(&r), Some("E_BORROW"));
+    assert!(ops(&r).iter().any(|op| op.starts_with("Move(1->")));
+    let r = lending("val c = new C(); val d = take! c; return read(c);");
+    assert_eq!(code(&r), Some("E_MOVED"));
+    assert_eq!(ops(&r), ["Init(1)", "Read(1)", "Move(1->2)", "Borrow(1,1000002,shared)", "EndBorrow(1000002)", "Return"]);
+}
+
+#[test]
+fn lending_a_loan_on_is_exported_only_for_reading() {
+    let r = lending("val c = new C(); val v = borrow! c; return read(v);");
+    assert_eq!(code(&r), None);
+    assert_eq!(ops(&r), ["Init(1)", "Borrow(1,2,shared)", "Read(1)", "EndBorrow(2)", "Return"]);
+    let r = lending("let c = new C(); val w = borrow! mut c; return mixed(new C(), borrow! w);");
+    assert_eq!(code(&r), None);
+    assert!(r.mir.is_err(), "there is no canonical reborrow");
+}
+
+/// The arm that finished before the error has no join to go to.
+#[test]
+fn an_error_in_else_leaves_no_block_without_an_exit() {
+    for body in [
+        "let int k = 0; val c = new C(); val v = borrow! c; if k > 1 { k = v.x; } else { val d = take! c; } return v.x;",
+        "let int k = 0; val c = new C(); val d = take! c; if k > 1 { k = 1; } else { if k > 2 { k = 2; } else { k = c.x; } } return k;",
+    ] {
+        let r = main_record(&format!("pub fnc main(): int {{ {body} }}"));
+        assert!(matches!(code(&r), Some("E_BORROW" | "E_MOVED")));
+        let graph = r.mir.as_ref().expect("exported");
+        for block in &graph.blocks {
+            let ends = block.events.last().is_some_and(|(e, _)| e.short() == "Return");
+            assert_eq!(ends, block.successors.is_empty(), "{:?}", graph.blocks);
+        }
+    }
+}

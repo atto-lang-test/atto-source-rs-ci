@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 485bfdd0ce703412c0c35c2e9d388af76bbd28f3
+          test "$(git hash-object src/check.rs)" = 68d0225250d18c28ffbc642681ac64ef85b4b72b
           test "$(git hash-object src/wasm.rs)" = 3e7db781eed2c7b414ff68eb8042be6a475a2f79
           test "$(git hash-object tests/preview_defer_recover.rs)" = 378dbc3e1d509695e04198d7f99c532cefedb323
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
@@ -69,7 +69,7 @@ jobs:
           cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
-          test "$(git hash-object src/lib.rs)" = d75b36c4fb4ddb09432b4143712f17fbf9c32ebe
+          test "$(git hash-object src/lib.rs)" = 9ef809617f4788ec6882573cb94229ae8c3efed8
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
           grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"

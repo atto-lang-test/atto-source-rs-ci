@@ -431,6 +431,17 @@ and executed by both native and wasm32 compiler paths in CI. This work
 does not update the pinned public playground compiler or lift the
 syntax-preview labels.
 
+### `trap!` gives a `Result<T, Error>`
+
+`trap! expr` runs the operand once. A value or `Some(value)` becomes
+`Ok(value)`, `None` becomes `Err` with the message "value is None", and a
+thrown `Error` becomes `Err` with that same `Error`. An existing
+`Result<T, Error>` passes through. `raise` and panics are not caught.
+`T` is `int`, `bool`, `double`, `string` or `void`. `trap!?` and
+`trap!` of a `Result<int, string>` are refused.
+
+Plain `trap`, described next, still gives an `Option`.
+
 ### First executable caller-side `trap expr` and ordinary guest throws
 
 The Rust/Wasm browser subset admits synchronous `trap expr` for the two

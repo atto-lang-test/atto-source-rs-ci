@@ -8966,8 +8966,11 @@ impl<'a> FnCx<'a> {
                 "cannot move a method receiver while evaluating its arguments"));
         }
         if m.mutable_receiver {
-            if live_receiver.is_some_and(|slot| self.loans.contains_key(&slot)
-                || self.loans.values().any(|loan| loan.owner == slot)) {
+            // A mutable loan of the whole object is exclusive while it lives.
+            let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
+            let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
+            if (loan.is_some() && !lent_to_write) || live_receiver.is_some_and(|slot|
+                self.loans.values().any(|loan| loan.owner == slot)) {
                 return Err(Diagnostic::new(pos, "E_BORROW",
                     "mutable class method conflicts with an active receiver loan"));
             }
@@ -8980,7 +8983,7 @@ impl<'a> FnCx<'a> {
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });
-            if !exclusive {
+            if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                     "mutable class method requires a fresh mutable owner without an active loan"));
             }

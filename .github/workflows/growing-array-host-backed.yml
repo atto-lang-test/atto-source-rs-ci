@@ -30,7 +30,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/sequence_index_guest.rs)" = 2c312b4a5246a6e652d151e47f977765e6e2f2d5
           test "$(git hash-object src/lib.rs)" = 59c834a93a3e70beeed89bfb9391bebbc52cec62
-          test "$(git hash-object src/bin/attoc.rs)" = 6878fa40d0fc1b0560755a077244689369fe8af8
+          test "$(git hash-object src/bin/attoc.rs)" = b8f42bcaa4b7ed2ec9be3fce9a4e7dc5160c5fba
           cargo test --locked --test growing_array_host_backed_guest --test growing_array_heap32_guest -- --nocapture | tee "$RUNNER_TEMP/guest.log"
           grep -Fx 'HOST_BACKED_GUEST_PASS runs=48' "$RUNNER_TEMP/guest.log"
           grep -F '1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/guest.log"

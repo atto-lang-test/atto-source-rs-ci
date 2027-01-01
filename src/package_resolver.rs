@@ -607,7 +607,7 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             .map_err(|d| error(d.code, format!("{at}/.atto.pkg.toml: {}", d.message)))?;
         folders.insert(manifest.name.clone(), found);
         Ok(Some(manifest))
-    })?;
+    }).map_err(|d| d.in_file(".atto.pkg.toml"))?;
     let (loaded, digests) = load_package_graph(&graph, entry, |linked| {
         let (owner, relative) = graph.owner(linked);
         let src = folders.get(&owner.manifest.name)
@@ -712,10 +712,11 @@ fn load_package_graph(
         if crate::borrow_export::enabled() {
             digests.insert(relative.clone(), crate::sha256::hex_digest(original.as_bytes()));
         }
-        let src = crate::package_imports::lower(&original, &relative, graph)?;
-        let src = linker::resolve_manifest_imports(&src, &relative, metadata)?;
-        metadata.check_provider(own_path, &src)?;
-        for child in linker::import_paths(&src, &relative)? {
+        let here = |d: Diagnostic| d.in_file(&relative);
+        let src = crate::package_imports::lower(&original, &relative, graph).map_err(here)?;
+        let src = linker::resolve_manifest_imports(&src, &relative, metadata).map_err(here)?;
+        metadata.check_provider(own_path, &src).map_err(here)?;
+        for child in linker::import_paths(&src, &relative).map_err(here)? {
             // Compiler-embedded allocation libraries never live in the
             // caller's writable package tree or authenticated lockfile.
             if child.starts_with("__atto_builtin/alloc/") { continue; }

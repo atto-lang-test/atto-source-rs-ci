@@ -309,6 +309,9 @@ pub(crate) fn split(path: &str) -> (Option<&str>, &str) {
 /// Show `@acme.bar.baz/src/lib.atto` in a message, not the internal folder.
 pub(crate) fn readable(mut diagnostic: Diagnostic) -> Diagnostic {
     if diagnostic.message.contains(PREFIX) { diagnostic.message = diagnostic.message.replace(PREFIX, "@"); }
+    if let Some(path) = diagnostic.file.as_deref().and_then(|file| file.strip_prefix(PREFIX)) {
+        diagnostic.file = Some(format!("@{path}").into());
+    }
     diagnostic
 }
 

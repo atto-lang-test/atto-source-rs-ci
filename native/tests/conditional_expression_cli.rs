@@ -15,7 +15,8 @@ impl Temp {
             .expect("clock before epoch")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "oresc-conditional-cli-{}-{nonce}", std::process::id()
+            "oresc-conditional-cli-{}-{nonce}",
+            std::process::id()
         ));
         fs::create_dir_all(&dir).expect("create test dir");
         Self(dir)
@@ -36,14 +37,21 @@ fn cli() -> &'static str {
 fn checker_accepts_typed_ternary_but_refuses_unmodeled_effect_exports() {
     let dir = Temp::new();
     let guest = dir.0.join("guest.atto");
-    fs::write(&guest, include_str!("fixtures/conditional_v1/literal_true.atto"))
-        .expect("write guest source");
+    fs::write(
+        &guest,
+        include_str!("fixtures/conditional_v1/literal_true.atto"),
+    )
+    .expect("write guest source");
     let check = Command::new(cli())
         .arg("--check")
         .arg(&guest)
         .output()
         .expect("invoke checker");
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
     for option in ["--effects", "--safety-ir", "--cfg-ir", "--static-facts"] {
         let result = Command::new(cli())
             .arg(option)
@@ -52,7 +60,10 @@ fn checker_accepts_typed_ternary_but_refuses_unmodeled_effect_exports() {
             .expect("invoke unsupported analyzer");
         assert!(!result.status.success(), "{option} unexpectedly certified");
         let err = String::from_utf8_lossy(&result.stderr);
-        assert!(err.contains("branch effects are not modeled"), "{option}: {err}");
+        assert!(
+            err.contains("branch effects are not modeled"),
+            "{option}: {err}"
+        );
     }
     let flow = Command::new(cli())
         .args(["--flow", "32"])
@@ -70,7 +81,10 @@ fn checker_accepts_typed_ternary_but_refuses_unmodeled_effect_exports() {
         .output()
         .expect("invoke paired compiler");
     assert!(!paired.status.success());
-    assert!(!object.exists() && !facts.exists(), "unverified artifacts published");
+    assert!(
+        !object.exists() && !facts.exists(),
+        "unverified artifacts published"
+    );
 }
 
 #[test]

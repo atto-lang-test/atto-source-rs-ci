@@ -125,11 +125,16 @@ fn explicit_mutable_scalar_bindings_lower_to_unique_ordered_mir_versions() {
         let source = format!("pub fnc main(): int {{ {body} }}");
         let ast = frontend::parse(&source).expect("valid explicit mutable scalar syntax");
         let checked = mir::lower(ast).expect("SSA-style mutable lowering must typecheck");
-        let unique = checked.functions[0].locals.iter()
+        let unique = checked.functions[0]
+            .locals
+            .iter()
             .map(|(name, _)| name.as_str())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(unique.len(), checked.functions[0].locals.len(),
-            "{body}: internal SSA version names must be distinct");
+        assert_eq!(
+            unique.len(),
+            checked.functions[0].locals.len(),
+            "{body}: internal SSA version names must be distinct"
+        );
         assert!(compile(&source).is_ok(), "{body}: native code emission");
     }
 }
@@ -158,7 +163,10 @@ fn mutable_scalar_violations_fail_closed() {
         ("let x = 7; let x = 8; return x;", "duplicate_declaration"),
         ("let x = 7; const x = 8; return x;", "duplicate_declaration"),
         ("let x = 7; missing = x; return x;", "unknown_name"),
-        ("let x = 7; const y = x; y = 1; return y;", "immutable_binding"),
+        (
+            "let x = 7; const y = x; y = 1; return y;",
+            "immutable_binding",
+        ),
         ("let x = 7; x *= 2; return x;", "syntax_error"),
         ("return x;", "unknown_name"),
     ] {
@@ -168,7 +176,9 @@ fn mutable_scalar_violations_fail_closed() {
         assert!(compile(&source).is_err(), "{body}: no native artifact");
     }
     let arg_write = "pub fnc f(int x): int { x = 2; return x; }";
-    assert!(checked(arg_write).unwrap_err().starts_with("immutable_binding"));
+    assert!(checked(arg_write)
+        .unwrap_err()
+        .starts_with("immutable_binding"));
 }
 
 #[test]
@@ -180,7 +190,10 @@ fn generated_ssa_names_cannot_capture_source_identifiers() {
     let parsed = frontend::parse(source).unwrap();
     assert_ne!(parsed.functions[0].locals[2].name, "__atto_scalar_rebind_0");
     let typed = mir::lower(parsed).unwrap();
-    assert_ne!(typed.functions[0].locals[2].0, typed.functions[0].locals[1].0);
+    assert_ne!(
+        typed.functions[0].locals[2].0,
+        typed.functions[0].locals[1].0
+    );
     assert!(compile(source).is_ok());
 }
 
@@ -197,7 +210,13 @@ fn typed_control_flow_and_actor_semantics_stay_fail_closed() {
         "suspends fnc main(): int { return 42; }",
         "define actor Worker as end",
     ] {
-        assert!(checked(source).is_err(), "{source}: unsupported guest operation");
-        assert!(compile(source).is_err(), "{source}: no partial native object");
+        assert!(
+            checked(source).is_err(),
+            "{source}: unsupported guest operation"
+        );
+        assert!(
+            compile(source).is_err(),
+            "{source}: no partial native object"
+        );
     }
 }

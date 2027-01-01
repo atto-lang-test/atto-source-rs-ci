@@ -10,6 +10,7 @@
 pub mod left_right_metadata;
 /// Proposed browser filesystem ABI gate; emits no Wasm guest imports.
 pub mod browser_fs_abi_v1;
+mod actor_init;
 pub mod ast;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;
@@ -253,6 +254,8 @@ pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
+/// Opt-in native literal output qualification backend.
+pub mod ordered_output;
 pub mod target_syntax;
 pub mod mutex_fast_guest;
 pub mod mutex_using_preview_gate;
@@ -1844,6 +1847,13 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             _ => {}
         }
     }
+    let mut toks=toks;
+    let startup=actor_init::lower(&mut toks)?;
+    if startup.is_some() && (target || javascript || direct.is_some() || capture.is_some()
+        || return_origin.is_some() || policy.is_some() || output != WasmOutput::Plain
+        || !visibility.exports.is_empty()) {
+        return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","requires ordinary Wasm lowering"));
+    }
     // Only an unchanged ordinary token stream may carry the direct source
     // declaration projection. Transformations require explicit provenance.
     if let Some((source,_))=&direct{
@@ -1973,6 +1983,15 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     coverage_export::admit();
     let mut bytes = match output {
+        WasmOutput::Plain if startup.is_some() => {
+            let plan=startup.unwrap();
+            let start=typed.funcs.iter().position(|f|f.name==plan.start());
+            if typed.actors.len()!=1 || typed.actors[0].inits.len()!=1 || typed.task_main ||
+                typed.guest_eh || !typed.tasks.is_empty() || !typed.generators.is_empty() || start.is_none() {
+                return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","expected one scalar actor and one field"));
+            }
+            wasm::emit_actor_startup(&typed,plan,start.unwrap() as u32)
+        }
         WasmOutput::Plain => wasm::emit(&typed),
         WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?,

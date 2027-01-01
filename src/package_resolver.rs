@@ -516,6 +516,7 @@ pub(crate) fn compile_local_snapshot(
     entry: &str,
     mut load: impl FnMut(&str) -> R<String>,
 ) -> R<Vec<u8>> {
+    metadata.refuse_dependencies()?;
     metadata.check_project_entry(entry)?;
     let source = load(entry)?;
     let tokens = crate::lexer::lex(&source)?;

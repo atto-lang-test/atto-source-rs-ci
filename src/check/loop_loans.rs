@@ -22,7 +22,7 @@ struct Loaned<'a> {
     from: BTreeSet<Lender<'a>>,
 }
 
-impl<'a> Loaned<'a> {
+impl Loaned<'_> {
     fn unchanged() -> Self { Loaned { keeps: true, from: BTreeSet::new() } }
 }
 

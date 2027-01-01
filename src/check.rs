@@ -26,6 +26,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod loop_loans;
 mod paths;
 mod fresh_returns;
 mod receives;

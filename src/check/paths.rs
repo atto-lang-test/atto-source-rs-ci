@@ -175,7 +175,7 @@ impl FnCx<'_> {
         let before = self.ownership();
         if self.suspending { return before; }
         let mut lent = Vec::new();
-        for (target, lenders) in lent_by(body) {
+        for (target, lenders) in loop_loans::left_by(body) {
             let Some(local) = self.lookup(target) else { continue };
             let (slot, ty) = (local.slot, local.ty);
             if slot < self.nparams || !matches!(ty, Type::Class(_))
@@ -244,75 +244,5 @@ impl FnCx<'_> {
         let Some(floor) = self.throwing.last().map(|t| t.floor) else { return };
         let state = self.ownership_outside(floor);
         arrive(&mut self.throwing.last_mut().expect("the innermost try").at, state);
-    }
-}
-
-/// Names that `set` may leave borrowing after one pass through a loop, each with
-/// its lenders. `None` is a lender that the loop body declares.
-fn lent_by(body: &[Stmt]) -> Vec<(&str, Vec<Option<&str>>)> {
-    let mut declared = BTreeSet::new();
-    let mut jumps = false;
-    let mut targets = BTreeSet::new();
-    for stmt in body {
-        each_stmt(stmt, &mut |stmt| match stmt {
-            Stmt::Bind { name, .. } | Stmt::ForIn { name, .. } => { declared.insert(name.as_str()); }
-            Stmt::Match { arms, .. } => declared.extend(arms.iter().filter_map(|arm| match &arm.pattern {
-                Pattern::Bind(name) => Some(name.as_str()),
-                Pattern::Adt(_, name) => name.as_deref(),
-                _ => None,
-            })),
-            Stmt::Continue(_) => jumps = true,
-            Stmt::Assign { name, .. } => { targets.insert(name.as_str()); }
-            _ => {}
-        });
-    }
-    targets.into_iter().filter_map(|target| {
-        let mut lenders = Vec::new();
-        for stmt in body.iter().rev() {
-            each_stmt(stmt, &mut |stmt| if let Stmt::Assign { name, value, .. } = stmt {
-                if name == target {
-                    lenders.extend(lender(value).map(|name| (!declared.contains(name)).then_some(name)));
-                }
-            });
-            // Every pass ends with what this statement sets.
-            if !jumps && matches!(stmt, Stmt::Assign { name, .. } if name == target) { break; }
-        }
-        (!lenders.is_empty()).then_some((target, lenders))
-    }).collect()
-}
-
-/// The name that `set a <- ..` may borrow from.
-fn lender(value: &Expr) -> Option<&str> {
-    let ExprKind::Ownership(OwnershipOp::BindingTransfer, _, rhs) = &value.kind else { return None };
-    let place = match &rhs.kind {
-        ExprKind::Ownership(OwnershipOp::Borrow, _, inner) => inner,
-        _ => rhs,
-    };
-    match &place.kind { ExprKind::Var(name) => Some(name), _ => None }
-}
-
-/// `stmt` and every statement inside it.
-fn each_stmt<'a>(stmt: &'a Stmt, f: &mut dyn FnMut(&'a Stmt)) {
-    f(stmt);
-    let mut all = |body: &'a [Stmt]| for stmt in body { each_stmt(stmt, f) };
-    match stmt {
-        Stmt::StateWrite { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body, .. }
-        | Stmt::ForIn { body, .. } | Stmt::Block(body) | Stmt::Defer { body, .. }
-        | Stmt::Recover { body, .. } | Stmt::UsingTelemetry { body, .. } => all(body),
-        Stmt::For { init, update, body, .. } => {
-            for stmt in [init, update].into_iter().flatten() { all(std::slice::from_ref(&**stmt)); }
-            all(body);
-        }
-        Stmt::Try { body, catch, finally, .. } => {
-            all(body);
-            if let Some((_, handler)) = catch { all(handler); }
-            if let Some(cleanup) = finally { all(cleanup); }
-        }
-        Stmt::If { arms, otherwise, .. } => {
-            for (_, body) in arms { all(body); }
-            if let Some(body) = otherwise { all(body); }
-        }
-        Stmt::Match { arms, .. } => for arm in arms { all(&arm.body); },
-        _ => {}
     }
 }

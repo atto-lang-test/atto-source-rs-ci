@@ -145,7 +145,7 @@ import module http.pool as pool from pkg '@acme.bar.baz';
 
 - The rules are in atto-spec `language/package-dependencies-v1.md`. The whole graph is checked before any source is read.
 - A package can import only what its own manifest lists, and only from namespaces that the other package publishes under `[namespaces]`.
-- Only `path` dependencies are followed. A version alone needs `.atto.lock` and is refused with `E_PACKAGE_LOCK`.
+- `"@acme.net.http" = "1.4.2"` is found through the `.atto.lock` beside the root manifest: a copy in the project (`vendor:`) or a link in `~/.atto/deps` (`deps:`). `ATTO_HOME` moves `~/.atto`. Every file of a locked package is checked against its `tree_sha256` first, and nothing is ever downloaded.
 - A build without `--package`, a locked source snapshot and the browser project API refuse packages with dependencies.
 
 ## Named callable return annotations (strict target)

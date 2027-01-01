@@ -69,6 +69,7 @@ pub mod collection_storage_placement;
 pub mod collection_owner_arena;
 /// Narrow genuine source-compiled scalar collection guest profile; all else fails closed.
 pub mod collection_layout_guest;
+pub mod layout_array_lower;
 /// Bounded source-compiled immutable List<int> pattern guest.
 pub mod list_pattern_guest;
 /// Compile-time typed pattern fragment reference; not general guest lowering.
@@ -1607,7 +1608,19 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     // Bounded, source-compiled scalar layout specialization: complete grammar
     // and checked nominal field offsets are required before any Wasm bytes.
-    if let Some(program) = collection_layout_guest::try_lower(&source_tokens)? {
+    // A source outside that grammar may still use layout arrays in ordinary
+    // functions. Report whichever reading of it got further.
+    let (layout_program, source_tokens) = match collection_layout_guest::try_lower(&source_tokens) {
+        Ok(Some(program)) => (Some(program), source_tokens),
+        Ok(None) => (None, source_tokens),
+        Err(bounded) => match layout_array_lower::lower(&source_tokens) {
+            Ok(Some(lowered)) => (None, lowered),
+            Err(general) if (general.pos.line, general.pos.col) > (bounded.pos.line, bounded.pos.col) =>
+                return Err(general),
+            _ => return Err(bounded),
+        },
+    };
+    if let Some(program) = layout_program {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }

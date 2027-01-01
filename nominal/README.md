@@ -19,17 +19,13 @@ node nominal/run.mjs program.wasm
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. All three copies
-come from atto-source.llvm at `58712c1d26fcac8444083dc673dad5edf97399ab`. Fix the checker there, not here.
+come from atto-source.llvm at `e076f5c1271eb6916438e1227a77ade03b6e1f8e`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh
 diff -r nominal/frontend/nominal_shared <atto-source.llvm>/frontend/nominal_shared
 cmp nominal/frontend/src/primitive_spelling.rs <atto-source.llvm>/frontend/src/primitive_spelling.rs
 ```
-
-One addition is not in that commit yet: `frontend/nominal_interface.rs`, and the lines in `nominal.rs` and
-`lib.rs` that offer it. It tells a code generator which messages, replies and state an actor has. It accepts
-and refuses nothing.
 
 ## Actors for a tenant VM
 
@@ -47,6 +43,8 @@ union, a string, an array, a number or a reference to another actor.
 - Each message is one turn. Between turns only the state is kept, as at most `--state-bytes` bytes. All other
   memory is cleared, so an actor does not grow with the number of its messages.
 - A turn that fails leaves the state of the turn before it. `on_start` runs again after that.
+- A running actor can get another version of its code, if both modules name the same type for its state and take the
+  same messages. `on_start` does not run again then. The VM of atto-source.llvm does this.
 - The custom section `atto.tenant.actors.v1` lists the actors, and the type and shape of every message.
   `src/tenant.rs` describes the functions the host calls.
 
@@ -61,6 +59,8 @@ Atto host accepts untrusted code yet.
 - Tasks, `await`, HTTP, files and other host input, `process.unique_id` and printing to stderr are refused
   with `E_NOMINAL_WASM_UNSUPPORTED`, but only when `main` can reach them. So are actors, except with
   `--tenant-vm`.
+- A `double` is calculated, compared and kept like in the native compilers, but printing one or turning one
+  into text is refused with `E_NOMINAL_WASM_UNSUPPORTED`.
 - Objects and strings are not freed while the program runs. An array's old element storage is reused.
   A program that needs more than 256 MiB traps at once: `catch`, `finally` and `defer` do not run.
 - A caught error cannot be kept across an `await`.

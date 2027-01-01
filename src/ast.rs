@@ -335,6 +335,9 @@ pub struct Receive {
     pub mail: String,
     /// The T of the ActorMail<T> parameter.
     pub payload: Type,
+    /// Declared `susp`/`suspends` and able to await. `desugar` clears it when
+    /// the body never suspends: such a receive runs in one turn.
+    pub suspends: bool,
     pub body: Vec<Stmt>,
 }
 

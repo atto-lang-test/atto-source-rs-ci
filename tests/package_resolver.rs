@@ -391,13 +391,13 @@ pub fnc main(): int {
   if !slice.valid_range(0, 3, 3) then return 1; fi
   return cmp.compare_int(21, 20) + 41;
 }"#);
-    f.write("core/slice.atto", include_str!("../core/slice.atto"));
-    f.write("core/cmp.atto", include_str!("../core/cmp.atto"));
+    f.write("core/slice.atto", include_str!("fixtures/core-namespace/slice.atto"));
+    f.write("core/cmp.atto", include_str!("fixtures/core-namespace/cmp.atto"));
     let actual = compile_package(f.root(), "src/main.atto")
         .expect("canonical source-only namespace package graph");
     assert!(actual.starts_with(b"\0asm\x01\0\0\0"));
     assert_eq!(actual, compile_package(f.root(), "src/main.atto").unwrap());
-    f.write("core/cmp.atto", &include_str!("../core/cmp.atto")
+    f.write("core/cmp.atto", &include_str!("fixtures/core-namespace/cmp.atto")
         .replace("use namespace atto.core.cmp;", "use namespace atto.core.spoofed;"));
     rejects(f.root(), "src/main.atto", "E_UNBOUND");
 }
@@ -409,7 +409,7 @@ fn namespace_only_package_import_still_rejects_symlinked_provider() {
     let f = Fixture::new();
     f.write("src/main.atto", r#"import namespace slice from "+core/slice.atto";
 pub fnc main(): int { if slice.valid_range(0, 2, 2) then return 42; fi return 1; }"#);
-    f.write("core/slice.atto", include_str!("../core/slice.atto"));
+    f.write("core/slice.atto", include_str!("fixtures/core-namespace/slice.atto"));
     let bytes = compile_package(f.root(), "src/main.atto")
         .expect("ordinary valid namespace source compiles");
     assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));

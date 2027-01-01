@@ -77,6 +77,27 @@ pub(super) struct Ownership {
 impl Ownership {
     fn expired(&self, slot: u32) -> bool { self.borrowed.contains(&slot) && !self.loans.contains_key(&slot) }
 
+    /// End loans that nothing uses from here on.
+    pub(super) fn end_loans(&mut self, unused: &[(u32, String)]) {
+        for (slot, _) in unused { self.loans.remove(slot); }
+    }
+
+    /// This state, but with the `changed` locals as they are in `from`.
+    pub(super) fn with(mut self, changed: &BTreeSet<u32>, from: &Ownership) -> Self {
+        for slot in changed {
+            match from.moved.get(slot) {
+                Some(&at) => { self.moved.insert(*slot, at); }
+                None => { self.moved.remove(slot); }
+            }
+            for (mine, theirs) in [(&mut self.borrowed, &from.borrowed), (&mut self.roots, &from.roots)] {
+                if theirs.contains(slot) { mine.insert(*slot); } else { mine.remove(slot); }
+            }
+            self.loans.remove(slot);
+            for loan in from.loans.of(*slot) { self.loans.add(*slot, loan); }
+        }
+        self
+    }
+
     /// Forget the locals from `floor` on, which end on this path.
     fn leave(mut self, floor: u32) -> Self {
         let ended = |slot: u32| (floor..NO_LOCAL).contains(&slot);
@@ -128,6 +149,8 @@ pub(super) struct LoopEdges {
     pub(super) after: Option<Ownership>,
     /// `continue`
     pub(super) next: Option<Ownership>,
+    /// Loans that nothing uses after this loop.
+    pub(super) unused: Vec<(u32, String)>,
 }
 
 /// The checked block of a `try`, its handler, and the state after the two.
@@ -204,9 +227,9 @@ impl FnCx<'_> {
         let start = self.ownership();
         self.loops += 1;
         self.loop_floors.push(self.next_slot());
-        self.loop_edges.push(LoopEdges::default());
+        self.loop_edges.push(LoopEdges { unused: std::mem::take(&mut self.loop_loans), ..LoopEdges::default() });
         let checked = self.arm(body, &[]);
-        let LoopEdges { mut after, mut next } = self.loop_edges.pop().expect("the edges of this loop");
+        let LoopEdges { mut after, mut next, .. } = self.loop_edges.pop().expect("the edges of this loop");
         self.loop_floors.pop();
         self.loops -= 1;
         let checked = checked?;

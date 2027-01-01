@@ -108,6 +108,19 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
+/// The file to show for an error: the one the linker found, written like the
+/// entry file was on the command line, or else the entry file.
+fn error_place(entry: &str, d: &atto_compiler::Diagnostic) -> String {
+    let Some(file) = d.file.as_deref() else { return entry.to_owned() };
+    if file.starts_with('@') { return file.to_owned(); }
+    let Ok(found) = source_root(Path::new(entry)) else { return file.to_owned() };
+    if Path::new(file) == found.logical { return entry.to_owned(); }
+    match found.logical.to_str().and_then(|logical| entry.strip_suffix(logical)) {
+        Some(root) => format!("{root}{file}"),
+        None => found.root.join(file).display().to_string(),
+    }
+}
+
 /// The directory a source's unit key is relative to, when the key is a suffix
 /// of where the source really is.
 fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -1289,7 +1302,7 @@ fn main() -> ExitCode {
             write_manifest()
         }
         Err(d) => {
-            eprintln!("{label}: {d}");
+            eprintln!("{}: {d}", error_place(&label, &d));
             // Only where a manifest would help: an import leaving the file's
             // directory, or a namespace that needs folders above the file.
             let root_bound = (d.code == "E_IMPORT_PATH" && d.message.contains("escapes project root"))

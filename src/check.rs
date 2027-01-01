@@ -44,7 +44,7 @@ pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
-pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
+pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
 pub mod callable_ir;
 mod inheritance;
 mod receiver_effects;
@@ -654,6 +654,7 @@ struct ActorInfo {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
+    receive_suspends: bool,
     payload: Type,
 }
 
@@ -856,6 +857,12 @@ struct FnCx<'a> {
     /// Loans that nothing uses after the `if` being checked. Each arm ends
     /// them after its own last use.
     arm_loans: Vec<(u32, String)>,
+    /// Loans that nothing uses after the loop being checked. A `break` ends them.
+    loop_loans: Vec<(u32, String)>,
+    /// Loans from around the innermost `try` that no code uses which can run
+    /// after an error here. `None` outside every `try`, where an error leaves
+    /// the function.
+    throw_loans: Option<Vec<(u32, String)>>,
     /// Scopes around the innermost `try`. Its handlers can still use their loans
     /// after a `return`.
     handler_scopes: usize,
@@ -2114,8 +2121,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
             let ty = res(f.ty)?;
             let ok = match ty {
-                Type::Int | Type::Bool => true,
-                Type::Float | Type::Str | Type::Enum(_) => !actor,
+                Type::Int | Type::Bool | Type::Float | Type::Str => true,
+                Type::Enum(_) => !actor,
                 Type::Class(child) => !actor && !f.referent_mutable && f.binding != FieldBinding::Const &&
                     f.mode != FieldMode::ActorState && immutable_copy_leaves[child as usize] &&
                     matches!(f.init.as_ref().map(|e| &e.kind), Some(ExprKind::New(name, args))
@@ -2127,11 +2134,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     f.pos,
                     "E_UNSUPPORTED_TYPE",
                     format!(
-                        "field '{owner}.{}' has type {}; {} fields may be int or bool{} in the browser compiler",
+                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
                         f.name,
                         tn_plain(ty, tn, &class_names, &p.enums, &actor_names),
                         if actor { "actor" } else { "class" },
-                        if actor { "" } else { ", float, string or an enum" }
+                        if actor { " or string" } else { ", string or an enum" }
                     ),
                 ));
             }
@@ -2316,6 +2323,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             fields,
             methods,
             receive_idx,
+            receive_suspends: a.receive.as_ref().is_some_and(|r| r.suspends),
             payload,
         });
     }
@@ -2459,6 +2467,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             } else if let Some(pos) = return_origin {
                 *origin = Some((f.name.clone(), pos, false));
             }
+        }).map_err(|d| match bodies.get(&f.name).and_then(|(file, _, _)| file.to_str()) {
+            Some(file) => d.in_file(file),
+            None => d,
         })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.
@@ -2704,13 +2715,21 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 },
                 &mut imports, &mut data,
             )?;
-            funcs[ridx as usize] = Some(TFunc {
+            let tfunc = TFunc {
                 name: label,
                 params: vec![Type::Int, Type::Int],
                 ret: Type::Void,
                 locals: body.1,
                 body: body.0,
-            });
+            };
+            if r.suspends {
+                if !task_main {
+                    return Err(Diagnostic::new(r.pos, "E_SUSPEND",
+                        "a receive that awaits runs on the task scheduler: declare 'pub susp fnc main()'"));
+                }
+                tasks.push(task_plan::plan(&tfunc, ridx, r.pos)?);
+            }
+            funcs[ridx as usize] = Some(tfunc);
         }
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
@@ -4075,8 +4094,11 @@ fn body_check_with_return_origin(
     if matches!(owner, Owner::TopLevel) {
         cx.extension_scope = crate::import_link::file_scope(label);
     }
-    cx.suspending = matches!(owner, Owner::TopLevel)
-        && g.suspending.contains(&(label.to_string(), named.len()));
+    cx.suspending = match owner {
+        Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
+        Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,
+        _ => false,
+    };
     if let Some((mail_name, payload)) = mail {
         cx.scopes[0].push(Local {
             name: mail_name.to_string(),
@@ -4244,7 +4266,7 @@ fn state_write_ast(body: &[Stmt]) -> bool {
             if budget == 0 || depth > 256 { return false; }
             budget -= 1;
             match &e.kind {
-                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => {},
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {},
                 ExprKind::Var(name) if name != "s" => {},
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
                 ExprKind::Member(base, field) if field == "value"
@@ -4519,6 +4541,8 @@ impl<'a> FnCx<'a> {
             loop_edges: Vec::new(),
             throwing: Vec::new(),
             arm_loans: Vec::new(),
+            loop_loans: Vec::new(),
+            throw_loans: None,
             handler_scopes: 0,
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
@@ -4875,20 +4899,39 @@ impl<'a> FnCx<'a> {
 
     /// The body of one `if` or `match` arm or of a loop, in a scope that the
     /// caller opened. Loans in `arm_loans` end inside it; the caller starts the
-    /// next arm from its own state. When every path returns, no loan is used
-    /// after the body.
+    /// next arm from its own state. When every path leaves by `return`, `break`
+    /// or `throw`, the body also ends the loans that are not used where it leads.
     fn arm_stmts(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
         let all;
-        let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
-            all = self.scopes.iter().skip(self.handler_scopes).flatten()
-                .filter(|local| self.loans.contains_key(&local.slot))
-                .map(|local| (local.slot, local.name.clone())).collect::<Vec<_>>();
+        let ways = if self.suspending || self.loans.is_empty() { None } else { loan_liveness::ways_out(body) };
+        let arm_loans = if let Some(ways) = ways {
+            all = self.loans_unused_after(ways).into_iter().chain(arm_loans.iter().cloned()).collect::<Vec<_>>();
             all.as_slice()
         } else { arm_loans };
         self.arm_loans = arm_loans.to_vec();
         let checked = self.stmts(body);
         self.arm_loans.clear();
         checked
+    }
+
+    /// The loans that nothing uses after leaving by any of these `ways`.
+    fn loans_unused_after(&self, ways: loan_liveness::Ways) -> Vec<(u32, String)> {
+        let has = |loans: &[(u32, String)], slot| loans.iter().any(|(unused, _)| *unused == slot);
+        let floor = self.loop_floors.last().copied().unwrap_or(0);
+        self.scopes.iter().enumerate()
+            .flat_map(|(depth, scope)| scope.iter().map(move |local| (depth, local)))
+            .filter(|(depth, local)| {
+                // A handler around here cannot name what is declared inside its try.
+                // A call on the way to a `return` can fail, so the handler counts
+                // for a `return` too.
+                self.loans.contains_key(&local.slot)
+                    && (ways.breaks && !ways.returns && !ways.throws
+                        || *depth >= self.handler_scopes
+                        || self.throw_loans.as_ref().is_none_or(|unused| has(unused, local.slot)))
+                    && (!ways.breaks || local.slot >= floor
+                        || self.loop_edges.last().is_some_and(|edges| has(&edges.unused, local.slot)))
+            })
+            .map(|(_, local)| (local.slot, local.name.clone())).collect()
     }
 
     /// A moved root has no other name, so the local that receives it is a root
@@ -5030,19 +5073,23 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
-            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. }) && !self.suspending && !self.loans.is_empty() {
+            let repeats = matches!(stmt, Stmt::While { .. } | Stmt::Loop { .. } | Stmt::For { .. } | Stmt::ForIn { .. });
+            if (repeats || matches!(stmt, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Try { .. }))
+                && !self.suspending && !self.loans.is_empty() {
                 let loans = &self.loans;
                 let fuel = &mut self.nll_fuel;
-                self.arm_loans = self.scopes.last().unwrap().iter()
+                let unused = self.scopes.last().unwrap().iter()
                     .map(|local| (local.slot, &local.name))
                     .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
                     .filter(|(slot, name)| loans.contains_key(slot) &&
                         !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
                     .map(|(slot, name)| (slot, name.clone()))
                     .collect();
+                if repeats { self.loop_loans = unused; } else { self.arm_loans = unused; }
             }
             let typed = self.stmt(stmt)?;
             self.arm_loans.clear();
+            self.loop_loans.clear();
             self.note_throwing();
             // A direct, unconditional return is deliberately narrower than
             // the general returns() predicate (which also includes unwind).
@@ -5568,12 +5615,26 @@ impl<'a> FnCx<'a> {
             Stmt::Try { body, catch, finally, pos } => {
                 self.unwind_frame(*pos, "try")?;
                 let saved = self.temp(Type::Bool, *pos)?;
+                // Loans that nothing uses after the try. One ends inside a block
+                // only if no block that can still run mentions it.
+                let arm_loans = std::mem::take(&mut self.arm_loans);
+                let leaving = self.loans_unused_after(loan_liveness::Ways { throws: true, ..Default::default() });
+                let fuel = &mut self.nll_fuel;
+                let mut unused_in = |block: &[Stmt], loans: &[(u32, String)]| -> Vec<(u32, String)> {
+                    loans.iter().filter(|(_, name)| !block.iter().any(|s| loan_liveness::stmt_mentions(s, name, fuel)))
+                        .cloned().collect()
+                };
+                let handler_loans = unused_in(finally.as_deref().unwrap_or(&[]), &arm_loans);
+                // An error in the handler runs the finally block and leaves the try.
+                let leaving = unused_in(finally.as_deref().unwrap_or(&[]), &leaving);
+                let body_loans = unused_in(catch.as_ref().map_or(&[], |(_, handler)| handler.as_slice()), &handler_loans);
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
                 let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
                 let protected = |cx: &mut Self| -> R<paths::Protected> {
                     let mut after = None;
-                    let (body, thrown) = cx.throwing(|cx| cx.scoped(body))?;
+                    cx.throw_loans = Some(if catch.is_some() { body_loans.clone() } else { leaving.clone() });
+                    let (body, thrown) = cx.throwing(|cx| cx.arm(body, &body_loans))?;
                     if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
                         Some((binder, handler)) => {
@@ -5593,7 +5654,8 @@ impl<'a> FnCx<'a> {
                             let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
                             let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
                             cx.catch_views.push((binder.clone(), slot));
-                            let checked = cx.scoped(handler);
+                            cx.throw_loans = Some(leaving.clone());
+                            let checked = cx.arm(handler, &handler_loans);
                             cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
@@ -5605,28 +5667,37 @@ impl<'a> FnCx<'a> {
                     };
                     Ok((body, catch, after))
                 };
+                let throw_loans = self.throw_loans.take();
                 let checked = match finally {
                     None => protected(self).map(|(body, catch, after)| {
                         self.continue_from(after);
                         (body, catch, None)
                     }),
-                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), thrown)| {
+                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), mut thrown)| {
+                        thrown.end_loans(&handler_loans);
                         // The cleanup starts after any outcome of the other blocks.
-                        self.set_ownership(thrown.clone());
-                        let mut cleanup = self.scoped(cleanup)?;
+                        self.set_ownership(thrown);
+                        let fuel = &mut self.nll_fuel;
+                        let mentioned: BTreeSet<u32> = self.scopes.iter().flatten()
+                            .filter(|local| cleanup.iter().any(|s| loan_liveness::stmt_mentions(s, &local.name, fuel)))
+                            .map(|local| local.slot).collect();
+                        let mut cleanup = self.arm(cleanup, &arm_loans)?;
                         if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
                         if exits_anywhere(&cleanup) {
                             return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
                                 "a finally block must not return, throw or raise: it would replace the pending outcome"));
                         }
-                        // A cleanup that changes no owner leaves the other state as it was.
-                        if self.ownership() == thrown { self.continue_from(after); }
+                        // The code after the try runs only after a normal end, so what
+                        // the cleanup does not name is as that end left it.
+                        self.continue_from(after.map(|end| end.with(&mentioned, &self.ownership())));
                         Ok((body, catch, Some(cleanup)))
                     }),
                 };
                 self.loops = loops;
                 self.handler_scopes = handler_scopes;
+                self.throw_loans = throw_loans;
                 let (body, catch, finally) = checked?;
+                for (slot, _) in &arm_loans { self.loans.remove(slot); }
                 TStmt::Try { saved, body, catch, finally, pos: *pos }
             }
             Stmt::Defer { params, body, args, pos } => {
@@ -8217,7 +8288,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
-                            "actor field initializers must be int or bool constants",
+                            "actor field initializers must be int, bool, float or string constants",
                         ));
                     }
                     return self.enum_value(n, variant, base.pos, pos);

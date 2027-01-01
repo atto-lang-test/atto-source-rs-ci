@@ -16,7 +16,9 @@ mod sha256;
 mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
-use atto_nominal_source::{Binary, ERROR_SCHEMA, Instruction, LoopScratch, ProcessOp, Program, TrapLayers, Ty, Unary, Value};
+use atto_nominal_source::{
+    Binary, CliOp, DoubleOp, ERROR_SCHEMA, Instruction, LoopScratch, NioOp, ProcessOp, Program, TrapLayers, Ty, Unary, Value,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 pub use tenant::compile_tenant;
@@ -495,6 +497,15 @@ impl Lower<'_, '_> {
                 self.fault_if(OVERFLOW);
                 put!(self, "i64.const 0 local.get t0 i64.sub");
             }
+            Value::Unary(Unary::ToDouble, operand) => {
+                self.value(operand)?;
+                put!(self, "f64.convert_i64_s i64.reinterpret_f64");
+            }
+            Value::Unary(Unary::NegateDouble, operand) => {
+                self.value(operand)?;
+                put!(self, "i64.const {} i64.xor", i64::MIN);
+            }
+            Value::Binary(Binary::Double(op), left, right) => self.double(*op, left, right)?,
             Value::Binary(op, left, right) => self.binary(*op, left, right)?,
             Value::Choose(condition, yes, no) => {
                 self.condition(condition)?;
@@ -706,6 +717,9 @@ impl Lower<'_, '_> {
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
             }
+            Value::Await(_, pending) if matches!(&**pending, Value::Cli(CliOp::Nio(NioOp::ThreadJoin(_)), _)) => {
+                return Err(tenant::NO_THREADS.into());
+            }
             Value::SuspCall(..) | Value::HeldAwait(..) | Value::TrapAwait(..) | Value::Await(..) => {
                 return unsupported("await");
             }
@@ -760,8 +774,31 @@ impl Lower<'_, '_> {
                 let (yes, no) = (self.output.text("true"), self.output.text("false"));
                 put!(self, "i32.wrap_i64 if choose =>i64 i64.const {yes} else i64.const {no} end");
             }
+            Ty::Double => return unsupported("a double as text"),
             _ => return unsupported("this value as text"),
         }
+        Ok(())
+    }
+
+    /// A `double` is kept as its 64 bits, so only these operations see a number.
+    fn double(&mut self, op: DoubleOp, left: &Value, right: &Value) -> Result<(), String> {
+        for side in [left, right] {
+            self.value(side)?;
+            put!(self, "f64.reinterpret_i64");
+        }
+        let (code, result) = match op {
+            DoubleOp::Add => ("add", "i64.reinterpret_f64"),
+            DoubleOp::Sub => ("sub", "i64.reinterpret_f64"),
+            DoubleOp::Mul => ("mul", "i64.reinterpret_f64"),
+            DoubleOp::Div => ("div", "i64.reinterpret_f64"),
+            DoubleOp::Eq => ("eq", "i64.extend_i32_u"),
+            DoubleOp::Ne => ("ne", "i64.extend_i32_u"),
+            DoubleOp::Lt => ("lt", "i64.extend_i32_u"),
+            DoubleOp::Le => ("le", "i64.extend_i32_u"),
+            DoubleOp::Gt => ("gt", "i64.extend_i32_u"),
+            DoubleOp::Ge => ("ge", "i64.extend_i32_u"),
+        };
+        put!(self, "f64.{code} {result}");
         Ok(())
     }
 
@@ -850,7 +887,7 @@ impl Lower<'_, '_> {
             Binary::Concat => put!(self, "call text_concat"),
             Binary::TextEq => put!(self, "call text_equal"),
             Binary::TextNe => put!(self, "call text_equal i64.const 1 i64.xor"),
-            Binary::And | Binary::Or => unreachable!(),
+            Binary::And | Binary::Or | Binary::Double(_) => unreachable!(),
         }
         Ok(())
     }
@@ -1066,6 +1103,10 @@ impl Lower<'_, '_> {
                 Instruction::Eval(value) => {
                     self.value(value)?;
                     put!(self, "drop");
+                }
+                Instruction::DropArray(old) => {
+                    self.value(old)?;
+                    put!(self, "call array_drop");
                 }
             }
         }

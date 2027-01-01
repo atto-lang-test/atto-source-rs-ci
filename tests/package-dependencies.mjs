@@ -192,6 +192,22 @@ add('a link above the last folder', 'E_PACKAGE_LOCK', { ...installed('deps:acme/
 add('a relative ATTO_HOME', 'E_PACKAGE_LOCK', installed('deps:acme/bar/baz/1.0.0'), { link, home: 'home' });
 add('an installed package that the manifest does not list', 'E_PACKAGE_UNDECLARED', { ...installed('deps:acme/bar/baz/1.0.0'), 'app/.atto.lock': undefined, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }) }, { link });
 
+// 7. An error names the file, line and column that it is in, as the author wrote them.
+const place = (id, where, files) => add(`place: ${id}`, `${where}: E_`, files, { starts: true });
+place('in the entry', 'app/src/main.atto: 4:34', app("import default as baz from pkg '@acme.bar.baz';\nimport http\n  from pkg '@acme.bar.baz';\npub fnc main(): int { return 1 + oops; }\n"));
+place('after an imported name', 'app/src/main.atto: 2:46', app("import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version() + oops; }\n"));
+place('in a dependency', '@acme.bar.baz/src/lib.atto: 2:33', app("import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version(); }\n", { 'baz/src/lib.atto': '// one\npub fnc version(): int { return oops; }\n' }));
+place('in a file that a dependency imports', '@acme.bar.baz/src/util/math.atto: 3:10', app("import http from pkg '@acme.bar.baz';\npub fnc main(): int { return http.port(); }\n", { 'baz/src/util/math.atto': 'pub fnc twice(int n): int {\n  let m = n;\n  return oops * m;\n}\n' }));
+place('in a module', '@acme.bar.baz/src/shapes.atto: 3:43', app("import module shapes.area as area from pkg '@acme.bar.baz';\npub fnc main(): int { return area.square(2); }\n", { 'baz/src/shapes.atto': 'use namespace shapes;\ndefine pub module area as\n  pub fnc square(int n): int { return n * oops; }\nend\n' }));
+place('in a second file of the package', 'app/src/more.atto: 2:30', { ...app('import * as more from "./more.atto";\npub fnc main(): int { return more.one(); }\n'), 'app/src/more.atto': '\npub fnc one(): int { return  oops; }\n' });
+place('in an import', 'app/src/main.atto: 2:1', app("// one\nimport ftp from pkg '@acme.bar.baz';\npub fnc main(): int { return 1; }\n"));
+place('in an import of a dependency', '@acme.bar.baz/src/lib.atto: 1:1', app("import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version(); }\n", { 'baz/src/lib.atto': "import http from pkg '@acme.no.where';\npub fnc version(): int { return 1; }\n" }));
+place('a private function', 'app/src/main.atto: 1:1', app("import fnc secret from pkg '@acme.bar.baz';\npub fnc main(): int { return secret(); }\n"));
+const broken = '  *gen one(): Generator<int> { yield 1; }\n  pub fnc two(): int { return 2; }\n';
+place('in a namespace that cannot be a module', 'app/src/more.atto: 2:3', { ...app('import * as more from "./more.atto";\npub fnc main(): int { return more.two(); }\n'), 'app/src/more.atto': 'use namespace more;\n' + broken });
+place('in a module that cannot be read', 'app/src/more.atto: 3:3', { ...app('import module More from "./more.atto";\npub fnc main(): int { return More.two(); }\n'), 'app/src/more.atto': '// one\ndefine pub module More as\n' + broken + 'end\n' });
+place('in a manifest', 'app/.atto.pkg.toml: 1:1', app('pub fnc main(): int { return 1; }\n', { 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../gone' } } }) }));
+
 const run = (c, index) => new Promise((done) => {
   const root = join(top, String(index)), wasm = join(root, 'out.wasm');
   for (const [path, text] of Object.entries(c.files)) {
@@ -200,7 +216,7 @@ const run = (c, index) => new Promise((done) => {
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
   execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
     if (typeof c.want === 'string') {
-      const found = c.contains ? text.includes(c.want) : text.includes(`: ${c.want}`);
+      const found = c.starts ? text.startsWith(c.want) : c.contains ? text.includes(c.want) : text.includes(`: ${c.want}`);
       return done(error && found ? null : `${c.id}: wanted ${c.want}, got ${error ? text.trim() : 'a guest'}`);
     }
     if (error) return done(`${c.id}: ${text.trim()}`);

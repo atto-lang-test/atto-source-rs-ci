@@ -39,12 +39,17 @@ fn err(pos: Pos, code: &'static str, m: impl Into<String>) -> Diagnostic {
 pub(super) type Starters = BTreeSet<(String, usize)>;
 
 pub(super) fn desugar(p: &Program) -> R<(Program, Starters)> {
-    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body));
+    let awaits = |r: &Receive| r.suspends && mentions_suspension(&r.body);
+    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body))
+        || p.actors.iter().any(|a| a.receive.as_ref().is_some_and(awaits));
+    let mut out = p.clone();
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()) {
+        r.suspends = awaits(r);
+    }
     if !any {
-        return Ok((p.clone(), Starters::new()));
+        return Ok((out, Starters::new()));
     }
     let starters = starters(p)?;
-    let mut out = p.clone();
     // Ret types of declared callables, for capture type inference.
     let mut rets: BTreeMap<(String, usize), Type> = BTreeMap::new();
     for f in &p.funcs {
@@ -86,6 +91,20 @@ pub(super) fn desugar(p: &Program) -> R<(Program, Starters)> {
         }
         i += 1;
     }
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()).filter(|r| r.suspends) {
+        // A child task could outlive the message, whose memory is reclaimed.
+        if let Some(pos) = first_task(&r.body) {
+            return Err(err(pos, "E_UNSUPPORTED", "task { } inside an actor's receive is not supported by the browser compiler yet; await a susp fnc instead"));
+        }
+        let locals = local_names(std::iter::once(&r.mail), &r.body);
+        let starts = |e: &Expr| matches!(&e.kind, ExprKind::Call(name, args)
+            if !locals.contains(name) && starters.contains(&(name.clone(), args.len())));
+        if let Some(pos) = first_expr(&r.body, &starts) {
+            return Err(err(pos, "E_UNSUPPORTED", "this call starts a task, which an actor's receive cannot do yet; await a susp fnc instead"));
+        }
+        let body = std::mem::take(&mut r.body);
+        r.body = cx.hoist_block(body, 0)?;
+    }
     Ok((out, starters))
 }
 
@@ -113,7 +132,7 @@ fn starters(p: &Program) -> R<Starters> {
         for f in p.funcs.iter().filter(|f| can_start_tasks(f)) {
             let key = (f.name.clone(), f.params.len());
             if found.contains(&key) { continue; }
-            let locals = local_names(f);
+            let locals = local_names(f.params.iter().map(|q| &q.name), &f.body);
             let starts = |e: &Expr| match &e.kind {
                 ExprKind::Task { .. } | ExprKind::SpawnTask { .. } => true,
                 ExprKind::Call(name, args) => !locals.contains(name)
@@ -132,10 +151,10 @@ fn starters(p: &Program) -> R<Starters> {
     }
 }
 
-/// Every name bound in `f`, which hides a callable of the same name.
-fn local_names(f: &Func) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = f.params.iter().map(|q| q.name.clone()).collect();
-    visit_stmts(&f.body, &mut |s| {
+/// Every name bound in a callable, which hides a callable of the same name.
+fn local_names<'a>(params: impl Iterator<Item = &'a String>, body: &[Stmt]) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = params.cloned().collect();
+    visit_stmts(body, &mut |s| {
         if let Stmt::Bind { name, .. } = s { names.insert(name.clone()); }
         names.extend(special_capture_binders(s).into_iter().map(str::to_owned));
     });
@@ -147,7 +166,7 @@ fn local_names(f: &Func) -> BTreeSet<String> {
 /// the checker refuses a starter call in a lambda.
 fn await_starter_calls(f: &mut Func, starters: &Starters, p: &Program) -> R<()> {
     if starters.is_empty() { return Ok(()); }
-    let cx = StarterCalls { locals: local_names(f), starters, p };
+    let cx = StarterCalls { locals: local_names(f.params.iter().map(|q| &q.name), &f.body), starters, p };
     let mut body = std::mem::take(&mut f.body);
     cx.block(&mut body)?;
     f.body = body;
@@ -585,6 +604,11 @@ impl Cx {
                     "await, or a call that starts a task, on the right of a short-circuit operator; bind it first")),
             ExprKind::Ternary(_, a, b) if contains_await(a) || contains_await(b) =>
                 return Err(err(e.pos, "E_UNSUPPORTED", "await, or a call that starts a task, inside a ternary arm; bind it first or use if/else")),
+            // The await would be hoisted out of the trap, which then could not
+            // catch its error. The spec wants the trap to span the suspension.
+            ExprKind::Trap(..) if contains_await(&e) =>
+                return Err(err(e.pos, "E_UNSUPPORTED",
+                    "trap cannot catch an error from an await yet; use trap inside the awaited function, or await first if only later code can throw")),
             ExprKind::Lambda { .. } if contains_await(&e) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
                     "suspending lambdas are not lowered yet; declare a susp fnc")),
@@ -780,11 +804,15 @@ fn first_await(body: &[Stmt]) -> Option<Pos> {
     first_expr(body, &|e| matches!(e.kind, ExprKind::Await(_)))
 }
 
-fn first_expr(body: &[Stmt], pred: &dyn Fn(&Expr) -> bool) -> Option<Pos> {
+fn first_task(body: &[Stmt]) -> Option<Pos> {
+    first_expr(body, &|e| matches!(e.kind, ExprKind::Task { .. } | ExprKind::SpawnTask { .. }))
+}
+
+fn first_expr(body: &[Stmt], wanted: &dyn Fn(&Expr) -> bool) -> Option<Pos> {
     let mut found = None;
     visit_stmts(body, &mut |s| {
         if found.is_none() {
-            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, pred, 0); });
+            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, wanted, 0); });
         }
     });
     found

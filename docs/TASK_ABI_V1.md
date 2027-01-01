@@ -46,13 +46,14 @@ the wrong time or in the wrong order:
 
 - from a method, constructor, actor handler, lambda or `pure fnc`, or through a
   function value;
-- inside `try`, `defer` or `recover`, or under `trap`;
+- inside `try`, `defer` or `recover`, or under `trap` or `trap!`;
 - where a nested `await` is rejected, such as a ternary arm;
 - after an operand with effects, as in `log() + start_job()`;
 - with omitted arguments, or to an overload with as many parameters.
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
-susp methods / actor receive handlers, `try`/`defer`/`recover` in susp
+`trap` or `trap!` around an `await` (use `trap!` inside the awaited function),
+susp methods, `task { }` inside an actor's receive, `try`/`defer`/`recover` in susp
 callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.
 
@@ -114,18 +115,50 @@ Step status from either resume export:
 | 5 | SLEEP | milliseconds | Park on a reactor timer (0..60000 ms). |
 | 6 | COOPERATE | — | Requeue behind already-ready work. |
 
-Frames are fixed 552-byte, 8-aligned, generation-fenced arena blocks
-(handle = `generation << 32 | offset`); every export revalidates the
-handle, exact allocated frame start and state, so a stale or interior
-handle traps with `panic_code = 7` (invalid task handle/state). An allocation-start bitmap reserves the final 16 KiB of the fixed 1 MiB
+Frames are 8-aligned, generation-fenced arena blocks whose size is fixed
+per task type (handle = `generation << 32 | offset`). A task type with
+`s` parameters plus declared locals uses `40 + 8*s` bytes: the 40-byte
+header followed by one i64 slot per visible binding. Slot offsets are
+`40 + 8*i` for every class, and up to 64 slots are admitted. Types with
+the same `s` share one frame class and one free list; distinct classes
+never exchange frames. Every export revalidates the handle, exact
+allocated frame start and state, so a stale or interior handle traps with
+`panic_code = 7` (invalid task handle/state). The frame-size classes are
+an internal layout detail; the exported signatures and step protocol are
+unchanged. An allocation-start bitmap reserves the final 16 KiB of the fixed 1 MiB
 linear memory from all task-module allocations (usable heap ceiling 1,032,192
 bytes). Lookup uses a fixed number of operations independent of frame count;
-frame layout and exported signatures are unchanged. The bitmap is not isolated
+header field offsets and exported signatures are unchanged. The bitmap is not isolated
 from arbitrary host writes to exported memory, and this is not a physical WCET
 or cross-actor authentication guarantee. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
+
+## Receives that wait
+
+A `susp receive` (or `suspends receive`) may use `await`. Its body becomes a
+task of the actor's own instance, so its parameters and locals are in a frame in
+that actor's memory. `main` must be `susp`. A `susp receive` without an await
+keeps using `actor_receive`.
+
+A module with such a receive has one more export and one more custom section:
+
+| Name | Meaning |
+| --- | --- |
+| `atto_actor_receive(i32 type, i64 value, i64 sequence) -> i64` | Starts one message and returns the handle of its frame. The host drives it with the `atto_task_*` exports of the same instance and closes it when it is DONE. |
+| `atto.actor_suspends.v1` | The number of actors, then one byte per actor in `atto.actors` order. `1`: every message starts with `atto_actor_receive`. `0`: with `actor_receive`. The wrong one of the two traps. |
+
+The host decides when messages start (atto-spec chapter 25). For an actor whose
+byte in `atto.actor_modes` is serial, it starts the next message only after the
+frame of the previous one is closed. For an ordinary actor it may start more
+messages while earlier ones wait.
+
+When the last frame of the actor closes, the memory of its messages is zeroed and
+used again. Only the texts of its `String` fields stay. An ordinary actor that
+always has a waiting message does not reach that point; its closed frames are
+still reused. In these modules frame generations count up over the whole life of
+the instance, so a handle stays invalid after its memory has been reclaimed.
 
 ## Restricted persistent scalar defer slice
 

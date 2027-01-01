@@ -145,7 +145,7 @@ impl FnCx<'_> {
     fn single_name(&self, v: &TE) -> bool {
         match &v.e {
             TExpr::Call(..) => true,
-            TExpr::Local(_) => self.moved_fresh_root(v),
+            TExpr::Local(_) => self.sole_owner(v),
             TExpr::Sequence(_, tail) => self.single_name(tail),
             TExpr::Ternary(_, a, b) => self.single_name(a) && self.single_name(b),
             _ => false,

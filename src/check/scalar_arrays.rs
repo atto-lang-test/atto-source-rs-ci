@@ -283,7 +283,8 @@ impl FnCx<'_> {
         let checked = (|| {
             let item = self.declare(name, element, false, pos)?;
             let guard = self.ix_guard("for-in", Some(source), pos, 0, &[]);
-            let mut body = self.looped(body, true)?;
+            let before = self.enter_loop(body);
+            let (mut body, ()) = self.looped(body, true, before, pos, |_| Ok(()))?;
             self.ix_unguard(guard);
             body.insert(0, TStmt::Set(item, cell(slot, index, element)));
             Ok(body)

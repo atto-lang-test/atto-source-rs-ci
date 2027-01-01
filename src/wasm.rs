@@ -1762,15 +1762,15 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 ///
 /// Actor state is this instance's globals and mail is `int` or `bool`, so the
 /// only pointers that leave a receive are the texts of String fields, which
-/// `keep_state_text` saves. A receive that suspends would keep its frame across
-/// turns: none can today, and one that does is not reclaimed.
+/// `keep_state_text` saves. A receive that suspends keeps its frame across
+/// turns, so its memory is reclaimed when the last frame closes instead.
+/// One that cannot suspend cannot start a task either.
 ///
 /// The host refuses to see a state container address twice. That is safe here
 /// only because actors cannot create containers (`E_ISOLATION`, pinned in
 /// tests/actor_receive_memory.rs).
 fn reclaims_after_receive(p: &TProgram) -> bool {
     p.heap
-        && !p.tasks.iter().any(|t| p.actors.iter().any(|a| a.receive == Some(t.function)))
         && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str))
 }
 
@@ -2368,7 +2368,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         mixed_base: p.imports.len() as u32 + helper_count
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
-            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(checked_wakes).len() as u32 })
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 })
             + coverage_count,
         mixed_used: std::cell::Cell::new(false),
         str_base,
@@ -2575,6 +2575,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
     }
 
+    let after_depth = depth_global + u32::from(depth_used);
+    let state_text = has_state_text(p).then(|| StateText { start: after_depth, top: after_depth + 1 });
+    let suspending_receive = task_runtime::has_suspending_receive(p);
+    let receive_cells = suspending_receive.then(|| {
+        let first = after_depth + if state_text.is_some() { 2 } else { 0 };
+        task_runtime::ReceiveCells { generation: first, live: first + 1, mark: first + 2 }
+    });
+
     // actor_init(type) / actor_receive(type, value, sequence) dispatchers
     let has_actors = !p.actors.is_empty();
     let actor_init_idx = layout.func(p.funcs.len() as u32
@@ -2620,8 +2628,6 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
         let reclaim = reclaims_after_receive(p);
-        let depth_cells = u32::from(depth_used);
-        let state_text = has_state_text(p).then(|| StateText { start: depth_global + depth_cells, top: depth_global + depth_cells + 1 });
         let mut c = if let Some(_) = state_text { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
         if let Some(text) = state_text {
             mark_before_state_text(&mut c, heap_global, text);
@@ -2636,7 +2642,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             uleb(&mut c, depth_global as u64);
         }
         for (ai, a) in p.actors.iter().enumerate() {
-            if let Some(r) = a.receive {
+            // A receive that can suspend starts with atto_actor_receive.
+            if let Some(r) = a.receive.filter(|_| task_runtime::receive_task(p, a).is_none()) {
                 c.extend_from_slice(&[0x20, 0, 0x41]);
                 sleb(&mut c, ai as i64);
                 c.extend_from_slice(&[0x46, 0x04, 0x40]); // actor type match
@@ -2677,7 +2684,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     // Task runtime ops come last, so every pre-existing index is unchanged.
     if has_tasks {
-        for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes) {
+        for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes, receive_cells, state_text) {
             func_types.push(types.idx(sig));
             bodies.push(code);
         }
@@ -2728,7 +2735,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if panic_tag.is_some() || arith.is_some() {
         let mut targets = Vec::new();
         if p.task_main {
-            for &which in task_runtime::exports(checked_wakes) {
+            for which in task_runtime::exports(p, checked_wakes) {
                 targets.push(layout.func(layout.task_first_func + which));
             }
         } else {
@@ -2853,7 +2860,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         + u64::from(p.catch_depth)
         + 2 * u64::from(has_tasks) + u64::from(layout.task_free_count)
         + u64::from(depth_used) + u64::from(coverage_count)
-        + if has_state_text(p) { 2 } else { 0 });
+        + if has_state_text(p) { 2 } else { 0 }
+        + if suspending_receive { 3 } else { 0 });
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -2892,10 +2900,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_state_text(p) {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B, I32, 0x01, 0x41, 0, 0x0B]); // StateText
     }
+    for _ in 0..if suspending_receive { 3 } else { 0 } {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // ReceiveCells
+    }
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(p, checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
     if let Some((base, n)) = cov {
         for i in 0..n {
             if site_getters {
@@ -2910,8 +2921,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
     }
     if p.task_main {
-        for &which in task_runtime::exports(checked_wakes) {
-            name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
+        for which in task_runtime::exports(p, checked_wakes) {
+            name(&mut exp, task_runtime::runtime_names(p, checked_wakes)[which as usize]);
             exp.push(0x00);
             uleb(&mut exp, export_fn(layout.func(layout.task_first_func + which)) as u64);
         }
@@ -3015,7 +3026,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         all.push("atto.actor_receive".into());
     }
     if has_tasks {
-        all.extend(task_runtime::runtime_names(checked_wakes).iter().map(|n| n.to_string()));
+        all.extend(task_runtime::runtime_names(p, checked_wakes).iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     if layout.mixed_used.get() {
@@ -3078,6 +3089,15 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         uleb(&mut map,coverage_count as u64);
         for f in &p.funcs { name(&mut map,&f.name); }
         section(&mut out,0,map);
+    }
+    if suspending_receive {
+        // One byte per actor in atto.actors order: 1 = its messages start with
+        // atto_actor_receive and run as tasks, 0 = they use actor_receive.
+        let mut s = Vec::new();
+        name(&mut s, "atto.actor_suspends.v1");
+        uleb(&mut s, p.actors.len() as u64);
+        s.extend(p.actors.iter().map(|a| u8::from(task_runtime::receive_task(p, a).is_some())));
+        section(&mut out, 0, s);
     }
     if p.task_main {
         // custom "atto.task.v1": one version byte; opts into the task ABI.

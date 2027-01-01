@@ -31,7 +31,7 @@ Task bodies capture enclosing **immutable** bindings by value (`val`,
 `E_TASK_CAPTURE`: a task never aliases a caller's mutable local.
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
-susp methods / actor receive handlers, `try`/`defer`/`recover` in susp
+susp methods, `task { }` inside an actor's receive, `try`/`defer`/`recover` in susp
 callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.
 
@@ -112,6 +112,31 @@ or cross-actor authentication guarantee. Future tokens are host-issued;
 the guest never sees another task's frame handle.
 
 Programs without susp callables are byte-identical to the previous compiler.
+
+## Receives that wait
+
+A `susp receive` (or `suspends receive`) may use `await`. Its body becomes a
+task of the actor's own instance, so its parameters and locals are in a frame in
+that actor's memory. `main` must be `susp`. A `susp receive` without an await
+keeps using `actor_receive`.
+
+A module with such a receive has one more export and one more custom section:
+
+| Name | Meaning |
+| --- | --- |
+| `atto_actor_receive(i32 type, i64 value, i64 sequence) -> i64` | Starts one message and returns the handle of its frame. The host drives it with the `atto_task_*` exports of the same instance and closes it when it is DONE. |
+| `atto.actor_suspends.v1` | The number of actors, then one byte per actor in `atto.actors` order. `1`: every message starts with `atto_actor_receive`. `0`: with `actor_receive`. The wrong one of the two traps. |
+
+The host decides when messages start (atto-spec chapter 25). For an actor whose
+byte in `atto.actor_modes` is serial, it starts the next message only after the
+frame of the previous one is closed. For an ordinary actor it may start more
+messages while earlier ones wait.
+
+When the last frame of the actor closes, the memory of its messages is zeroed and
+used again. Only the texts of its `String` fields stay. An ordinary actor that
+always has a waiting message does not reach that point; its closed frames are
+still reused. In these modules frame generations count up over the whole life of
+the instance, so a handle stays invalid after its memory has been reclaimed.
 
 ## Restricted persistent scalar defer slice
 

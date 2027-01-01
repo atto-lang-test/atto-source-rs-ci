@@ -1,7 +1,7 @@
 // expect-exit: 5
 // An ordinary attached method and an extension share a file.
 extension mtd (int self) is_even(): bool {
-    return self / 2 * 2 == self;
+    return (self & 1) == 0;
 }
 
 define class Counter as

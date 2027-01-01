@@ -4947,6 +4947,9 @@ impl Parser {
             }
             Some("set") if self.word_at(1) == Some("self") && *self.peek_at(2) == Tok::Dot =>
                 self.parse_field_set(),
+            // `set shelf.label <- t;`: a field of a named local.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Dot =>
+                self.parse_field_set(),
             // Plain `<-` and '=' keep the ordinary checked assignment arms below
             // (move origins, self-move denial, index lineage).
             Some("set") if self.explicit_scalar_set_at(0)
@@ -4978,13 +4981,9 @@ impl Parser {
                 let (name, _) = self.ident("a local variable name")?;
                 self.expect(Tok::LeftArrow, "'<-'")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
-                // Preserve the established literal path; nonliteral arrows
-                // carry the existing typed binding-transfer gate into the
-                // checker. It only admits intrinsic int/bool results, not
-                // aggregate or affine ownership transfer.
+                Self::reject_self_set(&name, &value, pos)?;
+                // Preserve the established literal path. The checker decides
+                // from the type whether any other arrow copies, lends or moves.
                 let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
                     value
                 } else {
@@ -5036,9 +5035,7 @@ impl Parser {
                 let (name, _) = self.ident("an existing local binding")?;
                 self.expect(Tok::LeftArrow, "'<-' after set target")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
+                Self::reject_self_set(&name, &value, pos)?;
                 let value = Expr { pos: value.pos, kind: ExprKind::Ownership(
                     OwnershipOp::BindingTransfer, false, Box::new(value)) };
                 self.terminator()?;
@@ -5921,6 +5918,18 @@ impl Parser {
             matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
     }
 
+    /// `set a <- a;`, also with `take!` or `borrow!`, never does anything useful.
+    fn reject_self_set(name: &str, value: &Expr, pos: Pos) -> R<()> {
+        let source = match &value.kind {
+            ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Borrow, _, inner) => &inner.kind,
+            other => other,
+        };
+        if matches!(source, ExprKind::Var(source) if source == name) {
+            return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
+        }
+        Ok(())
+    }
+
     /// The operator of a `set`: none for `<-` and `=`.
     fn parse_set_operator(&mut self) -> R<Option<BinOp>> {
         Ok(if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
@@ -5933,7 +5942,7 @@ impl Parser {
                 Tok::Star => BinOp::Mul,
                 Tok::Slash => BinOp::Div,
                 _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
-                    "explicit set requires a local or a field of 'self' and ++, --, <-, =, +=, -=, *= or /=")),
+                    "explicit set requires a local, or a field of 'self' or of a local, and ++, --, <-, =, +=, -=, *= or /=")),
             };
             if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
                 return Err(self.expected("a contiguous compound assignment operator"));
@@ -5944,27 +5953,38 @@ impl Parser {
         })
     }
 
-    /// `set self.field <- value;`, the same checked write as `self.field = value;`.
-    /// `self` names one place, so a compound form may read it again.
+    /// `set self.field <- value;`, the same checked write as `self.field = value;`,
+    /// and the same for a field of a named local. Either names one place, so a
+    /// compound form may read it again.
     fn parse_field_set(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("set")?;
-        self.advance(); // self
+        let owner = if self.eat_word("self") { ExprKind::SelfRef } else {
+            ExprKind::Var(self.ident("a local variable name")?.0)
+        };
         self.expect(Tok::Dot, "'.'")?;
         let (field, _) = self.ident("a field name")?;
-        let target = Expr { kind: ExprKind::SelfRef, pos };
+        let target = Expr { kind: owner, pos };
         let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
         let (op, value) = if self.eat(&Tok::PlusPlus) {
             (Some(BinOp::Add), one)
         } else if self.eat(&Tok::MinusMinus) {
             (Some(BinOp::Sub), one)
         } else {
+            let arrow = *self.peek() == Tok::LeftArrow;
             let op = self.parse_set_operator()?;
             // A compound form puts the value under one more node.
             self.grow(1)?;
             let value = self.parse_expr();
             self.height -= 1;
-            (op, value?)
+            let value = value?;
+            // A field outlives a name, so the checker must see that the
+            // arrow came from a plain place and not from `take!` or `copy!`.
+            let place = matches!(value.kind, ExprKind::Var(_) | ExprKind::Member(..));
+            (op, if arrow && place {
+                Expr { pos: value.pos, kind: ExprKind::Ownership(
+                    OwnershipOp::BindingTransfer, false, Box::new(value)) }
+            } else { value })
         };
         self.terminator()?;
         let value = match op {

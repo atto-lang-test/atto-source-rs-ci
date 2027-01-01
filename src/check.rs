@@ -682,6 +682,8 @@ type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 struct Globals<'a> {
     /// How calls pass `mut` and `rebind` class parameters.
     receives: receives::PassingTable,
+    /// Functions and methods whose result has no other owner, by index.
+    gives_owner: BTreeSet<u32>,
     /// Checking a body only to see whether it passes: export nothing.
     probing: bool,
     /// How the probed body receives its own parameters; calls use `receives`.
@@ -843,6 +845,9 @@ struct FnCx<'a> {
     /// Loans that nothing uses after the `if` being checked. Each arm ends
     /// them after its own last use.
     arm_loans: Vec<(u32, String)>,
+    /// Scopes around the innermost `try`. Its handlers can still use their loans
+    /// after a `return`.
+    handler_scopes: usize,
     /// Immutable integer parameters proved strictly positive on this path.
     positive_divisor_params: BTreeSet<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
@@ -1640,9 +1645,10 @@ mod compiler_copy_descriptor_tests {
             assert_eq!(r.concrete_class,0);
             assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
         }
-        // A move hands the marker on. A call result has none to hand on.
-        for (init,fresh) in [("new Boxed()",true),("make()",false)] {
-            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
+        // A move hands the marker on. A call result has it when the function
+        // is known to make the object itself.
+        for (init,fresh) in [("new Boxed()",true),("make()",true),("pass()",false)] {
+            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} fnc pass(): Boxed {{ let p = make(); return p; }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
             let records=observe_copy(&source);
             assert_eq!(records.len(),1);
             assert!(records[0].fresh_root_marker == fresh && !records[0].moved, "{init}");
@@ -2312,6 +2318,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let mut g = Globals {
         receives: BTreeMap::new(),
+        gives_owner: BTreeSet::new(),
         probing: false,
         trial: Vec::new(),
         pure_indices,
@@ -2329,7 +2336,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
 
-    let marked = marked_bodies(p, &g)?;
+    let (marked, gives_owner) = marked_bodies(p, &g)?;
+    g.gives_owner = gives_owner;
     receives::settle(&mut g, &marked);
     let g = g;
 
@@ -3909,13 +3917,19 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// Verified callable signature and its source body. Grouping this
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
-/// Every body that declares a class parameter.
-fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<'a>>> {
+/// Every body that declares a class parameter, and the index of every body whose
+/// result has no other owner.
+fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<(Vec<receives::MarkedBody<'a>>, BTreeSet<u32>)> {
     use receives::{marker, rebinds, MarkedBody};
     let mut out = Vec::new();
+    let mut gives_owner = BTreeSet::new();
     let mut add = |params: &'a [Param], types: &[Type], receiver: Option<(Type, bool)>, rest: MarkedBody<'a>| {
         let markers: Vec<_> = params.iter().zip(types).map(|(q, t)| marker(q, *t)).collect();
         let plain: Vec<_> = params.iter().zip(types).map(|(q, t)| receives::plain(g, q, *t, rest.suspends)).collect();
+        if matches!(rest.ret, Type::Class(_)) && !rest.suspends
+            && fresh_returns::gives_owner(rest.body, params, &markers) {
+            gives_owner.insert(rest.index);
+        }
         if markers.iter().all(Option::is_none) && !plain.contains(&true) { return; }
         let named = receiver.iter().map(|&(ty, mutable)| ("self", ty, mutable))
             .chain(params.iter().zip(types).map(|(q, t)| (q.name.as_str(), *t, rebinds(q, *t)))).collect();
@@ -3950,7 +3964,7 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
                 body(owner, mi.idx, mi.ret, &m.body, format!("{}.{}", c.name, m.name), m.pos));
         }
     }
-    Ok(out)
+    Ok((out, gives_owner))
 }
 
 struct BodyCheckInput<'a> {
@@ -4435,6 +4449,7 @@ impl<'a> FnCx<'a> {
             loop_floors: Vec::new(),
             loop_exits: Vec::new(),
             arm_loans: Vec::new(),
+            handler_scopes: 0,
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
@@ -4781,24 +4796,44 @@ impl<'a> FnCx<'a> {
         r
     }
 
-    /// One arm of an `if`. Loans in `arm_loans` end inside it, and are alive
-    /// again for the next arm.
+    /// One arm of an `if`, or a loop body.
     fn arm(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
+        self.scopes.push(Vec::new());
+        let r = self.arm_stmts(body, arm_loans);
+        self.pop_scope();
+        r
+    }
+
+    /// The body of one `if` or `match` arm or of a loop, in a scope that the
+    /// caller opened. Loans in `arm_loans` end inside it, and are alive again for
+    /// the next arm. When every path returns, no loan is used after the body.
+    fn arm_stmts(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
+        let all;
+        let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
+            all = self.scopes.iter().skip(self.handler_scopes).flatten()
+                .filter(|local| self.loans.contains_key(&local.slot))
+                .map(|local| (local.slot, local.name.clone())).collect::<Vec<_>>();
+            all.as_slice()
+        } else { arm_loans };
         let held: Vec<(u32, ScopedLoan)> = arm_loans.iter()
             .filter_map(|(slot, _)| self.loans.get(slot).map(|loan| (*slot, *loan)))
             .collect();
         self.arm_loans = arm_loans.to_vec();
-        let checked = self.scoped(body);
+        let checked = self.stmts(body);
         self.arm_loans.clear();
         self.loans.extend(held);
         checked
     }
 
     /// A moved root has no other name, so the local that receives it is a root
-    /// too. `moved` tells a move from an alias of the same local.
-    fn moved_fresh_root(&self, value: &TE) -> bool {
-        matches!(value.e, TExpr::Local(source)
-            if self.moved.contains_key(&source) && self.fresh_class_roots.contains(&source))
+    /// too. `moved` tells a move from an alias of the same local. The same holds
+    /// for the result of a call that always gives its object away.
+    fn sole_owner(&self, value: &TE) -> bool {
+        match value.e {
+            TExpr::Local(source) => self.moved.contains_key(&source) && self.fresh_class_roots.contains(&source),
+            TExpr::Call(index, _) => self.g.gives_owner.contains(&index),
+            _ => false,
+        }
     }
 
     /// Checks a loop body and leaves the ownership state after the loop.
@@ -4809,7 +4844,7 @@ impl<'a> FnCx<'a> {
         self.loops += 1;
         self.loop_floors.push(self.nparams + self.locals.len() as u32);
         self.loop_exits.push(None);
-        let r = self.scoped(body);
+        let r = self.arm(body, &[]);
         let mut after = self.loop_exits.pop().flatten();
         self.loop_floors.pop();
         self.loops -= 1;
@@ -4949,7 +4984,7 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
-            if matches!(stmt, Stmt::If { .. }) && !self.suspending && !self.loans.is_empty() {
+            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. }) && !self.suspending && !self.loans.is_empty() {
                 let loans = &self.loans;
                 let fuel = &mut self.nll_fuel;
                 self.arm_loans = self.scopes.last().unwrap().iter()
@@ -5325,7 +5360,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || fresh_alias || self.moved_fresh_root(&v) || self.fresh_array(&v) ||
+                if fresh_copy || fresh_alias || self.sole_owner(&v) || self.fresh_array(&v) ||
                     (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5410,7 +5445,7 @@ impl<'a> FnCx<'a> {
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
                 let fresh = matches!(value.kind, ExprKind::New(..))
-                    || self.moved_fresh_root(&v) || self.fresh_array(&v);
+                    || self.sole_owner(&v) || self.fresh_array(&v);
                 if !fresh {
                     self.fresh_class_roots.remove(&slot);
                 }
@@ -5488,6 +5523,7 @@ impl<'a> FnCx<'a> {
                 let saved = self.temp(Type::Bool, *pos)?;
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
+                let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
                 let checked = (|| -> R<TStmt> {
                     let body = self.scoped(body)?;
                     // Conservative ownership: the handler and finally see
@@ -5533,6 +5569,7 @@ impl<'a> FnCx<'a> {
                     Ok(TStmt::Try { saved, body, catch, finally, pos: *pos })
                 })();
                 self.loops = loops;
+                self.handler_scopes = handler_scopes;
                 checked?
             }
             Stmt::Defer { params, body, args, pos } => {
@@ -5915,6 +5952,13 @@ impl<'a> FnCx<'a> {
     /// rejects unreachable arms and requires exhaustiveness (Java reference:
     /// "unreachable match arm", "non-exhaustive match").
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
+        let arm_loans = std::mem::take(&mut self.arm_loans);
+        let checked = self.match_arms(subject, arms, &arm_loans, pos);
+        for (slot, _) in &arm_loans { self.loans.remove(slot); }
+        checked
+    }
+
+    fn match_arms(&mut self, subject: &Expr, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
         // Expand only the parser-owned approval arm before ordinary match
@@ -5933,7 +5977,7 @@ impl<'a> FnCx<'a> {
             lowered.as_slice()
         } else { arms };
         if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
-            return self.match_adt(subj, arms, pos);
+            return self.match_adt(subj, arms, arm_loans, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
             return Err(Diagnostic::new(
@@ -6164,7 +6208,7 @@ impl<'a> FnCx<'a> {
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
+                body.extend(self.arm_stmts(&arm.body, arm_loans)?);
                 if !leaves(&body) {
                     join_moved_predecessor(&mut after, &self.moved);
                 }
@@ -6283,7 +6327,7 @@ impl<'a> FnCx<'a> {
     /// Check a concrete tagged ADT match. Only v1 profiles are admitted:
     /// Option<int> and Result<int,string>. Each variant has a unique tag;
     /// the payload read occurs only inside its matching guarded arm.
-    fn match_adt(&mut self, subj: TE, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
+    fn match_adt(&mut self, subj: TE, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
         let sty = subj.ty;
         let tmp = self.temp(sty, pos)?;
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
@@ -6373,7 +6417,7 @@ impl<'a> FnCx<'a> {
                     None => None,
                 };
                 let at_arm = self.moved.clone();
-                let checked_body = self.stmts(&arm.body)?;
+                let checked_body = self.arm_stmts(&arm.body, arm_loans)?;
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
                 if !leaves(&checked_body) {

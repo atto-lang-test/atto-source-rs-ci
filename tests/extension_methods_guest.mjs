@@ -13,13 +13,13 @@ const attoc = process.argv[2] || process.env.ATTOC || join(here, '../target/debu
 const dir = join(here, 'fixtures/extension-methods-v1');
 const out = mkdtempSync(join(tmpdir(), 'atto-extension-'));
 
-// Wasm passes a pointer and length; JavaScript guests pass the string itself.
+// Both kinds of guest print a string as a pointer and length in their memory.
 function host(memory) {
   let text = '';
   const write = (value) => { text += value; };
   return {
     imports: { print_i64: write, print_bool: (v) => write(v ? 'true' : 'false'), print_newline: () => write('\n'),
-      print_str: (at, length) => write(typeof at === 'string' ? at : Buffer.from(memory(), at, length).toString('utf8')) },
+      print_str: (at, length) => write(Buffer.from(memory(), at, length).toString('utf8')) },
     text: () => text,
   };
 }
@@ -56,9 +56,11 @@ try {
     const js = join(out, `${name}.mjs`);
     const built = spawnSync(attoc, ['--emit=js', path, '-o', js], { encoding: 'utf8', timeout: 30_000 });
     if (built.status === 0) {
-      const jsHost = host();
+      let guest;
+      const jsHost = host(() => guest.memory.buffer);
       const { instantiate } = await import(pathToFileURL(js));
-      assert.equal(instantiate(jsHost.imports).exports.main(), exit, `${name}: js result`);
+      guest = instantiate(jsHost.imports).exports;
+      assert.equal(guest.main(), exit, `${name}: js result`);
       assert.equal(jsHost.text(), stdout, `${name}: js stdout`);
       jsGuests += 1;
     } else {

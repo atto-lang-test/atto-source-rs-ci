@@ -210,6 +210,7 @@ fn only_a_susp_receive_awaits_and_only_outside_critical_scopes() {
     for (from, to, expected) in [
         ("susp receive", "receive", "E_UNSUPPORTED"),
         ("pub susp fnc main", "pub fnc main", "E_SUSPEND"),
+        ("s.log = next;", "s.log = next; await sleeper(1);", "E_STATE_BORROW"),
         ("await sleeper(pause);", "do task { stdio.println(1); };", "E_UNSUPPORTED"),
         ("await sleeper(pause);", "val t = task { return 1; }; val r = await t;", "E_UNSUPPORTED"),
     ] {

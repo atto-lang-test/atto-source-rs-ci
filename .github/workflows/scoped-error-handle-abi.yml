@@ -37,11 +37,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = be356d80bb4145b54dfe7bd1da9178c36fbff2ca
-          test "$(git hash-object src/wasm.rs)" = aa82c82e26dbaf632a90420bb5e3dbaf20f9d049
+          test "$(git hash-object src/check.rs)" = aff38f6119b5f4bf06887424d7f186b746f444b3
+          test "$(git hash-object src/wasm.rs)" = 798071db76117c5f75e2e7a1a6a0eb677d44772b
           test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
-          test "$(git hash-object src/ast.rs)" = bd8116180d4e164ad4546b8cea167df40a38995a
+          test "$(git hash-object src/ast.rs)" = 92988e512b4b4b7c6f8c6c031e2da49948633a29
           test "$(git hash-object src/check/task_plan.rs)" = 4c05027fecf3112b72ed94fe2399b5536bce7ef2
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = d9feb08bd1996e52da86a2c229683b461fe275e3
           test "$(git hash-object src/collection_layout_guest.rs)" = ed21390377e9508bb261e996eb45b9768287e7ed
@@ -69,7 +69,7 @@ jobs:
           cat "$RUNNER_TEMP/error-owned-smt.log"
           rustup toolchain install 1.85.1 --profile minimal
           test "$(git hash-object src/error_root_arena_v1.rs)" = a9a250a3f6a5163f7cb9eee2f66eed0de55fbcab
-          test "$(git hash-object src/lib.rs)" = 80c81a45c11f96ce75eae453f4fae489969d3a63
+          test "$(git hash-object src/lib.rs)" = d75b36c4fb4ddb09432b4143712f17fbf9c32ebe
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-error-build"
           cargo +1.85.1 test --locked --offline --lib error_root_arena_v1::tests:: -- --nocapture | tee "$RUNNER_TEMP/error-arena.log"
           grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/error-arena.log"

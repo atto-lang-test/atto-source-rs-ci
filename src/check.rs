@@ -202,8 +202,8 @@ pub struct CheckedErrorOperand(TE);
 impl CheckedErrorOperand {
     pub(crate) fn as_expr(&self) -> &TE { &self.0 }
 
-    /// Narrow trusted producer for the fixed scalar Array bounds lowering.
-    /// The caller reserves distinct Str and Error scratch locals in its frame.
+    /// A fixed message with two scratch locals, for the passes' own tests.
+    #[cfg(test)]
     pub(crate) fn literal_message(offset: u32, len: u32, message_tmp: u32, handle_tmp: u32) -> Self {
         Self(TE {
             e: TExpr::ErrorNew {
@@ -422,6 +422,8 @@ pub enum TStmt {
     Continue,
     Block(Vec<TStmt>),
     /// a path the checker proved impossible (after an exhaustive match)
+    /// Stops the program with this panic code. Cleanup runs, `catch` does not.
+    Panic(i32),
     Unreachable,
     /// Suspension point inside a `susp` callable (atto.task.v1). Only the
     /// task planner consumes it; `dest` receives the resumed value.
@@ -3258,7 +3260,7 @@ fn stmts_escape_effects(body: &[TStmt], effects: &[EscapeEffects]) -> EscapeEffe
                 expr_escape_effects(value, effects),
             TStmt::Return(None) | TStmt::UnwindFrame { .. }
             | TStmt::RecoverNext | TStmt::Break | TStmt::Continue
-            | TStmt::Unreachable => EscapeEffects::default(),
+            | TStmt::Unreachable | TStmt::Panic(_) => EscapeEffects::default(),
             TStmt::Suspend { op, .. } => suspend_operands(op).into_iter()
                 .fold(EscapeEffects::default(), |acc, v| acc.union(expr_escape_effects(v, effects))),
             TStmt::Throw(value) => expr_escape_effects(value.as_expr(), effects)
@@ -4189,7 +4191,7 @@ fn body_check_with_return_origin(
 /// without a `break` never falls through; `while true` is not special.
 fn returns(body: &[TStmt]) -> bool {
     body.iter().any(|s| match s {
-        TStmt::Return(_) | TStmt::Throw(_) | TStmt::Unreachable => true,
+        TStmt::Return(_) | TStmt::Throw(_) | TStmt::Unreachable | TStmt::Panic(_) => true,
         TStmt::Raise(_) | TStmt::RecoverNext => true,
         TStmt::Try { body, catch, finally, .. } =>
             finally.as_ref().is_some_and(|f| returns(f))
@@ -4371,6 +4373,7 @@ fn pure_stmts(body: &[TStmt], pure_indices: &BTreeSet<u32>) -> bool {
             pure_stmts(body, pure_indices) && pure_stmts(update, pure_indices),
         TStmt::Block(body) => pure_stmts(body, pure_indices),
         TStmt::Break | TStmt::Continue | TStmt::Unreachable => true,
+        TStmt::Panic(_) => false,
         // Compiler-owned coverage counters are not observable program state.
         TStmt::GlobalSet(g, _) if crate::coverage_export::is_counter(*g) => true,
         TStmt::CollectionStore { .. } | TStmt::FieldSet { .. } | TStmt::StateFieldWrite { .. } |
@@ -4416,7 +4419,7 @@ pub(crate) fn any_in_stmts(body: &[TStmt], f: &dyn Fn(&TE) -> bool) -> bool {
         TStmt::Recover { args, body, .. } => args.iter().any(|(_, e)| any_in(e, f)) || any_in_stmts(body, f),
         TStmt::UnwindFrame { .. } | TStmt::RecoverNext => false,
         TStmt::Block(b) | TStmt::StateCriticalWrite(b) => any_in_stmts(b, f),
-        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable => false,
+        TStmt::Return(None) | TStmt::Break | TStmt::Continue | TStmt::Unreachable | TStmt::Panic(_) => false,
     })
 }
 

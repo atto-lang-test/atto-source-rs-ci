@@ -58,6 +58,19 @@ pub fn require_exact_spelling(root: &Path, path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The first folder on the way to a file that holds its own manifest. It is
+/// another package, which a file import may not enter (section 3).
+pub fn nested_package(root: &Path, file: &Path) -> Option<std::path::PathBuf> {
+    let mut folder = std::path::PathBuf::new();
+    for component in file.parent()?.components() {
+        folder.push(component);
+        let nested = [".atto.pkg.toml", ".ores.pkg.toml"].iter()
+            .any(|marker| std::fs::symlink_metadata(root.join(&folder).join(marker)).is_ok());
+        if nested { return Some(folder); }
+    }
+    None
+}
+
 /// Position of the first `+` source, for callers that know there is no manifest.
 pub fn first(source: &str) -> Option<Pos> {
     let tokens = crate::lexer::lex(source).ok()?;

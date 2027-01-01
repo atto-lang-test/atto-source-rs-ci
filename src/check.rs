@@ -29,6 +29,7 @@ mod loan_liveness;
 mod fresh_returns;
 mod receives;
 pub mod typed_cfg_census;
+pub mod error_exit_plan_v1;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;

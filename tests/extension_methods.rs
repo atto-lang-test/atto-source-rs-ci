@@ -166,3 +166,63 @@ fn generated_names_cannot_be_forged() {
         assert_eq!(one_hop(main, &files).unwrap_err().code, "E_RESERVED", "{main}");
     }
 }
+
+const INTS: &str = "use namespace ints;\n\
+    pub extension mtd (int self) step(): int { return self.half() + one(); }\n\
+    pub extension mtd (string self) loud(): string { return self + \"!\"; }\n\
+    extension mtd (int self) half(): int { return Integer.div_trunc(self, 2); }\n\
+    fnc one(): int { return 1; }\n\
+    pub fnc double(int n): int { return n * 2; }\n";
+
+fn package(main: &str, files: &[(&str, &str)]) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+    use atto_compiler::linker::{compile_linked, LinkUnit};
+    let units: Vec<_> = std::iter::once(&("main.atto", main)).chain(files)
+        .map(|&(path, source)| LinkUnit { path, source, package: "demo@1.0.0" }).collect();
+    compile_linked("main.atto", &units)
+}
+
+/// Package mode has its own linker, which joins files as source text.
+#[test]
+fn packages_link_imported_extensions() {
+    let middle = ("middle.atto", "use namespace middle;\nimport extension step from './ints.atto';\n\
+        pub fnc twice(int n): int { return n.step().step(); }\n");
+    for (main, files) in [
+        ("import extension step, loud as shout from './ints.atto';\n\
+          pub fnc main(): int { stdio.println('a'.shout()); return 82.step(); }", vec![("ints.atto", INTS)]),
+        ("import namespace ints from './ints.atto';\npub fnc main(): int { return ints.step(82); }", vec![("ints.atto", INTS)]),
+        ("import fnc double, extension step from './ints.atto';\n\
+          extension mtd (int self) double(): int { return self + 1; }\n\
+          pub fnc main(): int { return double(20).step().double(); }", vec![("ints.atto", INTS)]),
+        ("import fnc twice from './middle.atto';\npub fnc main(): int { return twice(160); }", vec![("ints.atto", INTS), middle]),
+    ] {
+        let wasm = package(main, &files).unwrap_or_else(|d| panic!("{main}: {d}"));
+        assert_eq!(wasm, package(main, &files).unwrap(), "{main}");
+    }
+    let leak = "import fnc twice from './middle.atto';\npub fnc main(): int { return twice(1).step(); }";
+    assert_eq!(package(leak, &[("ints.atto", INTS), middle]).unwrap_err().code, "E_TYPE");
+}
+
+#[test]
+fn packages_reject_invalid_extension_imports() {
+    let one = "pub fnc main(): int { return 1; }";
+    for (code, head, body) in [
+        ("E_PRIVATE", "import extension half", one),
+        ("E_PRIVATE", "import namespace ints", "pub fnc main(): int { return ints.half(4); }"),
+        ("E_IMPORT_KIND", "import extension double", one),
+        ("E_IMPORT_KIND", "import fnc step", "pub fnc main(): int { return step(1); }"),
+        ("E_IMPORT_KIND", "import fnc { step }", "pub fnc main(): int { return step(1); }"),
+        ("E_UNBOUND", "import extension missing", one),
+        ("E_TYPE", "import namespace ints", "pub fnc main(): int { return 1.step(); }"),
+        ("E_DUPLICATE", "import extension step", "extension mtd (int self) step(): int { return 1; }\npub fnc main(): int { return 1; }"),
+        ("E_EXTENSION_SHADOWS_MEMBER", "import extension loud as trim", one),
+        ("E_SCOPE", "import extension step", "define module M as\n pub extension mtd (int self) x(): int { return 1; }\nend\npub fnc main(): int { return 1; }"),
+        ("E_SCOPE", "import extension step", "define class M as\n extension mtd (int self) x(): int { return 1; }\nend\npub fnc main(): int { return 1; }"),
+    ] {
+        let main = format!("{head} from './ints.atto';\n{body}");
+        let d = package(&main, &[("ints.atto", INTS)]).expect_err(&main);
+        assert_eq!(d.code, code, "{main}: {d}");
+    }
+    let module = "define pub module Lib as\n pub extension mtd (int self) step(): int { return 1; }\nend\n";
+    let main = "import module Lib from './lib.atto';\npub fnc main(): int { return Lib.step(1); }";
+    assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
+}

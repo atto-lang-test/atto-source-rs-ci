@@ -339,8 +339,6 @@ pub struct ActorDecl {
     pub receives: Option<Type>,
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
-    /// The fields come from `state { ... }` and are reached only through handle_state.
-    pub sealed: bool,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
 }
@@ -728,6 +726,22 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The operands of `Integer.div_trunc`, `Integer.rem` or `Integer.mod`.
+    pub(crate) fn integer_operation(&self) -> Option<(&Expr, &Expr)> {
+        match &self.kind {
+            ExprKind::MethodCall(base, name, args)
+                if matches!(&base.kind, ExprKind::Var(n) if n == "Integer")
+                    && matches!(name.as_str(), "div_trunc" | "rem" | "mod") =>
+            {
+                match args.as_slice() {
+                    [a, b] => Some((a, b)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The parser spells `x && y` as `x ? y : false` and `x || y` as
     /// `x ? true : y`, giving the literal the position of the whole
     /// expression. A literal written in source has a position of its own.

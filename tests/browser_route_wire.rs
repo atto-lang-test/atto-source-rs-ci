@@ -39,7 +39,7 @@ fn compiler_actor_receiver_uses_route_v1_i32_i64_i64_signature() {
 define serial actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;
   }
 end

@@ -11,7 +11,7 @@
 //! eventually integrate Array as a first-class nominal generic AST type.
 
 use crate::ast::{BinOp, Type};
-use crate::check::{CheckedErrorOperand, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use crate::check::{Import, TExpr, TFunc, TProgram, TStmt, TE};
 use crate::collection_layout_plan::{Plan, ScalarField, Storage};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{Tok, Token};
@@ -463,23 +463,21 @@ fn scalar_cell(p: &mut Parser<'_>, len: usize, index_name: Option<&str>) -> Resu
     }
     scalar_cell_offset(p,len).map(ScalarCell::Static)
 }
-const SCALAR_BOUNDS_MESSAGE: &str = "array index outside logical length";
-fn scalar_bounds_throw(message_tmp: u32, handle_tmp: u32) -> TStmt {
-    TStmt::Throw(CheckedErrorOperand::literal_message(
-        0, SCALAR_BOUNDS_MESSAGE.len() as u32, message_tmp, handle_tmp))
-}
-fn scalar_dispatch(len: usize, store: Option<i64>, message_tmp: u32, handle_tmp: u32) -> TStmt {
-    dispatch_cell(len, message_tmp, handle_tmp, |offset| match store {
+/// A bad `a[i]` is a contained trap, as in `scalar_array`: `catch` does not see
+/// it and `finally` still runs.
+const BAD_INDEX: TStmt = TStmt::Panic(crate::sequence_index_guest::INDEX_PANIC);
+fn scalar_dispatch(len: usize, store: Option<i64>) -> TStmt {
+    dispatch_cell(len, |offset| match store {
         Some(value) => write(offset, i64_const(value)),
         None => TStmt::Return(Some(cell(offset))),
     })
 }
 
-fn dispatch_cell(len: usize, message_tmp: u32, handle_tmp: u32, action: impl Fn(u32) -> TStmt) -> TStmt {
+fn dispatch_cell(len: usize, action: impl Fn(u32) -> TStmt) -> TStmt {
     // Compare the original i64 local directly against every admitted cell.
     // Only the matching branch contains a load/store at a proven constant
     // offset. No dynamic pointer arithmetic, narrowing, or speculative write.
-    if len == 0 { return scalar_bounds_throw(message_tmp, handle_tmp); }
+    if len == 0 { return BAD_INDEX; }
     let arms = (0..len).map(|index| {
         let test = TE { e: TExpr::Bin(BinOp::Eq,
             Box::new(TE { e: TExpr::Local(1), ty: Type::Int }),
@@ -487,7 +485,7 @@ fn dispatch_cell(len: usize, message_tmp: u32, handle_tmp: u32, action: impl Fn(
         let offset = ((index+1)*8) as u32;
         (test, vec![action(offset)])
     }).collect();
-    TStmt::If(arms,Some(vec![scalar_bounds_throw(message_tmp, handle_tmp)]))
+    TStmt::If(arms, Some(vec![BAD_INDEX]))
 }
 
 // Restricted void recovery profile: one lexical try with catch/finally,
@@ -538,7 +536,7 @@ impl ScalarRecovery<'_> {
         p.expect(Tok::Semi,"';'")?;
         match target{
             ScalarCell::Static(offset)=>Ok(write(offset,i64_const(replacement))),
-            ScalarCell::Dynamic if dynamic_allowed=>Ok(scalar_dispatch(self.len,Some(replacement),7,8)),
+            ScalarCell::Dynamic if dynamic_allowed=>Ok(scalar_dispatch(self.len,Some(replacement))),
             ScalarCell::Dynamic=>Err(unsupported(p.pos(),"dynamic mutation inside cleanup")),
         }
     }
@@ -555,7 +553,7 @@ impl ScalarRecovery<'_> {
 fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
     selector: (String,i64), mut body: Vec<TStmt>,mut locals:Vec<Type>) -> Result<TProgram,Diagnostic>{
     let mut recovery=ScalarRecovery{owner,index,len,
-        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),
+        data:vec![],
         imports:Default::default(),statements:0};
     let pos=p.pos();
     if owner=="stdio" || index=="stdio" || selector.0=="stdio" {
@@ -563,9 +561,9 @@ fn finish_scalar_recovery(p: &mut Parser<'_>,owner: &str,index: &str,len: usize,
     }
     // Same typed unwind slots as the checked scalar compiler's void fnc:
     // locals 0=array, 1=index, 2=saved, 3=message, 4=kind, 5=pending,
-    // 6=try saved depth, 7=message scratch, 8=Error identity scratch.
+    // 6=try saved depth.
     // Catch binder is not readable in this profile.
-    locals.extend([Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Bool,Type::Str,Type::Error]);
+    locals.extend([Type::Bool,Type::Error,Type::Bool,Type::Bool,Type::Bool]);
     body.insert(0,TStmt::UnwindFrame{ret:None,saved:2,msg:3,kind:4,pending:5});
     p.word("try")?;
     let protected=recovery.block(p,true)?;
@@ -836,7 +834,6 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         let index=index_name.as_deref().ok_or_else(||unsupported(p.pos(),"missing scalar index binding"))?;
         return finish_scalar_recovery(p,&owner,index,len,selector,body,locals);
     }
-    let mut dynamic = false;
     let mut writes = 0;
     while !matches!(p.peek(), Tok::Ident(w) if w == "return") {
         if writes == MAX_SCALAR_WRITES {
@@ -880,8 +877,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             match (target, source) {
                 (ScalarCell::Static(dst), ScalarCell::Static(src)) => body.push(write(dst, cell(src))),
                 _ => {
-                    dynamic = true;
-                    body.push(dispatch_cell(len, 2, 3, |selected| {
+                    body.push(dispatch_cell(len, |selected| {
                         write(target.offset(selected), cell(source.offset(selected)))
                     }));
                 }
@@ -894,7 +890,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
         p.expect(Tok::Semi, "';'")?;
         match target {
             ScalarCell::Static(offset) => body.push(write(offset,i64_const(replacement))),
-            ScalarCell::Dynamic => { dynamic=true; body.push(scalar_dispatch(len,Some(replacement),2,3)); }
+            ScalarCell::Dynamic => body.push(scalar_dispatch(len,Some(replacement))),
         }
         writes += 1;
     }
@@ -911,7 +907,7 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
                     p.expect(Tok::LParen,"'(' after get")?;
                     if matches!(p.peek(),Tok::Ident(n) if Some(n.as_str())==index_name.as_deref()) {
                         p.word(index_name.as_deref().expect("matched selector"))?;
-                        dynamic=true; body.push(scalar_dispatch(len,None,2,3));
+                        body.push(scalar_dispatch(len,None));
                         body.push(TStmt::Unreachable);
                     } else {
                         let n=scalar_literal(p)?;
@@ -928,9 +924,8 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             match scalar_cell(p,len,index_name.as_deref())? {
                 ScalarCell::Static(offset) => body.push(TStmt::Return(Some(cell(offset)))),
                 ScalarCell::Dynamic => {
-                    dynamic=true;
-                    body.push(scalar_dispatch(len,None,2,3));
-                    // All admitted arms return; the fallback throws. Explicit
+                    body.push(scalar_dispatch(len,None));
+                    // All admitted arms return; the fallback traps. Explicit
                     // unreachable satisfies the emitter's result typing.
                     body.push(TStmt::Unreachable);
                 }
@@ -950,15 +945,12 @@ fn build_scalar_array(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             body:vec![TStmt::Return(Some(i64_const(value)))]});
     }
     let main=funcs.len() as u32;
-    // Dynamic dispatch implies the selector local (slot 1). Reuse one
-    // disjoint pair of constructor scratch locals across all bounds branches.
-    if dynamic { locals.extend([Type::Str, Type::Error]); }
     funcs.push(TFunc {name:"main".into(),params:vec![],ret:Type::Int,locals,body});
     Ok(TProgram {
         funcs, generators: vec![], tasks: vec![], task_main: false, main, imports: vec![],
-        data: if dynamic {SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec()} else {vec![]},
+        data: vec![],
         heap: true, globals: vec![], actors: vec![],
-        strings: dynamic, guest_eh: dynamic, raise_tag: false, catch_depth: false, arith_errors: None,
+        strings: false, guest_eh: false, raise_tag: false, catch_depth: false, arith_errors: None,
     })
 }
 
@@ -1022,15 +1014,15 @@ fn borrowed_array_read(p:&mut Parser<'_>)->Result<TProgram,Diagnostic> {
     let mut caller=vec![TStmt::Set(0,TE{e:TExpr::CollectionAlloc(((len+1)*8) as u32),ty:Type::Array(0)}),write(0,i64_const(len as i64))];
     for (i,v) in values.into_iter().enumerate(){caller.push(write(((i+1)*8) as u32,i64_const(v)));}
     caller.push(TStmt::Return(Some(TE{e:TExpr::Call(0,vec![loc(),i64_const(arg)]),ty:Type::Int})));
-    // Params occupy slots 0 and 1; the bounds error uses scratch locals 2 and 3.
-    let callee=vec![scalar_dispatch(len,None,2,3),TStmt::Unreachable];
+    // Params occupy slots 0 and 1.
+    let callee=vec![scalar_dispatch(len,None),TStmt::Unreachable];
     Ok(TProgram{
         funcs:vec![
-            TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![Type::Str,Type::Error],body:callee},
+            TFunc{name:helper,params:vec![Type::Array(0),Type::Int],ret:Type::Int,locals:vec![],body:callee},
             TFunc{name:"main".into(),params:vec![],ret:Type::Int,locals:vec![Type::Array(0)],body:caller}
         ],main:1,generators:vec![],tasks:vec![],task_main:false,imports:vec![],
-        data:SCALAR_BOUNDS_MESSAGE.as_bytes().to_vec(),heap:true,globals:vec![],actors:vec![],
-        strings:true,guest_eh:true,raise_tag:false,catch_depth:false, arith_errors:None,
+        data:vec![],heap:true,globals:vec![],actors:vec![],
+        strings:false,guest_eh:false,raise_tag:false,catch_depth:false, arith_errors:None,
     })
 }
 

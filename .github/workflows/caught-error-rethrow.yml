@@ -33,7 +33,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 3b5e93312decdf9cd980bd3a06cdf680d96e9121
+          test "$(git hash-object src/check.rs)" = e493d9c0cb1bfb54e9904063c16accc74180ee68
           test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
           rustup toolchain install 1.85.1 --profile minimal

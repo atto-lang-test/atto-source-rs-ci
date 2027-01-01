@@ -417,126 +417,175 @@ impl Lower {
         Ok(found)
     }
 
+    /// Each form has a method of its own, which keeps this frame small: long
+    /// chains of operators nest deeply.
     fn expr_inner(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
+        match &e.kind {
+            ExprKind::Var(_) => self.name(e, expected, scope),
+            ExprKind::Call(..) => self.named_call(e, scope),
+            ExprKind::MethodCall(..) => self.method_call(e, scope),
+            ExprKind::Ascribe(..) => self.ascription(e, scope),
+            ExprKind::Ownership(..) => self.ownership(e, expected, scope),
+            ExprKind::Lambda { .. } => self.lambda(e, expected, scope),
+            ExprKind::New(..) | ExprKind::SpawnTask { .. } => self.construction(e, scope),
+            ExprKind::Sequence(..) => self.sequence(e, expected, scope),
+            ExprKind::Ternary(..) => self.ternary(e, expected, scope),
+            ExprKind::Binary(..) => self.operators(e, scope),
+            _ => self.operands(e, scope),
+        }
+    }
+
+    fn operands(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        for child in children(&mut e.kind) {
+            self.expr(child, None, scope)?;
+        }
+        Ok(None)
+    }
+
+    /// `a + b + c` nests in its left operand, so this walks that side in a loop.
+    fn operators(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        let mut first = e;
+        let mut rest = Vec::new();
+        while matches!(first.kind, ExprKind::Binary(..)) {
+            let ExprKind::Binary(_, left, right) = &mut first.kind else { unreachable!("checked operator") };
+            rest.push(right.as_mut());
+            first = left.as_mut();
+        }
+        self.expr(first, None, scope)?;
+        for operand in rest.into_iter().rev() {
+            self.expr(operand, None, scope)?;
+        }
+        Ok(None)
+    }
+
+    fn ternary(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
+        let ExprKind::Ternary(cond, yes, no) = &mut e.kind else { unreachable!("checked conditional") };
+        self.expr(cond, None, scope)?;
+        let first = self.expr(yes, expected, scope)?;
+        let second = self.expr(no, expected.or(first), scope)?;
+        Ok(first.or(second))
+    }
+
+    fn name(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &Scope) -> R<Option<Signature>> {
+        let ExprKind::Var(name) = &e.kind else { unreachable!("checked name") };
+        if let Some(found) = self.local(name, scope, e.pos)? {
+            return Ok(found);
+        }
+        if !self.functions.contains_key(name.as_str()) {
+            return Ok(None);
+        }
+        let (index, variant) = self.named(name, expected, e.pos)?;
+        *e = self.member(index, variant, e.pos);
+        Ok(Some(index))
+    }
+
+    fn named_call(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
         let pos = e.pos;
-        match &mut e.kind {
-            ExprKind::Var(name) => {
-                if let Some(found) = self.local(name, scope, pos)? {
-                    return Ok(found);
-                }
-                if !self.functions.contains_key(name.as_str()) {
-                    return Ok(None);
-                }
-                let (index, variant) = self.named(name, expected, pos)?;
-                *e = self.member(index, variant, pos);
-                Ok(Some(index))
+        let ExprKind::Call(name, args) = &mut e.kind else { unreachable!("checked call") };
+        if let Some(Some(index)) = self.local(name, scope, pos)? {
+            let value = Expr { kind: ExprKind::Var(name.clone()), pos };
+            let args = std::mem::take(args);
+            return self.call(e, index, value, args, scope);
+        }
+        let target = match scope.lookup(name) {
+            Some(_) => None,
+            None => self.functions.get(name.as_str()).and_then(|all| {
+                let exact = all.iter().find(|t| t.params.len() == args.len());
+                exact.or_else(|| all.iter().find(|t| t.params.len() > args.len())).cloned()
+            }),
+        };
+        self.arguments(name, args, target.as_ref().map(|t| t.params.as_slice()), scope)?;
+        Ok(target.and_then(|t| callable(t.ret)))
+    }
+
+    fn method_call(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        let pos = e.pos;
+        let ExprKind::MethodCall(receiver, member, args) = &mut e.kind else { unreachable!("checked method call") };
+        let calls = matches!(member.as_str(), "call" | "$atto_bare_call") || member == SIGNED_BARE_CALL;
+        // `name.call(..)` of a declared function is already a direct call.
+        let named = matches!(&receiver.kind, ExprKind::Var(n) if scope.lookup(n).is_none() && !scope.outer.contains(n));
+        let found = if named { None } else { self.expr(receiver, None, scope)? };
+        if let Some(index) = found {
+            let mut args = std::mem::take(args);
+            if member == SIGNED_BARE_CALL && !args.is_empty() {
+                args.remove(0);
             }
-            ExprKind::Call(name, args) => {
-                if let Some(Some(index)) = self.local(name, scope, pos)? {
-                    let value = Expr { kind: ExprKind::Var(name.clone()), pos };
-                    let args = std::mem::take(args);
-                    return self.call(e, index, value, args, scope);
-                }
-                let target = match scope.lookup(name) {
-                    Some(_) => None,
-                    None => self.functions.get(name.as_str()).and_then(|all| {
-                        let exact = all.iter().find(|t| t.params.len() == args.len());
-                        exact.or_else(|| all.iter().find(|t| t.params.len() > args.len())).cloned()
-                    }),
+            if member == "apply" {
+                let [Expr { kind: ExprKind::Call(marker, items), .. }] = args.as_mut_slice() else {
+                    return Err(error(pos, "E_ARITY", "apply expects one tuple of arguments"));
                 };
-                self.arguments(name, args, target.as_ref().map(|t| t.params.as_slice()), scope)?;
-                Ok(target.and_then(|t| callable(t.ret)))
-            }
-            ExprKind::MethodCall(receiver, member, args) => {
-                let calls = matches!(member.as_str(), "call" | "$atto_bare_call") || member == SIGNED_BARE_CALL;
-                // `name.call(..)` of a declared function is already a direct call.
-                let named = matches!(&receiver.kind, ExprKind::Var(n) if scope.lookup(n).is_none() && !scope.outer.contains(n));
-                let found = if named { None } else { self.expr(receiver, None, scope)? };
-                if let Some(index) = found {
-                    let mut args = std::mem::take(args);
-                    if member == SIGNED_BARE_CALL && !args.is_empty() {
-                        args.remove(0);
-                    }
-                    if member == "apply" {
-                        let [Expr { kind: ExprKind::Call(marker, items), .. }] = args.as_mut_slice() else {
-                            return Err(error(pos, "E_ARITY", "apply expects one tuple of arguments"));
-                        };
-                        if marker != APPLY_TUPLE_LITERAL_NAME {
-                            return Err(error(pos, "E_UNSUPPORTED", "apply on a function value needs a tuple literal"));
-                        }
-                        args = std::mem::take(items);
-                    } else if !calls {
-                        return Err(error(pos, "E_UNSUPPORTED", format!("a function value has no member '{member}'")));
-                    }
-                    let value = std::mem::replace(receiver.as_mut(), Expr { kind: ExprKind::SelfRef, pos });
-                    return self.call(e, index, value, args, scope);
+                if marker != APPLY_TUPLE_LITERAL_NAME {
+                    return Err(error(pos, "E_UNSUPPORTED", "apply on a function value needs a tuple literal"));
                 }
-                let known = self.methods.get(member.as_str()).map(|all| {
-                    all.iter().filter(|(params, _)| params.len() == args.len()).cloned().collect::<Vec<_>>()
-                });
-                // The receiver's class is not known here. Use the types only if
-                // every method of that name has the same ones.
-                let known = known.filter(|all| all.windows(2).all(|two| two[0] == two[1])).and_then(|mut all| all.pop());
-                self.arguments(member, args, known.as_ref().map(|(params, _)| params.as_slice()), scope)?;
-                Ok(known.and_then(|(_, ret)| callable(ret)))
+                args = std::mem::take(items);
+            } else if !calls {
+                return Err(error(pos, "E_UNSUPPORTED", format!("a function value has no member '{member}'")));
             }
+            let value = take(receiver);
+            return self.call(e, index, value, args, scope);
+        }
+        let known = self.methods.get(member.as_str()).map(|all| {
+            all.iter().filter(|(params, _)| params.len() == args.len()).cloned().collect::<Vec<_>>()
+        });
+        // The receiver's class is not known here. Use the types only if every
+        // method of that name has the same ones.
+        let known = known.filter(|all| all.windows(2).all(|two| two[0] == two[1])).and_then(|mut all| all.pop());
+        self.arguments(member, args, known.as_ref().map(|(params, _)| params.as_slice()), scope)?;
+        Ok(known.and_then(|(_, ret)| callable(ret)))
+    }
+
+    fn construction(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        let (name, args, params) = match &mut e.kind {
             ExprKind::New(class, args) => {
                 let params = self.constructors.get(class.as_str()).cloned();
-                self.arguments(class, args, params.as_deref(), scope)?;
-                Ok(None)
+                (class, args, params)
             }
             ExprKind::SpawnTask { func, args, .. } => {
                 let params = self.functions.get(func.as_str()).and_then(|all| all.first()).map(|t| t.params.clone());
-                self.arguments(func, args, params.as_deref(), scope)?;
-                Ok(None)
+                (func, args, params)
             }
-            ExprKind::Ternary(cond, yes, no) => {
-                self.expr(cond, None, scope)?;
-                let first = self.expr(yes, expected, scope)?;
-                let second = self.expr(no, expected.or(first), scope)?;
-                Ok(first.or(second))
-            }
-            ExprKind::Ascribe(value, ty, _) => match callable(*ty) {
-                Some(index) => {
-                    self.expr(value, Some(index), scope)?;
-                    let value = std::mem::replace(value.as_mut(), Expr { kind: ExprKind::SelfRef, pos });
-                    *e = value;
-                    Ok(Some(index))
-                }
-                None => self.expr(value, None, scope).map(|_| None),
-            },
-            // A function value is a plain copy, so a loan or a copy of it is the
-            // value itself.
-            ExprKind::Ownership(op, _, value) => {
-                let found = self.expr(value, expected, scope)?;
-                if found.is_some() && matches!(op, OwnershipOp::Borrow | OwnershipOp::Copy | OwnershipOp::DeepCopy) {
-                    let value = std::mem::replace(value.as_mut(), Expr { kind: ExprKind::SelfRef, pos });
-                    *e = value;
-                }
-                Ok(found)
-            }
-            ExprKind::Lambda { .. } => match expected {
-                Some(index) => {
-                    let variant = self.lift(e, index, scope)?;
-                    *e = self.member(index, variant, pos);
-                    Ok(Some(index))
-                }
-                None => Ok(None),
-            },
-            ExprKind::Sequence(steps, tail) => {
-                scope.frames.push(BTreeMap::new());
-                self.statements(steps, scope, false)?;
-                let found = self.expr(tail, expected, scope)?;
-                scope.frames.pop();
-                Ok(found)
-            }
-            other => {
-                for child in children(other) {
-                    self.expr(child, None, scope)?;
-                }
-                Ok(None)
-            }
+            _ => unreachable!("checked construction"),
+        };
+        self.arguments(name, args, params.as_deref(), scope)?;
+        Ok(None)
+    }
+
+    fn ascription(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        let ExprKind::Ascribe(value, ty, _) = &mut e.kind else { unreachable!("checked ascription") };
+        let wanted = callable(*ty);
+        self.expr(value, wanted, scope)?;
+        if wanted.is_some() {
+            *e = take(value);
         }
+        Ok(wanted)
+    }
+
+    /// A function value is a plain copy, so a loan or a copy of it is the value
+    /// itself.
+    fn ownership(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
+        let ExprKind::Ownership(op, _, value) = &mut e.kind else { unreachable!("checked ownership") };
+        let found = self.expr(value, expected, scope)?;
+        if found.is_some() && matches!(op, OwnershipOp::Borrow | OwnershipOp::Copy | OwnershipOp::DeepCopy) {
+            *e = take(value);
+        }
+        Ok(found)
+    }
+
+    fn lambda(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &Scope) -> R<Option<Signature>> {
+        if let Some(index) = expected {
+            let variant = self.lift(e, index, scope)?;
+            *e = self.member(index, variant, e.pos);
+        }
+        Ok(expected)
+    }
+
+    fn sequence(&mut self, e: &mut Expr, expected: Option<Signature>, scope: &mut Scope) -> R<Option<Signature>> {
+        let ExprKind::Sequence(steps, tail) = &mut e.kind else { unreachable!("checked sequence") };
+        scope.frames.push(BTreeMap::new());
+        self.statements(steps, scope, false)?;
+        let found = self.expr(tail, expected, scope)?;
+        scope.frames.pop();
+        Ok(found)
     }
 
     fn member(&self, index: Signature, variant: String, pos: Pos) -> Expr {
@@ -659,6 +708,11 @@ impl Lower {
         program.funcs.append(&mut self.generated);
         Ok(())
     }
+}
+
+fn take(value: &mut Expr) -> Expr {
+    let pos = value.pos;
+    std::mem::replace(value, Expr { kind: ExprKind::SelfRef, pos })
 }
 
 fn arm_body(target: &str, args: &[Expr], result: Type, pos: Pos) -> Vec<Stmt> {

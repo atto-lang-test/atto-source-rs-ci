@@ -6,7 +6,7 @@ fn rust_compiler_packages_actor_names_for_browser_tenant() {
 define serial actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;
   }
 end

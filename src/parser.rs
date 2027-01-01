@@ -2523,7 +2523,6 @@ impl Parser {
             return Err(Diagnostic::new(method.pos, "E_STATE",
                 "handle_state is compiler-owned and cannot be overridden"));
         }
-        let mut sealed = false;
         if persistence == ActorPersistenceMode::Volatile && !m.persistence_hooks.is_empty() {
             return Err(Diagnostic::new(pos, "E_PERSIST_SIGNATURE",
                 "persistence hooks require a persistent actor"));
@@ -2546,7 +2545,6 @@ impl Parser {
                 return Err(Diagnostic::new(at, "E_UNSUPPORTED", "inline storage of a persistent actor is not implemented in this profile"));
             }
             m.fields = fields;
-            sealed = true;
         }
         Ok(ActorDecl {
             name,
@@ -2557,7 +2555,6 @@ impl Parser {
             receives,
             sends,
             fields: m.fields,
-            sealed,
             receive: m.receive,
             methods: m.methods,
         })

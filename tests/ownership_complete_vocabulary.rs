@@ -79,15 +79,15 @@ define class Item as
   pub plus(int extra): int { return self.value + extra; }
 end
 fnc read_item(Item item): int { return item.value; }
+fnc eat_item(rebind Item item): int { return item.value; }
 "#;
-    for argument in ["read_item(item)", "read_item(take! item)"] {
-        let source = format!(
-            "{prefix} pub fnc main(): int {{ let item = new Item(); return item.plus({argument}); }}"
-        );
-        error(&source, "E_BORROW");
-    }
+    let source = format!(
+        "{prefix} pub fnc main(): int {{ let item = new Item(); return item.plus(eat_item(take! item)); }}"
+    );
+    error(&source, "E_BORROW");
     for expression in [
         "item.plus(item.value)",
+        "item.plus(read_item(item))",
         "item.plus(read_item(copy!! item))",
         "(take! item).plus(21)",
     ] {

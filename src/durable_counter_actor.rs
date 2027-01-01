@@ -92,11 +92,10 @@ pub fn compile(source: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     // Actor state is written through a critical-write block; it holds exactly
     // one assignment, so the whole receive is one committed increment.
-    let body = match receive.body.as_slice() {
-        [Stmt::StateWrite { body, .. }] => body.as_slice(),
-        body => body,
+    let [Stmt::StateWrite { body, .. }] = receive.body.as_slice() else {
+        return Err(denied(receive.pos));
     };
-    let [Stmt::FieldAssign { target, field: assigned, value, .. }] = body else {
+    let [Stmt::FieldAssign { target, field: assigned, value, .. }] = body.as_slice() else {
         return Err(denied(receive.pos));
     };
     if !matches!(&target.kind, ExprKind::SelfRef) || assigned != &field.name {

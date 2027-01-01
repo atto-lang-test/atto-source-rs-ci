@@ -106,6 +106,8 @@ pub mod allocation_census;
 pub mod error_path_census;
 pub mod error_census_wire_v1;
 pub mod loan_binding_census;
+/// Checks that loan evidence and Wasm belong to one chosen source.
+pub mod loan_output_check;
 mod implicit_local_loan_profile;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -614,6 +616,18 @@ pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check:
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
     Ok((bytes, graph))
+}
+
+/// Diagnostic Error root plan for closed straight-line checked main.
+pub fn compile_with_error_exit_plan(source: &str) -> Result<(Vec<u8>, check::error_exit_plan_v1::Plan), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_ERROR_EXIT_PLAN", "closed Error exit profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let plan = check::error_exit_plan_v1::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, plan))
 }
 
 /// Acyclic branching variant of the diagnostic frame graph. All reads

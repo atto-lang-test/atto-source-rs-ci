@@ -252,3 +252,17 @@ end";
     // Scalars and tuples are values, not objects to lend.
     passes("fnc add(int a, int b): int { return a + b; }", "val n = 21; return add(n, n);");
 }
+
+#[test]
+fn a_call_lends_with_borrow_and_not_with_mut() {
+    for call in [
+        "write(mut a);", "write(mut! a);", "write(mut a.v);", "write(mut borrow! a);",
+        "write mut a;", "write.call mut a;", "write_two(mut a, b);", "write_two(borrow! a, mut b);",
+        "val t = new Tool(mut b);", "val t = new Tool(new P()); t.write(mut a);",
+    ] {
+        fails("", &format!("let mut a = new P(); let b = new P(); {call} return a.v;"), "E_CALLSITE_MUT_REQUIRES_BORROW");
+    }
+    for call in ["write(borrow! a);", "write(borrow! mut a);", "write.call borrow! a;"] {
+        passes("", &format!("let mut a = new P(); {call} return a.v - 1;"));
+    }
+}

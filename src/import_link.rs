@@ -111,6 +111,13 @@ struct Binding {
     module: String,
     export: Option<String>,
 }
+/// Files a source imports directly, for planning only. A source this linker
+/// cannot parse yields nothing here and is reported when it is linked.
+pub(crate) fn relative_imports(source: &str, logical: &Path) -> Vec<PathBuf> {
+    let Ok(tokens) = lexer::lex(source) else { return Vec::new() };
+    imports(&tokens, logical).map_or_else(|_| Vec::new(), |(found, _)| found.into_iter().map(|i| i.path)
+        .filter(|p| p != Path::new(BUILTIN_TEST_SCALAR_KEY)).collect())
+}
 fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
     let mut result = Vec::new();
     // The namespace was normalized on the ORIGINAL input before import

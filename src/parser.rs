@@ -6316,6 +6316,9 @@ impl Parser {
                 false
             } else if self.eat_word("do") {
                 true
+            } else if invert {
+                // Bare 'then' only migrates old 'if' statements; 'unless' and 'ifnot' never had it.
+                return Err(self.expected("'do' or '{' after the condition"));
             } else {
                 self.expect_word("then")?; // migration statement form
                 false
@@ -6362,9 +6365,10 @@ impl Parser {
         }
         // Braces are self-delimiting. The migration spelling `} fi` is
         // accepted only if the nearest enclosing keyword arm does not own fi.
+        // 'unless' and 'ifnot' have no migration spelling.
         if braced {
             // Two adjacent 'fi' tokens explicitly close inner and outer ifs.
-            if self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
+            if !invert && self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
                 self.advance();
             }
         } else if !self.eat_word("fi") {

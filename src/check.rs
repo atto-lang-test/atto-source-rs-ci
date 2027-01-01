@@ -33,6 +33,7 @@ pub mod lambda_types;
 mod direct_lambda;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
+mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
@@ -284,6 +285,9 @@ pub enum TExpr {
     /// Checked physical-array cell load at a compiler-planned in-bounds
     /// byte offset. Never represented as a class field or untrusted pointer.
     CollectionLoad { array: Box<TE>, offset: u32 },
+    /// Integer cell of a layout array at a computed address, for an index the
+    /// generated accessor already checked. With `store`, writes it instead.
+    LayoutCell { obj: Box<TE>, index: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
     /// Bounded source-compiled Array allocation in guest linear memory.
     CollectionAlloc(u32),
     /// ordinary class field read
@@ -802,6 +806,11 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Per open loop: owners that are gone on the `break` edges seen so far.
+    loop_exits: Vec<Option<BTreeMap<u32, Option<Pos>>>>,
+    /// Loans that nothing uses after the `if` being checked. Each arm ends
+    /// them after its own last use.
+    arm_loans: Vec<(u32, String)>,
     /// Immutable integer parameters proved strictly positive on this path.
     positive_divisor_params: BTreeSet<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
@@ -1765,6 +1774,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
             }
         }
     }
+    let specialized = static_callback::specialize(p);
+    let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     let checked=check_lowered(&lowered,bodies,origin,queries)?;
@@ -3133,12 +3144,14 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         | TExpr::AdtPayload(v) | TExpr::AdtPropagate { source: v, .. } | TExpr::AdtExpect { source: v, .. }
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::CollectionLoad { array: v, .. }
+        | TExpr::LayoutCell { obj: v, store: None, .. }
         | TExpr::StateFieldRead { obj: v, .. }
         | TExpr::PrintObj { obj: v, .. } | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
         TExpr::Trap { value: v, .. } =>
             expr_escape_effects(v, effects).without_throw(),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b)
+        | TExpr::LayoutCell { obj: a, store: Some(b), .. }
         | TExpr::Send { target: a, value: b } =>
             combine([a.as_ref(), b.as_ref()], effects),
         TExpr::Sequence(steps, tail) =>
@@ -4032,7 +4045,13 @@ fn body_check_with_return_origin(
         crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
     }
     if let Some(mut r)=cx.loan_census.take(){
-        let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
+        let expected:Vec<(usize,bool)>=body.iter().enumerate().filter_map(|(i,s)|match s{
+            Stmt::Bind{init,..}=>match &init.kind{
+                ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=>Some((i,*mutable)),
+                _=>None,
+            },
+            _=>None,
+        }).collect();
         r.source_issues=expected;
         crate::loan_binding_census::record(r);
     }
@@ -4055,6 +4074,18 @@ fn returns(body: &[TStmt]) -> bool {
                 matches!(&c.e, TExpr::Bool(true)) && returns(body))) && !breaks(body),
         TStmt::Block(b) | TStmt::StateCriticalWrite(b) => returns(b),
         _ => false,
+    })
+}
+
+/// Control never reaches the statement after `body`: it returns, or it jumps to
+/// another point of the loop around it. `break` and `continue` cannot cross a
+/// `try`, so no handler or `finally` block runs in between.
+fn leaves(body: &[TStmt]) -> bool {
+    body.iter().any(|s| match s {
+        TStmt::Break | TStmt::Continue => true,
+        TStmt::If(arms, Some(other)) => arms.iter().all(|(_, b)| leaves(b)) && leaves(other),
+        TStmt::Block(b) => leaves(b),
+        _ => returns(std::slice::from_ref(s)),
     })
 }
 
@@ -4187,7 +4218,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Print { .. } | TExpr::PrintStr { .. } |
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
-        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
+        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) | TExpr::LayoutCell { .. } |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
@@ -4280,6 +4311,7 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::FieldGet { obj, .. } | TExpr::StateFieldRead { obj, .. } |
         TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::CollectionLoad { array, .. } => any_in(array, f),
+        TExpr::LayoutCell { obj, store, .. } => any_in(obj, f) || store.as_ref().is_some_and(|v| any_in(v, f)),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
@@ -4335,6 +4367,8 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            loop_exits: Vec::new(),
+            arm_loans: Vec::new(),
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
@@ -4681,12 +4715,36 @@ impl<'a> FnCx<'a> {
         r
     }
 
-    fn looped(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
+    /// One arm of an `if`. Loans in `arm_loans` end inside it, and are alive
+    /// again for the next arm.
+    fn arm(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
+        let held: Vec<(u32, ScopedLoan)> = arm_loans.iter()
+            .filter_map(|(slot, _)| self.loans.get(slot).map(|loan| (*slot, *loan)))
+            .collect();
+        self.arm_loans = arm_loans.to_vec();
+        let checked = self.scoped(body);
+        self.arm_loans.clear();
+        self.loans.extend(held);
+        checked
+    }
+
+    /// Checks a loop body and leaves the ownership state after the loop.
+    /// `may_skip`: the loop can end at its condition, so also before the first
+    /// iteration. Otherwise it only ends at a `break`.
+    fn looped(&mut self, body: &[Stmt], may_skip: bool) -> R<Vec<TStmt>> {
+        let before = self.moved.clone();
         self.loops += 1;
         self.loop_floors.push(self.nparams + self.locals.len() as u32);
+        self.loop_exits.push(None);
         let r = self.scoped(body);
+        let mut after = self.loop_exits.pop().flatten();
         self.loop_floors.pop();
         self.loops -= 1;
+        if may_skip {
+            join_moved_predecessor(&mut after, &before);
+            join_moved_predecessor(&mut after, &self.moved);
+        }
+        self.moved = after.unwrap_or(before);
         r
     }
 
@@ -4780,6 +4838,17 @@ impl<'a> FnCx<'a> {
         // A syntactic future-use witness is stable within this immutable body.
         // Slots (not names) distinguish shadowed or newly introduced loans.
         let mut next_use = BTreeMap::new();
+        // Loans from around this arm that nothing uses after it.
+        let outer_loans = std::mem::take(&mut self.arm_loans);
+        if !outer_loans.is_empty() {
+            let fuel = &mut self.nll_fuel;
+            let unused: Vec<u32> = outer_loans.iter()
+                .filter(|(_, name)| !body.iter().any(|s| loan_liveness::stmt_mentions(s, name, fuel)))
+                .map(|(slot, _)| *slot)
+                .collect();
+            if let Some(tr) = self.trace.as_mut() { tr.loans_expired(&unused, Pos::default()); }
+            for slot in unused { self.loans.remove(&slot); }
+        }
         // Local to this checked statement list. No facts cross a branch,
         // loop, call, loan operation or nested lexical scope.
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
@@ -4807,7 +4876,19 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
+            if matches!(stmt, Stmt::If { .. }) && !self.suspending && !self.loans.is_empty() {
+                let loans = &self.loans;
+                let fuel = &mut self.nll_fuel;
+                self.arm_loans = self.scopes.last().unwrap().iter()
+                    .map(|local| (local.slot, &local.name))
+                    .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
+                    .filter(|(slot, name)| loans.contains_key(slot) &&
+                        !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
+                    .map(|(slot, name)| (slot, name.clone()))
+                    .collect();
+            }
             let typed = self.stmt(stmt)?;
+            self.arm_loans.clear();
             // A direct, unconditional return is deliberately narrower than
             // the general returns() predicate (which also includes unwind).
             // No fact escapes this statement list or either branch.
@@ -4902,7 +4983,8 @@ impl<'a> FnCx<'a> {
             }
             if let Some(hit) = coverage_hit { checked.push(hit); }
             checked.push(typed);
-            // Never retire an outer-scope loan inside a child scope.
+            // Never retire an outer-scope loan inside a child scope, except
+            // one that nothing uses after this arm of an `if`.
             // Count all syntactic possible uses, not only the straight line.
             // On budget exhaustion, the visitor treats the loan as live.
             let loans = &self.loans;
@@ -4912,10 +4994,11 @@ impl<'a> FnCx<'a> {
                 Vec::new()
             } else {
                 self.scopes.last().unwrap().iter()
-                    .filter(|local| loans.contains_key(&local.slot) &&
-                        !loan_liveness::has_future_use(body, i, local.slot, &local.name,
-                            fuel, &mut next_use))
-                    .map(|local| local.slot)
+                    .map(|local| (local.slot, &local.name))
+                    .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
+                    .filter(|(slot, name)| loans.contains_key(slot) &&
+                        !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
+                    .map(|(slot, _)| slot)
                     .collect()
             };
             if let Some(r)=self.loan_census.as_mut(){r.after(i,&ended);}
@@ -5446,7 +5529,7 @@ impl<'a> FnCx<'a> {
                 let checked = (|| {
                     let value_slot = self.declare(name, Type::Int, false, *pos)?;
                     let ix_g = self.ix_guard("for-in", Some(source), *pos, 0, &[]);
-                    let body = self.looped(body)?;
+                    let body = self.looped(body, true)?;
                     self.ix_unguard(ix_g);
                     Ok(TStmt::ForIn { source: gen, handle_slot, value_slot, body })
                 })();
@@ -5487,7 +5570,10 @@ impl<'a> FnCx<'a> {
             },
             Stmt::If { arms, otherwise, pos: if_pos } => {
                 // Ownership after the if is the union over arms that can
-                // fall through; arms that always return do not contribute.
+                // fall through; arms that always return or leave the
+                // iteration do not contribute.
+                let arm_loans = std::mem::take(&mut self.arm_loans);
+                let ended: Vec<u32> = arm_loans.iter().map(|(slot, _)| *slot).collect();
                 let mut out = Vec::new();
                 let mut after = None;
                 // L3 export: each condition runs in a test block; arms and the
@@ -5502,12 +5588,12 @@ impl<'a> FnCx<'a> {
                     // Taken before the body: a nested if numbers its own guards.
                     let guard = self.guard_seq;
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
-                    let mut body = self.scoped(b)?;
+                    let mut body = self.arm(b, &arm_loans)?;
                     if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos, guard) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
-                    if !returns(&body) {
+                    if !leaves(&body) {
                         join_moved_predecessor(&mut after, &self.moved);
                     }
                     self.moved = at_cond;
@@ -5517,21 +5603,26 @@ impl<'a> FnCx<'a> {
                     Some(b) => {
                         let guard = self.guard_seq;
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
-                        let mut body = self.scoped(b)?;
+                        let mut body = self.arm(b, &arm_loans)?;
                         if let Some(h) = self.cov_branch("else", *if_pos, guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
-                        if !returns(&body) {
+                        if !leaves(&body) {
                             join_moved_predecessor(&mut after, &self.moved);
                         }
                         Some(body)
                     }
                     None => {
                         join_moved_predecessor(&mut after, &self.moved);
+                        if let Some(t) = self.trace.as_mut() { t.loans_expired(&ended, *if_pos); }
                         // Coverage: the implicit empty else is its own outcome.
                         self.cov_hit("branch", "else-implicit", *if_pos).map(|h| vec![h])
                     }
                 };
-                if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
+                if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) {
+                    t.branch_end(f);
+                    t.loans_ended_in_arms(&ended);
+                }
+                for slot in &ended { self.loans.remove(slot); }
                 self.moved = after.unwrap_or_default();
                 TStmt::If(out, other)
             }
@@ -5543,7 +5634,7 @@ impl<'a> FnCx<'a> {
                 self.check_cooperative_loop_loan(*pos)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
                 let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
-                let body = self.looped(body)?;
+                let body = self.looped(body, true)?;
                 self.ix_unguard(ix_g);
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
@@ -5559,7 +5650,7 @@ impl<'a> FnCx<'a> {
                     t.loop_begin(depth);
                     t.loop_body_begin(false);
                 }
-                let body = self.looped(body)?;
+                let body = self.looped(body, false)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
                     cond: None,
@@ -5594,7 +5685,10 @@ impl<'a> FnCx<'a> {
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
                     let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
-                    let b = self.looped(body)?;
+                    let before = self.moved.clone();
+                    let b = self.looped(body, c.is_some())?;
+                    // The update runs after an iteration, not after the loop.
+                    let after = std::mem::replace(&mut self.moved, before);
                     self.ix_unguard(ix_g);
                     if let Some(t) = self.trace.as_mut() {
                         // Back-edges run through the update block (also after continue).
@@ -5610,6 +5704,7 @@ impl<'a> FnCx<'a> {
                     };
                     self.loop_floors.pop();
                     let u = update_result?;
+                    self.moved = after;
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                     out.push(TStmt::Loop {
@@ -5644,6 +5739,11 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 if matches!(s, Stmt::Break(_)) {
+                    // Owners made inside the loop are out of scope after it.
+                    let floor = self.loop_floors.last().copied().unwrap_or(0);
+                    let mut leaving = self.moved.clone();
+                    leaving.retain(|slot, _| *slot < floor);
+                    if let Some(exits) = self.loop_exits.last_mut() { join_moved_predecessor(exits, &leaving); }
                     TStmt::Break
                 } else {
                     TStmt::Continue
@@ -5946,7 +6046,7 @@ impl<'a> FnCx<'a> {
                 };
                 let at_arm = self.moved.clone();
                 body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
+                if !leaves(&body) {
                     join_moved_predecessor(&mut after, &self.moved);
                 }
                 self.moved = at_arm;
@@ -6157,7 +6257,7 @@ impl<'a> FnCx<'a> {
                 let checked_body = self.stmts(&arm.body)?;
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
-                if !exits {
+                if !leaves(&checked_body) {
                     join_moved_predecessor(&mut after, &self.moved);
                 }
                 self.moved = at_arm;
@@ -8840,11 +8940,33 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
+    /// `CELL(i, shift, mul, mask, add [, value])` inside a generated accessor.
+    fn layout_cell(&mut self, args: &[Expr], pos: Pos) -> R<TE> {
+        let denied = || Diagnostic::new(pos, "E_INTERNAL", "malformed layout array accessor");
+        let Owner::Class { c, ctor: false, is_static: false } = self.owner else { return Err(denied()) };
+        if !self.g.classes[c as usize].name.starts_with(crate::layout_array_lower::CLASS_PREFIX) || args.len() < 5 {
+            return Err(denied());
+        }
+        let TExpr::Local(index) = self.expr(&args[0])?.e else { return Err(denied()) };
+        let mut part = [0u32; 4];
+        for (slot, arg) in part.iter_mut().zip(&args[1..5]) {
+            let TExpr::I64(n) = self.expr(arg)?.e else { return Err(denied()) };
+            *slot = u32::try_from(n).map_err(|_| denied())?;
+        }
+        let map = crate::layout_array_lower::CellMap { shift: part[0], mul: part[1], mask: part[2], add: part[3] };
+        let store = match args.get(5) { Some(v) => Some(Box::new(self.expr(v)?)), None => None };
+        if store.as_ref().is_some_and(|v| v.ty != Type::Int) { return Err(denied()); }
+        let ty = if store.is_some() { Type::Void } else { Type::Int };
+        Ok(TE { e: TExpr::LayoutCell {
+            obj: Box::new(TE { e: TExpr::Local(0), ty: Type::Class(c) }), index, map, store }, ty })
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if crate::bounded_sequence_guest::is_marker(name) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "expected a bounded local collection with valid static keys and persistent operations"));
         }
+        if name == crate::layout_array_lower::CELL { return self.layout_cell(args, pos); }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));

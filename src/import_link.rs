@@ -314,6 +314,23 @@ pub(crate) fn check_const_bindings(tokens: &[Token], logical: &Path, constants: 
     Ok(())
 }
 
+/// Method names that an import header or the file's own `extension mtd`
+/// declarations make callable.
+pub(crate) fn extension_bindings(header: &[Token], logical: &Path, body: &[Token]) -> R<BTreeSet<String>> {
+    let (imports, _) = imports(header, logical)?;
+    let mut names: BTreeSet<String> = imports.into_iter()
+        .flat_map(|import| import.extensions).map(|(_, local)| local).collect();
+    for i in 0..body.len() {
+        if word(body.get(i), "extension") && word(body.get(i + 1), "mtd") {
+            let after = body[i..].iter().position(|t| t.tok == Tok::RParen).map(|end| i + end + 1);
+            if let Some(Token { tok: Tok::Ident(name), .. }) = after.and_then(|at| body.get(at)) {
+                names.insert(name.clone());
+            }
+        }
+    }
+    Ok(names)
+}
+
 /// Preserve file namespace identity validation, then expose only direct functions
 /// to the one-hop imported-function linker. A source namespace is not a module,
 /// and may never be smuggled into the generated nested module body.
@@ -575,6 +592,9 @@ where F: FnMut(&Path) -> std::io::Result<String> {
         for (export, local) in &imp.names {
             require_function(&file.funcs, export, imp.pos)?;
             add(local.clone(), Some(export.clone()))?;
+        }
+        if let Some((name, _)) = imp.extensions.iter().find(|(name, _)| file.constants.contains_key(name)) {
+            return Err(diagnostic(imp.pos, "E_IMPORT_KIND", format!("'{name}' is a constant, not an extension method")));
         }
         activations.extend(crate::extension_methods::activate(
             "", &file.module, &file.funcs, &imp.extensions, &mut active, imp.pos)?);

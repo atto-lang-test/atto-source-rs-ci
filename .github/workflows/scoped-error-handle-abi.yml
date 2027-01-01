@@ -37,11 +37,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 3e0334a4b02dfe969fdd0edb002e502f81267d6e
-          test "$(git hash-object src/wasm.rs)" = d37ec05626e87e71d3c05e1a4742e4f15af79822
-          test "$(git hash-object tests/preview_defer_recover.rs)" = 378dbc3e1d509695e04198d7f99c532cefedb323
-          test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
-          test "$(git hash-object src/ast.rs)" = 4b741c0d921cbf4ba93552a27a4e48c5f538768f
+          test "$(git hash-object src/check.rs)" = a3358aa17ae4eab7f4a80f8cacf4fb1b125d4e1d
+          test "$(git hash-object src/wasm.rs)" = 0efc03ac59973c9a5b972a1694be9122d78921cf
+          test "$(git hash-object tests/preview_defer_recover.rs)" = 4560634c14fecc43c0d1c772202934cc9227490e
+          test "$(git hash-object tests/defer_recover_guest.mjs)" = e4fe2e71e9d4a6359c89c64457304fa23d1e0279
+          test "$(git hash-object src/ast.rs)" = 82afda4352f02a91d975393be2af4fe3be84b663
           test "$(git hash-object src/check/task_plan.rs)" = b5a9bc6f86fe607e18c8b0f97df5aa6aa3be960b
           test "$(git hash-object src/check/task_plan/cleanup_slots.rs)" = 210c0fcb43c7eb089881b0155d866b1be242a142
           test "$(git hash-object src/collection_layout_guest.rs)" = acc72816a065f6f3bcd89ea7f595169d9827efd6

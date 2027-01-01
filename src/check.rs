@@ -7242,6 +7242,12 @@ impl<'a> FnCx<'a> {
                         return Ok(TE { e: TExpr::Call(copy_idx, vec![value]), ty: Type::Class(ci) });
                     }
                 }
+                // share! gives Shared<T>, so it can never stand for the plain value
+                // (atto-spec chapter 27). Values need no operator at all.
+                if action == OwnershipOp::Share && matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "share! gives Shared<T>, not a plain number, bool or string; use the value itself"));
+                }
                 if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
                     if action == OwnershipOp::DeepCopy {
                         return Err(Diagnostic::new(pos, "E_COPY_DEEP_UNSUPPORTED",

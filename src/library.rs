@@ -57,6 +57,10 @@ const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
+    Unit { layer: Layer::Core, name: "slice", os: OsFilter::Any, source: include_str!("../stdlib/core/slice.atto") },
+    Unit { layer: Layer::Core, name: "perf_policy", os: OsFilter::Any, source: include_str!("../stdlib/core/perf_policy.atto") },
+    Unit { layer: Layer::Core, name: "sync", os: OsFilter::Any, source: include_str!("../stdlib/core/policy/sync.atto") },
+    Unit { layer: Layer::Core, name: "tcp_policy", os: OsFilter::Any, source: include_str!("../stdlib/core/net/tcp_policy.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
     Unit { layer: Layer::Core, name: "result", os: OsFilter::Any, source: include_str!("../stdlib/core/result.atto") },
     Unit { layer: Layer::Core, name: "mem", os: OsFilter::Any, source: include_str!("../stdlib/core/mem.atto") },
@@ -196,7 +200,9 @@ fn binding_path(tokens: &[Token], pos: Pos) -> R<String> {
         if i % 2 == 1 {
             if token.tok != Tok::Dot { return Err(err(token.pos, "E_IMPORT", "expected dot in import path")); }
         } else if let Some(name) = ident(Some(token)) {
-            if crate::parser::is_reserved(name) || matches!(name, "pkg" | "enum" | "use" | "declare" | "mtd") || name.len() > 64
+            // `sync` is a keyword only before `task`. core/sync is a module, and
+            // the parser already accepts `sync.name(...)`.
+            if (crate::parser::is_reserved(name) && name != "sync") || matches!(name, "pkg" | "enum" | "use" | "declare" | "mtd") || name.len() > 64
                 || name.starts_with("__atto_") {
                 return Err(err(token.pos, "E_IMPORT", "invalid import binding identifier"));
             }

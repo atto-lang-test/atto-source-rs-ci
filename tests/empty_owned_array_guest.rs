@@ -42,9 +42,10 @@ fn empty_and_out_of_bounds_access_trap_before_effect() {
 }
 #[test]
 fn growth_and_branches_beyond_the_closed_profile_use_the_ordinary_path() {
-    let ops=format!("{} stdio.println(values.size);","values.add(1);".repeat(17));
-    execute(&guest(0,&ops),"17\n",0);
-    execute(&guest(0,"values.add(1); if true then values.add(2); fi stdio.println(values.size);"),"2\n",0);
+    // The fixture scalar-array-straight-line-adds runs these two programs.
+    for ops in [&"values.add(1);".repeat(17),"values.add(1); if true then values.add(2); fi"] {
+        compile(&guest(0,ops)).unwrap_or_else(|e|panic!("{ops}: {e:?}"));
+    }
 }
 #[test]
 fn a_value_of_another_type_is_a_type_error() {

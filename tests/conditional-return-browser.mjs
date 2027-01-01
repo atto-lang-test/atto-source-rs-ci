@@ -113,12 +113,13 @@ const positives = [
   ['result-err','fnc get(): Result<int,string> { return Err("no"); } '+main('^? get(); return 42;'),42,''],
   ['once','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^?=[1,42] attempt(7); return?=[1,42] attempt(42); ^? attempt(9); return 1;'),42,'7\n42\n'],
   ['lazy-ternary','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^? attempt(false ? 99 : 0); return? attempt(true ? 42 : 98); return 1;'),42,'0\n42\n'],
+  ['division-by-a-local',main('val int d = 2; ^? true ? Integer.div_trunc(84, d) : 1; return 7;'),42,''],
   ['gallery',await readFile(new URL('./fixtures/conditional-return-playground.atto',import.meta.url),'utf8'),42,'42\n0\n42\n-1\n0\n0\ntrue\n']
 ];
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
   'return?=[true] 42; return 1;', '^?=[42,42] 42; return 1;', '^?=[42,] 42; return 1;',
   '^ ? 42; return 1;', 'return ? 42; return 1;', 'return? =42 42; return 1;',
-  'val x = ^? 42; return x;', '^?; return 42;', 'val int d = 0; ^? true ? Integer.div_trunc(1, d) : 42; return 7;'];
+  'val x = ^? 42; return x;', '^?; return 42;'];
 const canonicalRaw=await readFile(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
 const canonicalBlob=createHash('sha1').update(Buffer.from('blob '+canonicalRaw.length+'\0','ascii')).update(canonicalRaw).digest('hex');
 assert.equal(canonicalBlob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
@@ -145,8 +146,8 @@ if(includeShared) {
   for(const c of shared.filter(c=>c.expect==='accept')) positives.push(['shared-'+c.id,c.source,c.expectedReturn,'']);
   for(const c of shared.filter(c=>c.expect==='reject')) rejectSources.push({id:'shared-reject-'+c.id,source:c.source});
 }
-assert.equal(positives.length,includeShared?338:24);
-assert.equal(rejectSources.length,includeShared?27:23);
+assert.equal(positives.length,includeShared?339:25);
+assert.equal(rejectSources.length,includeShared?26:22);
 test('conditional return native and browser compiler differential (non-release)', async t => {
   console.log('source_head='+sourceHead+' compiler_wasm_sha256='+hash(compilerBytes)+' compiler_bytes='+compilerBytes.length);
   const scratch=await mkdtemp(join(tmpdir(),'atto-conditional-return-'));

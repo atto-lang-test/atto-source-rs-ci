@@ -339,14 +339,18 @@ fn file_imports_are_portable_and_stay_in_their_package() {
         "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n").unwrap();
     let entry = ws.root.join("src/portable.atto");
     let out = ws.root.join("portable.wasm");
-    for (source, accepted) in [("./lib.atto", true), ("./deep/lib.atto", true),
-        ("./Lib.atto", false), ("./Deep/lib.atto", false), ("./dep/lib.atto", false)] {
+    // An empty reason means that the import works.
+    for (source, reason) in [("./lib.atto", ""), ("./deep/lib.atto", ""),
+        ("./Lib.atto", "the name on disk is 'lib.atto'"), ("./Deep/lib.atto", "the name on disk is 'deep'"),
+        ("./dep/lib.atto", "nested package 'src/dep'"), ("./none.atto", "NotFound")] {
+        let accepted = reason.is_empty();
         let _ = fs::remove_file(&out);
         fs::write(&entry, format!(
             "import fnc twice from \"{source}\";\npub fnc main(): int {{ return twice(21); }}\n")).unwrap();
         let result = cli(&[entry.to_str().unwrap(), "-o", out.to_str().unwrap()]);
-        assert_eq!(result.status.success(), accepted, "{source}: {}",
-            String::from_utf8_lossy(&result.stderr));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), accepted, "{source}: {error}");
+        assert!(error.contains(reason), "{source}: {error}");
         assert_eq!(out.exists(), accepted, "{source}: artifact");
     }
 }

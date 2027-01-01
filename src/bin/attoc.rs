@@ -115,8 +115,6 @@ fn require_exact_spelling(root: &Path, path: &Path) -> std::io::Result<()> {
     let mut directory = root.to_path_buf();
     for component in path.components() {
         let name = component.as_os_str();
-        // A missing file keeps its own error.
-        std::fs::symlink_metadata(directory.join(name))?;
         let (mut exact, mut similar) = (false, None);
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?.file_name();
@@ -126,8 +124,12 @@ fn require_exact_spelling(root: &Path, path: &Path) -> std::io::Result<()> {
             }
         }
         if !exact {
-            let found = similar.map_or("spelled differently".into(),
-                |entry| format!("'{}'", entry.to_string_lossy()));
+            let found = match similar {
+                Some(entry) => format!("'{}'", entry.to_string_lossy()),
+                // A missing file keeps its own error. The disk can also open a name
+                // it lists differently, such as another Unicode form.
+                None => std::fs::symlink_metadata(directory.join(name)).map(|_| "different".into())?,
+            };
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
                 format!("import spells '{}', but the name on disk is {found}", name.to_string_lossy())));
         }

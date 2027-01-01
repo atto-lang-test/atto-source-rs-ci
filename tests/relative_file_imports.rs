@@ -177,7 +177,8 @@ fn scalar_module_aliases_and_invalid_paths_never_request_external_io() {
             panic!("unexpected ambient lookup for {path}")
         });
         match path {
-            "std/testing_scalar.ores" | "std/../testing_scalar" | "std/unknown" =>
+            "std/../testing_scalar" => assert_eq!(result.unwrap_err().code, "E_UNSAFE_DOMAIN"),
+            "std/testing_scalar.ores" | "std/unknown" =>
                 assert_eq!(result.unwrap_err().code, "E_UNSUPPORTED"),
             _ => assert!(result.unwrap().starts_with(b"\0asm\x01\0\0\0")),
         }

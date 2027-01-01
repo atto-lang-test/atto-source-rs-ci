@@ -673,6 +673,7 @@ struct Globals<'a> {
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
+    extension_imports: &'a [crate::extension_methods::Activation],
 }
 
 /// Where the code being checked lives.
@@ -802,6 +803,9 @@ std::thread_local! {
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
+    /// Linked file whose extensions are active here; empty for the entry file.
+    /// `None` for a lifted lambda, whose source file is not recorded.
+    extension_scope: Option<String>,
     ret: Type,
     scopes: Vec<Vec<Local>>,
     locals: Vec<Type>,
@@ -2286,6 +2290,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         enums: &p.enums,
         actors,
         type_names: tn,
+        extension_imports: &p.extension_imports,
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
@@ -3941,6 +3946,9 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.contains(&index);
     cx.nparams = named.len() as u32;
+    if matches!(owner, Owner::TopLevel) {
+        cx.extension_scope = crate::import_link::file_scope(label);
+    }
     cx.suspending = matches!(owner, Owner::TopLevel)
         && g.suspending.contains(&(label.to_string(), named.len()));
     if let Some((mail_name, payload)) = mail {
@@ -4369,6 +4377,7 @@ impl<'a> FnCx<'a> {
         FnCx {
             g,
             owner,
+            extension_scope: Some(String::new()),
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -8878,11 +8887,17 @@ impl<'a> FnCx<'a> {
             && self.lookup(crate::extension_methods::RECEIVER).is_some()
     }
 
-    /// The file's extension for exactly this static receiver type and name.
+    /// The extension active in this file for exactly this static receiver type and name.
     fn extension(&self, receiver: Type, name: &str) -> Option<(u32, Vec<Type>, Type)> {
         let generated = crate::extension_methods::callable_name(receiver, name)?;
-        let arity = *self.g.names.get(&generated)?.first()?;
-        self.g.sigs.get(&(generated, arity)).cloned()
+        let scope = self.extension_scope.as_deref()?;
+        let symbol = match self.g.extension_imports.iter().find(|a| a.scope == scope && a.name == generated) {
+            Some(import) => import.symbol.clone(),
+            None if scope.is_empty() => generated,
+            None => crate::module_lower::member_name(scope, &generated),
+        };
+        let arity = *self.g.names.get(&symbol)?.first()?;
+        self.g.sigs.get(&(symbol, arity)).cloned()
     }
 
     /// Lower `recv.name(args)` to a direct call; `recv` is evaluated first.

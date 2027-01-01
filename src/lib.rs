@@ -1387,6 +1387,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     normalize_define_pub_class(&mut tokens)?;
+    let activations = extension_methods::take_activations(&mut tokens);
     let extensions = extension_methods::lower(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
@@ -1936,6 +1937,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         parse_selected(toks)?
     };
     extension_methods::require_file_scope(&program, &extensions)?;
+    program.extension_imports = activations;
     program.receiver_rules = receiver_rules;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a

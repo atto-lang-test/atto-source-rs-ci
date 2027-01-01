@@ -74,6 +74,9 @@ fn contract_programs_about_fields_are_not_supported_yet() { check(FIELDS); }
 #[test]
 fn loans_values_and_moves_in_harder_places() { check(MORE); }
 
+#[test]
+fn loans_where_paths_join() { check(JOINS); }
+
 const LOCALS: &[Case] = &[
     ("int-copy", Runs(42), r#"pub fnc main(): int {
     let a = 0; let b = 21; set a <- b; set b <- 0; return a + 21;
@@ -878,10 +881,413 @@ pub fnc main(): int {
 pub fnc main(): int {
   return f()[0];
 }"#),
-    ("arr-in-array-loop", Rejected("E_BORROW"), r#"pub fnc main(): int {
+    ("arr-in-array-loop", Runs(1), r#"pub fnc main(): int {
   let a = [1]; let b = [1, 2]; for x in b { set a <- b; } return a[0];
 }"#),
     ("arr-change-in-own-loop", Rejected("E_BORROW"), r#"pub fnc main(): int {
   let b = [1, 2]; let a <- b; for x in a { b.add(x); } return b[0];
+}"#),
+];
+const JOINS: &[Case] = &[
+    ("both-arms-set", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); c.value = 1; if b.value == 42 do set a <- b; else set a <- c; fi return a.value;
+}"#),
+    ("both-arms-first-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; else set a <- c; fi b.value = 1; return a.value;
+}"#),
+    ("both-arms-second-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; else set a <- c; fi c.value = 1; return a.value;
+}"#),
+    ("both-arms-take-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; else set a <- c; fi let d = take! c; return a.value;
+}"#),
+    ("both-arms-write-after-last-use", Runs(43), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; else set a <- c; fi let n = a.value; b.value = 1; c.value = 0; return n + b.value;
+}"#),
+    ("one-arm-read", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); a.value = 1; if b.value == 42 do set a <- b; fi return a.value;
+}"#),
+    ("one-arm-write-borrower", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 1 do set a <- b; fi a.value = 7; return a.value;
+}"#),
+    ("one-arm-take-borrower", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 1 do set a <- b; fi let c = take! a; return c.value;
+}"#),
+    ("one-arm-lend-borrower", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 1 do set a <- b; fi let c <- a; return c.value;
+}"#),
+    ("one-arm-then-own", Runs(7), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 42 do set a <- b; fi set a <- new Parcel(); a.value = 7; b.value = 1; return a.value;
+}"#),
+    ("own-in-one-arm-write", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let b = new Parcel(); let a <- b; if b.value == 42 do set a <- new Parcel(); fi a.value = 7; return a.value;
+}"#),
+    ("all-arms-end-loan", Runs(8), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let b = new Parcel(); let a <- b; if b.value == 42 do set a <- new Parcel(); else set a <- new Parcel(); fi a.value = 7; b.value = 1; return a.value + b.value;
+}"#),
+    ("arm-that-returns", Runs(7), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 1 do set a <- b; return a.value; fi a.value = 7; b.value = 1; return a.value;
+}"#),
+    ("lender-in-arm-not-read", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); if true do let b = new Parcel(); set a <- b; fi set a <- new Parcel(); return a.value;
+}"#),
+    ("lender-in-arm-read-inside", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let n = 0; if true do let b = new Parcel(); set a <- b; set n <- a.value; fi return n;
+}"#),
+    ("lender-in-one-arm", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let c = new Parcel(); if c.value == 1 do let b = new Parcel(); set a <- b; else set a <- c; fi return a.value;
+}"#),
+    ("nested-arms", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if true do if b.value == 42 do set a <- b; fi fi b.value = 1; return a.value;
+}"#),
+    ("moved-in-other-arm", Rejected("E_MOVED"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); if b.value == 42 do set a <- b; else let c = take! b; fi return b.value;
+}"#),
+    ("match-arms-set", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); c.value = 1; match b.value over on 42 -> { set a <- b; } on _ -> { set a <- c; } end return a.value;
+}"#),
+    ("match-arms-write-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); match b.value over on 42 -> { set a <- b; } on _ -> { set a <- c; } end c.value = 2; return a.value;
+}"#),
+    ("match-lender-in-arm", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); match 1 over on 1 -> { let b = new Parcel(); set a <- b; } on _ -> { } end return a.value;
+}"#),
+    ("while-set-read", Runs(84), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; let n = 0; while i < 2 do set a <- b; set n <- n + a.value; set i <- i + 1; done return n;
+}"#),
+    ("while-set-read-after", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); a.value = 1; let i = 0; while i < 2 do set a <- b; set i <- i + 1; done return a.value;
+}"#),
+    ("while-write-after", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do set a <- b; set i <- i + 1; done b.value = 1; return a.value;
+}"#),
+    ("while-write-borrower-first", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do a.value = i; set a <- b; set i <- i + 1; done return b.value;
+}"#),
+    ("while-ends-with-own", Runs(1), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do a.value = i; b.value = i; set a <- b; set i <- i + 1; set a <- new Parcel(); done return b.value;
+}"#),
+    ("while-lender-inside", Runs(84), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let i = 0; let n = 0; while i < 2 do let b = new Parcel(); set a <- b; set n <- n + a.value; set i <- i + 1; done return n;
+}"#),
+    ("while-lender-inside-read-after", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let i = 0; while i < 2 do let b = new Parcel(); set a <- b; set i <- i + 1; done return a.value;
+}"#),
+    ("while-lender-inside-read-first", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let i = 0; let n = 0; while i < 2 do set n <- n + a.value; let b = new Parcel(); set a <- b; set i <- i + 1; done return n;
+}"#),
+    ("while-sometimes-set-write", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do b.value = i; if i == 1 do set a <- b; fi set i <- i + 1; done return a.value;
+}"#),
+    ("break-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do set i <- i + 1; if i == 1 do set a <- b; break; fi done b.value = 1; return a.value;
+}"#),
+    ("break-with-loan-read", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); a.value = 1; loop { set a <- b; break; } return a.value;
+}"#),
+    ("break-from-inner-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); loop { let b = new Parcel(); set a <- b; break; } return a.value;
+}"#),
+    ("continue-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 3 do b.value = i; set i <- i + 1; if i == 1 do set a <- b; continue; fi set a <- new Parcel(); done return a.value;
+}"#),
+    ("for-body-loan", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); a.value = 1; for let i = 0; i < 2; set i <- i + 1 do set a <- b; done return a.value;
+}"#),
+    ("nested-loops", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do b.value = i; let j = 0; while j < 2 do set a <- b; set j <- j + 1; done set i <- i + 1; done return a.value;
+}"#),
+    ("nested-loops-read", Runs(168), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; let n = 0; while i < 2 do let j = 0; while j < 2 do set a <- b; set n <- n + a.value; set j <- j + 1; done set i <- i + 1; done return n;
+}"#),
+    ("try-set-read", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); a.value = 1; try { set a <- b; stop(1); } catch (Error e) { } return a.value;
+}"#),
+    ("try-throws-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { if b.value == 42 do set a <- b; stop(1); return 0; fi } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("try-throws-after-move", Rejected("E_MOVED"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let b = new Parcel(); try { if b.value == 42 do let c = take! b; throw new Error("x"); fi } catch (Error e) { return b.value; } return 1;
+}"#),
+    ("catch-gives-back-one-path", Rejected("E_MOVED"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let b = new Parcel(); try { let c = take! b; stop(0); } catch (Error e) { set b <- new Parcel(); } return b.value;
+}"#),
+    ("catch-write-lender-of-ended-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); set a <- b; try { stop(1); set a <- new Parcel(); } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("finally-write-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { set a <- b; } finally { b.value = 1; } return a.value;
+}"#),
+    ("finally-keeps-state", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); let n = 0; try { set a <- b; if a.value == 1 do let d = take! c; return 0; fi } finally { set n <- 1; }  return a.value + c.value - 42;
+}"#),
+    ("try-lender-inside", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); try { let b = new Parcel(); set a <- b; stop(1); } catch (Error e) { } return a.value;
+}"#),
+    ("array-either", Runs(42), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let Array<int> a = [1]; let Array<int> b = [42]; if b[0] == 42 do set a <- b; fi return a[0];
+}"#),
+    ("array-either-add", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let Array<int> a = [1]; let Array<int> b = [42]; if b[0] == 42 do set a <- b; fi b.add(1); return a[0];
+}"#),
+    ("while-lend-borrower-first", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do poke(borrow! a); set a <- b; set i <- i + 1; done return b.value;
+}"#),
+    ("while-cond-reads-borrower", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while a.value == 42 && i < 2 do b.change(); set a <- b; set i <- i + 1; done return b.value;
+}"#),
+    ("two-lenders-over-passes", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); let i = 0; while i < 3 do c.value = i; if i == 1 do set a <- b; elif i == 2 do set a <- c; fi set i <- i + 1; done return a.value;
+}"#),
+    ("nested-try-throws-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { try { if b.value == 42 do set a <- b; stop(1); return 1; fi } finally { } } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("try-around-loop-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { let i = 0; while i < 2 do set a <- b; stop(i); set i <- i + 1; set a <- new Parcel(); done } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("for-in-continue-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let n = 0; for x in [1, 2] { set n <- n + a.value; b.value = x; if x == 1 do set a <- b; continue; fi } return n;
+}"#),
+    ("loop-in-loop-with-break", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; loop { b.value = i; if i == 2 do break; fi let j = 0; while j < 1 do set a <- b; set j <- j + 1; done set i <- i + 1; } return a.value;
+}"#),
+    ("one-arm-take-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; fi set c <- take! b; return a.value + c.value;
 }"#),
 ];

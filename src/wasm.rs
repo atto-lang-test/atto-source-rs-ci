@@ -911,7 +911,7 @@ impl Emit<'_> {
                 BinOp::Gt => 0x64,
                 BinOp::Le => 0x65,
                 BinOp::Ge => 0x66,
-                BinOp::And | BinOp::Or |
+                BinOp::And | BinOp::Or | BinOp::Xor |
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr =>
                     unreachable!("bitwise operations require int"),
@@ -930,6 +930,7 @@ impl Emit<'_> {
             BinOp::LShr => self.checked_shift_opcode(0x88),
             BinOp::And => self.op(0x71), // i32.and
             BinOp::Or => self.op(0x72),  // i32.or
+            BinOp::Xor => self.op(0x73), // i32.xor
             BinOp::Lt => self.op(0x53),
             BinOp::Le => self.op(0x57),
             BinOp::Gt => self.op(0x55),
@@ -1265,6 +1266,31 @@ impl Emit<'_> {
                 assert!(matches!(v.ty, Type::Int | Type::Float));
                 self.expr(array);
                 field_op(&mut self.code, v.ty, *offset, false);
+            }
+            TExpr::LayoutCell { obj, index, map, store } => {
+                // Address = obj + 8 * cell; the accessor checked the index, so
+                // every step fits in 32 bits. `add` becomes the static offset.
+                self.expr(obj);
+                self.get(*index);
+                self.op(0xA7); // i32.wrap_i64
+                if map.shift > 0 {
+                    self.i32c(map.shift as i32);
+                    self.op(0x76); // i32.shr_u
+                }
+                self.i32c((map.mul * 8) as i32);
+                self.op(0x6C); // i32.mul
+                self.op(0x6A); // i32.add
+                if map.mask > 0 {
+                    self.get(*index);
+                    self.op(0xA7);
+                    self.i32c(map.mask as i32);
+                    self.op(0x71); // i32.and
+                    self.i32c(3);
+                    self.op(0x74); // i32.shl
+                    self.op(0x6A);
+                }
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, Type::Int, map.add * 8, store.is_some());
             }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);

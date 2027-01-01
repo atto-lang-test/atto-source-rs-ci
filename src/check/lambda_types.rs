@@ -286,7 +286,7 @@ impl Context {
                         if (num(left) && num(right))
                             || (left == Type::Str && right == Type::Str) => Ok(Type::Bool),
                     BinOp::Eq | BinOp::Ne if left == right => Ok(Type::Bool),
-                    BinOp::And | BinOp::Or
+                    BinOp::And | BinOp::Or | BinOp::Xor | BinOp::BitXor
                         if left == Type::Bool && right == Type::Bool => Ok(Type::Bool),
                     _ => Err(err(e.pos, "E_TYPE", format!(
                         "operator '{}' cannot combine {} and {}",

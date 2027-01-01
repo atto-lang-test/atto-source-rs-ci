@@ -90,7 +90,7 @@ pub(crate) fn lower(source: &str, file: &str, graph: &PackageGraph) -> R<String>
         if name == own.name {
             return Err(err(pos, "E_PACKAGE_UNDECLARED", format!("'{name}' is this package. Import its files by path, as in \"+src/file.atto\"")));
         }
-        let target = own.dependencies.contains_key(name).then(|| graph.packages.get(name)).flatten()
+        let target = own.dependencies.get(name).filter(|d| d.source.is_none()).and_then(|_| graph.packages.get(name))
             .ok_or_else(|| err(pos, "E_PACKAGE_UNDECLARED", format!("'{}' does not list '{}' in [dependencies]", own.name, if package_graph::name_ok(name) { name } else { text })))?;
         let mut text_out = String::new();
         for selector in &import.selectors {

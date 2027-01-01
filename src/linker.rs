@@ -7,7 +7,7 @@
 use crate::borrow_export::{self, LinkedOrigins, SourceOrigin};
 use crate::diag::{Diagnostic, Pos};
 use crate::lexer::{self, Tok, Token};
-use crate::{module_lower, parser, visibility_lower};
+use crate::{module_lower, package_graph, parser, visibility_lower};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -105,7 +105,7 @@ fn erase(mut source: String, mut spans: Vec<(usize, usize)>) -> String {
     }
     source
 }
-fn span(source: &str, toks: &[Token], start: usize, semi: usize) -> R<(usize, usize)> {
+pub(crate) fn span(source: &str, toks: &[Token], start: usize, semi: usize) -> R<(usize, usize)> {
     if toks.get(semi).map(|t| &t.tok) != Some(&Tok::Semi) {
         return Err(err(toks[start].pos, "E_SYNTAX", "missing semicolon"));
     }
@@ -136,7 +136,25 @@ fn package_ok(package: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
 }
+/// Resolve an import path to a linked path. A dependency's files live below
+/// their own root, so `+` and `../` never leave the package they are written in.
 fn relative_path(from: &str, rel: &str, pos: Pos) -> R<String> {
+    // Only `package_imports::lower` writes this prefix; it refuses it in sources.
+    if let Some(linked) = rel.strip_prefix('+').filter(|path| path.starts_with(package_graph::PREFIX)) {
+        if path_ok(linked) { return Ok(linked.to_owned()); }
+        return Err(err(pos, "E_IMPORT_PATH", "invalid linked package path"));
+    }
+    let (package, file) = package_graph::split(from);
+    let path = path_in_package(file, rel, pos)?;
+    match package {
+        Some(name) if !path.starts_with(BUILTIN_ALLOC_PREFIX) => {
+            let linked = format!("{}{name}/{path}", package_graph::PREFIX);
+            if path_ok(&linked) { Ok(linked) } else { Err(err(pos, "E_IMPORT_PATH", "the import path is too long")) }
+        }
+        _ => Ok(path),
+    }
+}
+fn path_in_package(from: &str, rel: &str, pos: Pos) -> R<String> {
     // Only authenticated compiler-bundled alloc source can own this reserved
     // namespace. A local file named "atto.alloc" never grants import rights.
     if rel.starts_with("atto.alloc/") || rel.starts_with("alloc/") {
@@ -209,18 +227,23 @@ fn header(source: &str, file: &str) -> R<Header> {
     unit_memo::header(source, file, header_uncached)
 }
 
+/// `AttoFnImport<n>` names the hidden edge of a function import. `header` writes
+/// it into bodies that are read again, so only the supplied source is checked.
+fn refuse_hidden_names(source: &str) -> R<()> {
+    if !source.contains("AttoFnImport") { return Ok(()); }
+    let hidden = |name: &str| name.strip_prefix("AttoFnImport")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()));
+    match lexer::lex(source)?.iter().find(|t| matches!(&t.tok, Tok::Ident(s) if hidden(s))) {
+        Some(token) => Err(err(token.pos, "E_RESERVED", "compiler-owned function import binding in source")),
+        None => Ok(()),
+    }
+}
 fn header_uncached(source: &str, file: &str) -> R<Header> {
     // Normalize explicit/dotted and folder-derived namespace spellings using
     // the same production grammar as the single-file compiler.
     let raw = lexer::lex(source)?;
     crate::std_buffer_gate::preflight(&raw)?;
-    let t = crate::namespace::normalize(&raw, Some(std::path::Path::new(file)))?;
-    // Hidden function edges are compiler-owned, never source authority.
-    if let Some(token) = raw.iter().find(|t| matches!(&t.tok, Tok::Ident(s)
-        if s.strip_prefix("AttoFnImport").is_some_and(|suffix| !suffix.is_empty()
-            && suffix.bytes().all(|ch| ch.is_ascii_digit())))) {
-        return Err(err(token.pos, "E_RESERVED", "compiler-owned function import binding in source"));
-    }
+    let t = crate::namespace::normalize(&raw, Some(std::path::Path::new(package_graph::split(file).1)))?;
     let mut i = 0;
     let mut namespace = None;
     let mut imports = Vec::new();
@@ -387,8 +410,13 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         }
         let name_at = if star { i + 3 } else { i + 2 };
         // Only a module may have a dotted name. An alias is one identifier.
+        // A package import may bind a dotted name, as in `net.tools.run()`.
+        let from_package = |at: usize| matches!(t.get(at + 1).map(|x| &x.tok),
+            Some(Tok::Str(s)) if s.starts_with(&format!("+{}", package_graph::PREFIX)));
         let (name, mut from_at) = if namespace_import {
-            (ident(&t, name_at)?, name_at + 1)
+            ident(&t, name_at)?;
+            let (dotted, next) = crate::module_names::header_name(&t, name_at)?;
+            if from_package(next) { (dotted, next) } else { (ident(&t, name_at)?, name_at + 1) }
         } else {
             ident(&t, name_at)?;
             crate::module_names::header_name(&t, name_at)?
@@ -396,7 +424,8 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
         let mut local = name.clone();
         if !star && word(&t, from_at, "as") {
             local = ident(&t, from_at + 1)?;
-            from_at += 2;
+            let (dotted, next) = crate::module_names::header_name(&t, from_at + 1)?;
+            if from_package(next) { local = dotted; from_at = next; } else { from_at += 2; }
         }
         if !word(&t, from_at, "from") {
             return Err(err(pos, "E_SYNTAX", "expected 'from' in module import"));
@@ -633,7 +662,7 @@ fn qualify_function_imports(body: &str, bindings: &[(Vec<String>, String)]) -> R
 /// (`src/net/http/a.atto` -> `src.net.http`), or the file stem for a file at
 /// the root. None when a component is not a valid identifier.
 fn default_namespace(file: &str) -> Option<String> {
-    let stem = file.strip_suffix(".atto")?;
+    let stem = package_graph::split(file).1.strip_suffix(".atto")?;
     let parts: Vec<&str> = match stem.rsplit_once('/') {
         Some((dir, _)) => dir.split('/').collect(),
         None => vec![stem],
@@ -867,7 +896,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // 'atto.core.slice' inside 'other/slice.atto' has no core authority.
         // The package identity still comes exclusively from the trusted
         // source-graph caller, never this lexical namespace string.
-        let path_stem = dependency.path.strip_suffix(".atto")
+        let path_stem = package_graph::split(dependency.path).1.strip_suffix(".atto")
             .ok_or_else(|| err(imp.pos, "E_IMPORT_PATH",
                 "namespace provider must be a canonical .atto source file"))?;
         let tier = path_stem.split('/').next().unwrap_or("");
@@ -1241,6 +1270,7 @@ fn compile_linked_impl(
                 "source unit exceeds browser source limit",
             ));
         }
+        refuse_hidden_names(unit.source)?;
         if files.insert(unit.path, unit).is_some() {
             return Err(err(Pos::default(), "E_DUPLICATE", "duplicate canonical source file path"));
         }

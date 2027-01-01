@@ -108,19 +108,6 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
-/// The first folder on the way to a file that holds its own manifest. It is
-/// another package, which a file import may not enter (section 3).
-fn nested_package(root: &Path, file: &Path) -> Option<PathBuf> {
-    let mut folder = PathBuf::new();
-    for component in file.parent()?.components() {
-        folder.push(component);
-        let nested = [".atto.pkg.toml", ".ores.pkg.toml"].iter()
-            .any(|marker| std::fs::symlink_metadata(root.join(&folder).join(marker)).is_ok());
-        if nested { return Some(folder); }
-    }
-    None
-}
-
 /// The directory a source's unit key is relative to, when the key is a suffix
 /// of where the source really is.
 fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -139,7 +126,7 @@ fn read_import(root: &Path, path: &Path) -> std::io::Result<String> {
         .map_err(|_| denied("import resolves outside project root".into()))?;
     // The spelled path and the file it really names must both stay in this package.
     for place in [path, inside] {
-        if let Some(package) = nested_package(root, place) {
+        if let Some(package) = atto_compiler::project_root_import::nested_package(root, place) {
             return Err(denied(format!("import enters the nested package '{}'", package.display())));
         }
     }

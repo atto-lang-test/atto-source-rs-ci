@@ -72,7 +72,7 @@ fn strict_manifest_identity_is_stable_and_rejects_forgery() {
         "[package]\nname=\"a/b\"\nversion=\"1.2.3\"\n",
         "[package]\nname=\"a\"\nversion=\"1.2\"\n",
         "[other]\nname=\"a\"\nversion=\"1.2.3\"\n",
-        "[package]\nname=\"a\"\nversion=\"1.2.3\"\n[dependencies]\n",
+        "[package]\nname=\"a\"\nversion=\"1.2.3\"\n[imports]\n",
         "[package]\nname=\"a\"\nversion=\"1.2.3\"\n[package]\n",
         "[package]\nname=\"a\"\nversion=\"1.2.3\"garbage\n",
         "[package]\nname=\"a\"\nversion=\"1.2.3\"\npublish=true\n",
@@ -489,7 +489,7 @@ fn manifest_namespace_selectors_link_exact_provider_without_scanning() {
         assert!(wasm.starts_with(b"\0asm"));
     }
     f.write("src/main.atto", "import namespace http from pkg '@other/project/package'; pub fnc main(): int { return http.answer(); }");
-    rejects(f.root(), "src/main.atto", "E_UNSUPPORTED");
+    rejects(f.root(), "src/main.atto", "E_PACKAGE_UNDECLARED");
     f.write("src/main.atto", "import namespace missing from pkg '@org/project/package'; pub fnc main(): int { return 0; }");
     rejects(f.root(), "src/main.atto", "E_UNBOUND");
     f.write("src/main.atto", "import namespace http from pkg '@org/project/package'; pub fnc main(): int { return http.answer(); }");
@@ -567,9 +567,9 @@ fn shorthand_manifest_imports_fail_closed_on_wrong_kind_scope_or_selector() {
         ("import http from pkg '@org/project/package/src/network/http';", "E_UNBOUND"),
         ("import http from pkg '@org/project/package/../network/http';", "E_UNBOUND"),
         ("import http from pkg '@org/project/package/network/http/';", "E_UNBOUND"),
-        ("import http from pkg '@org/project/packageevil';", "E_UNSUPPORTED"),
-        ("import http from pkg '@other/project/package';", "E_UNSUPPORTED"),
-        ("import http from pkg 'https://example.test/package';", "E_UNSUPPORTED"),
+        ("import http from pkg '@org/project/packageevil';", "E_PACKAGE_UNDECLARED"),
+        ("import http from pkg '@other/project/package';", "E_PACKAGE_UNDECLARED"),
+        ("import http from pkg 'https://example.test/package';", "E_PACKAGE_UNDECLARED"),
         ("import fnc http from pkg '@org/project/package';", "E_UNSUPPORTED"),
         ("import const http from pkg '@org/project/package';", "E_UNSUPPORTED"),
         ("import http, http from pkg '@org/project/package';", "E_DUPLICATE"),

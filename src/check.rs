@@ -854,6 +854,11 @@ struct FnCx<'a> {
     /// Loans that nothing uses after the `if` being checked. Each arm ends
     /// them after its own last use.
     arm_loans: Vec<(u32, String)>,
+    /// Loans that nothing uses after the loop being checked. A `break` ends them.
+    loop_loans: Vec<(u32, String)>,
+    /// Loans that no block uses which can run after a `throw` here. `None`
+    /// outside every `try`, where a `throw` leaves the function.
+    throw_loans: Option<Vec<(u32, String)>>,
     /// Scopes around the innermost `try`. Its handlers can still use their loans
     /// after a `return`.
     handler_scopes: usize,
@@ -4514,6 +4519,8 @@ impl<'a> FnCx<'a> {
             loop_edges: Vec::new(),
             throwing: Vec::new(),
             arm_loans: Vec::new(),
+            loop_loans: Vec::new(),
+            throw_loans: None,
             handler_scopes: 0,
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
@@ -4870,21 +4877,38 @@ impl<'a> FnCx<'a> {
 
     /// The body of one `if` or `match` arm or of a loop, in a scope that the
     /// caller opened. Loans in `arm_loans` end inside it; the caller starts the
-    /// next arm from its own state. When every path returns, no loan is used
-    /// after the body.
+    /// next arm from its own state. When every path leaves by `return`, `break`
+    /// or `throw`, the body also ends the loans that are not used where it leads.
     fn arm_stmts(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
         let all;
-        let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
-            all = self.scopes.iter().skip(self.handler_scopes).flatten()
-                .filter(|local| self.loans.contains_key(&local.slot))
-                .map(|local| (local.slot, local.name.clone()))
-                .chain(arm_loans.iter().cloned()).collect::<Vec<_>>();
+        let ways = if self.suspending || self.loans.is_empty() { None } else { loan_liveness::ways_out(body) };
+        let arm_loans = if let Some(ways) = ways {
+            all = self.loans_unused_after(ways).into_iter().chain(arm_loans.iter().cloned()).collect::<Vec<_>>();
             all.as_slice()
         } else { arm_loans };
         self.arm_loans = arm_loans.to_vec();
         let checked = self.stmts(body);
         self.arm_loans.clear();
         checked
+    }
+
+    /// The loans that nothing uses after leaving by any of these `ways`.
+    fn loans_unused_after(&self, ways: loan_liveness::Ways) -> Vec<(u32, String)> {
+        let has = |loans: &[(u32, String)], slot| loans.iter().any(|(unused, _)| *unused == slot);
+        let floor = self.loop_floors.last().copied().unwrap_or(0);
+        self.scopes.iter().enumerate()
+            .flat_map(|(depth, scope)| scope.iter().map(move |local| (depth, local)))
+            .filter(|(depth, local)| {
+                // A handler around here cannot name what is declared inside its try.
+                let inside_try = *depth >= self.handler_scopes;
+                self.loans.contains_key(&local.slot)
+                    && (!ways.returns || inside_try)
+                    && (!ways.throws || inside_try
+                        || self.throw_loans.as_ref().is_none_or(|unused| has(unused, local.slot)))
+                    && (!ways.breaks || local.slot >= floor
+                        || self.loop_edges.last().is_some_and(|edges| has(&edges.unused, local.slot)))
+            })
+            .map(|(_, local)| (local.slot, local.name.clone())).collect()
     }
 
     /// A moved root has no other name, so the local that receives it is a root
@@ -5026,19 +5050,23 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
-            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Try { .. }) && !self.suspending && !self.loans.is_empty() {
+            let repeats = matches!(stmt, Stmt::While { .. } | Stmt::Loop { .. } | Stmt::For { .. } | Stmt::ForIn { .. });
+            if (repeats || matches!(stmt, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Try { .. }))
+                && !self.suspending && !self.loans.is_empty() {
                 let loans = &self.loans;
                 let fuel = &mut self.nll_fuel;
-                self.arm_loans = self.scopes.last().unwrap().iter()
+                let unused = self.scopes.last().unwrap().iter()
                     .map(|local| (local.slot, &local.name))
                     .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
                     .filter(|(slot, name)| loans.contains_key(slot) &&
                         !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
                     .map(|(slot, name)| (slot, name.clone()))
                     .collect();
+                if repeats { self.loop_loans = unused; } else { self.arm_loans = unused; }
             }
             let typed = self.stmt(stmt)?;
             self.arm_loans.clear();
+            self.loop_loans.clear();
             self.note_throwing();
             // A direct, unconditional return is deliberately narrower than
             // the general returns() predicate (which also includes unwind).
@@ -5579,6 +5607,7 @@ impl<'a> FnCx<'a> {
                 let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
                 let protected = |cx: &mut Self| -> R<paths::Protected> {
                     let mut after = None;
+                    cx.throw_loans = Some(body_loans.clone());
                     let (body, thrown) = cx.throwing(|cx| cx.arm(body, &body_loans))?;
                     if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
@@ -5599,6 +5628,7 @@ impl<'a> FnCx<'a> {
                             let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
                             let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
                             cx.catch_views.push((binder.clone(), slot));
+                            cx.throw_loans = Some(handler_loans.clone());
                             let checked = cx.arm(handler, &handler_loans);
                             cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
@@ -5611,6 +5641,7 @@ impl<'a> FnCx<'a> {
                     };
                     Ok((body, catch, after))
                 };
+                let throw_loans = self.throw_loans.take();
                 let checked = match finally {
                     None => protected(self).map(|(body, catch, after)| {
                         self.continue_from(after);
@@ -5633,6 +5664,7 @@ impl<'a> FnCx<'a> {
                 };
                 self.loops = loops;
                 self.handler_scopes = handler_scopes;
+                self.throw_loans = throw_loans;
                 let (body, catch, finally) = checked?;
                 for (slot, _) in &arm_loans { self.loans.remove(slot); }
                 TStmt::Try { saved, body, catch, finally, pos: *pos }

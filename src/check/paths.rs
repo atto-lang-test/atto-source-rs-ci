@@ -133,6 +133,8 @@ pub(super) struct LoopEdges {
     pub(super) after: Option<Ownership>,
     /// `continue`
     pub(super) next: Option<Ownership>,
+    /// Loans that nothing uses after this loop.
+    pub(super) unused: Vec<(u32, String)>,
 }
 
 /// The checked block of a `try`, its handler, and the state after the two.
@@ -209,9 +211,9 @@ impl FnCx<'_> {
         let start = self.ownership();
         self.loops += 1;
         self.loop_floors.push(self.next_slot());
-        self.loop_edges.push(LoopEdges::default());
+        self.loop_edges.push(LoopEdges { unused: std::mem::take(&mut self.loop_loans), ..LoopEdges::default() });
         let checked = self.arm(body, &[]);
-        let LoopEdges { mut after, mut next } = self.loop_edges.pop().expect("the edges of this loop");
+        let LoopEdges { mut after, mut next, .. } = self.loop_edges.pop().expect("the edges of this loop");
         self.loop_floors.pop();
         self.loops -= 1;
         let checked = checked?;

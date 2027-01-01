@@ -87,7 +87,8 @@ fn ident(tokens: &[Token], i: usize, what: &str) -> R<String> {
         Some(Token {
             tok: Tok::Ident(s),
             pos: _,
-        }) if !s.is_empty() && s.len() <= MAX_NAME && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
+        }) if !s.is_empty()
+            && (s.len() <= MAX_NAME || crate::extension_methods::is_generated(s)) && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
             Ok(s.clone())
         }
         Some(token) => Err(Diagnostic::new(
@@ -422,6 +423,10 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
                 let found = module
                     .members
                     .get(member)
+                    // An extension is also callable as `owner.name(receiver, ...)`.
+                    .or_else(|| module.members.iter()
+                        .find(|(name, _)| crate::extension_methods::method_name(name) == Some(member))
+                        .map(|(_, found)| found))
                     .ok_or_else(|| Diagnostic::new(pos, "E_UNBOUND", format!("unknown module member '{owner}.{member}'")))?;
                 if !found.public && expanded[i].1.as_deref() != Some(owner.as_str()) {
                     return Err(Diagnostic::new(

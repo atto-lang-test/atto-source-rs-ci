@@ -15,11 +15,16 @@ fn literal_dead_guard_divisions_compile() {
 }
 
 #[test]
-fn live_division_and_dead_arm_static_errors_remain_denied() {
+fn live_division_compiles_and_dead_arm_static_errors_remain_denied() {
+    // These divisions are checked while running; the Node suite executes them.
+    for source in [
+        "pub fnc main():int{let int zero=0;guard true,Integer.div_trunc(42, zero) eq 0{return 42;}return 1;}",
+        "pub fnc main():int{let int zero=0;val int n=true ? 42 : Integer.div_trunc(42, zero);return Integer.div_trunc(n, zero);}",
+        "fnc choose(bool b,int d):int{return b ? 42 : Integer.div_trunc(42, d);} pub fnc main():int{return choose(true,0);}",
+    ] {
+        compile(source).unwrap_or_else(|e|panic!("{source}: {e}"));
+    }
     for (source,code) in [
-        ("pub fnc main():int{let int zero=0;guard true,Integer.div_trunc(42, zero) eq 0{return 42;}return 1;}","E_UNSUPPORTED"),
-        ("pub fnc main():int{let int zero=0;val int n=true ? 42 : Integer.div_trunc(42, zero);return Integer.div_trunc(n, zero);}","E_UNSUPPORTED"),
-        ("fnc choose(bool b,int d):int{return b ? 42 : Integer.div_trunc(42, d);} pub fnc main():int{return choose(true,0);}","E_UNSUPPORTED"),
         ("pub fnc main():int{return true ? 42 : Integer.div_trunc(false, 0);}","E_TYPE"),
         ("pub fnc main():int{return true ? 42 : Integer.div_trunc(missing, 0);}","E_UNBOUND"),
         ("pub fnc main():int{return true ? 42 : (Integer.div_trunc(42, 0) eq 0);}","E_TYPE"),

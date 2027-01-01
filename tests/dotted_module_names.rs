@@ -97,6 +97,15 @@ fn malformed_headers_and_mixed_closers_are_rejected() {
         let module = header.replace("BODY", "pub fnc one(): int { return 1; }");
         code(compile(&format!("define module {module}\npub fnc main(): int {{ return 1; }}\n")));
     }
+    for name in ["class", "foo.class", "match.foo", "foo.unless.bar"] {
+        for (open, close) in [("as", "end"), ("{", "}")] {
+            let source = format!("define module {name} {open} pub fnc one(): int {{ return 1; }} {close}\n\
+                pub fnc main(): int {{ return 1; }}\n");
+            assert_eq!(code(compile(&source)), "E_RESERVED", "{source}");
+        }
+    }
+    runs(&compile("define module foo.sync as pub fnc one(): int { return 1; } end\n\
+        pub fnc main(): int { return foo.sync.one(); }\n").unwrap(), 1);
     // namespaced-exports-v1 keeps export targets to one identifier.
     code(compile("define module foo.bar as pub fnc one(): int { return 1; } end\n\
         export pub module foo.bar;\npub fnc main(): int { return 1; }\n"));

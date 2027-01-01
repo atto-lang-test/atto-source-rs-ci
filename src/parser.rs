@@ -310,7 +310,7 @@ pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
         Tok::Minus | Tok::Plus => name == "call" && first.pos.line == member.pos.line,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
             "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
-            || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
+            || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or" | "xor")),
         _ => false,
     }
 }
@@ -471,6 +471,8 @@ pub struct Parser {
     denotation_targets: std::collections::BTreeMap<String, (String, Pos)>,
     /// Canonically interned nominal Array<T, layout=...> type parameters.
     array_types: Vec<ArrayType>,
+    scalar_arrays: u8,
+    has_array_literal: bool,
     /// Canonical ordinary-AST Result<Ok,Err> type applications, not backend erasure.
     generic_results: Vec<GenericResultType>,
     /// Scope of an explicit generator function body.
@@ -487,6 +489,8 @@ pub struct Parser {
     state_method: bool,
     /// Parsing an actor's members, where self.handle_state(...) is compiler-owned.
     in_actor: bool,
+    /// Parsing an extension method, whose `self` is its first parameter.
+    in_extension: bool,
     state_binder: Option<String>,
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
@@ -821,6 +825,16 @@ fn guard_has_invalid_exit(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Whether evaluating this index a second time changes nothing.
+fn reads_twice(index: &Expr) -> bool {
+    match &index.kind {
+        ExprKind::Int(_) | ExprKind::Var(_) => true,
+        ExprKind::Unary(_, a) | ExprKind::Member(a, _) => reads_twice(a),
+        ExprKind::Binary(_, a, b) => reads_twice(a) && reads_twice(b),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
         Self::with_version(toks, LanguageVersion::Legacy)
@@ -844,6 +858,8 @@ impl Parser {
             scalar_denotations: std::collections::BTreeMap::new(),
             denotation_targets: std::collections::BTreeMap::new(),
             array_types: Vec::new(),
+            scalar_arrays: 0,
+            has_array_literal: false,
             generic_results: Vec::new(),
             in_generator: false,
             in_suspending: false,
@@ -852,6 +868,7 @@ impl Parser {
             keyword_if_depth: 0,
             state_method: false,
             in_actor: false,
+            in_extension: false,
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
@@ -1010,6 +1027,13 @@ impl Parser {
                         format!("'{s}' is a reserved word and cannot be used as {what}"),
                     ));
                 }
+                // Operator words may name a callable (`option.or`), never a
+                // variable or parameter: `a xor b` must not depend on scope.
+                if matches!(s.as_str(), "and" | "or" | "xor")
+                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                    return Err(Diagnostic::new(pos, "E_RESERVED",
+                        format!("'{s}' is a Boolean operator and cannot be used as {what}")));
+                }
                 self.advance();
                 Ok((s, pos))
             }
@@ -1123,6 +1147,12 @@ impl Parser {
                 // executable, bounded scalar-collection guest profile.
                 let (specialization, next) = crate::collection_layout_type::parse(&self.toks, self.i - 1)?;
                 self.i = next;
+                if specialization.layout == crate::collection_layout_plan::Storage::Aos {
+                    if let Some((class, bit)) = crate::scalar_array::class_of(&specialization.element) {
+                        self.scalar_arrays |= bit;
+                        return Ok(Type::Named(self.type_name(class.into(), pos)));
+                    }
+                }
                 let idx = self.array_types.iter().position(|t|
                     t.element == specialization.element && t.layout == specialization.layout);
                 let idx = match idx {
@@ -1184,6 +1214,8 @@ impl Parser {
                     Type::ResultIntStr
                 } else if good == Type::Int && bad == Type::Int {
                     Type::ResultIntInt
+                } else if let Some(ok) = ErrorOk::of(good).filter(|_| self.is_error_type(bad)) {
+                    Type::ResultError(ok)
                 } else {
                     // Intern full generic arguments in the PRODUCTION AST.
                     // Checking and ABI admission remain separate phases.
@@ -1260,6 +1292,11 @@ impl Parser {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
+    }
+
+    /// The built-in Error, which a program may not redeclare next to Result<T,Error>.
+    fn is_error_type(&self, ty: Type) -> bool {
+        matches!(ty, Type::Named(i) if self.type_names[i as usize].0 == "Error")
     }
 
     fn type_name(&mut self, name: String, pos: Pos) -> u32 {
@@ -1661,6 +1698,8 @@ impl Parser {
         prog.funcs.append(&mut self.named_stage_helpers);
         prog.type_names = std::mem::take(&mut self.type_names);
         prog.array_types = std::mem::take(&mut self.array_types);
+        prog.scalar_arrays = self.scalar_arrays;
+        prog.has_array_literal = self.has_array_literal;
         prog.generic_results = std::mem::take(&mut self.generic_results);
         virtual_scalar::lower(&mut prog)?;
         Ok(prog)
@@ -1989,7 +2028,8 @@ impl Parser {
                          BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                         (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
                         (BinOp::Eq | BinOp::Ne, Type::Int, Type::Int) |
-                        (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
+                        (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or |
+                         BinOp::Xor | BinOp::BitXor, Type::Bool, Type::Bool) => Ok(Type::Bool),
                         _ => Err(invalid()),
                     }
                 }
@@ -2016,7 +2056,7 @@ impl Parser {
         ) -> R<()> {
             for stmt in body {
                 match stmt {
-                    Stmt::FieldAssign { target, field, value, pos: at }
+                    Stmt::FieldAssign { target, field, value, pos: at, .. }
                         if matches!(&target.kind, ExprKind::SelfRef) => {
                         let expected = fields.get(field.as_str()).copied().ok_or_else(||
                             Diagnostic::new(*at, "E_STRUCT_INIT", "unknown struct field"))?;
@@ -2828,12 +2868,13 @@ impl Parser {
             }
             // Route a susp receive through the same sealed mailbox checks
             // as mtd receive. A handler without a suspension point runs in
-            // one mailbox turn. Leave await/task expressions subject to the
-            // ordinary synchronous handler restrictions. Persistence hooks
-            // still require their separate susp fnc signature below.
+            // one mailbox turn. Only susp/suspends admits await. Persistence
+            // hooks still require their separate susp fnc signature below.
+            let mut suspending_receive = false;
             if actor && matches!(self.word_at(0), Some("mtd" | "susp" | "suspends"))
                 && self.word_at(1) == Some("receive")
             {
+                suspending_receive = self.word_at(0) != Some("mtd");
                 self.advance();
             }
             let word = self.word_at(0).map(str::to_owned);
@@ -3046,7 +3087,7 @@ impl Parser {
                             format!("actor '{owner}' already declares receive"),
                         ));
                     }
-                    let r = self.parse_receive(owner)?;
+                    let r = self.parse_receive(owner, suspending_receive)?;
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
@@ -3378,7 +3419,7 @@ impl Parser {
 
     /// The one receive parameter is always ActorMail<T>; a bare message type
     /// is refused, never wrapped.
-    fn parse_receive(&mut self, owner: &str) -> R<Receive> {
+    fn parse_receive(&mut self, owner: &str, suspends: bool) -> R<Receive> {
         let pos = self.pos();
         self.advance();
         self.expect(Tok::LParen, "'('")?;
@@ -3409,8 +3450,11 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
-        let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, body })
+        self.in_suspending = suspends;
+        let body = self.parse_block();
+        self.in_suspending = false;
+        let body = body?;
+        Ok(Receive { pos, mail, payload, suspends, body })
     }
 
     /// Named callables MUST spell their return, including void. The second
@@ -3689,12 +3733,14 @@ impl Parser {
         let previous_stage = self.named_stage_allowed;
         self.named_stage_allowed = ordinary_fnc && !is_generator && !is_suspending && !infer
             && declared_effects.is_none() && *self.peek() == Tok::LBrace;
-        let body = self.parse_callable_body(arrow_type, colon_type, return_first,
+        self.in_extension = params.first().is_some_and(|p| p.name == crate::extension_methods::RECEIVER);
+        let parsed = self.parse_callable_body(arrow_type, colon_type, return_first,
             if infer { Type::Int } else { ret });
+        self.in_extension = false;
         self.named_stage_allowed = previous_stage;
         self.in_generator = false;
         self.in_suspending = false;
-        let body = body?;
+        let body = parsed?;
         if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
             (clause, body_start, self.return_clause_sites.as_mut()) {
             if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
@@ -3801,12 +3847,15 @@ impl Parser {
                 // for this restricted EH slice.
                 "$catch_ignored".to_owned()
             } else {
-                let (ty, ty_pos) = self.ident("the caught Error type")?;
-                if ty != "Error" {
+                let (ty, ty_pos) = self.ident("the caught Error type or a catch binding name")?;
+                let binder = if *self.peek() == Tok::RParen && ty != "Error" {
+                    ty // `catch (err)` takes every ordinary error
+                } else if ty != "Error" {
                     return Err(Diagnostic::new(ty_pos, "E_TYPE",
                         "this browser slice catches only the built-in Error"));
-                }
-                let (binder, _) = self.ident("a catch binding name")?;
+                } else {
+                    self.ident("a catch binding name")?.0
+                };
                 self.expect(Tok::RParen, "')' after the catch binding")?;
                 binder
             };
@@ -4217,6 +4266,10 @@ impl Parser {
     /// Braces, explicit begin/end and return-first bare statement/end use
     /// ordinary statement semantics. Preserve legacy arrow-type comma/end
     /// tail-expression behavior as a distinct, compatible body family.
+    fn self_value(&self) -> ExprKind {
+        if self.in_extension { ExprKind::Var(crate::extension_methods::RECEIVER.into()) } else { ExprKind::SelfRef }
+    }
+
     fn parse_callable_body(
         &mut self, arrow_type: bool, colon_type: bool,
         return_first: bool, ret: Type,
@@ -4939,6 +4992,9 @@ impl Parser {
             }
             Some("set") if self.word_at(1) == Some("self") && *self.peek_at(2) == Tok::Dot =>
                 self.parse_field_set(),
+            // `set shelf.label <- t;`: a field of a named local.
+            Some("set") if matches!(self.peek_at(1), Tok::Ident(_)) && *self.peek_at(2) == Tok::Dot =>
+                self.parse_field_set(),
             // Plain `<-` and '=' keep the ordinary checked assignment arms below
             // (move origins, self-move denial, index lineage).
             Some("set") if self.explicit_scalar_set_at(0)
@@ -4970,13 +5026,9 @@ impl Parser {
                 let (name, _) = self.ident("a local variable name")?;
                 self.expect(Tok::LeftArrow, "'<-'")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
-                // Preserve the established literal path; nonliteral arrows
-                // carry the existing typed binding-transfer gate into the
-                // checker. It only admits intrinsic int/bool results, not
-                // aggregate or affine ownership transfer.
+                Self::reject_self_set(&name, &value, pos)?;
+                // Preserve the established literal path. The checker decides
+                // from the type whether any other arrow copies, lends or moves.
                 let value = if matches!(&value.kind, ExprKind::Int(Some(_))) {
                     value
                 } else {
@@ -5028,9 +5080,7 @@ impl Parser {
                 let (name, _) = self.ident("an existing local binding")?;
                 self.expect(Tok::LeftArrow, "'<-' after set target")?;
                 let value = self.parse_expr()?;
-                if matches!(&value.kind, ExprKind::Var(source) if source == &name) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
-                }
+                Self::reject_self_set(&name, &value, pos)?;
                 let value = Expr { pos: value.pos, kind: ExprKind::Ownership(
                     OwnershipOp::BindingTransfer, false, Box::new(value)) };
                 self.terminator()?;
@@ -5147,12 +5197,12 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task")
+            Some("do") if self.word_at(1) == Some("task")
                 && self.word_at(2) == Some("with") && *self.peek_at(3) == Tok::LBrace
                 && *self.peek_at(4) == Tok::RBrace => {
                 // Empty options evaluate nothing and preserve existing scope policy.
                 for _ in 0..5 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -5160,11 +5210,11 @@ impl Parser {
                 Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
                     "detached task scheduling options require typed admission and runtime lowering"))
             }
-            // `do task { }` is a detached atto.task.v1 task inside a susp callable.
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
+            // `do task { }` is a detached atto.task.v1 task.
+            Some("do") if self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
                 self.advance();
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -5324,7 +5374,13 @@ impl Parser {
                         let at = self.toks[self.i + 1].pos;
                         self.advance(); // lhs
                         for _ in 0..count { self.advance(); }
-                        let value = self.parse_expr()?;
+                        let mut value = self.parse_expr()?;
+                        if op == BinOp::BitXor {
+                            // `^^=` stays integer-only: require an int operand
+                            // rather than selecting Boolean `^^` by type.
+                            let at = value.pos;
+                            value = Expr { kind: ExprKind::Ascribe(Box::new(value), Type::Int, false), pos: at };
+                        }
                         self.terminator()?;
                         return Ok(Stmt::Assign {
                             name: name.clone(),
@@ -5346,6 +5402,10 @@ impl Parser {
                     self.terminator()?;
                     return Ok(binding);
                 }
+                let receiver = |e: &Expr| matches!(&e.kind, ExprKind::Var(name) if name == crate::extension_methods::RECEIVER);
+                if receiver(&e) && matches!(self.peek(), Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) {
+                    return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET", "'self' cannot be given a new value"));
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Other field and index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -5366,7 +5426,7 @@ impl Parser {
                         }),
                         // 'self' and a guard's binder name one place, so reading it
                         // twice evaluates nothing twice.
-                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) =>
+                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) || receiver(&target) =>
                             Ok(Stmt::FieldAssign {
                                 target: (*target).clone(),
                                 field: field.clone(),
@@ -5376,8 +5436,18 @@ impl Parser {
                                     }), Box::new(value)),
                                     pos: at,
                                 },
+                                arrow: false,
                                 pos,
                             }),
+                        ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Var(_)) && reads_twice(&index) => {
+                            let old = Expr { kind: ExprKind::Index(base.clone(), index.clone()), pos };
+                            let sum = Expr { kind: ExprKind::Binary(BinOp::Add, Box::new(old), Box::new(value)), pos: at };
+                            Ok(Stmt::Expr(Expr {
+                                kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, sum]), pos,
+                            }))
+                        }
+                        ExprKind::Index(..) => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
+                            "'+=' on an element needs a named array and an index without calls; put the index in a local first")),
                         _ => Err(Diagnostic::new(at, "E_ASSIGN_TARGET",
                             "compound '+=' currently requires a mutable local variable or a field of 'self'")),
                     };
@@ -5404,12 +5474,20 @@ impl Parser {
                                 target: *target,
                                 field,
                                 value,
+                                arrow: false,
                                 pos,
                             })
                         }
                         ExprKind::Index(base, _) if crate::bounded_sequence_guest::is_local(previous, &base) => {
                             Err(Diagnostic::new(at, "E_IMMUTABLE",
                                 "persistent sequence elements cannot be assigned; construct a new value"))
+                        }
+                        ExprKind::Index(base, index) => {
+                            let value = value_of(self)?;
+                            Ok(Stmt::Expr(Expr {
+                                kind: ExprKind::MethodCall(base, crate::scalar_array::STORE.into(), vec![*index, value]),
+                                pos,
+                            }))
                         }
                         _ => Err(Diagnostic::new(
                             at,
@@ -5555,7 +5633,7 @@ impl Parser {
 
     fn pure_state_value(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
             ExprKind::Var(name) => name != "s",
             ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
                 || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),
@@ -5907,6 +5985,18 @@ impl Parser {
             matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
     }
 
+    /// `set a <- a;`, also with `take!` or `borrow!`, never does anything useful.
+    fn reject_self_set(name: &str, value: &Expr, pos: Pos) -> R<()> {
+        let source = match &value.kind {
+            ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Borrow, _, inner) => &inner.kind,
+            other => other,
+        };
+        if matches!(source, ExprKind::Var(source) if source == name) {
+            return Err(Diagnostic::new(pos, "E_OWNERSHIP", "cannot move a binding into itself"));
+        }
+        Ok(())
+    }
+
     /// The operator of a `set`: none for `<-` and `=`.
     fn parse_set_operator(&mut self) -> R<Option<BinOp>> {
         Ok(if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
@@ -5919,7 +6009,7 @@ impl Parser {
                 Tok::Star => BinOp::Mul,
                 Tok::Slash => BinOp::Div,
                 _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
-                    "explicit set requires a local or a field of 'self' and ++, --, <-, =, +=, -=, *= or /=")),
+                    "explicit set requires a local, or a field of 'self' or of a local, and ++, --, <-, =, +=, -=, *= or /=")),
             };
             if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
                 return Err(self.expected("a contiguous compound assignment operator"));
@@ -5930,16 +6020,22 @@ impl Parser {
         })
     }
 
-    /// `set self.field <- value;`, the same checked write as `self.field = value;`.
-    /// `self` names one place, so a compound form may read it again.
+    /// `set self.field <- value;`, the same checked write as `self.field = value;`,
+    /// and the same for a field of a named local. Either names one place, so a
+    /// compound form may read it again.
     fn parse_field_set(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("set")?;
-        self.advance(); // self
+        let owner = if self.eat_word("self") { ExprKind::SelfRef } else {
+            let (name, _) = self.ident("a local variable name")?;
+            // A state guard's binder names the protected state, as it does in a read.
+            if self.state_binder.as_ref() == Some(&name) { ExprKind::SelfRef } else { ExprKind::Var(name) }
+        };
         self.expect(Tok::Dot, "'.'")?;
         let (field, _) = self.ident("a field name")?;
-        let target = Expr { kind: ExprKind::SelfRef, pos };
+        let target = Expr { kind: owner, pos };
         let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
+        let arrow = *self.peek() == Tok::LeftArrow;
         let (op, value) = if self.eat(&Tok::PlusPlus) {
             (Some(BinOp::Add), one)
         } else if self.eat(&Tok::MinusMinus) {
@@ -5960,7 +6056,15 @@ impl Parser {
                 Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at }
             }
         };
-        Ok(Stmt::FieldAssign { target, field, value, pos })
+        Ok(Stmt::FieldAssign { target, field, value, arrow, pos })
+    }
+
+    /// A task body may wait, also when the callable that starts it may not.
+    fn parse_task_body(&mut self) -> R<Vec<Stmt>> {
+        let outer = std::mem::replace(&mut self.in_suspending, true);
+        let body = self.parse_block();
+        self.in_suspending = outer;
+        body
     }
 
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
@@ -6302,6 +6406,9 @@ impl Parser {
                 false
             } else if self.eat_word("do") {
                 true
+            } else if invert {
+                // Bare 'then' only migrates old 'if' statements; 'unless' and 'ifnot' never had it.
+                return Err(self.expected("'do' or '{' after the condition"));
             } else {
                 self.expect_word("then")?; // migration statement form
                 false
@@ -6348,9 +6455,10 @@ impl Parser {
         }
         // Braces are self-delimiting. The migration spelling `} fi` is
         // accepted only if the nearest enclosing keyword arm does not own fi.
+        // 'unless' and 'ifnot' have no migration spelling.
         if braced {
             // Two adjacent 'fi' tokens explicitly close inner and outer ifs.
-            if self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
+            if !invert && self.is_word("fi") && (!self.keyword_if_arm || self.word_at(1) == Some("fi")) {
                 self.advance();
             }
         } else if !self.eat_word("fi") {
@@ -6743,7 +6851,7 @@ impl Parser {
                     Add | Sub | Mul if a == b && matches!(a, Type::Int | Type::Float) => Some(a),
                     Add if a == Type::Str && b == Type::Str => Some(Type::Str),
                     Eq | Ne | Lt | Le | Gt | Ge if a == b => Some(Type::Bool),
-                    And | Or if a == Type::Bool && b == Type::Bool => Some(Type::Bool),
+                    And | Or | Xor | BitXor if a == Type::Bool && b == Type::Bool => Some(Type::Bool),
                     BitAnd | BitOr | BitXor | Shl | LShr | AShr if a == Type::Int && b == Type::Int => Some(Type::Int),
                     _ => None,
                 }
@@ -7937,6 +8045,76 @@ impl Parser {
         }
     }
 
+    /// `new Array<int>()`, after the word `Array`.
+    fn parse_new_array(&mut self, class_pos: Pos, pos: Pos) -> R<Expr> {
+        let (array, next) = crate::collection_layout_type::parse(&self.toks, self.i - 1)?;
+        self.i = next;
+        let plain = array.layout == crate::collection_layout_plan::Storage::Aos;
+        let Some((class, bit)) = crate::scalar_array::class_of(&array.element).filter(|_| plain) else {
+            return Err(Diagnostic::new(class_pos, "E_UNSUPPORTED", format!(
+                "'new Array<{}>' is not supported yet; elements can be int, float, bool or string", array.element)));
+        };
+        if *self.peek() != Tok::LParen { return Err(self.expected("'(' after the array type")); }
+        let args = self.parse_args()?;
+        if let Some(arg) = args.first() {
+            return Err(Diagnostic::new(arg.pos, "E_ARITY", "a new array is empty and takes no arguments; use add, or a literal such as [1, 2]"));
+        }
+        self.scalar_arrays |= bit;
+        Ok(Expr { kind: ExprKind::New(class.into(), args), pos })
+    }
+
+    /// The element loops of spec chapter 27 that start with a binding:
+    /// `for x of a`, `for (let x in a)`, `for (int x : a)`, `for (val x: int of a)`.
+    /// Returns `None`, with nothing read, for a counting loop.
+    fn parse_for_each(&mut self, paren: bool, pos: Pos) -> R<Option<Stmt>> {
+        let start = self.i;
+        let word = self.word_at(0).unwrap_or_default().to_owned();
+        let kind = match word.as_str() {
+            "let" => Some(BindKind::Let),
+            "val" => Some(BindKind::Val),
+            "const" => Some(BindKind::Const),
+            _ => None,
+        };
+        if kind.is_some() { self.advance(); }
+        let at = self.pos();
+        let mut ty = None;
+        if self.is_type_word(0) && (matches!(self.peek_at(1), Tok::Ident(n) if n != "in" && n != "of") || *self.peek_at(1) == Tok::Lt) {
+            match self.parse_type() {
+                Ok(t) => ty = Some(t),
+                Err(_) => { self.i = start; return Ok(None); }
+            }
+        }
+        let Tok::Ident(name) = self.peek().clone() else { self.i = start; return Ok(None) };
+        self.advance();
+        if kind.is_some() && ty.is_none() && *self.peek() == Tok::Colon {
+            self.advance();
+            match self.parse_type() {
+                Ok(t) => ty = Some(t),
+                Err(_) => { self.i = start; return Ok(None); }
+            }
+        }
+        let colon = *self.peek() == Tok::Colon && ty.is_some() && paren;
+        if !(colon || matches!(self.word_at(0), Some("in" | "of"))) { self.i = start; return Ok(None); }
+        self.advance();
+        if kind == Some(BindKind::Const) {
+            return Err(Diagnostic::new(at, "E_CONST", "const cannot bind the elements of a loop; write val or no word"));
+        }
+        if is_reserved(&name) {
+            return Err(Diagnostic::new(at, "E_RESERVED", format!("'{name}' is a reserved word")));
+        }
+        let source = self.parse_expr()?;
+        if paren { self.expect(Tok::RParen, "')'")?; }
+        let mut body = self.parse_loop_body()?;
+        if kind.is_none() && ty.is_none() { return Ok(Some(Stmt::ForIn { name, source, body, pos })); }
+        // Source cannot spell this name. The declared binding takes its value.
+        let element = format!("\0each_{name}");
+        body.insert(0, Stmt::Bind {
+            kind: kind.unwrap_or(BindKind::Val), name, ty,
+            init: Expr { kind: ExprKind::Var(element.clone()), pos: at }, pos: at,
+        });
+        Ok(Some(Stmt::ForIn { name: element, source, body, pos }))
+    }
+
     fn parse_for(&mut self) -> R<Stmt> {
         let pos = self.pos();
         self.expect_word("for")?;
@@ -7948,9 +8126,7 @@ impl Parser {
             return Ok(Stmt::ForIn { name, source, body, pos });
         }
         let paren = self.eat(&Tok::LParen);
-        if matches!(self.word_at(0), Some("const" | "let")) && self.word_at(2) == Some("of") {
-            return Err(unsupported(self.pos(), "'for ... of' loops"));
-        }
+        if let Some(each) = self.parse_for_each(paren, pos)? { return Ok(each); }
         let init = if *self.peek() == Tok::Semi {
             None
         } else if matches!(self.word_at(0), Some("val" | "const" | "let")) {
@@ -8157,6 +8333,7 @@ impl Parser {
             if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
                 return Err(unsupported(self.pos(), "named arguments"));
             }
+            self.refuse_mut_argument()?;
             let start = self.i;
             let arg = self.parse_expr()?;
             let mut groups = 0usize;
@@ -8220,7 +8397,7 @@ impl Parser {
             }
         }
         let kind = if callable_value {
-            let kind = if receiver == "self" { ExprKind::SelfRef } else { ExprKind::Var(receiver) };
+            let kind = if receiver == "self" { self.self_value() } else { ExprKind::Var(receiver) };
             ExprKind::MethodCall(Box::new(Expr { kind, pos }), marker, args)
         } else {
             ExprKind::Call(receiver, args)
@@ -8273,6 +8450,8 @@ impl Parser {
         Some(e)
         })();
         self.signed_alternative_budget = p.signed_alternative_budget;
+        self.scalar_arrays |= p.scalar_arrays;
+        self.has_array_literal |= p.has_array_literal;
         result
     }
 
@@ -8717,18 +8896,25 @@ impl Parser {
     fn parse_bitwise_xor(&mut self) -> R<Expr> {
         let mut left = self.parse_bitwise_and()?;
         let mut links = 0;
-        while *self.peek() == Tok::Caret {
+        // `^^` (int or bool, by type) and `xor` (bool) share one precedence, so
+        // the parse never depends on operand types.
+        while *self.peek() == Tok::Caret || self.is_word("xor") {
             let pos = self.pos();
-            if *self.peek_at(1) != Tok::Caret || !self.joined_at(0) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "single infix caret is invalid; use adjacent ^^ for integer XOR"));
-            }
-            self.advance();
+            let op = if self.is_word("xor") {
+                BinOp::Xor
+            } else {
+                if *self.peek_at(1) != Tok::Caret || !self.joined_at(0) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "single infix caret is invalid; use adjacent ^^ for XOR"));
+                }
+                self.advance();
+                BinOp::BitXor
+            };
             self.advance();
             self.grow(1)?;
             links += 1;
             let right = self.parse_bitwise_and()?;
-            left = Expr { kind: ExprKind::Binary(BinOp::BitXor, Box::new(left), Box::new(right)), pos };
+            left = Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right)), pos };
         }
         self.height -= links;
         Ok(left)
@@ -9017,7 +9203,7 @@ impl Parser {
                 && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
                 // Exactly empty options: no request, no expression or new authority.
                 for _ in 0..4 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
@@ -9026,7 +9212,7 @@ impl Parser {
             }
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             // Ownership is a prefix unary expression, like trap. Its operand
@@ -9086,25 +9272,19 @@ impl Parser {
                     "lt! a / lifetime! a binds a lifetime, not an expression; lifetime generic lowering is unavailable in this browser subset"));
             }
             Tok::Ident(s) if s == "trap!" => {
-                // Canonical trap! is a typed Result<T,E> boundary. Existing
-                // legacy trap returns Option<T> on ordinary throw; routing
-                // canonical source through it would silently erase Error
-                // identity and violate the language's Result contract.
-                return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
-                    "trap! requires checked Result<T,Error> and guest unwind; legacy trap Option<T> is not equivalent"));
+                self.advance();
+                let inner = self.parse_unary()?;
+                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
             }
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
-                // Canonical trap! / trap!? must not fall through to legacy
-                // Option-valued trap applied to a logical-not expression.
-                // Keep the bare compatibility spelling unchanged until the
-                // nominal Error Result representation and EH lowering are ready.
+                // trap!? must not become a bare trap of a logical-not expression.
                 if *self.peek() == Tok::Bang
                     && self.pos().line == pos.line
                     && self.pos().col == pos.col + 4
                 {
-                    return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
-                        "canonical trap! and trap!? require verified Result/Error lowering; legacy bare trap is a separate Option-valued profile"));
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "trap!? is not supported by the browser compiler yet; trap! turns a missing value into Err"));
                 }
                 let inner = self.parse_unary()?;
                 return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
@@ -9267,6 +9447,14 @@ impl Parser {
         Ok(args)
     }
 
+    /// `mut` marks a parameter. A call lends with `borrow!`, and the parameter
+    /// decides whether that is a read or a write loan.
+    fn refuse_mut_argument(&self) -> R<()> {
+        if !self.is_word("mut") { return Ok(()); }
+        Err(Diagnostic::new(self.pos(), "E_CALLSITE_MUT_REQUIRES_BORROW",
+            "use borrow! at the call site and mut on the parameter"))
+    }
+
     fn parse_args(&mut self) -> R<Vec<Expr>> {
         if self.struct_target { return self.struct_args(); }
         self.expect(Tok::LParen, "'('")?;
@@ -9319,6 +9507,7 @@ impl Parser {
                     self.advance();
                     args.push(Expr { kind: ExprKind::Var("$atto_slot".into()), pos });
                 } else {
+                    self.refuse_mut_argument()?;
                     args.push(self.parse_expr()?);
                 }
                 if args.len() > MAX_PARAMS {
@@ -9489,6 +9678,13 @@ impl Parser {
                         return Err(unsupported(dot, "stdio members other than print, println and log"));
                     }
                     self.advance();
+                    if matches!(&e.kind, ExprKind::Var(base) if base == "Array")
+                        && self.is_word("of") && *self.peek_at(1) == Tok::LParen {
+                        self.advance();
+                        self.has_array_literal = true;
+                        e = Expr { kind: ExprKind::Array(self.parse_args()?), pos: e.pos };
+                        continue;
+                    }
                     let member = match self.peek().clone() {
                         // Qualified construction is contextual: keep the normal
                         // method-call AST; the checker resolves the nominal owner.
@@ -9949,6 +10145,7 @@ impl Parser {
             }
             self.expect(Tok::RBracket, "']' after array items")?;
         }
+        self.has_array_literal = true;
         Ok(ExprKind::Array(items))
     }
 
@@ -10174,7 +10371,7 @@ impl Parser {
                             "state fields are sealed; use a critical state lease"));
                     }
                     self.advance();
-                    ExprKind::SelfRef
+                    self.self_value()
                 }
                 name if self.state_method && Self::is_state_intrinsic(name) => self.parse_state_critical_read()?,
                 _ if self.struct_value_bindings.is_some() &&
@@ -10204,7 +10401,10 @@ impl Parser {
                 }
                 "new" => {
                     self.advance();
-                    let (class, _) = self.ident("a class name after 'new'")?;
+                    let (class, class_pos) = self.ident("a class name after 'new'")?;
+                    if class == "Array" && *self.peek() == Tok::Lt {
+                        return self.parse_new_array(class_pos, pos);
+                    }
                     if *self.peek() == Tok::Lt {
                         return Err(unsupported(self.pos(), "generic class instantiation"));
                     }
@@ -10382,31 +10582,16 @@ fn describe(t: &Tok) -> String {
 }
 
 #[cfg(test)]
-mod canonical_trap_bang_result_guard_tests {
+mod trap_tests {
     use super::*;
     use crate::lexer::lex;
 
     #[test]
-    fn canonical_trap_bang_never_reuses_legacy_option_ast() {
-        // Source-level parser admission only: this deliberately blocks
-        // unchecked Result semantics before guest Wasm/LLVM emission.
-        for source in [
-            "trap! 7",
-            "trap! Some(7)",
-            "trap! parse_id(\"42\")",
-        ] {
-            let tokens = lex(source).expect("canonical lexer must admit trap! spelling");
-            let mut parser = Parser::new(tokens);
-            let err = parser.parse_unary().expect_err("Result trap! must fail closed");
-            assert_eq!(err.code, "E_TRAP_BANG_RESULT_UNVERIFIED", "{err}");
+    fn both_trap_spellings_take_one_operand() {
+        for source in ["trap! 7", "trap 7", "trap! Some(7)", "trap Some(7)", "trap! parse_id(\"42\")", "trap parse_id(\"42\")"] {
+            let expression = Parser::new(lex(source).unwrap()).parse_unary().expect(source);
+            assert!(matches!(expression.kind, ExprKind::Trap(_)), "{source}");
         }
-    }
-
-    #[test]
-    fn bare_trap_retains_separate_legacy_option_lowering() {
-        let tokens = lex("trap 7").expect("legacy lexical spelling");
-        let expression = Parser::new(tokens).parse_unary().expect("legacy unary trap");
-        assert!(matches!(expression.kind, ExprKind::Trap(_)));
     }
 }
 

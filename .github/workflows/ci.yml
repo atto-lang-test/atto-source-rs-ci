@@ -11,15 +11,16 @@ permissions:
   actions: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: ci-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f9980029fe59bc033af6a63bae41fa0cfd5dea35
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@d5a672ad07dace3bb522dc571c2a9870e612a4d9
     with:
-      tool_revision: 'f9980029fe59bc033af6a63bae41fa0cfd5dea35'
+      tool_revision: 'd5a672ad07dace3bb522dc571c2a9870e612a4d9'
       require_lock: true
+      compare_base: true
       profile_backend: 'rs'
   real-compiler:
     runs-on: ubuntu-24.04
@@ -77,6 +78,10 @@ jobs:
         env:
           ATTOC: target/release/attoc
         run: node tests/testing-scalar-atto-guest.mjs
+      - name: Run extension method guests and fail-closed checks
+        env:
+          ATTOC: target/release/attoc
+        run: node tests/extension_methods_guest.mjs
       - name: Verify pinned library sources and run Wasm library guests
         run: |
           node tests/atto_libraries.mjs target/release/attoc
@@ -156,6 +161,10 @@ jobs:
         run: |
           cargo rustc --locked --release --lib --target wasm32-unknown-unknown --crate-type cdylib -- -C link-arg=--max-memory=67108864
           sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Run extension import guests through native and wasm32 linkers
+        run: node tests/extension_imports_guest.mjs target/release/attoc target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Run extension methods on imported classes
+        run: node tests/extension_package_guest.mjs target/release/attoc
       - name: Execute callable sequences with native and wasm32 compilers
         env:
           ATTOC: target/release/attoc

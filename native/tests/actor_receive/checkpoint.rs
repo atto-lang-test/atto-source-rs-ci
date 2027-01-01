@@ -81,6 +81,7 @@ fn scalar_schema(name: &str, names: Vec<String>) -> ActorStateSchema {
         visibility: FieldVisibility::Private,
         mode: FieldMode::ActorState,
         binding: FieldBinding::ActorState,
+        implicit_binding: false,
         referent_mutable: false,
         init: None,
     });
@@ -92,7 +93,6 @@ fn scalar_schema(name: &str, names: Vec<String>) -> ActorStateSchema {
         persistence_hooks: vec![],
         receives: None,
         sends: None,
-        sealed: true,
         receive: None,
         methods: vec![],
         fields: fields.collect(),

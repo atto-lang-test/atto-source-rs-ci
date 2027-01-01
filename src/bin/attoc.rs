@@ -108,6 +108,19 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
+/// The file to show for an error: the one the linker found, written like the
+/// entry file was on the command line, or else the entry file.
+fn error_place(entry: &str, d: &atto_compiler::Diagnostic) -> String {
+    let Some(file) = d.file.as_deref() else { return entry.to_owned() };
+    if file.starts_with('@') { return file.to_owned(); }
+    let Ok(found) = source_root(Path::new(entry)) else { return file.to_owned() };
+    if Path::new(file) == found.logical { return entry.to_owned(); }
+    match found.logical.to_str().and_then(|logical| entry.strip_suffix(logical)) {
+        Some(root) => format!("{root}{file}"),
+        None => found.root.join(file).display().to_string(),
+    }
+}
+
 /// The directory a source's unit key is relative to, when the key is a suffix
 /// of where the source really is.
 fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -119,10 +132,16 @@ fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Read one imported file. Only canonical paths inside the project root are
 /// admitted, and never more than the compiler's own source byte cap.
 fn read_import(root: &Path, path: &Path) -> std::io::Result<String> {
+    let denied = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
+    atto_compiler::project_root_import::require_exact_spelling(root, path)?;
     let resolved = root.join(path).canonicalize()?;
-    if !resolved.starts_with(root) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-            "import resolves outside project root"));
+    let inside = resolved.strip_prefix(root)
+        .map_err(|_| denied("import resolves outside project root".into()))?;
+    // The spelled path and the file it really names must both stay in this package.
+    for place in [path, inside] {
+        if let Some(package) = atto_compiler::project_root_import::nested_package(root, place) {
+            return Err(denied(format!("import enters the nested package '{}'", package.display())));
+        }
     }
     // Read at most SOURCE_CAP+1 bytes: importing a huge
     // dependency must never allocate its entire contents
@@ -147,7 +166,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --emit-header=atto|--emit-header=c|--emit-abi|--emit-interface [--unit LAYER/NAME] <input.atto>");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
@@ -356,6 +375,25 @@ fn interface_command(raw: &[String]) -> ExitCode {
         }
         Err(d) => { eprintln!("{input}:{d}"); ExitCode::from(1) }
     }
+}
+
+/// Write the namespaces a package exports, for `atto-index update
+/// --package-scopes`. The digest names the exact manifest bytes that were read.
+#[cfg(not(target_arch = "wasm32"))]
+fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
+    use atto_compiler::package_resolver::{parse_package_manifest, MAX_MANIFEST};
+    use std::io::Write;
+    let mut source = String::new();
+    std::fs::File::open(manifest).and_then(|f| f.take(MAX_MANIFEST as u64 + 1).read_to_string(&mut source))
+        .map_err(|e| format!("{manifest}: {e}"))?;
+    let package = parse_package_manifest(&source).map_err(|d| format!("{manifest}: {}", d.render()))?;
+    let mut text = format!("atto-index-scopes-v1\t{}\t{}\n",
+        atto_compiler::sha256::hex_digest(source.as_bytes()), package.identity());
+    for (namespace, entry) in package.namespace_entries() {
+        text.push_str(&format!("{namespace}\t{entry}\n"));
+    }
+    std::fs::File::create_new(output).and_then(|mut f| { f.write_all(text.as_bytes())?; f.sync_all() })
+        .map_err(|e| format!("{output}: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -618,6 +656,14 @@ fn main() -> ExitCode {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s == "--index-scopes") {
+        let [_, manifest, output] = raw.as_slice() else { return usage(); };
+        return match index_scopes(manifest, output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => { eprintln!("{reason}"); ExitCode::from(2) }
+        };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if raw.first().is_some_and(|s| s=="--index-facts") {
         use std::io::Write;
         if raw.len()!=3 || !raw[1].ends_with(".atto") { return usage(); }
@@ -856,7 +902,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {
@@ -1017,7 +1063,18 @@ fn main() -> ExitCode {
                 Ok(found) => {
                     no_manifest_root = !found.manifest;
                     let (root, name) = (found.root, found.logical);
-                    if let Some(result) = closed_regex(&source) { result }
+                    // Without a manifest there is no package root to start from.
+                    let no_root = || "an import that starts with '+' needs a package root: no .atto.pkg.toml was found in or above this folder";
+                    let rooted = |text: &str| if no_manifest_root { atto_compiler::project_root_import::first(text) } else { None };
+                    let read_import = |root: &Path, path: &Path| {
+                        let text = read_import(root, path)?;
+                        if rooted(&text).is_some() {
+                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, no_root()));
+                        }
+                        Ok::<_, std::io::Error>(text)
+                    };
+                    if let Some(pos) = rooted(&source) { Err(atto_compiler::Diagnostic::new(pos, "E_IMPORT_PATH", no_root())) }
+                    else if let Some(result) = closed_regex(&source) { result }
                     else if closed { atto_compiler::compile_with_path(&source, name.as_path()) }
                     else if check_only && index_path.is_some() && !dependency_evidence {
                         // Nothing is emitted here, so the facts may describe one
@@ -1254,7 +1311,7 @@ fn main() -> ExitCode {
             write_manifest()
         }
         Err(d) => {
-            eprintln!("{label}: {d}");
+            eprintln!("{}: {d}", error_place(&label, &d));
             // Only where a manifest would help: an import leaving the file's
             // directory, or a namespace that needs folders above the file.
             let root_bound = (d.code == "E_IMPORT_PATH" && d.message.contains("escapes project root"))

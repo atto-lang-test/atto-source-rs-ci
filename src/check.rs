@@ -28,6 +28,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
 mod loan_liveness;
 mod fresh_returns;
 mod receives;
+mod scalar_arrays;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
 pub mod lambda_types;
@@ -293,6 +294,14 @@ pub enum TExpr {
     LayoutCell { obj: Box<TE>, index: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
     /// Bounded source-compiled Array allocation in guest linear memory.
     CollectionAlloc(u32),
+    /// Element of a `scalar_array` object, both in locals. Traps when the index
+    /// is outside the array. With `store`, writes the element instead.
+    ArrayCell { array: u32, index: u32, store: Option<Box<TE>> },
+    /// Address of `cells` new cells that start with the elements of `from`, a
+    /// `scalar_array` object in a local. `tmp` is an i32 scratch local. With
+    /// `grow`, `from` gives up its own cells, which stay in place when nothing
+    /// was allocated after them.
+    ArrayStorage { from: u32, cells: Box<TE>, tmp: u32, grow: bool },
     /// ordinary class field read
     FieldGet {
         obj: Box<TE>,
@@ -1809,6 +1818,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>,
     queries: Option<crate::bounded_set_guest::GeneratedQueries>) -> R<TProgram> {
+    let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
+    let p = &*installed;
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -2027,7 +2038,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
-                returns_new: fresh_returns::returns_new(m),
+                // Every array that leaves a function has one name, see `scalar_arrays`.
+                returns_new: fresh_returns::returns_new(m) || matches!(res(m.ret)?,
+                    Type::Class(i) if crate::scalar_array::element(&p.classes[i as usize].name).is_some()),
             });
         }
         Ok(out)
@@ -2117,8 +2130,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     for (ci, c) in p.classes.iter().enumerate() {
         // An argument or result must not be able to refer to the object while
         // the method changes it. Field writes are limited where they are checked.
+        // An array holds only values, so it cannot refer to the object either.
         let detached = |ty: Type| -> R<bool> {
-            Ok(matches!(res(ty)?, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+            Ok(match res(ty)? {
+                Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) => true,
+                Type::Class(i) => crate::scalar_array::element(&p.classes[i as usize].name).is_some(),
+                _ => false,
+            })
         };
         for method in c.methods.iter().filter(|method| method.mutable_receiver) {
             let mut admitted = !c.state_container && !method.is_static
@@ -2126,7 +2144,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             for param in &method.params { admitted &= detached(param.ty)?; }
             if !admitted {
                 return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
-                    "a method that changes its object can take and return only int, bool, float, string and enum values so far"));
+                    "a method that changes its object can take and return only int, bool, float, string and enum values and arrays so far"));
             }
         }
         // A caller can construct or rewrite the public AST without the parser.
@@ -2572,6 +2590,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             (info.shallow_copy_idx, crate::copy_graph_v1::CopyMode::Shallow, "copy"),
         ] {
             let Some(copy_idx) = copy_idx else { continue; };
+            if scalar_arrays::is_array(&g, me).is_some() {
+                funcs[copy_idx as usize] = Some(scalar_arrays::copier(&c.name, method_name, me));
+                continue;
+            }
             authenticate_flat_copy_aot(&g.classes, ci as u32, c.pos, mode)?;
             let source = TE { e: TExpr::Local(0), ty: me };
             let cloned = TE { e: TExpr::Local(1), ty: me };
@@ -2598,6 +2620,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             funcs[copy_idx as usize] = Some(generated);
         }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
+            if scalar_arrays::is_array(&g, me).is_some() {
+                funcs[mi.idx as usize] = Some(scalar_arrays::method(&c.name, me, mi));
+                continue;
+            }
             let owner = Owner::Class {
                 c: ci as u32,
                 ctor: false,
@@ -3161,7 +3187,7 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_)
         | TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::PrintStr { .. }
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
-        | TExpr::CollectionAlloc(_)
+        | TExpr::CollectionAlloc(_) | TExpr::ArrayCell { store: None, .. }
         | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
         | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
         | TExpr::ErrorSameIdentity(_, _) => EscapeEffects::default(),
@@ -3172,6 +3198,7 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::CollectionLoad { array: v, .. }
         | TExpr::LayoutCell { obj: v, store: None, .. }
+        | TExpr::ArrayCell { store: Some(v), .. } | TExpr::ArrayStorage { cells: v, .. }
         | TExpr::StateFieldRead { obj: v, .. }
         | TExpr::PrintObj { obj: v, .. } | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
@@ -3384,6 +3411,8 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
 /// Actors are isolated from sibling classes, enums and other actors.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
+        // Arrays are part of the language, not a declaration beside the actor.
+        Type::Class(_) if scalar_arrays::is_array(g, t).is_some() => Ok(()),
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
@@ -4250,6 +4279,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
         TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) | TExpr::LayoutCell { .. } |
+        TExpr::ArrayCell { .. } | TExpr::ArrayStorage { .. } |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
@@ -4343,6 +4373,8 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::CollectionLoad { array, .. } => any_in(array, f),
         TExpr::LayoutCell { obj, store, .. } => any_in(obj, f) || store.as_ref().is_some_and(|v| any_in(v, f)),
+        TExpr::ArrayCell { store, .. } => store.as_ref().is_some_and(|v| any_in(v, f)),
+        TExpr::ArrayStorage { cells, .. } => any_in(cells, f),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
@@ -5211,7 +5243,11 @@ impl<'a> FnCx<'a> {
                 } else {
                     None
                 };
-                let permissions = BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_)));
+                let permissions = match kind {
+                    // `val` is `const mut`: a fixed name, and contents that may change.
+                    BindKind::Val if scalar_arrays::is_array(self.g, v.ty).is_some() => BindingPermissions::receiver(true),
+                    _ => BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_))),
+                };
                 let slot = self.declare_local(name, v.ty, permissions, *pos, true)?;
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
@@ -5276,7 +5312,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || fresh_alias || self.moved_fresh_root(&v) ||
+                if fresh_copy || fresh_alias || self.moved_fresh_root(&v) || self.fresh_array(&v) ||
                     (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5352,7 +5388,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !matches!(value.kind, ExprKind::New(..)) && !self.moved_fresh_root(&v) {
+                if !matches!(value.kind, ExprKind::New(..)) && !self.moved_fresh_root(&v) && !self.fresh_array(&v) {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // Canonically the operand reads come first, then the write.
@@ -5548,10 +5584,15 @@ impl<'a> FnCx<'a> {
                     "yield and yield* require a compiled generator continuation"));
             }
             Stmt::ForIn { name, source, body, pos } => {
-                let gen = self.consume(source)?;
+                let lent = self.lent_array(source)?;
+                let named = lent.is_some();
+                let gen = match lent { Some(array) => array, None => self.consume(source)? };
+                if let Some(element) = scalar_arrays::is_array(self.g, gen.ty) {
+                    return self.array_loop(name, source, (gen, element, named), body, *pos);
+                }
                 if gen.ty != Type::GeneratorInt {
                     return Err(type_err(source.pos,
-                        format!("for-in expects Generator<int>, found {}", self.tn(gen.ty))));
+                        format!("for-in expects an array or Generator<int>, found {}", self.tn(gen.ty))));
                 }
                 if !generator_forin_safe_body(body) {
                     return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
@@ -6686,6 +6727,7 @@ impl<'a> FnCx<'a> {
     /// Construct an ADT only where the full expected type is unambiguous.
     /// Neither Null nor a bare payload implicitly converts to an ADT.
     fn consume_expected(&mut self, e: &Expr, want: Type) -> R<TE> {
+        if let ExprKind::Array(items) = &e.kind { return self.array_literal(items, Some(want), e.pos); }
         let (variant, argument): (&str, Option<&Expr>) = match &e.kind {
             ExprKind::Call(name, args) if crate::prelude::core_constructor(name) && name != "None" => {
                 if args.len() != 1 {
@@ -7216,6 +7258,7 @@ impl<'a> FnCx<'a> {
             }
             self.moved.insert(slot, Some(e.pos));
         }
+        self.owned_array(&v, e.pos)?;
         Ok(v)
     }
 
@@ -7998,24 +8041,12 @@ impl<'a> FnCx<'a> {
             },
             ExprKind::MethodCall(base, name, args) => self.method_call(base, name, args, pos)?,
             ExprKind::Array(elements) => {
-                // Diagnose direct unshadowed nominal type names using ordinary
-                // value lookup precedence. No array evaluation or allocation.
-                for element in elements {
-                    if let ExprKind::Var(name) = &element.kind {
-                        if self.lookup(name).is_none() && !self.g.names.contains_key(name)
-                            && (self.g.class(name).is_some() || self.g.enum_(name).is_some()
-                                || self.g.actor(name).is_some()) {
-                            return Err(Diagnostic::new(element.pos, "E_TYPE_NOT_VALUE",
-                                format!("the type name '{name}' is not a value")));
-                        }
-                    }
-                }
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "array literals are parsed but not yet lowered to browser Wasm"));
+                self.array_literal(elements, None, pos)?
             },
-            ExprKind::Index(..) | ExprKind::Slice { .. } =>
+            ExprKind::Index(base, index) => self.array_element(base, std::slice::from_ref(index), pos)?,
+            ExprKind::Slice { .. } =>
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "collection indexing and slicing are parsed but not yet lowered to browser Wasm")),
+                    "collection slicing is parsed but not yet lowered to browser Wasm")),
             ExprKind::Spread(..) =>
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "spread arguments and collection spread are parsed but not yet lowered to browser Wasm")),
@@ -8050,6 +8081,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn new_object(&mut self, class: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if crate::scalar_array::element(class).is_some() { return self.new_array(class, pos); }
         if let Some(me) = self.actor_name() {
             return Err(isolation(pos, me, "sibling class", class));
         }
@@ -8579,6 +8611,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if name == crate::scalar_array::STORE { return self.array_element(base, args, pos); }
         // The sealed named integer operations are not infix operators or
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
         if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod" | "div_trunc") {
@@ -9009,13 +9042,21 @@ impl<'a> FnCx<'a> {
                 "cannot move a method receiver while evaluating its arguments"));
         }
         if m.mutable_receiver {
+            if live_receiver.is_some_and(|slot| self.read_only_params.contains(&slot)) {
+                return Err(receives::read_only_param(pos));
+            }
+            let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
             // A mutable loan of the whole object is exclusive while it lives.
             let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
             let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
+            if lent_to_write {
+                if let Some(tr) = self.trace.as_mut() { tr.unavailable("a method that changes a lent object"); }
+            }
             if (loan.is_some() && !lent_to_write) || live_receiver.is_some_and(|slot|
                 self.loans.values().any(|loan| loan.owner == slot)) {
-                return Err(Diagnostic::new(pos, "E_BORROW",
-                    "mutable class method conflicts with an active receiver loan"));
+                return Err(Diagnostic::new(pos, "E_BORROW", if is_array {
+                    "cannot change this array while it is lent, for example to a loop over it"
+                } else { "mutable class method conflicts with an active receiver loan" }));
             }
             // Inside a method that changes the object, `self` is already the
             // exclusive owner its caller proved.
@@ -9027,8 +9068,9 @@ impl<'a> FnCx<'a> {
                         local.slot == slot && local.permissions.can_write_referent())
             });
             if !exclusive && !lent_to_write {
-                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                    "mutable class method requires a fresh mutable owner without an active loan"));
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
+                    "cannot change this array through this name; declare the array with let or val"
+                } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }
         Ok(TE {
@@ -9500,6 +9542,9 @@ impl<'a> FnCx<'a> {
 
     /// `Name{a=1, b=true}`: the Java reference's object rendering.
     fn print_object(&mut self, v: TE, c: u32, newline: bool, pos: Pos) -> R<TE> {
+        if scalar_arrays::is_array(self.g, v.ty).is_some() {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "printing a whole array is not supported yet; print its elements in a loop"));
+        }
         let class = &self.g.classes[c as usize];
         // Internal scalar products retain real guest-heap field storage but
         // display their documented positional notation, not the compiler's

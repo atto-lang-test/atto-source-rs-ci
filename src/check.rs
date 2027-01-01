@@ -97,6 +97,8 @@ pub enum Builtin {
     Xor,
     IntRem,
     IntMod,
+    /// `Integer.div_trunc` when the operands are not proven safe.
+    IntDiv,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -673,6 +675,7 @@ struct Globals<'a> {
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
+    extension_imports: &'a [crate::extension_methods::Activation],
 }
 
 /// Where the code being checked lives.
@@ -802,6 +805,9 @@ std::thread_local! {
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
+    /// Linked file whose extensions are active here; empty for the entry file.
+    /// `None` for a lifted lambda, whose source file is not recorded.
+    extension_scope: Option<String>,
     ret: Type,
     scopes: Vec<Vec<Local>>,
     locals: Vec<Type>,
@@ -1906,6 +1912,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
+    crate::extension_methods::check_declarations(&p.funcs)?;
+
     // ---- top-level signatures keep indices 0..funcs.len()
     let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
     let mut overloads: OverloadTable = BTreeMap::new();
@@ -2284,6 +2292,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         enums: &p.enums,
         actors,
         type_names: tn,
+        extension_imports: &p.extension_imports,
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
@@ -3086,7 +3095,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
-        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
             | BinOp::Shl | BinOp::LShr | BinOp::AShr),
@@ -3939,6 +3948,9 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.contains(&index);
     cx.nparams = named.len() as u32;
+    if matches!(owner, Owner::TopLevel) {
+        cx.extension_scope = crate::import_link::file_scope(label);
+    }
     cx.suspending = matches!(owner, Owner::TopLevel)
         && g.suspending.contains(&(label.to_string(), named.len()));
     if let Some((mail_name, payload)) = mail {
@@ -4195,7 +4207,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
+                Builtin::And | Builtin::Or | Builtin::Xor
+                | Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -4367,6 +4380,7 @@ impl<'a> FnCx<'a> {
         FnCx {
             g,
             owner,
+            extension_scope: Some(String::new()),
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
@@ -7401,12 +7415,15 @@ impl<'a> FnCx<'a> {
                 }
                 Ok(projected)
             }
-            // receivers that are not names recurse; keep that path thin
-            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            // receivers that are not names recurse; keep that path thin.
+            // An extension's `self` is an ordinary scalar value.
+            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
-            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let recv = self.value(base)?;
                 self.method_on(recv, name, args, e.pos)
             }
@@ -7919,6 +7936,9 @@ impl<'a> FnCx<'a> {
                 checked?
             }
             ExprKind::SelfRef => {
+                if let Some(receiver) = self.lookup(crate::extension_methods::RECEIVER) {
+                    return Ok(TE { e: TExpr::Local(receiver.slot), ty: receiver.ty });
+                }
                 return Err(match self.owner {
                     Owner::Class { is_static: false, .. } | Owner::Actor { .. } => Diagnostic::new(
                         pos,
@@ -8412,6 +8432,8 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 "actor fields are private mailbox-owned state; communicate with send(...)",
             )),
+            t if self.extension(t, name).is_some() => Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                format!("'{name}' is an extension method; call it with ()"))),
             t => Err(type_err(pos, format!("{} has no member '{name}'", self.tn(t)))),
         }
     }
@@ -8503,12 +8525,14 @@ impl<'a> FnCx<'a> {
     }
 
     /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
-    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
-    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A divisor that is proven safe uses the plain Wasm instruction. Any other
+    /// division is checked while it runs and throws DivisionByZeroError or
+    /// ArithmeticOverflowError, which are ordinary errors that guest code can
+    /// catch. The plain instruction would trap instead, so it needs the proof.
     /// A small closed, effect-free typed expression is as safe as a literal
     /// when every intermediate operation is checked. This does not fold the
-    /// executable expression or grant dynamic division.
-    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+    /// executable expression.
+    fn checked_int_division(&self, a: TE, b: TE) -> TE {
         let safe = match proven_closed_i64(&b, &mut 64) {
             Some(0) => false,
             None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
@@ -8517,15 +8541,13 @@ impl<'a> FnCx<'a> {
         };
         if !safe {
             // Both operands have already been checked for types, names and
-            // ownership. An unreachable arm cannot execute this division. Do
-            // not emit a target trap or relax the live proof boundary.
+            // ownership. An unreachable arm cannot execute this division.
             if self.dead_division_arm {
-                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                return TE { e: TExpr::I64(0), ty: Type::Int };
             }
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+            return TE { e: TExpr::Builtin(Builtin::IntDiv, Box::new(a), Box::new(b)), ty: Type::Int };
         }
-        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+        TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int }
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -8556,7 +8578,7 @@ impl<'a> FnCx<'a> {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
             }
             if name == "div_trunc" {
-                return self.checked_int_division(left, right, pos);
+                return Ok(self.checked_int_division(left, right));
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
@@ -8862,8 +8884,44 @@ impl<'a> FnCx<'a> {
                     ty: Type::Void,
                 })
             }
-            t => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            t => match self.extension(t, name) {
+                Some(target) => self.extension_call(recv, target, name, args, pos),
+                None => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            },
         }
+    }
+
+    fn is_extension_self(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::SelfRef)
+            && self.lookup(crate::extension_methods::RECEIVER).is_some()
+    }
+
+    /// The extension active in this file for exactly this static receiver type and name.
+    fn extension(&self, receiver: Type, name: &str) -> Option<(u32, Vec<Type>, Type)> {
+        let generated = crate::extension_methods::callable_name(receiver, name)?;
+        let scope = self.extension_scope.as_deref()?;
+        let symbol = match self.g.extension_imports.iter().find(|a| a.scope == scope && a.name == generated) {
+            Some(import) => import.symbol.clone(),
+            None if scope.is_empty() => generated,
+            None => crate::module_lower::member_name(scope, &generated),
+        };
+        let arity = *self.g.names.get(&symbol)?.first()?;
+        self.g.sigs.get(&(symbol, arity)).cloned()
+    }
+
+    /// Lower `recv.name(args)` to a direct call; `recv` is evaluated first.
+    fn extension_call(&mut self, recv: TE, (idx, params, ret): (u32, Vec<Type>, Type),
+        name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(self.owner, Owner::FieldInit { .. }) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+        }
+        if let Some(me) = self.actor_name() {
+            return Err(isolation(pos, me, "file/module callable", name));
+        }
+        self.arity(name, params.len() - 1, args.len(), pos)?;
+        let mut targs = vec![recv];
+        targs.extend(self.args(name, args, &params[1..])?);
+        Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -8914,8 +8972,11 @@ impl<'a> FnCx<'a> {
                 "cannot move a method receiver while evaluating its arguments"));
         }
         if m.mutable_receiver {
-            if live_receiver.is_some_and(|slot| self.loans.contains_key(&slot)
-                || self.loans.values().any(|loan| loan.owner == slot)) {
+            // A mutable loan of the whole object is exclusive while it lives.
+            let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
+            let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
+            if (loan.is_some() && !lent_to_write) || live_receiver.is_some_and(|slot|
+                self.loans.values().any(|loan| loan.owner == slot)) {
                 return Err(Diagnostic::new(pos, "E_BORROW",
                     "mutable class method conflicts with an active receiver loan"));
             }
@@ -8928,7 +8989,7 @@ impl<'a> FnCx<'a> {
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });
-            if !exclusive {
+            if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                     "mutable class method requires a fresh mutable owner without an active loan"));
             }
@@ -9658,6 +9719,13 @@ impl FnCx<'_> {
                 }
             }
             if let Some(callee) = self.ix_callee(e, te) {
+                // An extension's receiver is its callee's first formal.
+                let receiver = match (&e.kind, &te.e) {
+                    (ExprKind::MethodCall(base, name, _), TExpr::Call(idx, targs)) if targs.first()
+                        .and_then(|recv| self.extension(recv.ty, name))
+                        .is_some_and(|target| target.0 == *idx) => Some(&**base),
+                    _ => None,
+                };
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
                     _ => &[],
@@ -9665,7 +9733,7 @@ impl FnCx<'_> {
                 let mut reads = Vec::new();
                 let mut direct = Vec::new();
                 let mut gaps = Vec::new();
-                for a in args {
+                for a in receiver.into_iter().chain(args) {
                     let (s, g) = self.ix_slots(a);
                     reads.push(s);
                     gaps.extend(g);

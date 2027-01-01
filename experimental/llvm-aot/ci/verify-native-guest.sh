@@ -225,8 +225,8 @@ run_div_case() {
   test ! -s "$work/$name.out"
   if [[ "$expected" == 42 ]]; then test ! -s "$work/$name.err"; fi
 }
-# The canonical frontend admits statically proven nonzero divisors, not
-# untyped ordinary errors. Keep unproven divisions fail-closed.
+# An unproven division can throw an ordinary error, which this adapter cannot
+# lower. It must refuse the program, not trap.
 run_div_case div_trunc 'fnc q(int a): int { return Integer.div_trunc(a, 3); } pub fnc main(): int { return (q(-7) == -2) ? 42 : 0; }' 42
 run_div_case div_min 'fnc q(int a): int { return Integer.div_trunc(a, 1); } pub fnc main(): int { return (q(-9223372036854775808) == -9223372036854775808) ? 42 : 0; }' 42
 run_div_case div_neg 'fnc q(int a): int { return Integer.div_trunc(a, -3); } pub fnc main(): int { return (q(7) == -2) ? 42 : 0; }' 42
@@ -239,7 +239,7 @@ reject_div_case() {
   if "$compiler" "$work/$name.atto" -o "$work/$name.exe" > "$work/$name.log" 2>&1; then
     echo "$name: unproven division was admitted" >&2; exit 1
   fi
-  grep -Fq 'checked integer division requires a proven nonzero divisor' "$work/$name.log"
+  grep -Fq 'E_UNSUPPORTED_NATIVE_EXPR: Builtin(IntDiv' "$work/$name.log"
   test ! -e "$work/$name.exe"
   test ! -L "$work/$name.exe"
 }

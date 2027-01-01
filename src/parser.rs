@@ -2868,12 +2868,13 @@ impl Parser {
             }
             // Route a susp receive through the same sealed mailbox checks
             // as mtd receive. A handler without a suspension point runs in
-            // one mailbox turn. Leave await/task expressions subject to the
-            // ordinary synchronous handler restrictions. Persistence hooks
-            // still require their separate susp fnc signature below.
+            // one mailbox turn. Only susp/suspends admits await. Persistence
+            // hooks still require their separate susp fnc signature below.
+            let mut suspending_receive = false;
             if actor && matches!(self.word_at(0), Some("mtd" | "susp" | "suspends"))
                 && self.word_at(1) == Some("receive")
             {
+                suspending_receive = self.word_at(0) != Some("mtd");
                 self.advance();
             }
             let word = self.word_at(0).map(str::to_owned);
@@ -3086,7 +3087,7 @@ impl Parser {
                             format!("actor '{owner}' already declares receive"),
                         ));
                     }
-                    let r = self.parse_receive(owner)?;
+                    let r = self.parse_receive(owner, suspending_receive)?;
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
@@ -3418,7 +3419,7 @@ impl Parser {
 
     /// The one receive parameter is always ActorMail<T>; a bare message type
     /// is refused, never wrapped.
-    fn parse_receive(&mut self, owner: &str) -> R<Receive> {
+    fn parse_receive(&mut self, owner: &str, suspends: bool) -> R<Receive> {
         let pos = self.pos();
         self.advance();
         self.expect(Tok::LParen, "'('")?;
@@ -3449,8 +3450,11 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
-        let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, body })
+        self.in_suspending = suspends;
+        let body = self.parse_block();
+        self.in_suspending = false;
+        let body = body?;
+        Ok(Receive { pos, mail, payload, suspends, body })
     }
 
     /// Named callables MUST spell their return, including void. The second

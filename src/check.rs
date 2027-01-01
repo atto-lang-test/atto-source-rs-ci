@@ -654,6 +654,7 @@ struct ActorInfo {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
+    receive_suspends: bool,
     payload: Type,
 }
 
@@ -2319,6 +2320,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             fields,
             methods,
             receive_idx,
+            receive_suspends: a.receive.as_ref().is_some_and(|r| r.suspends),
             payload,
         });
     }
@@ -2708,13 +2710,21 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 },
                 &mut imports, &mut data,
             )?;
-            funcs[ridx as usize] = Some(TFunc {
+            let tfunc = TFunc {
                 name: label,
                 params: vec![Type::Int, Type::Int],
                 ret: Type::Void,
                 locals: body.1,
                 body: body.0,
-            });
+            };
+            if r.suspends {
+                if !task_main {
+                    return Err(Diagnostic::new(r.pos, "E_SUSPEND",
+                        "a receive that awaits runs on the task scheduler: declare 'pub susp fnc main()'"));
+                }
+                tasks.push(task_plan::plan(&tfunc, ridx, r.pos)?);
+            }
+            funcs[ridx as usize] = Some(tfunc);
         }
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
@@ -4079,8 +4089,11 @@ fn body_check_with_return_origin(
     if matches!(owner, Owner::TopLevel) {
         cx.extension_scope = crate::import_link::file_scope(label);
     }
-    cx.suspending = matches!(owner, Owner::TopLevel)
-        && g.suspending.contains(&(label.to_string(), named.len()));
+    cx.suspending = match owner {
+        Owner::TopLevel => g.suspending.contains(&(label.to_string(), named.len())),
+        Owner::Actor { a } => mail.is_some() && g.actors[a as usize].receive_suspends,
+        _ => false,
+    };
     if let Some((mail_name, payload)) = mail {
         cx.scopes[0].push(Local {
             name: mail_name.to_string(),

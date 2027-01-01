@@ -29,11 +29,16 @@ fn err(pos: Pos, code: &'static str, m: impl Into<String>) -> Diagnostic {
 }
 
 pub(super) fn desugar(p: &Program) -> R<Program> {
-    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body));
-    if !any {
-        return Ok(p.clone());
-    }
+    let awaits = |r: &Receive| r.suspends && mentions_suspension(&r.body);
+    let any = p.funcs.iter().any(|f| f.is_suspending || mentions_suspension(&f.body))
+        || p.actors.iter().any(|a| a.receive.as_ref().is_some_and(awaits));
     let mut out = p.clone();
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()) {
+        r.suspends = awaits(r);
+    }
+    if !any {
+        return Ok(out);
+    }
     // Ret types of declared callables, for capture type inference.
     let mut rets: BTreeMap<(String, usize), Type> = BTreeMap::new();
     for f in &p.funcs {
@@ -60,6 +65,14 @@ pub(super) fn desugar(p: &Program) -> R<Program> {
                 "'{}' must be declared susp/suspends to await or start a task", out.funcs[i].name)));
         }
         i += 1;
+    }
+    for r in out.actors.iter_mut().filter_map(|a| a.receive.as_mut()).filter(|r| r.suspends) {
+        // A child task could outlive the message, whose memory is reclaimed.
+        if let Some(pos) = first_task(&r.body) {
+            return Err(err(pos, "E_UNSUPPORTED", "task { } inside an actor's receive is not supported by the browser compiler yet; await a susp fnc instead"));
+        }
+        let body = std::mem::take(&mut r.body);
+        r.body = cx.hoist_block(body, 0)?;
     }
     Ok(out)
 }
@@ -603,11 +616,17 @@ fn infer(e: &Expr, env: &BTreeMap<String, Option<Binding>>,
 
 fn mentions_suspension(body: &[Stmt]) -> bool { first_suspension(body).is_some() }
 
-fn first_suspension(body: &[Stmt]) -> Option<Pos> {
+fn first_suspension(body: &[Stmt]) -> Option<Pos> { first_expr(body, &is_suspension) }
+
+fn first_task(body: &[Stmt]) -> Option<Pos> {
+    first_expr(body, &|e| matches!(e.kind, ExprKind::Task { .. } | ExprKind::SpawnTask { .. }))
+}
+
+fn first_expr(body: &[Stmt], wanted: &dyn Fn(&Expr) -> bool) -> Option<Pos> {
     let mut found = None;
     visit_stmts(body, &mut |s| {
         if found.is_none() {
-            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, &is_suspension, 0); });
+            for_stmt_exprs(s, &mut |e| if found.is_none() { found = find_expr(e, wanted, 0); });
         }
     });
     found

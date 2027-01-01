@@ -33,6 +33,7 @@ pub mod typed_cfg_census;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+mod function_values;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
 mod static_callback;
@@ -972,15 +973,14 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
             }
         }
         Type::Callable(_) => {
-            // Type recognition and structural signature validation are
-            // available now, but the browser backend has no callable value
-            // storage or verified indirect-call ABI. Stop before emitting.
+            // function_values replaces the type of every local, parameter and
+            // result. What is left is a field, a message or a type argument.
             let signature = callable_ir::CallableSignature::from_source_type(
                 t, type_names, Pos { line: 1, col: 1 })?;
             return Err(Diagnostic::new(
                 type_names[match t { Type::Callable(i) => i as usize, _ => unreachable!() }].1,
                 "E_UNSUPPORTED",
-                format!("callable value type {} is parsed and checked but requires validated Wasm indirect dispatch",
+                format!("a function of type {} can only be a local, a parameter or a result",
                     signature.source_spelling()),
             ));
         }
@@ -1811,7 +1811,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     let specialized = static_callback::specialize(p);
     let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
-    let lowered = direct_lambda::lower(&desugared)?;
+    let valued = function_values::lower(&desugared)?;
+    let lowered = direct_lambda::lower(&valued)?;
     let checked=check_lowered(&lowered,bodies,origin,queries)?;
     if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
     Ok(checked)
@@ -8458,6 +8459,8 @@ impl<'a> FnCx<'a> {
             // deliberately not generic borrowing or affine ownership.
             let v = self.consume_expected(a, *want)?;
             if v.ty != *want {
+                // A call of a function value passes the value itself first.
+                let (i, callee) = if function_values::is_dispatcher(callee) { (i.saturating_sub(1), "function value") } else { (i, callee) };
                 return Err(type_err(
                     a.pos,
                     format!(

@@ -133,8 +133,16 @@ fn noncommutative_eager_and_nested_wrapper_guests() {
         ("return wrap(-9223372036854775808,1,0);", None, 1),
         ("return wrap(44,2,9223372036854775807+1);", None, 1),
         ("return wrap(wrap(45,2,0),1,0);", Some(42), 2),
-        ("return wrap(wrap(44,2,9223372036854775807+1),1,0);", None, 2),
-        ("const unused:int=wrap(44,2,9223372036854775807+1);return 42;", None, 1),
+        (
+            "return wrap(wrap(44,2,9223372036854775807+1),1,0);",
+            None,
+            2,
+        ),
+        (
+            "const unused:int=wrap(44,2,9223372036854775807+1);return 42;",
+            None,
+            1,
+        ),
     ] {
         let source = format!("{prefix} pub fnc main():int{{{body}}}");
         for optimized in [false, true] {

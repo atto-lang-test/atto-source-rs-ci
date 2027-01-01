@@ -10,7 +10,9 @@
 pub mod left_right_metadata;
 /// Proposed browser filesystem ABI gate; emits no Wasm guest imports.
 pub mod browser_fs_abi_v1;
+mod actor_init;
 pub mod ast;
+mod scalar_array;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;
 pub mod callback_contract;
@@ -94,6 +96,7 @@ pub mod coverage_export;
 pub mod actor_state_manifest_v1;
 pub mod escape_new_site_seed;
 mod index_scalar_cfg;
+mod extension_methods;
 pub use index_scalar_cfg::compare_rewrite_v1 as compare_scalar_rewrite_v1;
 /// Bounded single-root partial AttoIndex interchange.
 pub mod error_root_wire;
@@ -103,6 +106,8 @@ pub mod allocation_census;
 pub mod error_path_census;
 pub mod error_census_wire_v1;
 pub mod loan_binding_census;
+/// Checks that loan evidence and Wasm belong to one chosen source.
+pub mod loan_output_check;
 mod implicit_local_loan_profile;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;
@@ -192,6 +197,7 @@ pub mod layout_plan;
 pub mod linked_symbols;
 pub mod linker;
 pub mod package_resolver;
+pub mod project_root_import;
 mod verified_quantities;
 mod measure_prelude;
 mod allocation_guarantees;
@@ -253,6 +259,8 @@ pub mod ready_slots;
 mod static_stdio_display;
 /// Internal resolved-call effect closure; not guest continuation lowering.
 pub mod runtime_parking_effects;
+/// Opt-in native literal output qualification backend.
+pub mod ordered_output;
 pub mod target_syntax;
 pub mod mutex_fast_guest;
 pub mod mutex_using_preview_gate;
@@ -262,6 +270,8 @@ pub(crate) mod mutex_lease_hir_v1;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 mod mutex_wait_queue_v1;
+/// One token spelling for every function type.
+mod function_type_spelling;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.
@@ -607,6 +617,18 @@ pub fn compile_with_scalar_frame_events(source: &str) -> Result<(Vec<u8>, check:
     let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
     let graph = check::scalar_frame_events::derive(&typed.ok_or_else(deny)?)?;
     Ok((bytes, graph))
+}
+
+/// Diagnostic Error root plan for closed straight-line checked main.
+pub fn compile_with_error_exit_plan(source: &str) -> Result<(Vec<u8>, check::error_exit_plan_v1::Plan), Diagnostic> {
+    let deny = || Diagnostic::new(Pos::default(), "E_ERROR_EXIT_PLAN", "closed Error exit profile only");
+    if source.len() > SOURCE_CAP { return Err(deny()); }
+    let expanded = library::expand(source)?;
+    if expanded != source { return Err(deny()); }
+    let mut typed = None;
+    let bytes = compile_inner_mode(&expanded, None, false, false, Some(&mut typed))?;
+    let plan = check::error_exit_plan_v1::derive(&typed.ok_or_else(deny)?)?;
+    Ok((bytes, plan))
 }
 
 /// Acyclic branching variant of the diagnostic frame graph. All reads
@@ -1383,6 +1405,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Unsafe guest admission precedes every rewrite and lowering lane.
     lexer::reject_unsafe_guest_tokens(&tokens)?;
     normalize_define_pub_class(&mut tokens)?;
+    let activations = extension_methods::take_activations(&mut tokens);
+    let extensions = extension_methods::lower(&mut tokens)?;
     reject_unlowered_ensemble_publication(&tokens)?;
     reject_unlowered_protocol(&tokens)?;
     parser::Parser::check_named_stage_profile(&tokens)?;
@@ -1438,6 +1462,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    let original_tokens = function_type_spelling::normalize(original_tokens);
     std_buffer_gate::preflight(&original_tokens)?;
     // Typeclass source witnesses are resolved before nominal declarations,
     // generic rewriting, and Wasm emission; they never become guest values.
@@ -1589,7 +1614,12 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         original_tokens
     };
     // Closed scalar sequence source profile; no aggregate identity or escape.
-    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
+    // Other uses of the same arrays take the ordinary path.
+    let closed = match sequence_index_guest::try_lower(&source_tokens) {
+        Err(_) if scalar_array::only_scalar(&source_tokens) => None,
+        other => other?,
+    };
+    if let Some(program) = closed {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
@@ -1611,6 +1641,9 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let (layout_program, source_tokens) = match collection_layout_guest::try_lower(&source_tokens) {
         Ok(Some(program)) => (Some(program), source_tokens),
         Ok(None) => (None, source_tokens),
+        // The bounded profile proves some indexes wrong before the program runs.
+        Err(bounded) if bounded.code != "E_LAYOUT_BOUNDS" && scalar_array::only_scalar(&source_tokens) =>
+            (None, source_tokens),
         Err(bounded) => match layout_array_lower::lower(&source_tokens) {
             Ok(Some(lowered)) => (None, lowered),
             Err(general) if (general.pos.line, general.pos.col) > (bounded.pos.line, bounded.pos.col) =>
@@ -1669,15 +1702,16 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         // In particular, let (a: Array<int>, b) must fail as an unsupported
         // tuple-element type, not a misleading generic E_SYNTAX.
         let _ = tuple_binding_admission::inspect(&source_tokens)?;
-        let mut parser = parser::Parser::with_version(source_tokens.clone(), version);
-        let parsed = parser.parse_program()?;
-        if parsed.array_types.is_empty() {
-            return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-                "E_UNSUPPORTED", "Array generic source has no validated collection type"));
+        // Arrays of plain values continue on the ordinary path, which also
+        // joins the modules of a program.
+        if !scalar_array::only_scalar(&source_tokens) {
+            let parsed = parser::Parser::with_version(source_tokens.clone(), version).parse_program()?;
+            if !parsed.array_types.is_empty() {
+                let _ = check::check(&parsed)?;
+                return Err(Diagnostic::new(Pos { line: 1, col: 1 },
+                    "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
+            }
         }
-        let _ = check::check(&parsed)?;
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-            "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
     }
     // A nominal struct is a value; never accidentally dispatch a new
     // out-of-line struct receiver through shape_lower's identity-bearing
@@ -1841,6 +1875,13 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             _ => {}
         }
     }
+    let mut toks=toks;
+    let startup=actor_init::lower(&mut toks)?;
+    if startup.is_some() && (target || javascript || direct.is_some() || capture.is_some()
+        || return_origin.is_some() || policy.is_some() || output != WasmOutput::Plain
+        || !visibility.exports.is_empty()) {
+        return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","requires ordinary Wasm lowering"));
+    }
     // Only an unchanged ordinary token stream may carry the direct source
     // declaration projection. Transformations require explicit provenance.
     if let Some((source,_))=&direct{
@@ -1923,6 +1964,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else {
         parse_selected(toks)?
     };
+    extension_methods::require_file_scope(&program, &extensions)?;
+    program.extension_imports = activations;
     program.receiver_rules = receiver_rules;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
@@ -1970,6 +2013,15 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
     coverage_export::admit();
     let mut bytes = match output {
+        WasmOutput::Plain if startup.is_some() => {
+            let plan=startup.unwrap();
+            let start=typed.funcs.iter().position(|f|f.name==plan.start());
+            if typed.actors.len()!=1 || typed.actors[0].inits.len()!=1 || typed.task_main ||
+                typed.guest_eh || !typed.tasks.is_empty() || !typed.generators.is_empty() || start.is_none() {
+                return Err(Diagnostic::new(Pos::default(),"E_INIT_PROFILE","expected one scalar actor and one field"));
+            }
+            wasm::emit_actor_startup(&typed,plan,start.unwrap() as u32)
+        }
         WasmOutput::Plain => wasm::emit(&typed),
         WasmOutput::Coverage => wasm::emit_function_coverage(&typed).map_err(|message| Diagnostic::new(
             Pos { line: 1, col: 1 }, "E_COVERAGE_UNSUPPORTED", message))?,

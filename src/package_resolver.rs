@@ -111,6 +111,10 @@ impl PackageManifest {
         }
         self.check_project_source(entry)
     }
+    /// Exported namespaces with their entry files, relative to the manifest.
+    pub fn namespace_entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.namespaces.iter().map(|(name, path)| (name.as_str(), path.as_str()))
+    }
     pub fn identity(&self) -> String { format!("{}@{}", self.name, self.version) }
     /// Exact export lookup; no basename, folder, or case-fold fallback.
     pub fn namespace_entry(&self, name: &str) -> R<&str> {
@@ -371,6 +375,8 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
         #[cfg(not(target_os = "linux"))]
         let src = {
             let physical = checked_path(&canonical, relative)?;
+            crate::project_root_import::require_exact_spelling(&canonical, Path::new(relative))
+                .map_err(|e| error("E_IMPORT_PATH", e.to_string()))?;
             let size = fs::metadata(&physical)
                 .map_err(|e| io_error("cannot inspect package source", e))?
                 .len();

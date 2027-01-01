@@ -28,7 +28,10 @@ fn canonical_java_checked_overflow_sources_fail_closed_before_codegen() {
         ),
     ] {
         rejects_checked_overflow(source);
-        assert!(source.ends_with('\n'), "{name}: must preserve canonical source bytes");
+        assert!(
+            source.ends_with('\n'),
+            "{name}: must preserve canonical source bytes"
+        );
     }
 }
 
@@ -70,9 +73,8 @@ fn eager_inactive_local_and_call_argument_are_validated() {
         "let unused = 3037000500 * 3037000500; return 42;",
         "return ignore(9223372036854775807 + 1);",
     ] {
-        let source = format!(
-            "pub fnc main(): int {{ {body} }} fnc ignore(int n): int {{ return 42; }}"
-        );
+        let source =
+            format!("pub fnc main(): int {{ {body} }} fnc ignore(int n): int {{ return 42; }}");
         rejects_checked_overflow(&source);
     }
 }
@@ -94,8 +96,15 @@ fn safe_signed_boundaries_and_dynamic_inputs_remain_admitted() {
 #[cfg(target_os = "linux")]
 #[test]
 fn safe_rebinding_compiles_links_and_executes_real_cranelift_guest() {
-    use std::{fs, process::Command, time::{SystemTime, UNIX_EPOCH}};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
         "ores-rs-checked-constant-native-{}-{nanos}",
         std::process::id()
@@ -117,9 +126,19 @@ fn safe_rebinding_compiles_links_and_executes_real_cranelift_guest() {
     let object = dir.join("guest.o");
     let guest = dir.join("guest");
     fs::write(&object, bytes).expect("write native object");
-    let link = Command::new("cc").arg(&object).arg("-o").arg(&guest).output()
+    let link = Command::new("cc")
+        .arg(&object)
+        .arg("-o")
+        .arg(&guest)
+        .output()
         .expect("native C linker required");
-    assert!(link.status.success(), "link: {}", String::from_utf8_lossy(&link.stderr));
-    let result = Command::new(&guest).output().expect("execute checked-safe native guest");
+    assert!(
+        link.status.success(),
+        "link: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let result = Command::new(&guest)
+        .output()
+        .expect("execute checked-safe native guest");
     assert_eq!(result.status.code(), Some(42), "{:?}", result.stderr);
 }

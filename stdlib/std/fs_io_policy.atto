@@ -1,3 +1,4 @@
+define module fs_io_policy as
 // Shared AttoLang std source: stdlib/std/fs_io_policy.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Atto std.fs byte I/O policy. Not a grant.
@@ -52,3 +53,4 @@ pub fnc fs_io_append_fits_budget(int file_bytes, int quota_used_bytes, int appen
   if append_bytes > file_limit_bytes - file_bytes do return false; fi
   return append_bytes <= quota_limit_bytes - quota_used_bytes;
 }
+end

@@ -274,13 +274,15 @@
       "source": "stdlib/std/fs_api_policy.atto",
       "output": "stdlib/std/fs_api_policy.atto",
       "source_sha256": "ed98ed1158f52ac79dd8fde88dc81abd4f2185fc0eff21b94bca210a5d75c795",
-      "output_sha256": "ed98ed1158f52ac79dd8fde88dc81abd4f2185fc0eff21b94bca210a5d75c795"
+      "module_wrap": true,
+      "output_sha256": "9545ee413663a3fc4e10dbc0e3e875d61c63a41ee31a6a1f3bd619dd476f9226"
     },
     {
       "source": "stdlib/std/fs_io_policy.atto",
       "output": "stdlib/std/fs_io_policy.atto",
       "source_sha256": "3d5e0026afcc656f52f22fe095736361f43b15656937d83e0da47de37ba7279b",
-      "output_sha256": "3d5e0026afcc656f52f22fe095736361f43b15656937d83e0da47de37ba7279b"
+      "module_wrap": true,
+      "output_sha256": "2807659bfcd3107a1d6c967b28e092079b5a8fc73ecedced0456e81c5338720b"
     },
     {
       "source": "stdlib/std/fs_text_policy.atto",
@@ -293,7 +295,8 @@
       "source": "stdlib/std/http_response_policy.atto",
       "output": "stdlib/std/http_response_policy.atto",
       "source_sha256": "ebcd3cf9097ad2f813b95db887d0eafe1eed92f3badeefd58dc3519dab7e5b08",
-      "output_sha256": "ebcd3cf9097ad2f813b95db887d0eafe1eed92f3badeefd58dc3519dab7e5b08"
+      "module_wrap": true,
+      "output_sha256": "bb723d1d44880ab8fba9791c77cd1ee2f0e363228fac477beeb895b8c11849ee"
     },
     {
       "source": "stdlib/std/io.atto",

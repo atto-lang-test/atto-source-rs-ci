@@ -1,3 +1,4 @@
+define module fs_api_policy as
 // Shared AttoLang std source: stdlib/std/fs_api_policy.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Pure Atto library policy. See atto-spec #117.
@@ -79,3 +80,4 @@ pub fnc fs_recursive_remove_admissible(bool write_granted, bool remove_granted, 
   if max_entries < 0 do return false; fi
   return entry_count <= max_entries;
 }
+end

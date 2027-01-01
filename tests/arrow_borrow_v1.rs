@@ -1215,4 +1215,76 @@ fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
 pub fnc main(): int {
   let Array<int> a = [1]; let Array<int> b = [42]; if b[0] == 42 do set a <- b; fi b.add(1); return a[0];
 }"#),
+    ("while-lend-borrower-first", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do poke(borrow! a); set a <- b; set i <- i + 1; done return b.value;
+}"#),
+    ("while-cond-reads-borrower", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; while a.value == 42 && i < 2 do b.change(); set a <- b; set i <- i + 1; done return b.value;
+}"#),
+    ("two-lenders-over-passes", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); let i = 0; while i < 3 do c.value = i; if i == 1 do set a <- b; elif i == 2 do set a <- c; fi set i <- i + 1; done return a.value;
+}"#),
+    ("nested-try-throws-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { try { if b.value == 42 do set a <- b; stop(1); return 1; fi } finally { } } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("try-around-loop-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); try { let i = 0; while i < 2 do set a <- b; stop(i); set i <- i + 1; set a <- new Parcel(); done } catch (Error e) { b.value = 1; } return a.value;
+}"#),
+    ("for-in-continue-with-loan", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let n = 0; for x in [1, 2] { set n <- n + a.value; b.value = x; if x == 1 do set a <- b; continue; fi } return n;
+}"#),
+    ("loop-in-loop-with-break", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let i = 0; loop { b.value = i; if i == 2 do break; fi let j = 0; while j < 1 do set a <- b; set j <- j + 1; done set i <- i + 1; } return a.value;
+}"#),
+    ("one-arm-take-lender", Rejected("E_BORROW"), r#"define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let a = new Parcel(); let b = new Parcel(); let c = new Parcel(); if b.value == 42 do set a <- b; fi set c <- take! b; return a.value + c.value;
+}"#),
 ];

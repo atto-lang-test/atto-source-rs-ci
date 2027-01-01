@@ -182,3 +182,114 @@ end
 pub fnc main(): int {{ val a = spawn Log(); a.send(1); return 0; }}"#)).unwrap_err();
     assert!(error.to_string().contains("E_ISOLATION"), "{error}");
 }
+
+const TEXT_STATE: &str = r#"
+define actor Keep as
+  let String first = "start";
+  let int turns = 0;
+  let String second = "";
+  let float ratio = 0.5;
+  let String third = "é";
+  receive(ActorMail<int> mail): void {
+    val int step = Integer.mod(mail.value, 7);
+    val String a = self.handle_state(critical-read |s| -> s.first);
+    val String b = self.handle_state(critical-read |s| -> s.second);
+    val String c = self.handle_state(critical-read |s| -> s.third);
+    val String waste = a + b + c + "!";
+    if step == 0 { val String n = b + "ab"; self.handle_state(critical-write |s| -> { s.first = n; }); }
+    if step == 1 { self.handle_state(critical-write |s| -> { s.second = a; s.third = a; }); }
+    if step == 2 { val String n = c + "你"; self.handle_state(critical-write |s| -> { s.third = n; }); }
+    if step == 3 { self.handle_state(critical-write |s| -> { s.first = c; s.third = b; }); }
+    if step == 4 { val String n = a + b; self.handle_state(critical-write |s| -> { s.second = n; }); }
+    if step == 5 { self.handle_state(critical-write |s| -> { s.first = ""; }); }
+    if step == 6 && Integer.mod(mail.value, 4) == 0 { self.handle_state(critical-write |s| -> { s.second = "s"; s.third = ""; }); }
+    self.handle_state(critical-write |s| -> { s.turns = s.turns + 1; s.ratio = s.ratio + 0.25; });
+    stdio.print(self.handle_state(critical-read |s| -> s.first)); stdio.print("|");
+    stdio.print(self.handle_state(critical-read |s| -> s.second)); stdio.print("|");
+    stdio.print(self.handle_state(critical-read |s| -> s.third)); stdio.print("|");
+    stdio.print(self.handle_state(critical-read |s| -> s.turns)); stdio.print("|");
+    stdio.println(self.handle_state(critical-read |s| -> s.ratio));
+  }
+end
+pub fnc main(): int { val a = spawn Keep(); a.send(1); return 0; }
+"#;
+
+/// The same steps on Rust Strings, and the bytes the fields need when fields
+/// that were assigned the same text share it.
+fn text_model(turns: u32) -> (String, usize) {
+    use std::rc::Rc;
+    let text = |s: &str| -> Rc<str> { s.into() };
+    let literal = text("");
+    let (mut a, mut b, mut c) = (text("start"), literal.clone(), text("é"));
+    let mut made: Vec<Rc<str>> = Vec::new();
+    let mut joined = |s: String| { let t: Rc<str> = s.into(); made.push(t.clone()); t };
+    for mail in 0..turns {
+        match mail % 7 {
+            0 => a = joined(format!("{b}ab")),
+            1 => { b = a.clone(); c = a.clone(); }
+            2 => c = joined(format!("{c}你")),
+            3 => { let old = b.clone(); a = c.clone(); c = old; }
+            4 => b = joined(format!("{a}{b}")),
+            5 => a = literal.clone(),
+            _ if mail % 4 == 0 => { b = text("s"); c = literal.clone(); }
+            _ => {}
+        }
+    }
+    let mut kept: Vec<Rc<str>> = Vec::new();
+    for field in [&a, &b, &c] {
+        if made.iter().any(|m| Rc::ptr_eq(m, field)) && !kept.iter().any(|k| Rc::ptr_eq(k, field)) {
+            kept.push(field.clone());
+        }
+    }
+    let held = kept.iter().map(|k| k.len()).sum();
+    (format!("{a}|{b}|{c}|{turns}|{}", 0.5 + 0.25 * f64::from(turns)), held)
+}
+
+#[test]
+fn string_fields_keep_their_text_and_nothing_else_stays() {
+    // `held` counts exactly the bytes of the texts in the fields.
+    for turns in (1..60).chain([1000, 1001, 1002, 1003, 20_000]) {
+        let (last, held) = text_model(turns);
+        assert_eq!(run(TEXT_STATE, turns),
+            format!("ok | main 0 | printed {turns} | last {last} | held {held}"), "{turns} turns");
+    }
+}
+
+#[test]
+fn a_replaced_text_gives_its_memory_back() {
+    // 50,000 texts of 64 KiB through a 1 MiB memory.
+    let source = r#"
+define actor Last as
+  let String text = "";
+  receive(ActorMail<int> mail): void {
+    let String s = Integer.mod(mail.value, 2) == 0 ? "even....even....even....even...." : "odd.....odd.....odd.....odd.....";
+    for (let int i = 0; i < 11; i = i + 1) { s = s + s; }
+    val String made = s;
+    self.handle_state(critical-write |s| -> { s.text = made; });
+    val String now = self.handle_state(critical-read |s| -> s.text);
+    stdio.println(now.starts_with("odd.....odd"));
+  }
+end
+pub fnc main(): int { val a = spawn Last(); a.send(1); return 0; }
+"#;
+    assert_eq!(run(source, 2_000), "ok | main 0 | printed 2000 | last true | held 65536");
+}
+
+#[test]
+fn state_text_that_no_longer_fits_fails_the_receive() {
+    let source = r#"
+define actor Grow as
+  let String text = "0123456789abcdef";
+  receive(ActorMail<int> mail): void {
+    val String old = self.handle_state(critical-read |s| -> s.text);
+    val String made = old + old;
+    self.handle_state(critical-write |s| -> { s.text = made; });
+    stdio.println(made.starts_with(old));
+  }
+end
+pub fnc main(): int { val a = spawn Grow(); a.send(1); return 0; }
+"#;
+    // 16 << 15 is 512 KiB. Doubling it needs 1.5 MiB at once.
+    let out = run(source, 100);
+    assert!(out.starts_with("panic 3 at 15 | main 0 | printed 15 | last true"), "{out}");
+}

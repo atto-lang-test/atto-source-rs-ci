@@ -1756,9 +1756,10 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 
 /// Whether everything a receive allocates is dead when it returns.
 ///
-/// Actor state is this instance's globals and mail is `int` or `bool`, so no
-/// pointer can leave a receive. A receive that suspends would keep its frame
-/// across turns: none can today, and one that does is not reclaimed.
+/// Actor state is this instance's globals and mail is `int` or `bool`, so the
+/// only pointers that leave a receive are the texts of String fields, which
+/// `keep_state_text` saves. A receive that suspends would keep its frame across
+/// turns: none can today, and one that does is not reclaimed.
 ///
 /// The host refuses to see a state container address twice. That is safe here
 /// only because actors cannot create containers (`E_ISOLATION`, pinned in
@@ -1766,18 +1767,117 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 fn reclaims_after_receive(p: &TProgram) -> bool {
     p.heap
         && !p.tasks.iter().any(|t| p.actors.iter().any(|a| a.receive == Some(t.function)))
-        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool))
+        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str))
 }
 
-/// After a receive: zero `[mark, heap_ptr)`, then `heap_ptr = mark`.
+/// An actor's String field can hold text that a receive made.
+fn has_state_text(p: &TProgram) -> bool {
+    reclaims_after_receive(p) && p.globals.contains(&Type::Str)
+}
+
+// Locals of actor_receive after its three parameters.
+const MARK: u8 = 3;
+const CURSOR: u8 = 4;
+/// Where the kept text ends; the scrub starts here. Only with String fields.
+const KEPT: u8 = 5;
+
+/// Two globals: where the text of this actor's String fields starts, and the
+/// heap pointer after the last receive.
+#[derive(Clone, Copy)]
+struct StateText { start: u32, top: u32 }
+
+/// Before a receive: `mark` = where the kept text starts, so the receive's
+/// memory and the old text are compacted together. If anything else has used
+/// the heap since the last receive, `mark` = heap_ptr and that stays.
+fn mark_before_state_text(c: &mut Vec<u8>, heap_global: u32, text: StateText) {
+    let global = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); };
+    global(c, heap_global);
+    global(c, text.top);
+    c.extend_from_slice(&[0x46, 0x04, I32]); // heap_ptr == top ?
+    global(c, text.start);
+    c.push(0x05);
+    global(c, heap_global);
+    c.extend_from_slice(&[0x0B, 0x21, MARK]);
+}
+
+/// After a receive: move the text of the String fields (globals `fields`) down
+/// to `mark`, in address order, and set `KEPT` to its end. Fields may share
+/// bytes, as a slice does with its whole; shared bytes are kept once. Literals
+/// lie below `mark` and do not move. Nothing is allocated, so this cannot fail.
+fn keep_state_text(c: &mut Vec<u8>, fields: &[u32], text: StateText) {
+    // (from, to): the run of bytes being kept and its new place; run_end: its old end.
+    const LAST: u8 = 6;
+    const LAST_FIELD: u8 = 7;
+    const NEXT: u8 = 8;
+    const NEXT_FIELD: u8 = 9;
+    const FROM: u8 = 10;
+    const RUN_END: u8 = 11;
+    const TO: u8 = 12;
+    const LEN: u8 = 13;
+    let get = |c: &mut Vec<u8>, l: u8| c.extend_from_slice(&[0x20, l]);
+    let set = |c: &mut Vec<u8>, l: u8| c.extend_from_slice(&[0x21, l]);
+    let pointer = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); c.extend_from_slice(&[0x42, 32, 0x88, 0xA7]); };
+    let length = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); c.push(0xA7); };
+    let number = |c: &mut Vec<u8>, n: usize| { c.push(0x41); sleb(c, n as i64); };
+    for l in [KEPT, LAST, RUN_END] { get(c, MARK); set(c, l); }
+    c.extend_from_slice(&[0x41, 0x7F, 0x21, LAST_FIELD]);
+    c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]); // block, loop
+    // The field with the lowest (pointer, number) after the last one. A moved
+    // text only gets a lower pointer, so no field is taken twice.
+    c.extend_from_slice(&[0x41, 0x7F, 0x21, NEXT, 0x41, 0x7F, 0x21, NEXT_FIELD]);
+    for (k, &g) in fields.iter().enumerate() {
+        length(c, g);
+        c.extend_from_slice(&[0x45, 0x45]); // length != 0
+        pointer(c, g); get(c, LAST); c.push(0x4B); // pointer >u last
+        pointer(c, g); get(c, LAST); c.push(0x46);
+        number(c, k); get(c, LAST_FIELD); c.extend_from_slice(&[0x4A, 0x71, 0x72, 0x71]); // or equal and k > last
+        pointer(c, g); get(c, NEXT); c.extend_from_slice(&[0x49, 0x71, 0x04, 0x40]); // and pointer <u next
+        pointer(c, g); set(c, NEXT); number(c, k); set(c, NEXT_FIELD);
+        c.push(0x0B);
+    }
+    get(c, NEXT_FIELD);
+    c.extend_from_slice(&[0x41, 0x7F, 0x46, 0x0D, 1]); // none left: done
+    get(c, NEXT); set(c, LAST);
+    get(c, NEXT_FIELD); set(c, LAST_FIELD);
+    for (k, &g) in fields.iter().enumerate() {
+        get(c, NEXT_FIELD); number(c, k); c.extend_from_slice(&[0x46, 0x04, 0x40]);
+        length(c, g); set(c, LEN);
+        c.push(0x0B);
+    }
+    // next >=u run_end: a new run starts here.
+    get(c, NEXT); get(c, RUN_END); c.extend_from_slice(&[0x4F, 0x04, 0x40]);
+    get(c, NEXT); set(c, FROM); get(c, NEXT); set(c, RUN_END); get(c, KEPT); set(c, TO);
+    c.push(0x0B);
+    // next + len >u run_end: keep the bytes that are not kept yet.
+    get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.extend_from_slice(&[0x4B, 0x04, 0x40]);
+    get(c, KEPT); get(c, RUN_END);
+    get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.push(0x6B);
+    c.extend_from_slice(&[0xFC, 0x0A, 0x00, 0x00]); // memory.copy, which allows overlap
+    get(c, KEPT); get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.extend_from_slice(&[0x6B, 0x6A]); set(c, KEPT);
+    get(c, NEXT); get(c, LEN); c.push(0x6A); set(c, RUN_END);
+    c.push(0x0B);
+    for (k, &g) in fields.iter().enumerate() {
+        get(c, NEXT_FIELD); number(c, k); c.extend_from_slice(&[0x46, 0x04, 0x40]);
+        get(c, TO); get(c, NEXT); get(c, FROM); c.extend_from_slice(&[0x6B, 0x6A, 0xAD, 0x42, 32, 0x86]); // new pointer << 32
+        get(c, LEN); c.extend_from_slice(&[0xAD, 0x84, 0x24]);
+        uleb(c, g as u64);
+        c.push(0x0B);
+    }
+    c.extend_from_slice(&[0x0C, 0, 0x0B, 0x0B]);
+    get(c, MARK); c.push(0x24); uleb(c, text.start as u64);
+}
+
+/// After a receive: zero `[end, heap_ptr)`, then `heap_ptr = end`, where `end`
+/// is `mark`, or `KEPT` rounded up to 8 if the actor has String fields.
 ///
-/// `mark` (local 3) is read before the receive, so a host that nests one
+/// `mark` is read before the receive, so a host that nests one
 /// receive in another reclaims only the inner one. A receive that traps skips
 /// this; its instance has failed and the host replaces it.
-fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u32>) {
-    // p = mark; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
+fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u32>, text: Option<StateText>) {
+    let end = if text.is_some() { KEPT } else { MARK };
+    // p = end; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
     // while (p != heap_ptr) { i8[p] = 0; p += 1 }
-    c.extend_from_slice(&[0x20, 3, 0x21, 4]);
+    c.extend_from_slice(&[0x20, end, 0x21, CURSOR]);
     for (step, store) in [(8u8, &[0x42, 0, 0x37, 0, 0][..]), (1, &[0x41, 0, 0x3A, 0, 0][..])] {
         c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40, 0x23]);
         uleb(c, heap_global as u64);
@@ -1785,7 +1885,13 @@ fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u3
         c.extend_from_slice(store);
         c.extend_from_slice(&[0x20, 4, 0x41, step, 0x6A, 0x21, 4, 0x0C, 0, 0x0B, 0x0B]);
     }
-    c.extend_from_slice(&[0x20, 3, 0x24]);
+    c.extend_from_slice(&[0x20, end]);
+    if let Some(text) = text {
+        c.extend_from_slice(&[0x41, 7, 0x6A, 0x41, 0x78, 0x71, 0x22, end, 0x24]); // (end + 7) & -8
+        uleb(c, text.top as u64);
+        c.extend_from_slice(&[0x20, end]);
+    }
+    c.push(0x24);
     uleb(c, heap_global as u64);
     if let Some(free) = gen_free_global {
         // Closed generator frames in the free list were just reclaimed.
@@ -2498,9 +2604,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
         let reclaim = reclaims_after_receive(p);
-        // Locals 3 and 4: the heap mark and the scrub cursor.
-        let mut c = if reclaim { vec![1, 2, I32] } else { vec![0] };
-        if reclaim {
+        let depth_cells = u32::from(depth_used);
+        let state_text = has_state_text(p).then(|| StateText { start: depth_global + depth_cells, top: depth_global + depth_cells + 1 });
+        let mut c = if let Some(_) = state_text { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
+        if let Some(text) = state_text {
+            mark_before_state_text(&mut c, heap_global, text);
+        } else if reclaim {
             c.push(0x23);
             uleb(&mut c, heap_global as u64);
             c.extend_from_slice(&[0x21, 3]); // mark = heap_ptr
@@ -2536,7 +2645,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
                 uleb(&mut c, layout.func(r) as u64);
                 if reclaim {
-                    reclaim_receive(&mut c, heap_global, layout.gen_free_global);
+                    if let Some(text) = state_text {
+                        let fields: Vec<u32> = a.inits.iter().filter(|(g, _)| p.globals[*g as usize] == Type::Str)
+                            .map(|(g, _)| layout.state_base + g).collect();
+                        keep_state_text(&mut c, &fields, text);
+                    }
+                    reclaim_receive(&mut c, heap_global, layout.gen_free_global, state_text);
                 }
                 c.extend_from_slice(&[0x0F, 0x0B]);
             }
@@ -2721,7 +2835,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         + u64::from(!p.generators.is_empty())
         + u64::from(p.catch_depth)
         + if has_tasks { 3 } else { 0 }
-        + u64::from(depth_used) + u64::from(coverage_count));
+        + u64::from(depth_used) + u64::from(coverage_count)
+        + if has_state_text(p) { 2 } else { 0 });
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -2732,7 +2847,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     for t in &p.globals {
         let ty = vt(*t).expect("value global");
-        gsec.extend_from_slice(&[ty, 0x01, if ty == I64 { 0x42 } else { 0x41 }, 0, 0x0B]);
+        if ty == F64 {
+            gsec.extend_from_slice(&[ty, 0x01, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B]);
+        } else {
+            gsec.extend_from_slice(&[ty, 0x01, if ty == I64 { 0x42 } else { 0x41 }, 0, 0x0B]);
+        }
     }
     if !p.generators.is_empty() {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // frame freelist head
@@ -2750,6 +2869,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     if depth_used {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // live recursive call depth
+    }
+    if has_state_text(p) {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B, I32, 0x01, 0x41, 0, 0x0B]); // StateText
     }
     section(&mut out, 6, gsec);
 

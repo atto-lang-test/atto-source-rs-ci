@@ -2117,8 +2117,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
             let ty = res(f.ty)?;
             let ok = match ty {
-                Type::Int | Type::Bool => true,
-                Type::Float | Type::Str | Type::Enum(_) => !actor,
+                Type::Int | Type::Bool | Type::Float | Type::Str => true,
+                Type::Enum(_) => !actor,
                 Type::Class(child) => !actor && !f.referent_mutable && f.binding != FieldBinding::Const &&
                     f.mode != FieldMode::ActorState && immutable_copy_leaves[child as usize] &&
                     matches!(f.init.as_ref().map(|e| &e.kind), Some(ExprKind::New(name, args))
@@ -2130,11 +2130,11 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                     f.pos,
                     "E_UNSUPPORTED_TYPE",
                     format!(
-                        "field '{owner}.{}' has type {}; {} fields may be int or bool{} in the browser compiler",
+                        "field '{owner}.{}' has type {}; {} fields may be int, bool, float{} in the browser compiler",
                         f.name,
                         tn_plain(ty, tn, &class_names, &p.enums, &actor_names),
                         if actor { "actor" } else { "class" },
-                        if actor { "" } else { ", float, string or an enum" }
+                        if actor { " or string" } else { ", string or an enum" }
                     ),
                 ));
             }
@@ -4245,7 +4245,7 @@ fn state_write_ast(body: &[Stmt]) -> bool {
             if budget == 0 || depth > 256 { return false; }
             budget -= 1;
             match &e.kind {
-                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => {},
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {},
                 ExprKind::Var(name) if name != "s" => {},
                 ExprKind::Member(base, _) if matches!(&base.kind, ExprKind::SelfRef) => {},
                 ExprKind::Member(base, field) if field == "value"
@@ -8263,7 +8263,7 @@ impl<'a> FnCx<'a> {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
-                            "actor field initializers must be int or bool constants",
+                            "actor field initializers must be int, bool, float or string constants",
                         ));
                     }
                     return self.enum_value(n, variant, base.pos, pos);

@@ -1344,8 +1344,11 @@ fnc main() -> int {
 
     #[test]
     fn rejects_nested_expressions_or_unverified_borrow_paths() {
-        let bad = PROGRAM.replace("Particle(x=10", "Particle(x=1+9");
-        assert!(compiler(&bad).is_err());
+        // This grammar takes constants only. Field expressions belong to
+        // layout_array_lower, which the full compiler tries next.
+        let computed = PROGRAM.replace("Particle(x=10", "Particle(x=1+9");
+        assert!(try_lower(&crate::lexer::lex(&computed).unwrap()).is_err());
+        compiler(&computed).expect("field expressions are lowered outside this grammar");
         let bad = PROGRAM.replace("particles[0].x += 5;", "let unsafe_alias = particles.columns.x;");
         assert!(compiler(&bad).is_err());
     }

@@ -10,6 +10,8 @@ use crate::parser::Parser;
 
 type R<T> = Result<T, Diagnostic>;
 const RESERVED: &str = "__atto_file_import_";
+/// Prefix of a lambda that `check::function_values` made a function.
+pub(crate) const LIFTED: &str = "$fn_";
 const MAX_FILES: usize = 16;
 const MAX_BINDINGS: usize = 256;
 const MAX_TOKENS: usize = 32768;
@@ -115,9 +117,9 @@ struct Binding {
 }
 
 /// The linked file a function was declared in, for per-file name activation:
-/// empty for the entry file, `None` for a lifted lambda.
+/// empty for the entry file. `None` for a lambda that `direct_lambda` lifted.
 pub(crate) fn file_scope(symbol: &str) -> Option<String> {
-    if symbol.starts_with('$') { return None; }
+    if symbol.starts_with('$') && !symbol.starts_with(LIFTED) { return None; }
     Some(crate::module_lower::member_owner(symbol)
         .filter(|owner| owner.starts_with(RESERVED)).unwrap_or_default().to_owned())
 }
@@ -429,7 +431,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
     // Validate the original file order BEFORE removing imports. Without this,
     // an illegal `import ...; use namespace late;` would be laundered into
     // a first-position header by the import linker.
-    let lexed = crate::namespace::normalize(&lexer::lex(source)?, Some(logical))?;
+    let lexed = crate::function_type_spelling::normalize(
+        crate::namespace::normalize(&lexer::lex(source)?, Some(logical))?);
     lower_tokens_with_origin(lexed, logical, load, origin, return_origins, body_origins)
 }
 
@@ -499,7 +502,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             *origin = Some(imp.path.clone());
             let lexed = lexer::lex(&text)?;
             reject_forged_names(&lexed)?;
-            let mut normalized = crate::namespace::normalize(&lexed, Some(&imp.path))?;
+            let mut normalized = crate::function_type_spelling::normalize(
+                crate::namespace::normalize(&lexed, Some(&imp.path))?);
             crate::extension_methods::lower(&mut normalized)?;
             // Any other definition keeps the direct-function check and its diagnostics.
             let provider = if crate::const_import_link::defines_only_constants(&normalized) {
@@ -677,7 +681,8 @@ pub(crate) fn registry_function_exports(source: &str, logical: &Path)
         return Err(diagnostic(Pos::default(), "E_SOURCE_LIMIT", "registry source exceeds limit"));
     }
     let raw = lexer::lex(source)?;
-    let normalized = crate::namespace::normalize(&raw, Some(logical))?;
+    let normalized = crate::function_type_spelling::normalize(
+        crate::namespace::normalize(&raw, Some(logical))?);
     for t in &normalized {
         if matches!(&t.tok, Tok::Ident(s) if s.starts_with("__atto_")) {
             return Err(diagnostic(t.pos, "E_RESERVED", "compiler-generated identifier in registry source"));
@@ -751,7 +756,8 @@ fn build_project_graph(
         fn parse(&mut self, path: &str, source: &str, id: u16) -> G<()> {
             if self.units.contains_key(&id) { return Ok(()); }
             let parsed = (|| -> R<Unit> {
-                let tokens = crate::namespace::normalize(&lexer::lex(source)?, Some(Path::new(path)))?;
+                let tokens = crate::function_type_spelling::normalize(
+                    crate::namespace::normalize(&lexer::lex(source)?, Some(Path::new(path)))?);
                 reject_forged_names(&tokens)?;
                 let (edges, mut body) = imports(&tokens, Path::new(path))?;
                 // Import bindings are identifiers, not contextual keywords.

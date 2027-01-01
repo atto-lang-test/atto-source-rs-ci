@@ -1,6 +1,6 @@
 //! Function values (atto-spec decision 2026-12-31-function-types-and-async): a
 //! named function or a lambda as a local, a parameter or a result.
-use atto_compiler::{compile, compile_js};
+use atto_compiler::{compile, compile_js, compile_with_imports, Diagnostic};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -11,7 +11,11 @@ process.stdout.write(out+String(r))";
 
 /// What the program prints (one dot for each line) and then `main`'s value.
 fn run(source: &str) -> String {
-    let wasm = compile(source).unwrap_or_else(|e| panic!("{source}\n{e}"));
+    execute(source, compile(source))
+}
+
+fn execute(source: &str, compiled: Result<Vec<u8>, Diagnostic>) -> String {
+    let wasm = compiled.unwrap_or_else(|e| panic!("{source}\n{e}"));
     let mut child = Command::new("node").args(["-e", RUN])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("Node required");
     child.stdin.take().unwrap().write_all(&wasm).unwrap();
@@ -174,4 +178,46 @@ fn output_is_stable_and_javascript_works() {
     // A program without function values keeps its bytes: no enum, no dispatcher.
     let plain = compile("fnc inc(int x): int { return x + 1; } pub fnc main(): int { return inc(41); }").unwrap();
     assert!(!plain.windows(5).any(|w| w == b"$call"));
+}
+
+/// Compiles `main` with one other file, `./lib.atto`.
+fn linked(main: &str, lib: &str) -> Result<Vec<u8>, Diagnostic> {
+    compile_with_imports(main, std::path::Path::new("main.atto"), |path| {
+        assert_eq!(path, std::path::Path::new("lib.atto"));
+        Ok(lib.to_owned())
+    })
+}
+
+const SQUARED: &str = "extension mtd (int self) squared() -> int { return self * self; } ";
+
+#[test]
+fn a_lambda_can_call_an_extension_method() {
+    for body in ["return on_41(|int x| -> x.squared());", "val (int) => int f = |x| -> x.squared(); return f(41);",
+        "val f = |int x|: int -> x.squared(); return f(41);"] {
+        assert_eq!(run(&format!("{SQUARED} {BASE} pub fnc main(): int {{ {body} }}")), "1681", "{body}");
+    }
+}
+
+#[test]
+fn function_values_work_in_an_imported_file() {
+    let main = "import fnc run from './lib.atto'; fnc on((int) => int f, int x): int { return f(x); }
+        extension mtd (int self) squared() -> int { return self + 1; }
+        pub fnc main(): int { return run(6) * 100 + on(|int y| -> y.squared(), 1); }";
+    for ty in ["fnc(int) => int", "(int) => int", "(int). -> int", "|int|. => int", "Fnc<int, (int)>"] {
+        let lib = format!("{SQUARED} fnc on({ty} f, int x): int {{ return f(x); }}
+            pub fnc run(int x): int {{ return on(|int y| -> y.squared() + 6, x); }}");
+        // Each file uses its own `squared`.
+        assert_eq!(execute(&lib, linked(main, &lib)), "4202", "{ty}");
+    }
+}
+
+#[test]
+fn an_imported_function_is_passed_through_a_lambda() {
+    let lib = "pub fnc inc(int x): int { return x + 1; }";
+    let main = |value: &str| format!("import fnc inc from './lib.atto'; fnc on((int) => int f): int {{ return f(41); }}
+        pub fnc main(): int {{ return on({value}); }}");
+    let wrapped = main("|int x| -> inc(x)");
+    assert_eq!(execute(&wrapped, linked(&wrapped, lib)), "42");
+    let refused = linked(&main("inc"), lib).expect_err("only direct calls are linked");
+    assert_eq!((refused.code, refused.message.as_str()), ("E_UNSUPPORTED", "imported function supports direct calls only"));
 }

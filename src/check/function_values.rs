@@ -46,6 +46,8 @@ struct Scope {
     /// Names used other than by calling them, and names that are called.
     values: BTreeSet<String>,
     called: BTreeSet<String>,
+    /// Whether the code calls a method.
+    methods: bool,
 }
 
 impl Scope {
@@ -67,6 +69,8 @@ struct Lower {
     members: BTreeMap<Signature, BTreeMap<String, (String, bool)>>,
     dispatched: BTreeSet<Signature>,
     generated: Vec<Func>,
+    /// Linked file of the code being lowered; empty for the entry file.
+    file: String,
     lambdas: usize,
     depth: usize,
 }
@@ -124,12 +128,15 @@ pub(super) fn lower(input: &Program) -> R<Program> {
         members: BTreeMap::new(),
         dispatched: BTreeSet::new(),
         generated: Vec::new(),
+        file: String::new(),
         lambdas: 0,
         depth: 0,
     };
     for f in &mut program.funcs {
+        lower.file = crate::import_link::file_scope(&f.name).unwrap_or_default();
         lower.body(&mut f.params, &mut f.ret, &mut f.body, BTreeSet::new())?;
     }
+    lower.file = String::new();
     for class in &mut program.classes {
         if let Some(ctor) = &mut class.ctor {
             lower.body(&mut ctor.params, &mut Type::Void, &mut ctor.body, BTreeSet::new())?;
@@ -222,7 +229,7 @@ impl Lower {
         Ok(self.intern(&found, lambda.pos))
     }
 
-    /// Whether the body calls a declared function and uses no local of the code
+    /// Whether the body calls a declared function or a method and uses no local of the code
     /// around it. `direct_lambda` admits no calls in a body.
     fn calls_out(&self, lambda: &Expr, scope: &Scope) -> bool {
         let ExprKind::Lambda { params, .. } = &lambda.kind else { return false };
@@ -231,7 +238,8 @@ impl Lower {
             return false;
         }
         let local = |name: &String| !params.contains(name) && scope.lookup(name).is_some();
-        !used.values.iter().chain(&used.called).any(local) && used.called.iter().any(|name| self.functions.contains_key(name))
+        !used.values.iter().chain(&used.called).any(local) 
+            && (used.methods || used.called.iter().any(|name| self.functions.contains_key(name)))
     }
 
     /// Whether `direct_lambda` handles this binding: a lambda that is only
@@ -651,7 +659,11 @@ impl Lower {
         let mut params: Vec<Param> = params.iter().zip(&want.params).map(|(name, ty)| parameter(name.clone(), *ty, pos)).collect();
         let mut outer = scope.outer.clone();
         outer.extend(scope.frames.iter().flat_map(|frame| frame.keys().cloned()));
-        let name = format!("$fn_{}", self.lambdas);
+        // The name keeps the file, because extension methods are active per file.
+        let mut name = format!("{}{}", crate::import_link::LIFTED, self.lambdas);
+        if !self.file.is_empty() {
+            name = crate::module_lower::member_name(&self.file, &name);
+        }
         self.lambdas += 1;
         let mut ret = want.result;
         self.body(&mut params, &mut ret, &mut body, outer)?;
@@ -848,6 +860,7 @@ fn survey(e: &mut Expr, scope: &mut Scope, depth: usize) -> R<()> {
             scope.called.insert(name.clone());
         }
         ExprKind::MethodCall(receiver, _, args) => {
+            scope.methods = true;
             if let ExprKind::Var(name) = &receiver.kind {
                 scope.called.insert(name.clone());
                 for arg in args {

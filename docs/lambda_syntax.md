@@ -129,6 +129,10 @@ Limits:
   Its parameter types must be written or given by the place where it is used.
 - A function value cannot be a field, a message or a type argument.
 - The function cannot suspend, be a generator or have a `mut` or `rebind` parameter.
+- A lambda that calls a function or a method needs a result type when nothing else
+  gives it one: `val f = |int x|: int -> inc(x)`.
+- An imported function can only be called. Pass it as `|int x| -> inc(x)`. Inside an
+  imported file, its own functions have the same limit.
 - The result of a call cannot be called directly: write `val g = f(1); g(2)`.
 
 ## Direct-call scope audit

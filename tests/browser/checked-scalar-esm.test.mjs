@@ -31,6 +31,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
     ['fnc double(int x): int { return x*2; } pub fnc main(): int { return double(21); }',42n],
     ['pub fnc main(): int { if 2 < 3 then return 42; else return 0; fi }',42n],
     ['pub fnc main(): void { return; }',0n],
+    ['fnc f(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return f(-85, -2) + f(7, -2) * 0; }',42n],
     // Enum values travel as i32 discriminants through locals, parameters and class fields.
     ['define enum Phase as\n Ready\n Done\nend\nfnc pick(Phase p): int { if p eq Phase.Done then return 42; fi return 1; }\npub fnc main(): int { val p = Phase.Done; return pick(p); }',42n],
     ['define enum Phase as\n Ready\n Done\nend\ndefine class Job as\n pub let Phase phase = Phase.Ready;\nend\npub fnc main(): int { val j = new Job(); if j.phase eq Phase.Ready then return 42; fi return 1; }',42n],

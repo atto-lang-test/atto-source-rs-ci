@@ -145,7 +145,7 @@ impl FnCx<'_> {
     fn single_name(&self, v: &TE) -> bool {
         match &v.e {
             TExpr::Call(..) => true,
-            TExpr::Local(_) => self.moved_fresh_root(v),
+            TExpr::Local(_) => self.sole_owner(v),
             TExpr::Sequence(_, tail) => self.single_name(tail),
             TExpr::Ternary(_, a, b) => self.single_name(a) && self.single_name(b),
             _ => false,
@@ -283,7 +283,8 @@ impl FnCx<'_> {
         let checked = (|| {
             let item = self.declare(name, element, false, pos)?;
             let guard = self.ix_guard("for-in", Some(source), pos, 0, &[]);
-            let mut body = self.looped(body, true)?;
+            let before = self.enter_loop(body);
+            let (mut body, ()) = self.looped(body, true, before, pos, |_| Ok(()))?;
             self.ix_unguard(guard);
             body.insert(0, TStmt::Set(item, cell(slot, index, element)));
             Ok(body)

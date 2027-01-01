@@ -72,40 +72,40 @@ fn contract_programs_about_fields_are_not_supported_yet() { check(FIELDS); }
 fn loans_values_and_moves_in_harder_places() { check(MORE); }
 
 const LOCALS: &[Case] = &[
-    ("int-copy", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("int-copy", Runs(42), r#"pub fnc main(): int {
     let a = 0; let b = 21; set a <- b; set b <- 0; return a + 21;
 }"#),
-    ("bool-copy", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("bool-copy", Runs(42), r#"pub fnc main(): int {
     let a = false; let b = true; set a <- b; set b <- false; return a ? 42 : 1;
 }"#),
-    ("string-value-both-readable", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-value-both-readable", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- t; return s eq "b" && t eq "b" ? 42 : 1;
 }"#),
-    ("string-explicit-borrow-same", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-explicit-borrow-same", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- borrow! t; return s eq "b" && t eq "b" ? 42 : 1;
 }"#),
-    ("string-value-independent-sets", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-value-independent-sets", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- t; set s <- "c"; set t <- "d"; return s eq "c" && t eq "d" ? 42 : 1;
 }"#),
-    ("string-value-source-set-later", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-value-source-set-later", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- t; set t <- "c"; return s eq "b" ? 42 : 1;
 }"#),
-    ("string-value-outlives-source", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-value-outlives-source", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; if true do let string t = "b"; set s <- t; fi return s eq "b" ? 42 : 1;
 }"#),
-    ("string-take-from-inner-scope", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-take-from-inner-scope", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; if true do let string t = "b"; set s <- take! t; fi return s eq "b" ? 42 : 1;
 }"#),
     ("string-read-after-take", Rejected("E_MOVED"), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- take! t; return t eq "b" ? 42 : 1;
 }"#),
-    ("string-take-then-reinitialize", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-take-then-reinitialize", Runs(42), r#"pub fnc main(): int {
     let string prev = "a"; let string cur = "b"; set prev <- take! cur; set cur <- "c"; return prev eq "b" && cur eq "c" ? 42 : 1;
 }"#),
-    ("string-copy-is-independent", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("string-copy-is-independent", Runs(42), r#"pub fnc main(): int {
     let string s = "a"; let string t = "b"; set s <- copy! t; set t <- "c"; return s eq "b" ? 42 : 1;
 }"#),
-    ("object-borrow-both-readable", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-borrow-both-readable", Runs(84), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -129,13 +129,13 @@ end
 pub fnc main(): int {
     let mut a = new Parcel(); let b = new Parcel(); set a <- b; set a.value <- 1; return b.value;
 }"#),
-    ("object-explicit-borrow-same", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-explicit-borrow-same", Runs(84), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
     let a = new Parcel(); let b = new Parcel(); set a <- borrow! b; return a.value + b.value;
 }"#),
-    ("object-borrow-ends-at-next-set", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-borrow-ends-at-next-set", Runs(42), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -147,7 +147,7 @@ end
 pub fnc main(): int {
     let a = new Parcel(); if true do let b = new Parcel(); set a <- b; fi return a.value;
 }"#),
-    ("object-take-from-inner-scope", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-take-from-inner-scope", Runs(42), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -159,7 +159,7 @@ end
 pub fnc main(): int {
     let a = new Parcel(); let b = new Parcel(); set a <- b; let c = take! a; return c.value;
 }"#),
-    ("object-take", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-take", Runs(42), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -171,7 +171,7 @@ end
 pub fnc main(): int {
     let a = new Parcel(); let b = new Parcel(); set a <- take! b; return b.value;
 }"#),
-    ("object-take-then-reinitialize", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("object-take-then-reinitialize", Runs(84), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -189,25 +189,25 @@ end
 pub fnc main(): int {
     let a = new Parcel(); set a <- take! a; return a.value;
 }"#),
-    ("let-string-value-both-readable", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("let-string-value-both-readable", Runs(42), r#"pub fnc main(): int {
     let string t = "b"; let string s <- t; return s eq "b" && t eq "b" ? 42 : 1;
 }"#),
-    ("let-string-value-source-set-later", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("let-string-value-source-set-later", Runs(42), r#"pub fnc main(): int {
     let string t = "b"; let string s <- t; set t <- "c"; return s eq "b" ? 42 : 1;
 }"#),
-    ("let-object-borrow-both-readable", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-object-borrow-both-readable", Runs(84), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
     let b = new Parcel(); let a <- b; return a.value + b.value;
 }"#),
-    ("let-object-borrow-twice", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-object-borrow-twice", Runs(84), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
     let b = new Parcel(); let a <- b; let c <- b; return a.value + c.value;
 }"#),
-    ("let-object-borrow-from-const", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-object-borrow-from-const", Runs(42), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -225,7 +225,7 @@ end
 pub fnc main(): int {
     let b = new Parcel(); let a <- b; set b <- new Parcel(); return a.value + b.value;
 }"#),
-    ("let-object-take", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-object-take", Runs(42), r#"define class Parcel as
     pub let int value = 42;
 end
 pub fnc main(): int {
@@ -331,7 +331,7 @@ pub fnc main(): int {
 ];
 
 const MORE: &[Case] = &[
-    ("f-str", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-str", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -339,7 +339,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let string t = "b"; set s.label <- t; let string u = s.label; return u eq "b" && t eq "b" ? 42 : 1;
 }"#),
-    ("f-int", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-int", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -347,7 +347,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let n = 42; set s.count <- n; return s.count;
 }"#),
-    ("f-str-take", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-str-take", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -363,7 +363,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let string t = "b"; set s.label <- take! t; return t eq "b" ? 42 : 1;
 }"#),
-    ("f-str-copy", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-str-copy", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -371,7 +371,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let string t = "b"; set s.label <- copy! t; let string u = s.label; return u eq t ? 42 : 1;
 }"#),
-    ("f-plus", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-plus", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -379,7 +379,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); set s.count <- 40; set s.count += 1; set s.count++; return s.count;
 }"#),
-    ("f-method", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-method", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -387,7 +387,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); s.put(42); return s.count;
 }"#),
-    ("f-field-source", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("f-field-source", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -414,7 +414,7 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let t = new Tag(); set s.tag <- t; return 1;
 }"#),
-    ("leaf-new", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Tag as
+    ("leaf-new", Runs(42), r#"define class Tag as
   pub val int value = 42;
 end
 define class Shelf as
@@ -452,7 +452,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); let i = 0; while i < 2 do b.value = i; set a <- b; set i <- i + 1; done return a.value;
 }"#),
-    ("loop-body-own", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("loop-body-own", Runs(42), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -461,7 +461,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let b = new Parcel(); let i = 0; let n = 0; while i < 2 do let a = new Parcel(); set a <- b; set n <- n + a.value; set i <- i + 1; done return n / 2 == 42.0 ? 42 : n;
 }"#),
-    ("loop-body-loan-then-write", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("loop-body-loan-then-write", Runs(43), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -561,7 +561,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   return give(new Parcel()).value;
 }"#),
-    ("end-then-write", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("end-then-write", Runs(42), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -579,7 +579,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; let x = a.value; b.value = 1; return a.value;
 }"#),
-    ("end-then-own-write", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("end-then-own-write", Runs(7), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -588,7 +588,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; set a <- new Parcel(); a.value = 7; let bv = b.value; let av = a.value; return bv == 42 ? av : 1;
 }"#),
-    ("end-then-change", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("end-then-change", Runs(1), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -606,7 +606,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; let x = a.value; b.value = 1; set a <- new Parcel(); a.value = 7; return a.value;
 }"#),
-    ("let-then-own", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-then-own", Runs(7), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -615,7 +615,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let b = new Parcel(); let a <- b; set a <- new Parcel(); a.value = 7; let bv = b.value; let av = a.value; return bv == 42 ? av : 1;
 }"#),
-    ("switch-lender", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("switch-lender", Runs(42), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -642,7 +642,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; set a <- take! b; return a.value;
 }"#),
-    ("take-moved-write", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("take-moved-write", Runs(7), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -651,7 +651,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let b = new Parcel(); let a <- take! b; a.value = 7; return a.value;
 }"#),
-    ("set-take-write", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("set-take-write", Runs(7), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -729,20 +729,20 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   return hold(new Parcel());
 }"#),
-    ("ternary-int", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("ternary-int", Runs(42), r#"pub fnc main(): int {
   let a = 0; let b = 42; set a <- b == 42 ? b : 1; return a;
 }"#),
-    ("float", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("float", Runs(42), r#"pub fnc main(): int {
   let a = 0.5; let b = 1.5; set a <- b; set b <- 9.0; return a == 1.5 ? 42 : 1;
 }"#),
-    ("enum", Rejected("E_ARTIFACT_PUBLICATION"), r#"define enum Color as
+    ("enum", Runs(42), r#"define enum Color as
   Red
   Blue
 end
 pub fnc main(): int {
   let a = Color.Red; let b = Color.Blue; set a <- b; return a == Color.Blue && b == Color.Blue ? 42 : 1;
 }"#),
-    ("string-from-field", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Shelf as
+    ("string-from-field", Runs(42), r#"define class Shelf as
   pub let string label = "a";
   pub let int count = 0;
   pub fnc put(mut self)(int n): void { set self.count <- n; }
@@ -750,10 +750,10 @@ end
 pub fnc main(): int {
   let s = new Shelf(); let string t <- s.label; set s.label <- "z"; return t eq "a" ? 42 : 1;
 }"#),
-    ("int-loop", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("int-loop", Runs(3), r#"pub fnc main(): int {
   let a = 0; let b = 3; while a < b do set a <- a + 1; done return a;
 }"#),
-    ("int-take-reset", Rejected("E_ARTIFACT_PUBLICATION"), r#"pub fnc main(): int {
+    ("int-take-reset", Runs(42), r#"pub fnc main(): int {
   let a = 0; let b = 42; set a <- take! b; return a;
 }"#),
     ("set-borrow-mut", Rejected("E_BORROW"), r#"define class Parcel as
@@ -765,7 +765,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- borrow! mut b; return a.value;
 }"#),
-    ("copy-object", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("copy-object", Runs(42), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -774,7 +774,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- copy! b; b.value = 1; return a.value;
 }"#),
-    ("call-owned", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("call-owned", Runs(42), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -784,7 +784,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a <- mk(); set a <- mk(); return a.value;
 }"#),
-    ("read-arg", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("read-arg", Runs(84), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -793,7 +793,7 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; return read(a) + read(b);
 }"#),
-    ("let-read-arg", Rejected("E_ARTIFACT_PUBLICATION"), r#"define class Parcel as
+    ("let-read-arg", Runs(84), r#"define class Parcel as
   pub let int value = 42;
   pub fnc change(mut self)(): void { self.value = 1; }
 end
@@ -828,5 +828,21 @@ fnc poke(mut Parcel p): void { p.value = 1; }
 fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; drop! a; return b.value;
+}"#),
+    ("state-write-name", Runs(42), r#"define state Counter as
+  state { let int count: 4; }
+  pub put(int n): void { handle_state(critical |s| -> { set s.count <- n; }); }
+  pub value(): int { return handle_state(critical-read |s| -> s.count); }
+end
+pub fnc main(): int {
+  val c = new Counter(); c.put(42); return c.value();
+}"#),
+    ("state-write-sum", Runs(46), r#"define state Counter as
+  state { let int count: 4; }
+  pub put(int n): void { handle_state(critical |s| -> { set s.count <- s.count + n; }); }
+  pub value(): int { return handle_state(critical-read |s| -> s.count); }
+end
+pub fnc main(): int {
+  val c = new Counter(); c.put(42); return c.value();
 }"#),
 ];

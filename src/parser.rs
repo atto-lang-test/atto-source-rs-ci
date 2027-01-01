@@ -5962,7 +5962,9 @@ impl Parser {
         let pos = self.pos();
         self.expect_word("set")?;
         let owner = if self.eat_word("self") { ExprKind::SelfRef } else {
-            ExprKind::Var(self.ident("a local variable name")?.0)
+            let (name, _) = self.ident("a local variable name")?;
+            // A state guard's binder names the protected state, as it does in a read.
+            if self.state_binder.as_ref() == Some(&name) { ExprKind::SelfRef } else { ExprKind::Var(name) }
         };
         self.expect(Tok::Dot, "'.'")?;
         let (field, _) = self.ident("a field name")?;

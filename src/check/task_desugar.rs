@@ -627,6 +627,19 @@ fn find_expr(e: &Expr, pred: &dyn Fn(&Expr) -> bool, depth: usize) -> Option<Pos
     found
 }
 
+/// Visit every expression of a callable body until `f` returns true. Task and
+/// lambda bodies are separate callables and are not entered.
+pub(super) fn any_method_expr(body: &[Stmt], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    fn walk(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool, found: &mut bool) {
+        if *found { return; }
+        if f(e) { *found = true; return; }
+        for_child_exprs(e, &mut |c| walk(c, f, found));
+    }
+    let mut found = false;
+    visit_stmts(body, &mut |s| for_stmt_exprs(s, &mut |e| walk(e, f, &mut found)));
+    found
+}
+
 fn contains_await(e: &Expr) -> bool {
     find_expr(e, &|x| matches!(x.kind, ExprKind::Await(_)), 0).is_some()
 }
@@ -812,7 +825,7 @@ fn stmt_pos(s: &Stmt) -> Pos {
 }
 
 /// Pre-order visit of every statement, including nested bodies.
-fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {

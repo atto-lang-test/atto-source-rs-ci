@@ -42,7 +42,7 @@ define serial actor VirtualMovingAverage as
                 s.sum = s.sum + mail.value;
                 s.used = 2;
             });
-            stdio.println(self.handle_state(critical-read |s| -> s.sum) / 2);
+            stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 2));
             return;
         fi
         if self.handle_state(critical-read |s| -> s.used) == 2 then
@@ -51,7 +51,7 @@ define serial actor VirtualMovingAverage as
                 s.sum = s.sum + mail.value;
                 s.used = 3;
             });
-            stdio.println(self.handle_state(critical-read |s| -> s.sum) / 3);
+            stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 3));
             return;
         fi
         self.handle_state(critical-write |s| -> {
@@ -60,7 +60,7 @@ define serial actor VirtualMovingAverage as
             s.second = s.third;
             s.third = mail.value;
         });
-        stdio.println(self.handle_state(critical-read |s| -> s.sum) / 3);
+        stdio.println(Integer.div_trunc(self.handle_state(critical-read |s| -> s.sum), 3));
         return;
     }
 end

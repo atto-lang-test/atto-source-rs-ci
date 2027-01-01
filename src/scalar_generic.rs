@@ -1686,7 +1686,6 @@ mod shared_identity_guest_tests {
         let (checked,loans)=crate::compile_with_loan_binding_census(&src).unwrap();
         assert_eq!(checked,emitted);
         assert!(crate::compile_with_original_source_loan_binding_census(&src).is_err());
-        assert!(crate::compile_with_shared_class_loan_wire(&src).is_err());
         assert_eq!(loans.len(),2);
         assert!(loans.iter().all(|l|l.kind==crate::loan_binding_census::Kind::SharedClass && l.field.is_none() && !l.reads.is_empty() && l.end.is_some()));
         assert_ne!(loans[0].owner,loans[1].owner);

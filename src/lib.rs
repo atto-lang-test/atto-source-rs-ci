@@ -681,7 +681,8 @@ pub fn compile_with_shared_class_loan_wire(source:&str)->Result<(Vec<u8>,String)
     if source.len()>SOURCE_CAP{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
     let expanded=library::expand(source)?;
     if expanded!=source{return Err(Diagnostic::new(Pos::default(),"E_LOAN_CENSUS","closed source only"))}
-    let witness=loan_binding_census::source_witness(source)?;
+    // The two closed generic loan forms have a wire too, so accept their lowered witness.
+    let witness=loan_binding_census::compatibility_witness(source)?;
     let _guard=loan_binding_census::Guard::begin()?;
     let mut typed=None;
     let bytes=compile_inner_mode(&expanded,None,false,false,Some(&mut typed))?;

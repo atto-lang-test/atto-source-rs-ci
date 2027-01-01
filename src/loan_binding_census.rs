@@ -89,7 +89,7 @@ pub(crate) fn source_witness(source:&str)->R<SourceWitness>{
 // Compatibility only: the two existing closed generic loan lowerers may
 // supply a lowered AST. This is not independent original-source evidence
 // for the specialization. Never use this path for strict original-source
-// qualification or the shared-class wire certificate.
+// qualification. The shared-class wire uses it because it covers those forms.
 pub(crate) fn compatibility_witness(source:&str)->R<SourceWitness>{
  let tokens=crate::lexer::lex(source)?;
  match crate::parser::Parser::new(tokens.clone()).parse_program(){

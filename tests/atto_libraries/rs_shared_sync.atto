@@ -1,6 +1,6 @@
 // expect-exit: 42
 // The guest program of stdlib/core/policy/sync.atto in atto-common-source.
-import module sync from "atto.core/sync";
+import module sync from "atto.std/sync";
 
 // Plays a semaphore: takes as often as allowed, then returns everything.
 fnc permits(int capacity, int each): int {

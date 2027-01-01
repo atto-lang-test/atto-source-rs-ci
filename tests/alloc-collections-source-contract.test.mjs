@@ -14,23 +14,23 @@ test('standalone explanations do not fail raw-operation source checks',()=>{
  for (const word of ['unsafe','from_raw','transmute','raw_ptr']) {
    assert.match(sourceLines('// explanation\n'+word+'();'),forbiddenRaw);
  }
- assert.doesNotMatch(sourceLines('// push(take! T item)'),/push\(take! T item\)/);
+ assert.doesNotMatch(sourceLines('// push(take! T item)'),/push\(rebind T item\)/);
 });
 
 test('Box requires explicit ownership transfer and forbids raw handle forging',()=>{
  const b=sourceLines(source('box'));
- assert.match(b,/boxed<T>\(take! T value\)/);
+ assert.match(b,/boxed<T>\(rebind T value\)/);
  assert.match(b,/boxed_copy<T>\(T value\)/);
  assert.match(b,/replace_copy\(T next\)/);
  assert.match(b,/self\.slot = Some\(copy! next\)/);
- assert.match(b,/replace\(take! T next\)/);
+ assert.match(b,/replace\(rebind T next\)/);
  assert.match(b,/let Option<T> previous = take! self\.slot/);
  assert.match(b,/self\.slot = None/);
  assert.doesNotMatch(b,forbiddenRaw);
 });
 test('Vec reserves actual ownership for consuming operation and Copy for reads',()=>{
  const v=sourceLines(source('vec'));
- assert.match(v,/push\(take! T item\)/);
+ assert.match(v,/push\(rebind T item\)/);
  assert.match(v,/push_copy\(T item\)/);
  assert.match(v,/self\.values\.add\(copy! item\)/);
  assert.match(v,/index < 0 \|\| index >= self\.values\.size/);

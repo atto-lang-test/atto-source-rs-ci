@@ -578,7 +578,7 @@ impl Lower<'_, '_> {
                 self.value(given)?;
                 put!(self, "i64.store i64.const {schema} i64.const 1 i64.const 0 call sum");
             }
-            CliOp::MailSend(actor, ordinal, schema) => {
+            CliOp::MailSend(actor, ordinal, schema, _) => {
                 self.all(arguments)?;
                 self.take(2);
                 let kind = self.guest()?.mail[*actor];
@@ -596,7 +596,7 @@ impl Lower<'_, '_> {
                      i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 0 i64.const {refused} call sum call sum end"
                 );
             }
-            CliOp::MailSpawn(actor, _) => {
+            CliOp::MailSpawn(actor, _, _) => {
                 self.all(arguments)?;
                 self.take(arguments.len());
                 let child = arguments.len();

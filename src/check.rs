@@ -816,7 +816,8 @@ struct FnCx<'a> {
     /// Existing may-moved membership, with optional checked-input origin.
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
-    /// Directly constructed class roots, never aliases received from calls/fields.
+    /// Directly constructed class roots, also after a move into another local;
+    /// never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
@@ -4728,6 +4729,13 @@ impl<'a> FnCx<'a> {
         checked
     }
 
+    /// A moved root has no other name, so the local that receives it is a root
+    /// too. `moved` tells a move from an alias of the same local.
+    fn moved_fresh_root(&self, value: &TE) -> bool {
+        matches!(value.e, TExpr::Local(source)
+            if self.moved.contains_key(&source) && self.fresh_class_roots.contains(&source))
+    }
+
     /// Checks a loop body and leaves the ownership state after the loop.
     /// `may_skip`: the loop can end at its condition, so also before the first
     /// iteration. Otherwise it only ends at a `break`.
@@ -5237,7 +5245,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || fresh_alias ||
+                if fresh_copy || fresh_alias || self.moved_fresh_root(&v) ||
                     (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5313,7 +5321,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                if !matches!(value.kind, ExprKind::New(..)) && !self.moved_fresh_root(&v) {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // Canonically the operand reads come first, then the write.

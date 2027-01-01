@@ -444,6 +444,7 @@ impl Lower {
 
     /// `a + b + c` nests in its left operand, so this walks that side in a loop.
     fn operators(&mut self, e: &mut Expr, scope: &mut Scope) -> R<Option<Signature>> {
+        let pos = e.pos;
         let mut first = e;
         let mut rest = Vec::new();
         while matches!(first.kind, ExprKind::Binary(..)) {
@@ -451,9 +452,12 @@ impl Lower {
             rest.push(right.as_mut());
             first = left.as_mut();
         }
-        self.expr(first, None, scope)?;
+        rest.push(first);
         for operand in rest.into_iter().rev() {
-            self.expr(operand, None, scope)?;
+            // The spec gives functions no equality, and no other operator either.
+            if self.expr(operand, None, scope)?.is_some() {
+                return Err(error(pos, "E_TYPE", "a function value is not an operand; call it"));
+            }
         }
         Ok(None)
     }

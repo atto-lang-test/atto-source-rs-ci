@@ -140,6 +140,9 @@ fn wrong_programs_are_refused() {
         ("val f = |x| -> x + 1; return on_41(f);", "E_UNSUPPORTED", "parameter types"),
         ("val f = inc; val a = on_41(take! f); return f(1);", "E_MOVED", "f"),
         ("val f = inc; return f.name;", "E_", ""),
+        ("val f = inc; val g = f; return f == g ? 1 : 0;", "E_TYPE", "not an operand"),
+        ("val f = inc; return f + 1;", "E_TYPE", "not an operand"),
+        ("val f = inc; stdio.println(f); return 0;", "E_UNSUPPORTED", "printing"),
         ("return inc;", "E_TYPE", "fnc(int)->int"),
     ] {
         let (found, message) = refusal(&format!("{BASE} pub fnc main(): int {{ {body} }}"));

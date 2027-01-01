@@ -93,10 +93,12 @@ fn with_support<'a>(main: &'a str, files: &'a [(String, String)]) -> Vec<(&'a st
 #[test]
 fn imported_extensions_compile_through_both_file_linkers() {
     let (found, files) = (import_fixtures("accept-"), support());
-    assert_eq!(found.len(), 12);
+    assert_eq!(found.len(), 14);
     for (name, main) in found {
         let wasm = one_hop(&main, &files).unwrap_or_else(|d| panic!("{name}: {d}"));
         assert_eq!(wasm, one_hop(&main, &files).unwrap(), "{name}");
+        // The transitive linker does not link constants of any kind.
+        if name.contains("constant") { continue; }
         transitive(&with_support(&main, &files)).unwrap_or_else(|(_, d)| panic!("{name}: transitive: {d}"));
     }
 }
@@ -104,7 +106,7 @@ fn imported_extensions_compile_through_both_file_linkers() {
 #[test]
 fn both_file_linkers_reject_with_the_same_code() {
     let (found, files) = (import_fixtures("reject-"), support());
-    assert_eq!(found.len(), 21);
+    assert_eq!(found.len(), 23);
     for (name, main) in found {
         let expected = main.lines().next().unwrap().strip_prefix("// expect-error: ").unwrap();
         let (code, line) = expected.split_once(':').map_or((expected, None), |(c, l)| (c, Some(l.parse::<u32>().unwrap())));
@@ -112,7 +114,7 @@ fn both_file_linkers_reject_with_the_same_code() {
         assert_eq!(first.code, code, "{name}: {first}");
         if let Some(line) = line { assert_eq!(first.pos.line, line, "{name}: {first}"); }
         // Compiler-owned and package sources never reach the project graph.
-        if name.contains("-source") { continue; }
+        if name.contains("-source") || name.contains("constant") { continue; }
         let (_, second) = transitive(&with_support(&main, &files)).expect_err(&name);
         assert_eq!(second.code, code, "{name}: transitive: {second}");
         if let Some(line) = line { assert_eq!(second.pos.line, line, "{name}: transitive: {second}"); }

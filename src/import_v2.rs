@@ -331,7 +331,7 @@ pub(crate) fn local_file_view_group(import: &MixedImport) -> bool {
 pub(crate) fn local_constant_group(import: &MixedImport) -> bool {
     matches!(&import.source, Source::Local(_))
         && import.selectors.iter().any(|s| s.kind == Kind::Const)
-        && import.selectors.iter().all(|s| matches!(s.kind, Kind::Fnc | Kind::Const)
+        && import.selectors.iter().all(|s| matches!(s.kind, Kind::Fnc | Kind::Const | Kind::Extension)
             && !s.path.contains('.') && !s.binding.contains('.'))
 }
 

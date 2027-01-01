@@ -130,6 +130,9 @@ pub(super) struct LoopEdges {
     pub(super) next: Option<Ownership>,
 }
 
+/// The checked block of a `try`, its handler, and the state after the two.
+pub(super) type Protected = (Vec<TStmt>, Option<Vec<TStmt>>, Option<Ownership>);
+
 /// Where an error can leave the innermost `try`.
 pub(super) struct Throwing {
     floor: u32,
@@ -246,7 +249,7 @@ impl FnCx<'_> {
 
 /// Names that `set` may leave borrowing after one pass through a loop, each with
 /// its lenders. `None` is a lender that the loop body declares.
-fn lent_by<'a>(body: &'a [Stmt]) -> Vec<(&'a str, Vec<Option<&'a str>>)> {
+fn lent_by(body: &[Stmt]) -> Vec<(&str, Vec<Option<&str>>)> {
     let mut declared = BTreeSet::new();
     let mut jumps = false;
     let mut targets = BTreeSet::new();

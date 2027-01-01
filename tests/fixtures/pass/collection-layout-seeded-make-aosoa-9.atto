@@ -10,7 +10,7 @@ fnc main() -> int {
         make {y=20, x=2},
         make {y=30, x=3},
         make {y=40, x=4}
-    ] with {size=infer};
+    ] with <size=infer>;
     particles[3].x += 5;
     return particles.columns.x[3];
 }

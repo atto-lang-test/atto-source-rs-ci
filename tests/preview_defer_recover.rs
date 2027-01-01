@@ -21,7 +21,7 @@ fn reject(code: &str, s: &str) {
 
 #[test]
 fn canonical_bang_throw_raise_compile_with_typed_error_guest_eh() {
-    // Unlike trap! (Result pending), throw! and raise! already reuse
+    // Like trap!, throw! and raise! already reuse
     // the Error(message)-checked AST and guest EH tags in this bounded
     // top-level Rust/Wasm slice. Real guest traces are checked separately.
     pass(r#"
@@ -50,7 +50,8 @@ fn canonical_exception_bangs_never_erase_error_type_or_result_identity() {
     reject("E_TYPE", r#"
         pub fnc main(): int { raise! "untyped"; }
     "#);
-    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"
+    // trap! gives a Result, so it cannot stand in for the plain value.
+    reject("E_TYPE", r#"
         pub fnc main(): int { return trap! 7; }
     "#);
     // Never pretend a fatal guest panic can be implemented by ordinary
@@ -982,7 +983,7 @@ fn canonical_bang_exception_pipeline_keeps_typed_unwind_boundary() {
     }"#);
     reject("E_TYPE", r#"pub fnc main(): int { raise! "not Error"; }"#);
     reject("E_BANG_KEYWORD_WHITESPACE", r#"pub fnc main(): int { raise!new Error("bad"); }"#);
-    reject("E_TRAP_BANG_RESULT_UNVERIFIED", r#"pub fnc main(): int { trap! 7; return 42; }"#);
+    reject("E_RESULT_DISPOSITION", r#"pub fnc main(): int { trap! 7; return 42; }"#);
     for src in [
         r#"pub fnc main(): int { raise!! new Error("bad"); }"#,
         r#"pub fnc main(): int { raise !new Error("bad"); }"#,

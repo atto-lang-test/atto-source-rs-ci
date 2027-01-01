@@ -88,9 +88,12 @@ pub(super) fn rebinds(param: &Param, ty: Type) -> bool {
 /// the loop ends after at most one round per parameter.
 pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
     for body in bodies {
-        let passing: Vec<_> = body.markers.iter().zip(&body.plain).map(|(marker, &plain)| match marker {
+        let passing: Vec<_> = body.markers.iter().zip(&body.plain)
+            .zip(&body.named[body.named.len() - body.markers.len()..]).map(|((marker, &plain), param)| match marker {
             Some(m) => Some(Passing {
-                writes: m.writes, plain: false,
+                writes: m.writes,
+                // An extension's receiver is always a loan.
+                plain: param.0 == crate::extension_methods::RECEIVER,
                 mode: if body.suspends { Mode::SuspendingOwner } else { Mode::Loan },
             }),
             None => plain.then_some(Passing { writes: false, plain, mode: Mode::Loan }),
@@ -199,6 +202,8 @@ impl FnCx<'_> {
         let traced = self.trace.as_ref().map_or(0, |tr| tr.argument_loan_count());
         let mut out = Vec::new();
         let mut failed = None;
+        // The table of an extension method also covers its receiver.
+        let passing = &passing[passing.len().saturating_sub(args.len())..];
         for (i, ((arg, want), passing)) in args.iter().zip(params).zip(passing).enumerate() {
             let checked = match passing {
                 None => self.args(callee, std::slice::from_ref(arg), std::slice::from_ref(want))
@@ -257,7 +262,8 @@ impl FnCx<'_> {
             | ExprKind::New(..) | ExprKind::Array(_) | ExprKind::Call(..) | ExprKind::MethodCall(..));
         if passing.plain && matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)) {
             return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
-                "parameter {} of '{callee}' only reads its value; declare it rebind or mut to receive ownership", i + 1)));
+                "parameter {} of '{callee}' only {} its value; {}", i + 1, if passing.writes { "borrows" } else { "reads" },
+                if passing.writes { "lend it with borrow!" } else { "declare it rebind or mut to receive ownership" })));
         }
         let exclusive = passing.writes || explicit_mut;
         if !gives_owner { self.trace_loan(place, want, exclusive, passing.mode); }
@@ -267,48 +273,76 @@ impl FnCx<'_> {
                 i + 1, self.tn(value.ty), self.tn(want))));
         }
         if gives_owner { return Ok(value); }
-        let n = i + 1;
+        self.lend(callee, i + 1, arg.pos, value, want, passing, lends, exclusive)
+    }
+
+    /// Method syntax lends the receiver without a marker, as for a method that
+    /// the class declares. `value` is the receiver, already evaluated.
+    pub(super) fn lend_receiver(&mut self, name: &str, base: &Expr, value: TE, passing: Passing) -> R<TE> {
+        if !matches!(value.e, TExpr::Local(_)) && matches!(base.kind, ExprKind::New(..) | ExprKind::Call(..)
+            | ExprKind::MethodCall(..) | ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)) {
+            self.owned_array(&value, base.pos)?;
+            return Ok(value);
+        }
+        if let (true, TExpr::Local(slot)) = (passing.writes, &value.e) {
+            let lent = self.loans.get(slot).is_some_and(|loan| loan.mutable);
+            let writable = self.scopes.iter().flatten().any(|local|
+                local.slot == *slot && local.permissions.can_write_referent());
+            if !lent && self.read_only_params.contains(slot) { return Err(read_only_param(base.pos)); }
+            if !lent && !writable {
+                return Err(Diagnostic::new(base.pos, "E_IMMUTABLE",
+                    format!("extension method '{name}' changes its receiver, which needs a writable owner")));
+            }
+        }
+        if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
+        let want = value.ty;
+        self.lend(name, 0, base.pos, value, want, passing, true, passing.writes)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lend(&mut self, callee: &str, n: usize, pos: Pos, value: TE, want: Type, passing: Passing,
+            lends: bool, exclusive: bool) -> R<TE> {
         match passing.mode {
-            Mode::Loan if passing.writes && !lends => return Err(Diagnostic::new(arg.pos, "E_BORROW_MUT_REQUIRED",
+            Mode::Loan if passing.writes && !lends => return Err(Diagnostic::new(pos, "E_BORROW_MUT_REQUIRED",
                 format!("'{callee}' can write through parameter {n}; lend it with borrow!"))),
             Mode::Loan => {}
             Mode::Broken | Mode::Failing | Mode::Free => return Ok(value),
-            Mode::Owner => return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
+            Mode::Owner => return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
                 "parameter {n} of '{callee}' keeps its value, so the call must give it up with take!"))),
-            Mode::SuspendingOwner => return Err(Diagnostic::new(arg.pos, "E_BORROW_ACROSS_SUSPENSION", format!(
+            Mode::SuspendingOwner => return Err(Diagnostic::new(pos, "E_BORROW_ACROSS_SUSPENSION", format!(
                 "'{callee}' can suspend, so parameter {n} must own its value; write take!"))),
         }
         // Anything else could hide a second path to a value given up later in
         // the same call: `f(c ? a : b, take! a)`, `f(a.child, take! a)`.
         let TExpr::Local(slot) = value.e else {
-            return Err(Diagnostic::new(arg.pos, "E_BORROW",
+            return Err(Diagnostic::new(pos, "E_BORROW",
                 "only a named local or a new value can be lent to a mut or rebind parameter"));
         };
         if self.shared_handles.contains(&slot) {
-            return Err(Diagnostic::new(arg.pos, "E_SHARE",
+            return Err(Diagnostic::new(pos, "E_SHARE",
                 "a frozen shared handle cannot be lent to a mut or rebind parameter"));
         }
         if self.loans.values().any(|loan| loan.owner == slot && (exclusive || loan.mutable)) {
-            return Err(Diagnostic::new(arg.pos, "E_BORROW", "argument conflicts with an active loan"));
+            return Err(Diagnostic::new(pos, "E_BORROW", "argument conflicts with an active loan"));
         }
         if exclusive {
             if self.loans.get(&slot).is_some_and(|loan| !loan.mutable) {
-                return Err(Diagnostic::new(arg.pos, "E_BORROW",
+                return Err(Diagnostic::new(pos, "E_BORROW",
                     "a read-only loan cannot be lent to a parameter that writes"));
             }
             let Type::Class(class) = want else { unreachable!("only class parameters are marked") };
             if self.g.classes[class as usize].name.starts_with("__atto_tuple_private_") {
-                return Err(Diagnostic::new(arg.pos, "E_BORROW", "a tuple cannot be lent for writing"));
+                return Err(Diagnostic::new(pos, "E_BORROW", "a tuple cannot be lent for writing"));
             }
             if self.read_only_params.contains(&slot) {
-                return Err(read_only_param(arg.pos));
+                return Err(read_only_param(pos));
             }
             let writable = self.scopes.iter().flatten().any(|local|
                 local.slot == slot && local.permissions.can_write_referent());
             let receiver = slot == 0 && matches!(self.owner, Owner::Class { is_static: false, .. });
             if !writable && (receiver || cfg!(feature = "local-owner-permissions")
                 && slot >= self.nparams && !self.borrowed_slots.contains(&slot)) {
-                return Err(Diagnostic::new(arg.pos, "E_IMMUTABLE",
+                return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                     "a mutable class loan requires a writable owner"));
             }
         }

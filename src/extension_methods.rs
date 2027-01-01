@@ -1,4 +1,4 @@
-//! Extension methods on `int`, `bool` and `string` (atto-spec S-64).
+//! Extension methods on `int`, `bool` and `string` (atto-spec S-69).
 //!
 //! `extension mtd (int self) name(...)` is a static function, never an
 //! attachment to the receiver type. This pass rewrites only the declaration
@@ -40,18 +40,37 @@ fn is(t: &[Token], i: usize, want: &Tok) -> bool {
 }
 
 /// The generated callable name for an admitted receiver type.
-pub(crate) fn callable_name(receiver: Type, method: &str) -> Option<String> {
+/// `class` is the linked name of a class receiver.
+pub(crate) fn callable_name(receiver: Type, class: Option<&str>, method: &str) -> Option<String> {
     match receiver {
         Type::Int => Some(format!("{PREFIX}int.{method}")),
         Type::Bool => Some(format!("{PREFIX}bool.{method}")),
         Type::Str => Some(format!("{PREFIX}string.{method}")),
+        Type::Class(_) => Some(format!("{PREFIX}{}.{method}", class?)),
         _ => None,
     }
 }
 
 /// The source spelling of a generated name, e.g. `is_even`.
 pub(crate) fn method_name(generated: &str) -> Option<&str> {
-    generated.strip_prefix(PREFIX)?.split_once('.').map(|(_, m)| m)
+    generated.strip_prefix(PREFIX)?.rsplit_once('.').map(|(_, m)| m)
+}
+
+/// Undo the generated names in a diagnostic: `M.extension C.name` is `M.name`.
+pub(crate) fn written_names(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    // Generated names stand in quotes; prose may say "extension method".
+    for (i, part) in message.split('\'').enumerate() {
+        if i > 0 { out.push('\''); }
+        match part.split_once(PREFIX) {
+            Some((owner, name)) if i % 2 == 1 => {
+                out.push_str(owner);
+                out.push_str(name.rsplit('.').next().unwrap_or(name));
+            }
+            _ => out.push_str(part),
+        }
+    }
+    out
 }
 
 /// Is this one of the names this pass generates? Lexed source cannot spell one.
@@ -60,21 +79,21 @@ pub(crate) fn is_generated(name: &str) -> bool { name.starts_with(PREFIX) }
 /// One `import extension` binding: in file `scope` (a linker module, or empty
 /// for the entry file), the generated `name` calls the declaration `symbol`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Activation { pub scope: String, pub name: String, pub symbol: String }
+pub(crate) struct Activation { pub scope: String, pub name: String, pub symbol: String, pub pos: Pos }
 
 const ACTIVATION: &str = "extension import";
 
 impl Activation {
     /// Linked programs travel as tokens. Like the generated names, this
     /// identifier contains characters that lexed source cannot produce.
-    fn token(&self, pos: Pos) -> Token {
-        Token { tok: Tok::Ident([ACTIVATION, &self.scope, &self.name, &self.symbol].join("\0")), pos }
+    fn token(&self) -> Token {
+        Token { tok: Tok::Ident([ACTIVATION, &self.scope, &self.name, &self.symbol].join("\0")), pos: self.pos }
     }
 
     fn from_token(token: &Token) -> Option<Self> {
         let Tok::Ident(text) = &token.tok else { return None };
         let mut parts = text.strip_prefix(ACTIVATION)?.strip_prefix('\0')?.split('\0').map(str::to_owned);
-        Some(Self { scope: parts.next()?, name: parts.next()?, symbol: parts.next()? })
+        Some(Self { scope: parts.next()?, name: parts.next()?, symbol: parts.next()?, pos: token.pos })
     }
 }
 
@@ -113,7 +132,7 @@ pub(crate) fn activate(scope: &str, module: &str, exports: &BTreeMap<String, boo
                 receiver.trim_start_matches(PREFIX).trim_end_matches('.'))));
         }
         let symbol = crate::module_lower::member_name(module, generated);
-        out.push(Activation { scope: scope.to_owned(), name, symbol }.token(pos));
+        out.push(Activation { scope: scope.to_owned(), name, symbol, pos }.token());
     }
     Ok(out)
 }
@@ -179,7 +198,7 @@ pub(crate) fn lower(tokens: &mut Vec<Token>) -> R<Vec<(String, Pos)>> {
     let mut copied = 0;
     for &start in &headers {
         out.extend_from_slice(&tokens[copied..start]);
-        let (name_at, receiver) = header(tokens, start, &types)?;
+        let Header { name_at, receiver, path, mutable } = header(tokens, start, &types)?;
         let pos = tokens[name_at].pos;
         let receiver_pos = tokens[start + 2].pos;
         let name = word(tokens, name_at).expect("header checked the name");
@@ -189,8 +208,15 @@ pub(crate) fn lower(tokens: &mut Vec<Token>) -> R<Vec<(String, Pos)>> {
         push(&mut out, Tok::Ident(generated.clone()), pos);
         rewritten.push((generated, pos));
         push(&mut out, Tok::LParen, tokens[name_at + 1].pos);
-        push(&mut out, Tok::Ident(receiver.into()), receiver_pos);
-        push(&mut out, Tok::Ident(RECEIVER.into()), receiver_pos);
+        let formal = Tok::Ident(RECEIVER.into());
+        if mutable {
+            push(&mut out, Tok::Ident("mut".into()), receiver_pos);
+            push(&mut out, formal.clone(), receiver_pos);
+            push(&mut out, Tok::Colon, receiver_pos);
+        }
+        if path.is_empty() { push(&mut out, Tok::Ident(receiver), receiver_pos); }
+        out.extend_from_slice(&tokens[path]);
+        if !mutable { push(&mut out, formal, receiver_pos); }
         copied = name_at + 2;
         if !is(tokens, copied, &Tok::RParen) {
             push(&mut out, Tok::Comma, receiver_pos);
@@ -201,9 +227,17 @@ pub(crate) fn lower(tokens: &mut Vec<Token>) -> R<Vec<(String, Pos)>> {
     Ok(rewritten)
 }
 
-/// Validate `extension mtd (receiver) name (`; returns the name's index and
-/// the canonical receiver spelling.
-fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, &'static str)> {
+struct Header {
+    name_at: usize,
+    /// Receiver part of the generated name.
+    receiver: String,
+    /// Tokens of an imported class path, empty for a built-in receiver.
+    path: std::ops::Range<usize>,
+    mutable: bool,
+}
+
+/// Validate `extension mtd (receiver) name (`.
+fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<Header> {
     let at = |i: usize| t.get(i).or(t.last()).map_or(Pos::default(), |t| t.pos);
     let syntax = |i: usize| Diagnostic::new(at(i), "E_SYNTAX",
         "expected 'extension mtd (T self) name(...)', '(self: T)' or '(mut self: T)'");
@@ -223,6 +257,8 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
     let ty = word(t, i).ok_or_else(||
         receiver_error(at(type_at), "extension receiver must be a named, non-generic type"))?;
     i += 1;
+    while is(t, i, &Tok::Dot) && word(t, i + 1).is_some() { i += 2; }
+    let path = type_at..i;
     if is(t, i, &Tok::Lt) {
         return Err(receiver_error(at(type_at), format!("generic type '{ty}<...>' cannot be an extension receiver")));
     }
@@ -232,7 +268,20 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
     }
     if !is(t, i, &Tok::RParen) { return Err(syntax(i)); }
     i += 1;
+    let qualified = path.len() > 1;
+    let class;
     let receiver = match (ty, types.get(ty)) {
+        // Linked files are modules too, but their identities are not source names.
+        (_, _) if qualified && !ty.starts_with(crate::linker::MODULE_ID)
+            && (0..t.len()).any(|i| word(t, i) == Some("module") && word(t, i + 1) == Some(ty)) =>
+            return Err(Diagnostic::new(at(type_at), "E_EXTENSION_OWNED",
+                format!("module '{ty}' is declared in this file; declare an ordinary 'mtd' method on its type"))),
+        (_, _) if qualified => {
+            let parts: Vec<_> = path.clone().filter_map(|i| word(t, i)).collect();
+            let (name, owner) = parts.split_last().expect("a qualified path has parts");
+            class = crate::module_lower::member_name(&owner.join("."), name);
+            class.as_str()
+        }
         ("int", _) => "int",
         ("bool" | "boolean", _) => "bool",
         ("string" | "String", _) => "string",
@@ -243,9 +292,9 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
         ("void" | "Option" | "Result" | "ActorRef" | "ActorMail" | "Future" | "Task" | "fnc", _) =>
             return Err(receiver_error(at(type_at), format!("'{ty}' cannot be an extension receiver"))),
         _ => return Err(Diagnostic::new(at(type_at), "E_UNSUPPORTED",
-            format!("extension methods currently support only int, bool and string receivers, not '{ty}'"))),
+            format!("extension methods currently support only int, bool, string and imported class receivers, not '{ty}'"))),
     };
-    if mutable {
+    if mutable && !qualified {
         return Err(receiver_error(at(type_at), format!("receiver '{receiver}' is immutable and cannot be 'mut'")));
     }
     let name = word(t, i).ok_or_else(|| syntax(i))?;
@@ -258,7 +307,9 @@ fn header(t: &[Token], start: usize, types: &BTreeMap<&str, &str>) -> R<(usize, 
         return Err(Diagnostic::new(at(i), "E_UNSUPPORTED", "generic extension methods are not supported yet"));
     }
     if !is(t, i + 1, &Tok::LParen) { return Err(syntax(i + 1)); }
-    Ok((i, receiver))
+    Ok(Header {
+        name_at: i, receiver: receiver.to_owned(), mutable, path: if qualified { path } else { 0..0 },
+    })
 }
 
 /// Every rewritten header must have become a file-level function. Class,

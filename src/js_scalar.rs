@@ -99,6 +99,11 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                     let correction = if *op == Builtin::IntMod { "if(r<0n)r=b<0n?r-b:r+b;" } else { "" };
                     format!("((a,b)=>{{if(b===0n){{panic_code.value=2;throw new Error('E_PANIC:2')}}let r=a%b;{correction}return r;}})({lhs},{rhs})")
                 }
+                Builtin::IntDiv => {
+                    let lhs = expr(a, recursive)?;
+                    let rhs = expr(b, recursive)?;
+                    format!("((a,b)=>{{const f=b===0n?2:b===-1n&&a===-9223372036854775808n?1:0;if(f){{panic_code.value=f;throw new Error('E_PANIC:'+f)}}return a/b;}})({lhs},{rhs})")
+                }
                 _ => {
                     let op = match op { Builtin::And => "&", Builtin::Or => "|", Builtin::Xor => "^", _ => unreachable!() };
                     format!("(({}){op}({}))", expr(a, recursive)?, expr(b, recursive)?)

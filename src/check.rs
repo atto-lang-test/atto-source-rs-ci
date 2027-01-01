@@ -97,6 +97,8 @@ pub enum Builtin {
     Xor,
     IntRem,
     IntMod,
+    /// `Integer.div_trunc` when the operands are not proven safe.
+    IntDiv,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -3093,7 +3095,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
-        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
             | BinOp::Shl | BinOp::LShr | BinOp::AShr),
@@ -4205,7 +4207,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
+                Builtin::And | Builtin::Or | Builtin::Xor
+                | Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -8516,12 +8519,14 @@ impl<'a> FnCx<'a> {
     }
 
     /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
-    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
-    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A divisor that is proven safe uses the plain Wasm instruction. Any other
+    /// division is checked while it runs and throws DivisionByZeroError or
+    /// ArithmeticOverflowError, which are ordinary errors that guest code can
+    /// catch. The plain instruction would trap instead, so it needs the proof.
     /// A small closed, effect-free typed expression is as safe as a literal
     /// when every intermediate operation is checked. This does not fold the
-    /// executable expression or grant dynamic division.
-    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+    /// executable expression.
+    fn checked_int_division(&self, a: TE, b: TE) -> TE {
         let safe = match proven_closed_i64(&b, &mut 64) {
             Some(0) => false,
             None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
@@ -8530,15 +8535,13 @@ impl<'a> FnCx<'a> {
         };
         if !safe {
             // Both operands have already been checked for types, names and
-            // ownership. An unreachable arm cannot execute this division. Do
-            // not emit a target trap or relax the live proof boundary.
+            // ownership. An unreachable arm cannot execute this division.
             if self.dead_division_arm {
-                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                return TE { e: TExpr::I64(0), ty: Type::Int };
             }
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+            return TE { e: TExpr::Builtin(Builtin::IntDiv, Box::new(a), Box::new(b)), ty: Type::Int };
         }
-        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+        TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int }
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -8569,7 +8572,7 @@ impl<'a> FnCx<'a> {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
             }
             if name == "div_trunc" {
-                return self.checked_int_division(left, right, pos);
+                return Ok(self.checked_int_division(left, right));
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });

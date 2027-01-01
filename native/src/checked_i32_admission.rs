@@ -172,6 +172,13 @@ fn condition(c: &Condition, env: Path) -> Result<(Path, Path), String> {
             let (bt, bf) = condition(b, af)?;
             Ok((join(at, bt), bf))
         }
+        // Both operands always run, so `b` must be safe after either outcome.
+        Condition::Xor(a, b) => {
+            let (at, af) = condition(a, Some(env))?;
+            let (tt, tf) = condition(b, at)?;
+            let (ft, ff) = condition(b, af)?;
+            Ok((join(tf, ft), join(tt, ff)))
+        }
     }
 }
 pub(crate) fn admit(module: &GuardedI32Module) -> Result<(), String> {
@@ -318,13 +325,13 @@ mod production_differential {
                     let env = Env::from([("x".into(), Range { lo, hi })]);
                     for &(a, ak, ar) in &atoms {
                         for &(b, bk, br) in &atoms {
-                            for conjunction in [false, true] {
+                            for operator in ["and", "or", "xor"] {
                                 let left = Box::new(atom(a, ak, ar));
                                 let right = Box::new(atom(b, bk, br));
-                                let c = if conjunction {
-                                    Condition::And(left, right)
-                                } else {
-                                    Condition::Or(left, right)
+                                let c = match operator {
+                                    "and" => Condition::And(left, right),
+                                    "or" => Condition::Or(left, right),
+                                    _ => Condition::Xor(left, right),
                                 };
                                 let (yes, no) = condition(&c, Some(env.clone())).unwrap();
                                 for e in [&yes, &no].into_iter().flatten() {
@@ -332,10 +339,12 @@ mod production_differential {
                                     assert!(lo <= r.lo && r.lo <= r.hi && r.hi <= hi);
                                 }
                                 for x in lo..=hi {
-                                    let truth = if conjunction {
-                                        concrete_atom(x, a, ak, ar) && concrete_atom(x, b, bk, br)
-                                    } else {
-                                        concrete_atom(x, a, ak, ar) || concrete_atom(x, b, bk, br)
+                                    let p = concrete_atom(x, a, ak, ar);
+                                    let q = concrete_atom(x, b, bk, br);
+                                    let truth = match operator {
+                                        "and" => p && q,
+                                        "or" => p || q,
+                                        _ => p ^ q,
                                     };
                                     let selected = if truth { &yes } else { &no };
                                     let r =
@@ -353,8 +362,8 @@ mod production_differential {
                 }
             }
         }
-        assert_eq!(configs, 635040);
-        assert_eq!(points, 1481760);
+        assert_eq!(configs, 952560);
+        assert_eq!(points, 2222640);
         println!("PRODUCTION_I32_COMPOUND_PASS configs={configs} concrete={points}");
     }
 

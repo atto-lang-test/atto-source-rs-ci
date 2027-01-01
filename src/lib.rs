@@ -269,6 +269,8 @@ pub(crate) mod mutex_lease_hir_v1;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 mod mutex_wait_queue_v1;
+/// One token spelling for every function type.
+mod function_type_spelling;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
 /// Opt-in tagged namespace recheck planning over checked interface facts.
@@ -1459,6 +1461,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     }
 
     let original_tokens = namespace::normalize(&tokens, logical_path)?;
+    let original_tokens = function_type_spelling::normalize(original_tokens);
     std_buffer_gate::preflight(&original_tokens)?;
     // Typeclass source witnesses are resolved before nominal declarations,
     // generic rewriting, and Wasm emission; they never become guest values.

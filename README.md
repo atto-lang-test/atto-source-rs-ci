@@ -122,6 +122,34 @@ import tools from "+src/tools";
 - `ns` means `namespace`. An import of a `+` path without a kind is a namespace import.
 - A path may leave out `.atto`.
 
+## Names of one namespace
+
+In a build with `--package` or `--package-root`, files of one folder share a namespace. They use each other's top-level declarations without an import:
+
+```atto
+// src/limits.atto
+fnc max_header(): int { return 8192; }          // every file of this folder
+internal fnc rounded(int n): int { return n; }  // this file only
+
+// src/main.atto
+pub fnc main(): int { return max_header(); }
+```
+
+| First line of the file | Shares names with |
+| --- | --- |
+| none, or `use folder namespace;` | files of this folder |
+| `use namespace a.b;` | files of that namespace, in any folder. `a/b` and `a.b` are folders of it too |
+| `use default namespace;` | files of the package's top folder |
+| `use file namespace;` | nothing |
+
+- `internal` works on functions, types and modules. An import cannot reach it either.
+- A namespace holds a name once. Two functions may share one when their parameter types differ.
+- Folders above and below are other namespaces: import from them, and only what is `pub`.
+- `attoc` looks for other files only when the program does not compile without them. An error then lists the files it read.
+- The rules are in atto-spec `decisions/2026-12-31-folder-namespaces.md` and `decisions/2026-12-31-same-namespace-access.md`.
+
+Limits: outside the program's own namespace, shared files can hold only functions, classes and modules, as for any import. A file that holds only a module must import what it uses from such a namespace. The browser project API cannot list a folder, so there only files that are imported share names.
+
 ## Packages that use other packages
 
 `attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:

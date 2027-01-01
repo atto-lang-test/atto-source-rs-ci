@@ -276,6 +276,7 @@ mod mutex_wait_queue_v1;
 mod function_type_spelling;
 /// File-scoped namespace headers derived from a package-relative source path.
 pub mod namespace;
+pub(crate) mod namespace_units;
 /// Opt-in tagged namespace recheck planning over checked interface facts.
 pub mod namespace_recheck;
 pub mod tuple_binding_admission;

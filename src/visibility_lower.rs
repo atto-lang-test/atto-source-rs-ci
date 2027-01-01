@@ -161,6 +161,7 @@ pub fn lower(t: Vec<Token>) -> R<Lowered> {
     let mut exports: Vec<Export> = Vec::new();
     let mut foreign = BTreeSet::new();
     let mut internal = BTreeSet::new();
+    let marks = crate::namespace_units::internal_marks(&t);
     let mut directive_count = 0usize;
     let mut braces = 0usize;
     let mut parens = 0usize;
@@ -220,10 +221,18 @@ pub fn lower(t: Vec<Token>) -> R<Lowered> {
             if preceding_public || word(&t, i + 1, "pub") {
                 return Err(error(pos, "E_VISIBILITY", "internal declaration cannot be public"));
             }
-            if !word(&t, i + 1, "fnc") {
-                return Err(error(pos, "E_UNSUPPORTED", "only source-file local internal fnc is admitted"));
+            // The keyword belongs to a file's own declarations. Members are
+            // private without it.
+            if !marks.contains(&i) {
+                return Err(error(pos, "E_VISIBILITY", "internal marks a top-level function, type or module"));
             }
-            internal.insert(name(&t, i + 2)?);
+            let at = if word(&t, i + 1, "define") { i + 2 } else { i + 1 };
+            if word(&t, at, "pub") {
+                return Err(error(pos, "E_VISIBILITY", "internal declaration cannot be public"));
+            }
+            let words = (at..t.len()).take_while(|&j| matches!(&t[j].tok,
+                Tok::Ident(s) if matches!(s.as_str(), "susp" | "async" | "abstract" | "final" | "sealed"))).count();
+            internal.insert(name(&t, at + words + 1)?);
             i += 1;
             continue;
         }

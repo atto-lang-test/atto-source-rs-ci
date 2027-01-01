@@ -1609,12 +1609,13 @@ mod compiler_copy_descriptor_tests {
             assert_eq!(r.concrete_class,0);
             assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
         }
-        // Moving an owner into a new lexical binding does not manufacture
-        // the direct-new/fresh-copier marker for the destination.
-        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = a; let c = copy! b; return c.n; }}");
-        let records=observe_copy(&source);
-        assert_eq!(records.len(),1);
-        assert!(!records[0].fresh_root_marker && !records[0].moved);
+        // A move hands the marker on. A call result has none to hand on.
+        for (init,fresh) in [("new Boxed()",true),("make()",false)] {
+            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
+            let records=observe_copy(&source);
+            assert_eq!(records.len(),1);
+            assert!(records[0].fresh_root_marker == fresh && !records[0].moved, "{init}");
+        }
     }
     #[test]
     fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {

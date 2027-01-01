@@ -26,6 +26,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod fresh_returns;
 mod receives;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
@@ -595,6 +596,8 @@ struct MethodInfo {
     idx: u32,
     params: Vec<Type>,
     ret: Type,
+    /// Every `return` gives an object made in the body, see `fresh_returns`.
+    returns_new: bool,
 }
 
 struct ClassInfo {
@@ -2002,6 +2005,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
+                returns_new: fresh_returns::returns_new(m),
             });
         }
         Ok(out)
@@ -7034,9 +7038,17 @@ impl<'a> FnCx<'a> {
                                     });
                                 }
                                 if !shallow {
-                                    if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
+                                    if let Some(tr) = self.trace.as_mut() {
+                                        // L3 copies owners only; do not report a loan as one.
+                                        if self.loans.contains_key(&owner_slot) {
+                                            tr.unavailable("deep copy through a loan not represented in L3");
+                                        } else {
+                                            tr.deep_copied(owner_slot, pos);
+                                        }
+                                    }
                                 }
-                                if self.loans.contains_key(&owner_slot)
+                                // Reading through a shared loan is fine; the copy is new.
+                                if self.loans.get(&owner_slot).is_some_and(|l| l.mutable)
                                     || self.loans.values().any(|l| l.owner == owner_slot && l.mutable)
                                 {
                                     return Err(Diagnostic::new(pos, "E_BORROW",
@@ -8778,11 +8790,13 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
                         "method dispatch through a frozen shared handle is not yet effect-proven"));
                 }
-                // Calls on a loan may only return copyable, lifetime-independent
-                // values. Owned object returns need result-lifetime provenance.
+                // A call on a loan may return copyable values, or an object that
+                // the method made itself. Any other object could be the lender's.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
                     if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
-                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt) {
+                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt)
+                            && !(m.returns_new && matches!(m.ret, Type::Class(_)))
+                        {
                             return Err(Diagnostic::new(pos, "E_BORROW",
                                 "borrowed receiver cannot return an owned handle without result provenance"));
                         }

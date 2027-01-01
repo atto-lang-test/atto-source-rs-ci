@@ -79,6 +79,18 @@ pub(super) fn method(class: &str, me: Type, m: &MethodInfo) -> TFunc {
     let array = local(0, me);
     let (locals, body) = match m.name.as_str() {
         "get" => (vec![], vec![TStmt::Return(Some(cell(0, 1, element)))]),
+        // `None` instead of a trap when the index is not in the array.
+        "get_copy" => {
+            let option = |tag, payload, tmp| TStmt::Return(Some(TE { e: TExpr::AdtNew { tag, payload, tmp }, ty: m.ret }));
+            let test = |op, b| TE { e: TExpr::Bin(op, Box::new(local(1, Type::Int)), Box::new(b)), ty: Type::Bool };
+            (vec![m.ret, m.ret], vec![
+                TStmt::If(vec![
+                    (test(BinOp::Lt, int(0)), vec![option(0, None, 2)]),
+                    (test(BinOp::Lt, field(&array, SIZE)), vec![option(1, Some(Box::new(cell(0, 1, element))), 3)]),
+                ], None),
+                option(0, None, 2),
+            ])
+        }
         "set" => (vec![], vec![store(0, 1, local(2, element))]),
         "add" => {
             let (index, room, tmp) = (2, 3, 4);

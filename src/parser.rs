@@ -9622,6 +9622,13 @@ impl Parser {
                         return Err(unsupported(dot, "stdio members other than print, println and log"));
                     }
                     self.advance();
+                    if matches!(&e.kind, ExprKind::Var(base) if base == "Array")
+                        && self.is_word("of") && *self.peek_at(1) == Tok::LParen {
+                        self.advance();
+                        self.has_array_literal = true;
+                        e = Expr { kind: ExprKind::Array(self.parse_args()?), pos: e.pos };
+                        continue;
+                    }
                     let member = match self.peek().clone() {
                         // Qualified construction is contextual: keep the normal
                         // method-call AST; the checker resolves the nominal owner.

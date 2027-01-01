@@ -77,6 +77,14 @@ fn declare(class: &str, element: Type) -> ClassDecl {
         mutable_receiver: changes, readonly_receiver: !changes, override_member: false,
         name: name.into(), pos, public: true, is_static: false, params, ret, body: Vec::new(),
     };
+    let mut methods = vec![
+        method("get", false, vec![param("index", Type::Int)], element),
+        method("set", true, vec![param("index", Type::Int), param("value", element)], Type::Void),
+        method("add", true, vec![param("value", element)], Type::Void),
+    ];
+    // The options that this compiler can hold.
+    let option = match element { Type::Int => Some(Type::OptionInt), Type::Str => Some(Type::OptionStr), _ => None };
+    methods.extend(option.map(|ret| method("get_copy", false, vec![param("index", Type::Int)], ret)));
     ClassDecl {
         bases: Vec::new(), implements: Vec::new(), name: class.into(), pos, public: false,
         state_container: false, ctor: None,
@@ -85,10 +93,6 @@ fn declare(class: &str, element: Type) -> ClassDecl {
             field("capacity", FieldVisibility::Private),
             field("data", FieldVisibility::Private),
         ],
-        methods: vec![
-            method("get", false, vec![param("index", Type::Int)], element),
-            method("set", true, vec![param("index", Type::Int), param("value", element)], Type::Void),
-            method("add", true, vec![param("value", element)], Type::Void),
-        ],
+        methods,
     }
 }

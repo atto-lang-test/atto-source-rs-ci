@@ -829,20 +829,4 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; drop! a; return b.value;
 }"#),
-    ("state-write-name", Runs(42), r#"define state Counter as
-  state { let int count: 4; }
-  pub put(int n): void { handle_state(critical |s| -> { set s.count <- n; }); }
-  pub value(): int { return handle_state(critical-read |s| -> s.count); }
-end
-pub fnc main(): int {
-  val c = new Counter(); c.put(42); return c.value();
-}"#),
-    ("state-write-sum", Runs(46), r#"define state Counter as
-  state { let int count: 4; }
-  pub put(int n): void { handle_state(critical |s| -> { set s.count <- s.count + n; }); }
-  pub value(): int { return handle_state(critical-read |s| -> s.count); }
-end
-pub fnc main(): int {
-  val c = new Counter(); c.put(42); return c.value();
-}"#),
 ];

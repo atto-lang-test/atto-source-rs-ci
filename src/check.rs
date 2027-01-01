@@ -26,6 +26,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod fresh_returns;
 mod receives;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
@@ -595,6 +596,8 @@ struct MethodInfo {
     idx: u32,
     params: Vec<Type>,
     ret: Type,
+    /// Every `return` gives an object made in the body, see `fresh_returns`.
+    returns_new: bool,
 }
 
 struct ClassInfo {
@@ -816,7 +819,8 @@ struct FnCx<'a> {
     /// Existing may-moved membership, with optional checked-input origin.
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
-    /// Directly constructed class roots, never aliases received from calls/fields.
+    /// Directly constructed class roots, also after a move into another local;
+    /// never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
@@ -1608,12 +1612,13 @@ mod compiler_copy_descriptor_tests {
             assert_eq!(r.concrete_class,0);
             assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
         }
-        // Moving an owner into a new lexical binding does not manufacture
-        // the direct-new/fresh-copier marker for the destination.
-        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = a; let c = copy! b; return c.n; }}");
-        let records=observe_copy(&source);
-        assert_eq!(records.len(),1);
-        assert!(!records[0].fresh_root_marker && !records[0].moved);
+        // A move hands the marker on. A call result has none to hand on.
+        for (init,fresh) in [("new Boxed()",true),("make()",false)] {
+            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
+            let records=observe_copy(&source);
+            assert_eq!(records.len(),1);
+            assert!(records[0].fresh_root_marker == fresh && !records[0].moved, "{init}");
+        }
     }
     #[test]
     fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {
@@ -2002,6 +2007,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
+                returns_new: fresh_returns::returns_new(m),
             });
         }
         Ok(out)
@@ -4728,6 +4734,13 @@ impl<'a> FnCx<'a> {
         checked
     }
 
+    /// A moved root has no other name, so the local that receives it is a root
+    /// too. `moved` tells a move from an alias of the same local.
+    fn moved_fresh_root(&self, value: &TE) -> bool {
+        matches!(value.e, TExpr::Local(source)
+            if self.moved.contains_key(&source) && self.fresh_class_roots.contains(&source))
+    }
+
     /// Checks a loop body and leaves the ownership state after the loop.
     /// `may_skip`: the loop can end at its condition, so also before the first
     /// iteration. Otherwise it only ends at a `break`.
@@ -5237,7 +5250,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || fresh_alias ||
+                if fresh_copy || fresh_alias || self.moved_fresh_root(&v) ||
                     (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5313,7 +5326,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                if !matches!(value.kind, ExprKind::New(..)) && !self.moved_fresh_root(&v) {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // Canonically the operand reads come first, then the write.
@@ -7034,9 +7047,17 @@ impl<'a> FnCx<'a> {
                                     });
                                 }
                                 if !shallow {
-                                    if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
+                                    if let Some(tr) = self.trace.as_mut() {
+                                        // L3 copies owners only; do not report a loan as one.
+                                        if self.loans.contains_key(&owner_slot) {
+                                            tr.unavailable("deep copy through a loan not represented in L3");
+                                        } else {
+                                            tr.deep_copied(owner_slot, pos);
+                                        }
+                                    }
                                 }
-                                if self.loans.contains_key(&owner_slot)
+                                // Reading through a shared loan is fine; the copy is new.
+                                if self.loans.get(&owner_slot).is_some_and(|l| l.mutable)
                                     || self.loans.values().any(|l| l.owner == owner_slot && l.mutable)
                                 {
                                     return Err(Diagnostic::new(pos, "E_BORROW",
@@ -8778,11 +8799,13 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
                         "method dispatch through a frozen shared handle is not yet effect-proven"));
                 }
-                // Calls on a loan may only return copyable, lifetime-independent
-                // values. Owned object returns need result-lifetime provenance.
+                // A call on a loan may return copyable values, or an object that
+                // the method made itself. Any other object could be the lender's.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
                     if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
-                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt) {
+                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt)
+                            && !(m.returns_new && matches!(m.ret, Type::Class(_)))
+                        {
                             return Err(Diagnostic::new(pos, "E_BORROW",
                                 "borrowed receiver cannot return an owned handle without result provenance"));
                         }

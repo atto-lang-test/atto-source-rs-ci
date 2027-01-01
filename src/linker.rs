@@ -155,6 +155,7 @@ fn relative_path(from: &str, rel: &str, pos: Pos) -> R<String> {
             _ => Err(err(pos, "E_IMPORT_PATH", "unknown compiler-owned alloc module")),
         };
     }
+    let rel = &*crate::project_root_import::with_extension(rel);
     // `../` walks up from the importing file's folder; it may never leave
     // the supplied source root.
     if rel.starts_with("../") {

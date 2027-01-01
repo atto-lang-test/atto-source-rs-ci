@@ -196,7 +196,7 @@ enum Input {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
+    eprintln!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto --trusted-lock-sha256 DIGEST [-o out.wasm]");
     eprintln!("       attoc --return-clause-report <input.atto> UNIT COMPILER_SHA CONFIG_SHA256 SNAPSHOT_SHA256");
     eprintln!("       attoc --emit-header=atto|--emit-header=c|--emit-abi|--emit-interface [--unit LAYER/NAME] <input.atto>");
     eprintln!("       attoc --private-scalar-memory-v1 <input.atto> -o out.wasm");
@@ -405,6 +405,25 @@ fn interface_command(raw: &[String]) -> ExitCode {
         }
         Err(d) => { eprintln!("{input}:{d}"); ExitCode::from(1) }
     }
+}
+
+/// Write the namespaces a package exports, for `atto-index update
+/// --package-scopes`. The digest names the exact manifest bytes that were read.
+#[cfg(not(target_arch = "wasm32"))]
+fn index_scopes(manifest: &str, output: &str) -> Result<(), String> {
+    use atto_compiler::package_resolver::{parse_package_manifest, MAX_MANIFEST};
+    use std::io::Write;
+    let mut source = String::new();
+    std::fs::File::open(manifest).and_then(|f| f.take(MAX_MANIFEST as u64 + 1).read_to_string(&mut source))
+        .map_err(|e| format!("{manifest}: {e}"))?;
+    let package = parse_package_manifest(&source).map_err(|d| format!("{manifest}: {}", d.render()))?;
+    let mut text = format!("atto-index-scopes-v1\t{}\t{}\n",
+        atto_compiler::sha256::hex_digest(source.as_bytes()), package.identity());
+    for (namespace, entry) in package.namespace_entries() {
+        text.push_str(&format!("{namespace}\t{entry}\n"));
+    }
+    std::fs::File::create_new(output).and_then(|mut f| { f.write_all(text.as_bytes())?; f.sync_all() })
+        .map_err(|e| format!("{output}: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -667,6 +686,14 @@ fn main() -> ExitCode {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
+    if raw.first().is_some_and(|s| s == "--index-scopes") {
+        let [_, manifest, output] = raw.as_slice() else { return usage(); };
+        return match index_scopes(manifest, output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => { eprintln!("{reason}"); ExitCode::from(2) }
+        };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if raw.first().is_some_and(|s| s=="--index-facts") {
         use std::io::Write;
         if raw.len()!=3 || !raw[1].ends_with(".atto") { return usage(); }
@@ -896,7 +923,7 @@ fn main() -> ExitCode {
     }
     let mut report_source: Option<Vec<u8>> = None;
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto>\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
+        println!("usage: attoc --durable-scalar-v1 <input.atto> -o out.wasm\n       attoc --scalar-rewrite-compare-v1 BEFORE AFTER UNIT COMPILER_GIT_SHA\n       attoc --scalar-call-footprint-v1 FILE UNIT COMPILER_GIT_SHA\n       attoc --verify-bounds-v1 report|require FILE CALLABLE [-o out.wasm]\n       attoc --durable-counter-actor-v1 <input.atto> -o out.wasm\n       attoc [--verify=strict|--emit=js|--owned-unwind-v1|--coverage=functions|--coverage=full|--typed-overflow-recovery-v1] <input.atto> [-o out.wasm] [--link=static]\n       attoc --regex-pattern-v1 <input.atto> -o out.wasm\n       attoc --checked-task-wakes-v1 <input.atto> -o out.wasm\n       attoc --check <input.atto> [--index OUT --index-unit UNIT [--compiler-git-sha SHA]]\n       attoc --index-scopes MANIFEST OUT\n       attoc --package <input.atto> [-o out.wasm]\n       attoc --package-root DIR --entry relative.atto [-o out.wasm]");
         return ExitCode::SUCCESS;
     }
     let (input, output) = match args.as_slice() {

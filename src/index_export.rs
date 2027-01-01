@@ -17,10 +17,10 @@
 //! Positions are the compiler's start positions (1-based line, Unicode-scalar
 //! column). The AST has no end positions yet, so spans are start-only.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use crate::ast::{Expr, ExprKind, LambdaBody, OwnershipOp, Stmt};
+use crate::ast::{Expr, ExprKind, Func, LambdaBody, OwnershipOp, Program, Stmt, Type};
 use crate::diag::{Diagnostic, Pos};
 
 pub const SCHEMA: &str = "atto-index-facts-v1";
@@ -51,6 +51,9 @@ pub enum Callee {
     /// A qualified name the exporter resolves against recorded functions
     /// (for example `Class.constructor` for `new Class(..)`).
     Named(String),
+    /// A function of another file, as that file's index names it
+    /// (`src/math.atto::square/1`).
+    Linked(String),
     /// A compiler builtin or host import (`stdio.println`, `And`, ..).
     Builtin(String),
     /// `spawn Actor()`.
@@ -241,9 +244,49 @@ pub struct FnRecord {
 
 thread_local! {
     static SINK: RefCell<Option<Vec<FnRecord>>> = const { RefCell::new(None) };
+    static LIBRARY: Cell<Library> = const { Cell::new(Library::Off) };
 }
 
-pub fn begin() { SINK.with(|s| *s.borrow_mut() = Some(Vec::new())); }
+/// Fact collection for a file that is checked but never emitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Library { Off, Allowed, Entered }
+
+pub fn begin() {
+    LIBRARY.with(|l| l.set(Library::Off));
+    SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+}
+
+/// Like `begin`, but a source that declares no `main` is checked as a library.
+/// Only for check-only runs: every path that publishes a program must keep
+/// rejecting such a source with E_ENTRY.
+pub fn begin_check_only() {
+    begin();
+    LIBRARY.with(|l| l.set(Library::Allowed));
+}
+
+/// Name of the entry a library gets. Source cannot spell it, so a call to an
+/// undeclared `main` stays an unknown function instead of finding this one.
+pub(crate) const LIBRARY_ENTRY: &str = "<library entry>";
+
+/// True once the current unit was checked as a library. Read before `finish`.
+pub fn is_library() -> bool { LIBRARY.with(|l| l.get() == Library::Entered) }
+
+/// Give a library an empty entry so the ordinary checker runs unchanged on
+/// every declared body. `finish` drops its record. A declared `main`, even one
+/// with an invalid signature, is left for the checker to judge.
+pub(crate) fn enter_library(p: &mut Program) {
+    if LIBRARY.with(|l| l.get() == Library::Off) || p.funcs.iter().any(|f| f.name == "main") {
+        return;
+    }
+    p.funcs.push(Func {
+        name: LIBRARY_ENTRY.into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
+        // The task scheduler requires a suspending entry for suspending code.
+        is_suspending: p.funcs.iter().any(|f| f.is_suspending),
+        is_pure: false, declared_effects: None, params: Vec::new(), ret: Type::Void,
+        body: Vec::new(),
+    });
+    LIBRARY.with(|l| l.set(Library::Entered));
+}
 
 pub fn enabled() -> bool { SINK.with(|s| s.borrow().is_some()) }
 
@@ -255,6 +298,9 @@ pub fn finish() -> Vec<FnRecord> {
     all.retain(|r| seen.insert((r.index, r.qname.clone())));
     all.reverse();
     all.sort_by_key(|r| r.index);
+    if LIBRARY.with(|l| l.replace(Library::Off)) == Library::Entered {
+        all.retain(|r| !(r.owner == "top" && r.qname == LIBRARY_ENTRY));
+    }
     all
 }
 
@@ -285,11 +331,24 @@ pub fn expr_names(e: &Expr, out: &mut Vec<(String, Pos)>, gaps: &mut Vec<&'stati
         | ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _)
         | ExprKind::Await(a) => expr_names(a, out, gaps),
         ExprKind::Binary(_, a, b) => { expr_names(a, out, gaps); expr_names(b, out, gaps); }
+        ExprKind::Sequence(_, tail) => {
+            gaps.push("sequence locals require scope-aware indexing");
+            expr_names(tail, out, gaps);
+        }
         ExprKind::Ternary(a, b, c) => {
             expr_names(a, out, gaps); expr_names(b, out, gaps); expr_names(c, out, gaps);
         }
+        ExprKind::Index(base, index) => { expr_names(base, out, gaps); expr_names(index, out, gaps); }
+        ExprKind::Slice { base, start, end, step } => {
+            expr_names(base, out, gaps);
+            for e in [start, end, step].into_iter().flatten() { expr_names(e, out, gaps); }
+        }
+        ExprKind::Spread(item) => expr_names(item, out, gaps),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args)
         | ExprKind::SpawnTask { args, .. } => for a in args { expr_names(a, out, gaps) },
+        ExprKind::MethodCall(_, member, _) if member == crate::parser::SIGNED_BARE_CALL => {
+            gaps.push("signed callable candidate provenance is not indexed");
+        }
         ExprKind::MethodCall(base, _, args) => {
             expr_names(base, out, gaps);
             for a in args { expr_names(a, out, gaps) }
@@ -318,6 +377,11 @@ pub fn init_relation(init: &Expr, copy_scalar: bool) -> &'static str {
 }
 
 pub fn stmt_pos(s: &Stmt) -> Option<Pos> {
+    // `set n += 1` is staged as a capture and a store. The store stands for the
+    // source statement; compiler-named captures are not statements.
+    if matches!(s, Stmt::Bind { name, .. } if name.starts_with("$atto_set_")) {
+        return None;
+    }
     Some(match s {
         Stmt::Bind { pos, .. } | Stmt::Assign { pos, .. } | Stmt::StateWrite { pos, .. }
         | Stmt::FieldAssign { pos, .. } | Stmt::Throw(_, pos) | Stmt::Raise(_, pos)
@@ -344,6 +408,8 @@ pub struct FactsContext<'a> {
     pub compiler_git_sha: Option<&'a str>,
     /// Module-level outcome (`None` = accepted).
     pub rejected: Option<&'a Diagnostic>,
+    /// Checked without a `main`: facts are complete, but nothing can run.
+    pub library: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -396,6 +462,13 @@ fn condition_text(source: &str, pos: Pos) -> String {
     t.chars().take(200).collect()
 }
 
+/// Build-scoped checked function identity. Shared with the full-coverage
+/// forward-port; resolved indices distinguish same-name/arity overloads.
+/// Do not use these indices to migrate identity across builds.
+pub(crate) fn checked_function_key(base: &str, index: u32, overloaded: bool) -> String {
+    if overloaded { format!("{base}~{index}") } else { base.to_string() }
+}
+
 /// Compiler-issued region identity, scoped to a checked body and its site
 /// enumeration. Qualification additionally requires the exact build/map and
 /// static manifest. An edit can renumber sites; never migrate hits by ordinal.
@@ -405,6 +478,12 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
+    linked_facts_lines(records, ctx, &[])
+}
+
+/// `facts_lines` for a unit that imports files. Each dependency is the unit
+/// key and source hash of a file the checker read, or tried to read (`None`).
+pub fn linked_facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>, dependencies: &[(String, Option<String>)]) -> String {
     let mut out = String::new();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
@@ -413,9 +492,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
     for r in records { *counts.entry((r.qname.as_str(),r.arity)).or_default() += 1; }
     let fkey = |r: &FnRecord| {
         let base=format!("{}/{}",r.qname,r.arity);
-        if counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1 {
-            format!("{base}~{}",r.index)
-        } else { base }
+        checked_function_key(&base, r.index, counts.get(&(r.qname.as_str(),r.arity)).copied().unwrap_or(0)>1)
     };
     let by_index: std::collections::BTreeMap<u32, String> =
         records.iter().map(|r| (r.index, fkey(r))).collect();
@@ -433,6 +510,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 Some(Some(k)) => (k.clone(), "EXACT"),
                 _ => (n.clone(), "UNKNOWN"),
             },
+            Callee::Linked(key) => (key.clone(), "EXACT"),
             Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
             Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
             Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
@@ -448,11 +526,17 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         None => "null".into(),
     };
     out.push_str(&format!(
-        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}}}"#,
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}{}}}"#,
         esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
         ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
         esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
-        ctx.source.lines().count()));
+        ctx.source.lines().count(),
+        if ctx.library { r#","library":true"# } else { "" },
+        if dependencies.is_empty() { String::new() } else {
+            format!(r#","dependencies":[{}]"#, dependencies.iter().map(|(unit, sha256)| format!(
+                r#"{{"unit":{},"sha256":{}}}"#, esc(unit), sha256.as_deref().map(esc).unwrap_or_else(|| "null".into())))
+                .collect::<Vec<_>>().join(","))
+        }));
     out.push('\n');
     for r in records {
         let fid = fkey(r);
@@ -578,7 +662,7 @@ mod site_identity_tests {
         b.ix.site(pos);
         let out=facts_lines(&[a,b],&FactsContext{
             unit:"foo.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""id":"foo/1~0/site/0""#));
         assert!(out.contains(r#""id":"foo/1~1/site/0""#));
@@ -612,7 +696,7 @@ mod site_identity_tests {
         };
         let out=facts_lines(&[record],&FactsContext{
             unit:"main.atto",source:"",source_sha256:"test",compiler:"test",
-            compiler_version:"test",compiler_git_sha:None,rejected:None
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false
         });
         assert!(out.contains(r#""coverage":"partial""#));
         assert!(out.contains("unresolved or ambiguous call target"));
@@ -623,5 +707,73 @@ mod site_identity_tests {
         assert_eq!(site_key("process/1", 0), "process/1/site/0");
         assert_ne!(site_key("process/1", 0), site_key("process/1", 1));
         assert_ne!(site_key("process/1", 0), site_key("other/1", 0));
+    }
+}
+
+/// Closed scalar direct-call evidence, NOT a complete dependency manifest.
+/// Facts and the declared lower bound are emitted in a single JSON object.
+/// Do not infer interface/implementation/analysis fingerprints from these.
+pub fn dependency_evidence(records: &[FnRecord], ctx: &FactsContext<'_>) -> Result<String, &'static str> {
+    use std::collections::BTreeMap;
+    if ctx.rejected.is_some() || records.is_empty() || records.len() > 4096 {
+        return Err("dependency evidence requires a nonempty accepted unit");
+    }
+    let mut ids=BTreeSet::new();
+    let mut by_index=BTreeMap::new();
+    let scalar=|s:&str|matches!(s,"int"|"bool"|"void");
+    for r in records {
+        if r.owner!="top" || r.suspends || r.rejected.is_some() || !r.ix.gaps.is_empty()
+            || !r.ix.field_refs.is_empty() || !scalar(&r.ret)
+            || r.qname.is_empty() || r.qname.len()>128
+            || !r.qname.bytes().enumerate().all(|(i,b)|b==b'_' || b.is_ascii_alphabetic() || (i>0 && b.is_ascii_digit()))
+            || r.ix.bindings.iter().any(|b|!scalar(&b.ty) || b.ty=="void" || !matches!(b.role,"param"|"local"))
+        {
+            return Err("unsupported closed scalar dependency evidence profile");
+        }
+        let id=format!("{}/{}",r.qname,r.arity);
+        if !ids.insert(id.clone()) || by_index.insert(r.index,id).is_some() {
+            return Err("ambiguous dependency declaration identity");
+        }
+    }
+    let mut edges=BTreeSet::new();
+    for r in records {
+        let owner=by_index.get(&r.index).ok_or("missing declaration")?;
+        for call in &r.ix.calls {
+            let Callee::Func(index)=&call.callee else {
+                return Err("dependency evidence requires checker-resolved local direct calls");
+            };
+            let target=by_index.get(index).ok_or("unrecorded dependency target")?;
+            edges.insert((owner.clone(),target.clone()));
+            if edges.len()>200000 { return Err("dependency edge budget exceeded"); }
+        }
+    }
+    let facts=facts_lines(records,ctx);
+    if facts.len()>16*1024*1024 { return Err("fact stream budget exceeded"); }
+    let digest=crate::sha256::hex_digest(facts.as_bytes());
+    let nodes=ids.iter().map(|id|esc(id)).collect::<Vec<_>>().join(",");
+    let links=edges.iter().map(|(a,b)|format!("[{},{}]",esc(a),esc(b))).collect::<Vec<_>>().join(",");
+    Ok(format!(r#"{{"schema":"atto-index-dependency-evidence-v1","unit":{},"source_sha256":{},"facts_sha256":{},"facts_jsonl":{},"declarations":[{}],"direct_calls":[{}],"dependency_complete":false}}"#,
+        esc(ctx.unit),esc(ctx.source_sha256),esc(&digest),esc(&facts),nodes,links))
+}
+
+#[cfg(test)]
+mod dependency_evidence_tests {
+    use super::*;
+    #[test]
+    fn direct_edges_and_unsupported_profiles() {
+        let pos=Pos{line:1,col:1};
+        let record=|index,name:&str|FnRecord{index,qname:name.into(),arity:0,owner:"top".into(),pos,
+            ret:"int".into(),suspends:false,rejected:None,ix:FnIx::new()};
+        let mut a=record(0,"a");let b=record(1,"b");
+        a.ix.call(Callee::Func(1),pos,vec![],vec![]);
+        let ctx=FactsContext{unit:"src/a.atto",source:"",source_sha256:"test",compiler:"test",
+            compiler_version:"test",compiler_git_sha:None,rejected:None, library: false};
+        let evidence=dependency_evidence(&[a.clone(),b.clone()],&ctx).unwrap();
+        assert!(evidence.contains(r#""direct_calls":[["a/0","b/0"]]"#));
+        assert!(evidence.contains(r#""dependency_complete":false"#));
+        assert!(dependency_evidence(&[a.clone()],&ctx).is_err());
+        a.ix.call(Callee::Named("b".into()),pos,vec![],vec![]);
+        assert!(dependency_evidence(&[a,b],&ctx).is_err());
+        assert!(dependency_evidence(&[record(0,"a"),record(1,"a")],&ctx).is_err());
     }
 }

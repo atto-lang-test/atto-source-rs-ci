@@ -10,6 +10,11 @@ on:
       - '.github/workflows/typed-braced-return-match-guest.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: typed-braced-return-match-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-latest
@@ -36,3 +41,5 @@ jobs:
           ATTOC="$PWD/target/debug/attoc" node tests/typed-braced-return-match-guest.mjs
           ATTOC="$PWD/target/debug/attoc" node tests/nested-closed-int-match-guest.mjs
           cargo test --locked --lib
+          cargo test --locked --test bare_callable_root_v1 --test named_static_call_v1
+          ATTOC="$PWD/target/debug/attoc" node tests/marker-free-invocation-guest.mjs

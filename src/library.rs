@@ -53,13 +53,25 @@ struct Unit {
 
 const UNITS: &[Unit] = &[
     Unit { layer: Layer::Core, name: "identity", os: OsFilter::Any, source: include_str!("../stdlib/core/identity.atto") },
+    Unit { layer: Layer::Core, name: "size_math", os: OsFilter::Any, source: include_str!("../stdlib/core/size_math.atto") },
+    Unit { layer: Layer::Core, name: "byte_bounds", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_bounds.atto") },
     Unit { layer: Layer::Core, name: "num", os: OsFilter::Any, source: include_str!("../stdlib/core/num.atto") },
     Unit { layer: Layer::Core, name: "cmp", os: OsFilter::Any, source: include_str!("../stdlib/core/cmp.atto") },
     Unit { layer: Layer::Core, name: "option", os: OsFilter::Any, source: include_str!("../stdlib/core/option.atto") },
     Unit { layer: Layer::Core, name: "result", os: OsFilter::Any, source: include_str!("../stdlib/core/result.atto") },
     Unit { layer: Layer::Core, name: "mem", os: OsFilter::Any, source: include_str!("../stdlib/core/mem.atto") },
+    Unit { layer: Layer::Core, name: "atomic", os: OsFilter::Any, source: include_str!("../stdlib/core/policy/atomic.atto") },
+    Unit { layer: Layer::Core, name: "arena_limits", os: OsFilter::Any, source: include_str!("../stdlib/policy/core/arena_limits.atto") },
+    Unit { layer: Layer::Core, name: "borrow_ranges", os: OsFilter::Any, source: include_str!("../stdlib/core/borrow_ranges.atto") },
+    Unit { layer: Layer::Core, name: "byte_budget", os: OsFilter::Any, source: include_str!("../stdlib/core/byte_budget.atto") },
     Unit { layer: Layer::Alloc, name: "arena", os: OsFilter::Any, source: include_str!("../stdlib/alloc/arena.atto") },
+    Unit { layer: Layer::Alloc, name: "arena_lifecycle", os: OsFilter::Any, source: include_str!("../stdlib/policy/alloc/arena_lifecycle.atto") },
     Unit { layer: Layer::Std, name: "io", os: OsFilter::Any, source: include_str!("../stdlib/std/io.atto") },
+    Unit { layer: Layer::Std, name: "fs_text_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_text_policy.atto") },
+    Unit { layer: Layer::Std, name: "fs_api_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_api_policy.atto") },
+    Unit { layer: Layer::Std, name: "fs_io_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/fs_io_policy.atto") },
+    Unit { layer: Layer::Std, name: "http_response_policy", os: OsFilter::Any, source: include_str!("../stdlib/std/http_response_policy.atto") },
+    Unit { layer: Layer::Std, name: "stream_watermarks", os: OsFilter::Any, source: include_str!("../stdlib/std/stream_watermarks.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Posix, source: include_str!("../stdlib/std/path_posix.atto") },
     Unit { layer: Layer::Std, name: "path", os: OsFilter::Windows, source: include_str!("../stdlib/std/path_windows.atto") },
 ];
@@ -235,7 +247,8 @@ fn parse_builtin_clause(body: &[Token]) -> R<Option<LibImport>> {
                 if (raw.starts_with("std/") || raw.starts_with("atto.std/"))
                     && normalize(raw).and_then(|(layer, unit)| find(layer, unit, target_os())).is_none()
                 {
-                    return Err(err(pos, "E_UNSUPPORTED", "unknown compiler-owned standard library import"));
+                    return Err(err(pos, "E_UNSUPPORTED", format!(
+                        "unknown compiler-owned atto.std module '{raw}' (standard library import)")));
                 }
             }
             selector = quoted;
@@ -512,6 +525,10 @@ fn visit(
         return Err(err(imp.pos, "E_IMPORT", format!(
             "module binding '{}' must match library unit '{}'", imp.binding, unit.name)));
     }
+    let file_root = layer == Layer::Core && matches!(unit.name, "size_math" | "byte_bounds");
+    if file_root && !imp.v2 {
+        return Err(err(imp.pos, "E_IMPORT_KIND", "file-root library requires namespace import"));
+    }
     if done.iter().any(|(l, n, _)| *l == layer && *n == unit.name) {
         return Ok(());
     }
@@ -528,7 +545,13 @@ fn visit(
     }
     stack.pop();
     let spans: Vec<_> = deps.iter().map(|d| (d.start, d.end)).collect();
-    done.push((layer, unit.name, blank(unit.source, &spans)));
+    let text = blank(unit.source, &spans);
+    // Canonical file-root exports have a namespace view only. The module
+    // container is internal to the existing linker, never a source export.
+    let text = if file_root {
+        format!("define module {} as\n{}\nend\n", unit.name, text)
+    } else { text };
+    done.push((layer, unit.name, text));
     Ok(())
 }
 
@@ -619,7 +642,9 @@ fn alias_header_preflight(source: &str) -> R<Option<Pos>> {
     Ok(first)
 }
 
-fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str, String)]) -> R<String> {
+fn rewrite_v2(
+    source: &str, imports: &[LibImport], units: &[(Layer, &'static str, String)], project_entry: bool,
+) -> R<String> {
     let mut aliases = BTreeMap::<Vec<String>, (String,Option<String>)>::new();
     let mut protected = BTreeSet::<String>::new();
     for (_, name, _) in units { protected.insert((*name).to_string()); }
@@ -645,6 +670,24 @@ fn rewrite_v2(source: &str, imports: &[LibImport], units: &[(Layer, &'static str
     if ident(tokens.first()) == Some("use") {
         while i < tokens.len() && !matches!(tokens[i].tok, Tok::Semi | Tok::Eof) { i += 1; }
         if tokens.get(i).is_some_and(|t| t.tok == Tok::Semi) { i += 1; }
+    }
+    if project_entry {
+        // Builtin clauses have already been blanked. Keep the remaining
+        // leading import declarations for the manifest linker's path and
+        // visibility checks. Never allow one to rebind a builtin alias.
+        while ident(tokens.get(i)) == Some("import") {
+            i += 1;
+            while !matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Semi | Tok::Eof) | None) {
+                if ident(tokens.get(i)).is_some_and(|name| protected.contains(name)) {
+                    return Err(err(tokens[i].pos, "E_DUPLICATE", "project import conflicts with a builtin binding"));
+                }
+                i += 1;
+            }
+            if tokens.get(i).is_none_or(|t| t.tok != Tok::Semi) {
+                return Err(err(tokens[i-1].pos, "E_SYNTAX", "unterminated project import"));
+            }
+            i += 1;
+        }
     }
     let mut edits = Vec::new();
     // This bounded lane admits only leading file-scope namespace aliases,
@@ -787,10 +830,28 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
         }
         return Ok(source.to_string());
     }
+    let (expanded, _) = expand_builtins(source, &imports, alias_pos.is_some(), false)?;
+    Ok(expanded)
+}
+
+/// Expand compiler-owned imports in the entry of an editable package.
+/// Callers must close the returned namespaces to the other source files.
+pub(crate) fn expand_project_entry(source: &str) -> R<(String, BTreeSet<String>)> {
+    let alias_pos = alias_header_preflight(source)?;
+    let imports = library_imports(source)?;
+    if imports.is_empty() {
+        return Ok((source.to_owned(), BTreeSet::new()));
+    }
+    expand_builtins(source, &imports, alias_pos.is_some(), true)
+}
+
+fn expand_builtins(
+    source: &str, imports: &[LibImport], aliases: bool, project_entry: bool,
+) -> R<(String, BTreeSet<String>)> {
     let os = target_os();
     let mut done = Vec::new();
     let mut seen = BTreeSet::new();
-    for imp in &imports {
+    for imp in imports {
         if seen.len().saturating_add(imp.aliases.len()) > crate::import_v2::MAX_ITEMS {
             return Err(err(imp.pos, "E_SOURCE_LIMIT", "too many builtin import bindings"));
         }
@@ -803,10 +864,13 @@ fn expand_inner(source: &str, allow_local: bool) -> R<String> {
     }
     let spans: Vec<_> = imports.iter().map(|i| (i.start, i.end)).collect();
     let mut out = blank(source, &spans);
-    if alias_pos.is_some() || imports.iter().any(|imp| imp.v2) { out = rewrite_v2(&out, &imports, &done)?; }
+    if project_entry || aliases || imports.iter().any(|imp| imp.v2) {
+        out = rewrite_v2(&out, imports, &done, project_entry)?;
+    }
+    let module_names = done.iter().map(|(_, module, _)| (*module).to_owned()).collect();
     for (_, _, text) in &done {
         out.push('\n');
         out.push_str(text);
     }
-    Ok(out)
+    Ok((out, module_names))
 }

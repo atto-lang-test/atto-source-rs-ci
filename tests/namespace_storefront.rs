@@ -52,10 +52,27 @@ fn namespace_header_is_not_an_import_or_export_authority() {
     )
     .expect_err("namespace cannot supply the missing math file");
     assert_eq!(missing.code, "E_UNBOUND");
+}
 
-    let hidden = MATH.replace("define pub module math", "define module math");
-    let private = compile(ENTRY, &hidden).expect_err("private module cannot be imported");
-    assert_eq!(private.code, "E_VISIBILITY");
+/// Inside a package a file imports a plain module by path. Another package needs
+/// the module to be public, and members keep their own visibility either way.
+#[test]
+fn a_plain_module_is_importable_only_inside_its_package() {
+    let plain = MATH.replace("define pub module math", "define module math");
+    assert_ne!(plain, MATH);
+    assert!(compile(ENTRY, &plain).expect("same package").starts_with(b"\0asm"));
+    let foreign = compile_linked(
+        "src/main.atto",
+        &[
+            LinkUnit { path: "src/main.atto", package: "shop@1.0.0", source: ENTRY },
+            LinkUnit { path: "src/math.atto", package: "storefront@1.0.0", source: &plain },
+        ],
+    )
+    .expect_err("a plain module does not cross package boundaries");
+    assert_eq!(foreign.code, "E_VISIBILITY");
+    let private_member = plain.replacen("pub fnc ", "fnc ", 1);
+    assert_ne!(private_member, plain);
+    assert_eq!(compile(ENTRY, &private_member).expect_err("private member").code, "E_PRIVATE");
 }
 
 #[test]

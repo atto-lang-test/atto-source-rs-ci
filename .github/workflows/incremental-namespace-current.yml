@@ -1,12 +1,17 @@
 name: Incremental namespace exact-head qualification
 on:
   push:
-    branches: ['integration/incremental-proof-focused-20261208']
+    branches: ['integration/incremental-proof-focused-20261208', 'integration/incremental-namespace-mainline-20261205']
   pull_request:
     paths: ['src/incremental.rs','src/incremental_declaration_id.rs','src/static_import_graph.rs','tests/incremental_build.rs','tests/incremental_refresh_refinement.rs','verification/formal/import-union-closure.smt2','verification/formal/incremental-invalidation-union-6.smt2','verification/formal/run-import-union-closure.sh','tests/static_import_graph.rs','verification/formal/incremental-import-refresh.smt2','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/incremental-namespace-current.yml']
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: incremental-namespace-current-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   incremental-namespace:
     runs-on: ubuntu-24.04

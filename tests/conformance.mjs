@@ -10,6 +10,8 @@
 import assert from 'node:assert/strict';
 import { auditPlaygroundPreviews } from './playground-preview-audit.mjs';
 import { readFile, readdir } from 'node:fs/promises';
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -251,7 +253,7 @@ const executedGuestCases = []; // recorded only after observed guest assertions 
 check('actors/typed-receive-modes-and-guest-wire-admission', () => {
   const source = [
     'define actor Scalar as',
-    '  receive(msg: int): void { return; }',
+    '  receive(ActorMail<int> mail): void { return; }',
     'end',
     'define serial actor BoolMail as',
     '  receive(ActorMail<bool> mail): void { return; }',
@@ -356,6 +358,78 @@ for (const id of ['PRL-001', 'PRL-002']) {
 check('pointer-local-exact/full-pair', () =>
   assert.equal(pointerExactGuestCount, 2, 'both exact sources executed as guests'));
 
+// Stored local Pair<int> profile: real browser compiler, executed guest,
+// native-host byte differential, and strict no-artifact rejection.
+// Separate from general fixture Java claims: this is Rust/Wasm only.
+check('pair/local-stored-equivalence', () => {
+  const source = body => 'pub fnc main(): int { ' + body + ' }';
+  const tail = 'const Pair<int> p = x; return p.key == "x" ? p.value : 99;';
+  const positives = [
+    ['short', 'const x := 5; ' + tail, 5n],
+    ['expanded', 'const x = x := 5; ' + tail, 5n],
+    ['factory', 'const x = Pair.of("x", 5); ' + tail, 5n],
+    ['different-key', 'const x = y := 5; return x.key == "y" ? x.value : 99;', 5n],
+    ['runtime-local', 'val n = 21; val x := n+n; return x.value;', 42n],
+    ['let-shadow', 'let x := 5; let x := x.value + 1; return x.value;', 6n],
+  ];
+  const negatives = [
+    ['scalar-escape', 'const x := 5; return x;', 'E_PAIR_ESCAPE_UNSUPPORTED'],
+    ['unbound-short', 'const x := x; return x.value;', 'E_UNBOUND'],
+    ['unbound-expanded', 'const x = x := x; return x.value;', 'E_UNBOUND'],
+    ['duplicate', 'const x := 5; const x := 6; return x.value;', 'E_DUPLICATE'],
+    ['runtime-const', 'val n = 5; const x := n; return x.value;', 'E_PAIR_CONSTEXPR'],
+    ['key-write', 'let x := 5; x.key = "other"; return x.value;', 'E_PAIR_STORAGE_UNSUPPORTED'],
+    ['forged-slot', 'val __atto_pair_local_0 = 5; return 5;', 'E_RESERVED'],
+  ];
+  const dir = mkdtempSync(join(tmpdir(), 'atto-pair-local-'));
+  const digests = [];
+  try {
+    for (const [id, body, expected] of positives) {
+      const input = source(body);
+      const compiled = compile(input);
+      assert.equal(compiled.ok, true, id + ': ' + compiled.message);
+      const guest = runGuest(compiled.wasm);
+      assert.equal(guest.ok, true, id + ': ' + guest.error);
+      assert.equal(guest.value, expected, id);
+      assert.equal(guest.stdout, '');
+      assert.equal(guest.actors, 0);
+      const sha = createHash('sha256').update(compiled.wasm).digest('hex');
+      if (id === 'short' || id === 'expanded' || id === 'factory') digests.push(sha);
+      if (attoc) {
+        const path = join(dir, id + '.atto');
+        writeFileSync(path, input);
+        const result = spawnSync(attoc, [path], { timeout: 30000, maxBuffer: 1 << 22 });
+        assert.ifError(result.error);
+        assert.equal(result.signal, null);
+        assert.equal(result.status, 0, result.stderr.toString());
+        assert.deepEqual(new Uint8Array(result.stdout), compiled.wasm, id + ' host byte parity');
+        nativeChecked++;
+      }
+      console.log(JSON.stringify({pair_case:id, status:'GUEST_PASS', result:String(expected), wasm_sha256:sha, native_compiler_compared:!!attoc}));
+    }
+    assert.equal(new Set(digests).size, 1, 'three spellings emit identical bytes');
+    for (const [id, body, code] of negatives) {
+      const input = source(body);
+      const rejected = compile(input);
+      assert.equal(rejected.ok, false, id);
+      assert.equal(rejected.code, code, id);
+      assert.equal('wasm' in rejected, false);
+      if (attoc) {
+        const path = join(dir, id + '.atto'), output = join(dir, id + '.wasm');
+        writeFileSync(path, input);
+        const result = spawnSync(attoc, [path, '-o', output], {timeout:30000, encoding:'utf8'});
+        assert.ifError(result.error);
+        assert.equal(result.signal, null);
+        assert.equal(result.status, 1, id + ': ' + result.stderr);
+        assert.ok(result.stderr.includes(': ' + code + ': '), id + ': ' + result.stderr);
+        assert.equal(existsSync(output), false, id + ' emitted artifact');
+        nativeChecked++;
+      }
+      console.log(JSON.stringify({pair_case:id, status:'EXPECTED_REJECT', diagnostic:code, native_compiler_compared:!!attoc}));
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
 // ---- reviewed site source: compiler byte parity and real guest outcomes ----
 const siteDir = join(here, 'playground_site_examples');
 const siteManifest = JSON.parse(await readFile(join(siteDir, 'manifest.json'), 'utf8'));
@@ -375,7 +449,8 @@ for (const row of siteManifest.cases) {
     assert.match(row.site_blob, /^[a-f0-9]{40}$/, 'expected exact upstream Git blob');
     const blobSha = createHash('sha1')
       .update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
-    assert.equal(blobSha, row.site_blob, 'unreviewed source drift');
+    // compiler_blob: the source this compiler needs, until the site ships it.
+    assert.equal(blobSha, row.compiler_blob ?? row.site_blob, 'unreviewed source drift');
     const compiled = compile(source);
     if (row.kind === 'reject') {
       assert.equal(compiled.ok, false, 'rejected source must fail to compile');
@@ -414,6 +489,56 @@ for (const row of siteManifest.cases) {
 console.log('SITE_PLAYGROUND_GUESTS_EXECUTED=' + siteExecuted +
   ' upstream_site_sha=' + siteManifest.site_commit);
 
+
+// Trap must catch only the compiler's own private Wasm EH tag. Host import
+// exceptions (including a foreign Wasm tag) must escape unchanged.
+check('trap/host-exceptions-and-foreign-wasm-tag-bypass-catch', () => {
+  const source = [
+    'fnc emit(): int {',
+    '  stdio.println("host boundary");',
+    '  return 12;',
+    '}',
+    'pub fnc main(): int {',
+    '  match trap emit() over',
+    '    on Some(v) -> { return v; }',
+    '    on None -> { return 99; }',
+    '  end',
+    '}',
+  ].join('\n');
+  const built = compile(source);
+  assert.ok(built.ok, built.message);
+  assert.equal(runGuest(built.wasm).value, 12n, 'normal host import path');
+  const guest = new WebAssembly.Module(built.wasm);
+  const imports = WebAssembly.Module.imports(guest);
+  assert.ok(imports.some(x => x.module === 'atto' && x.name === 'print_str'));
+  assert.ok(WebAssembly.Module.exports(guest).every(x => x.kind !== 'tag'),
+    'private Error tag must not be exported');
+  assert.ok(imports.every(x => x.module === 'atto' && x.kind === 'function'),
+    'private Error tag must not be imported');
+  const foreignTag = new WebAssembly.Tag({ parameters: ['i64'] });
+  const foreignError = new WebAssembly.Exception(foreignTag, [13n]);
+  const cases = [
+    ['host-javascript-error', new Error('host import failure')],
+    ['host-runtime-error', new WebAssembly.RuntimeError('fatal host failure')],
+    ['foreign-wasm-exception-tag', foreignError],
+  ];
+  for (const [name, thrown] of cases) {
+    let called = 0;
+    const atto = {};
+    for (const imp of imports) {
+      atto[imp.name] = () => {
+        if (imp.name === 'print_str') {
+          called++;
+          throw thrown;
+        }
+      };
+    }
+    const instance = new WebAssembly.Instance(guest, { atto });
+    assert.throws(() => instance.exports.main(), error => error === thrown,
+      name + ': trap must not convert host/foreign exception to None');
+    assert.equal(called, 1, name + ': failing import called exactly once');
+  }
+});
 
 for (const f of await fixtures('pass')) {
   check(`pass/${f.name}`, () => {
@@ -821,6 +946,27 @@ check('boolean/named-short-circuit-and-eager-xor-real-guest', () => {
   const result = runGuest(compiled.wasm);
   assert.equal(result.value, 0n);
   assert.equal(result.stdout, 'false\ntrue\nRHS\ntrue\nRHS\ntrue\nfalse\ntrue\nRHS\ntrue\nRHS\ntrue\nRHS\ntrue\n');
+});
+check('boolean/effectful-direct-pack-eager-order-real-guest', () => {
+  const source = [
+    'fnc yes(int n): bool { stdio.println(n); return true; }',
+    'fnc no(int n): bool { stdio.println(n); return false; }',
+    'pub fnc main(): int {',
+    '  stdio.println(And([no(1), yes(2), no(3)]));',
+    '  stdio.println(Or([yes(4), no(5), yes(6)]));',
+    '  stdio.println(Xor([yes(7), yes(8), yes(9)]));',
+    '  stdio.println(And([yes(10)]));',
+    '  stdio.println(And([]));',
+    '  stdio.println(Or([]));',
+    '  stdio.println(Xor([]));',
+    '  return 42;',
+    '}',
+  ].join('\n');
+  const compiled = compile(source);
+  assert.equal(compiled.ok, true, compiled.message);
+  const result = runGuest(compiled.wasm);
+  assert.equal(result.value, 42n);
+  assert.equal(result.stdout, '1\n2\n3\nfalse\n4\n5\n6\ntrue\n7\n8\n9\ntrue\n10\ntrue\ntrue\nfalse\nfalse\n');
 });
 check('formal/compiled-guest-trace-nonvacuous', () => {
   assert.ok(tracedActorInstances >= 1, 'no compiled actor guest actually executed');

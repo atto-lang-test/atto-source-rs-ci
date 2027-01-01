@@ -3,14 +3,18 @@ pub mod cfg;
 mod checked_i32_admission;
 mod checked_i64_admission;
 pub mod codegen;
+pub mod durable_inbox;
 pub mod effects;
 pub mod flow;
 pub mod frontend;
+pub mod lifecycle;
 pub mod mir;
 pub mod profile;
+pub mod receive_admission_v1;
 pub mod ref_codegen;
 pub mod ref_layout;
 pub mod safety;
+mod scalar_wrapper_elision;
 mod source_identity;
 pub mod static_facts;
 pub mod tiering;
@@ -56,6 +60,8 @@ pub fn compile_checked_i64(source: &str) -> Result<Vec<u8>, String> {
 
 /// Checked signed-i64 compilation with an explicit managed-reference layout.
 /// The same validated MIR and overflow-trapping emitter are used in both modes.
+/// Select an explicit managed-reference layout without changing checked arithmetic
+/// or publishing an effect certificate for unsupported overflow edges.
 pub fn compile_checked_i64_with_ref_layout(
     source: &str,
     managed_refs: ref_layout::ManagedRefLayout,
@@ -64,7 +70,8 @@ pub fn compile_checked_i64_with_ref_layout(
     let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
     // Reuse the bounded traversal guard only; its v1 facts do not model
     // checked overflow edges and must not be published as a certificate.
-    let _ = effects::export_effect_ir_checked(&module)?;
+    // Reuse bounded MIR admission, but never emit incomplete CFG facts.
+    effects::check_tree_budget(&module)?;
     codegen::emit_object_checked_i64(&module)
 }
 
@@ -98,8 +105,22 @@ pub fn compile_explicit_ssa_i64(source: &str) -> Result<Vec<u8>, String> {
     codegen::emit_object_checked_i64(&module)
 }
 
-/// Compile the admitted scalar subset using the default managed-reference layout.
+/// Opt-in checked-i64 native identity wrapper elimination. Returns the object
+/// and number of rewritten MIR call sites, not a certificate or speedup claim.
+/// Ordinary compilation, symbols, exports and other arithmetic modes remain unchanged.
+pub fn compile_checked_i64_elide_wrappers(source: &str) -> Result<(Vec<u8>, usize), String> {
+    let ast = frontend::parse(source).map_err(|e| e.to_string())?;
+    let mut module = mir::lower(ast).map_err(|e| e.to_string())?;
+    let count = scalar_wrapper_elision::elide(&mut module)?;
+    Ok((codegen::emit_object_checked_i64(&module)?, count))
+}
+
+/// Compile a scalar module or a closed one-message actor application.
+/// Actor objects link with runtime/one_message.rs.
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
+    if let Some(application) = frontend::actor_application::parse(source)? {
+        return application.object();
+    }
     compile_with_ref_layout(source, ref_layout::ManagedRefLayout::default())
 }
 
@@ -113,7 +134,10 @@ pub fn compile_with_ref_layout(
     let ast = frontend::parse(source).map_err(|e| e.to_string())?;
     let module = mir::lower_with_ref_layout(ast, managed_refs).map_err(|e| e.to_string())?;
     // Preserve mainline admission before ordinary code generation.
-    effects::export_effect_ir_checked(&module)?;
+    effects::check_tree_budget(&module)?;
+    if !mir::uses_typed_conditionals(&module) {
+        effects::export_effect_ir_checked(&module)?;
+    }
     codegen::emit_object(&module)
 }
 /// Compile the native object AND verify a checked-in routine source registry

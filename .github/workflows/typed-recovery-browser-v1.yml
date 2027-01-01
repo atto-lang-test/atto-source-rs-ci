@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: typed-recovery-browser-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   browser:
     runs-on: ubuntu-24.04
@@ -21,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/lib.rs)" = 94a7ce5a6826e5a977b662b9556b07a9d53268d0
+          test "$(git hash-object src/lib.rs)" = e01e66919986b7bfc14b26f79b08b3545609f60e
           test "$(git hash-object src/typed_overflow_wasm_v1.rs)" = d0f0cdf7a3eaeabb23a984dc9dd08165337824ab
           test "$(git hash-object tests/typed_recovery_browser_v1.mjs)" = 0d2f1d5a6cca192876761e2c249adb93712df791
           rustup target add wasm32-unknown-unknown

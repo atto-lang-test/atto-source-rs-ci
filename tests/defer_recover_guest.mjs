@@ -5,11 +5,16 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const attoc = process.env.ATTOC || fileURLToPath(new URL('../target/debug/attoc', import.meta.url));
+
+// Unbounded recursion: a panic (logical stack quota), never an ordinary error.
+const DEEP = 'fnc deep(int n): int { return deep(n) + 1; }';
+const STACK = 6;
 
 const cases = [
   // Every proper prefix of a four-field capture constructor fails before
@@ -273,6 +278,58 @@ pub fnc main(): int {
       }`,
     stdout: 'prior cleanup\ncapture failed\n', value: 61n,
   },
+
+
+  {
+    name: 'canonical throw bang typed Error reaches catch and finally',
+    src: `fnc fail(): int throws(Error) { throw! Error("bang throw"); }
+      pub fnc main(): int {
+        try { return fail(); }
+        catch (Error e) { stdio.println("caught bang"); return 7; }
+        finally { stdio.println("finally"); }
+      }`,
+    stdout: 'caught bang\nfinally\n', value: 7n,
+  },
+  {
+    name: 'canonical raise bang bypasses catch and reaches recover',
+    src: `fnc fail(): int raises(Error) { raise! Error("bang raise"); }
+      fnc f(): int {
+        recover |err, cursor| -> {
+          stdio.println(err.message);
+          return 9;
+        };
+        try { return fail(); }
+        catch (Error e) { stdio.println("UNEXPECTED catch"); return -1; }
+      }
+      pub fnc main(): int { return f(); }`,
+    stdout: 'bang raise\n', value: 9n,
+  },
+  {
+    name: 'braceless direct call delays operands; bound factory evaluates once at registration',
+    src: `fnc seed(): int { stdio.println("factory"); return 5; }
+      fnc later(): int { stdio.println("operand"); return 2; }
+      fnc cleanup(int n): void { stdio.println(n); }
+      pub fnc main(): int {
+        defer cleanup(later());
+        defer (|int value| -> || -> { stdio.println(value); })(seed());
+        defer stdio.println("last");
+        stdio.println("body");
+        return 42;
+      }`,
+    stdout: 'factory\nbody\nlast\n5\noperand\n2\n', value: 42n,
+  },
+  {
+    name: 'fallible cleanup result is not silently discarded',
+    src: `fnc cleanup(): Result<int,string> { return Ok(42); }
+      pub fnc main(): int { defer cleanup(); return 40; }`,
+    reject: 'E_UNWIND_EFFECT',
+  },
+  {
+    name: 'unlowered await in braceless cleanup emits no artifact',
+    src: `pub fnc main(): int { defer await 42; return 40; }`,
+    reject: 'E_SUSPEND',
+  },
+
 
 
   {
@@ -726,16 +783,70 @@ pub fnc main(): int {
     }`,
     stdout: '', escapes: true,
   },
+  // atto-spec ch.25 (receive-invocation stacks) item 9: raise and panic both
+  // run defers before escalating; panic never reaches catch, trap or recover.
+  // The panic used here is logical stack exhaustion. Failed arithmetic is an
+  // ordinary throw (decisions/2026-12-22-arithmetic.md) and becomes a panic
+  // only by escaping a cleanup; see arithmetic-errors-guest.test.mjs.
   {
-    name: 'panic bypasses catch, finally, defer and recover',
-    src: `fnc f(int big): int {
-      recover (|int v| -> |err, c| -> { return v; })(7);
-      defer || -> { stdio.println("UNEXPECTED defer"); };
-      try { return big * big; } catch (Error e) { return -1; }
-      finally { stdio.println("UNEXPECTED finally"); }
+    name: 'panic runs finally and defers but bypasses catch and recover',
+    src: `${DEEP}
+    fnc f(int n): int {
+      recover (|int v| -> |err, c| -> { stdio.println("UNEXPECTED recover"); return v; })(7);
+      defer || -> { stdio.println("defer"); };
+      try { return deep(n); } catch (Error e) { stdio.println("UNEXPECTED catch"); return -1; }
+      finally { stdio.println("finally"); }
     }
-    pub fnc main(): int { return f(4611686018427387904); }`,
-    stdout: '', panic: 1,
+    pub fnc main(): int { return f(1); }`,
+    stdout: 'finally\ndefer\n', panic: STACK,
+  },
+  {
+    name: 'panic unwinds every frame LIFO then traps with its code',
+    src: `${DEEP}
+    fnc inner(int d): int {
+      defer { stdio.println("inner"); };
+      return deep(d);
+    }
+    fnc middle(int d): int {
+      defer { stdio.println("middle"); };
+      return inner(d);
+    }
+    pub fnc main(): int {
+      defer { stdio.println("outer"); };
+      try { return middle(1); } catch (Error e) { stdio.println("UNEXPECTED catch"); return 1; }
+    }`,
+    stdout: 'inner\nmiddle\nouter\n', panic: STACK,
+  },
+  ...['return deep(1);', 'return big * big;', 'raise Error("failed");'].map(exit => ({
+    name: 'panic priority across failing finally after ' + exit,
+    src: `${DEEP}
+      fnc outer(int big): int {
+        defer { stdio.println("older"); };
+        try { ${exit} }
+        finally { stdio.println("finally"); stdio.println(1 <<< big); }
+      }
+      pub fnc main(): int { return outer(4611686018427387904); }`,
+    stdout: 'finally\nolder\n', panic: exit.includes('deep') ? STACK : 8,
+  })),
+  ...['return 42;', 'return deep(1);', 'return big * big;', 'raise Error("failed");'].map(exit => ({
+    name: 'panicking cleanup preserves older defers after ' + exit,
+    src: `${DEEP}
+      fnc boom(int n): void { stdio.println(1 <<< n); }
+      fnc outer(int big): int {
+        recover |err, cursor| -> { stdio.println("UNEXPECTED recover"); return 0; };
+        defer { stdio.println("older"); };
+        defer boom(64);
+        defer { stdio.println("newer"); };
+        ${exit}
+      }
+      pub fnc main(): int { return outer(4611686018427387904); }`,
+    stdout: 'newer\nolder\n', panic: exit.includes('deep') ? STACK : 8,
+  })),
+  {
+    name: 'no panic: cleanup module keeps ordinary results',
+    src: `fnc f(int a): int { defer { stdio.println("d"); }; return a * 2; }
+    pub fnc main(): int { return f(21); }`,
+    stdout: 'd\n', value: 42n,
   },
 ];
 
@@ -767,11 +878,37 @@ function runGuest(bytes) {
 
 const work = await mkdtemp(join(tmpdir(), 'atto-unwind-'));
 try {
+
+    // Owner-confirmed spec #391 retracts input-first syntax. Preserve explicit
+    // no-artifact checks in the real compiler lane; the migrated positive
+    // cases above still exercise capture failure, LIFO, and recovery.
+    for (const [i, source] of [
+      'pub fnc main(): int { 5 |> defer |int x| -> || -> { stdio.println(x); }; return 42; }',
+      'pub fnc main(): int { 42 |> recover |int x| -> |err, context| -> { return x; }; raise Error("original"); }',
+      'pub fnc main(): int { return 42 |> recover |int x| -> |err, context| -> { return x; }; }',
+    ].entries()) {
+      const src = join(work, `denied${i}.atto`), out = join(work, `denied${i}.wasm`);
+      await writeFile(src, source);
+      const built = spawnSync(attoc, [src, '-o', out], {encoding:'utf8',timeout:30_000});
+      assert.ifError(built.error); assert.equal(built.signal,null);
+      assert.equal(built.status,1,built.stderr);
+      assert.match(built.stderr,/E_SYNTAX/);
+      await assert.rejects(readFile(out), {code:'ENOENT'});
+      console.log('PASS unwind denial:', i);
+    }
   for (const [i, c] of cases.entries()) {
     const src = join(work, `case${i}.atto`);
     const out = join(work, `case${i}.wasm`);
     await writeFile(src, c.src);
     const built = spawnSync(attoc, [src, '-o', out], { encoding: 'utf8', timeout: 30_000 });
+    if (c.reject) {
+      // Fail-closed cases: a diagnostic with the expected code and no artifact.
+      assert.notEqual(built.status, 0, c.name + ': unexpectedly compiled');
+      assert.ok(built.stderr.includes(c.reject), c.name + ': expected ' + c.reject + ', got ' + built.stderr);
+      assert.ok(!existsSync(out), c.name + ': rejected source published an artifact');
+      console.log('PASS unwind guest:', c.name);
+      continue;
+    }
     assert.equal(built.status, 0, c.name + ': attoc failed: ' + built.stderr);
     const r = runGuest(await readFile(out));
     assert.equal(r.stdout, c.stdout, c.name + ': stdout');

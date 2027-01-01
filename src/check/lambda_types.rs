@@ -206,7 +206,7 @@ impl Context {
                 if got == Type::Void {
                     return Err(err(init.pos, "E_TYPE", "void cannot initialize a lambda local"));
                 }
-                self.bind(name, got, *kind == BindKind::Let, *pos)?;
+                self.bind(name, got, kind.can_rebind(), *pos)?;
                 Ok(false)
             }
             Stmt::Assign { name, value, pos } => {
@@ -276,9 +276,7 @@ impl Context {
                     BinOp::Add if left == Type::Str && right == Type::Str => Ok(Type::Str),
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
                         if num(left) && num(right) => {
-                        if *op == BinOp::Div && left == Type::Int && right == Type::Int {
-                            Err(err(e.pos, "E_UNSUPPORTED", "int / int semantics unresolved"))
-                        } else if left == Type::Float || right == Type::Float {
+                        if *op == BinOp::Div || left == Type::Float || right == Type::Float {
                             Ok(Type::Float)
                         } else {
                             Ok(Type::Int)
@@ -288,12 +286,21 @@ impl Context {
                         if (num(left) && num(right))
                             || (left == Type::Str && right == Type::Str) => Ok(Type::Bool),
                     BinOp::Eq | BinOp::Ne if left == right => Ok(Type::Bool),
-                    BinOp::And | BinOp::Or
+                    BinOp::And | BinOp::Or | BinOp::Xor | BinOp::BitXor
                         if left == Type::Bool && right == Type::Bool => Ok(Type::Bool),
                     _ => Err(err(e.pos, "E_TYPE", format!(
                         "operator '{}' cannot combine {} and {}",
                         op.symbol(), left.name(), right.name()))),
                 }
+            }
+            ExprKind::Sequence(steps, tail) => {
+                self.frames.push(Vec::new());
+                let result = self.statements(steps).and_then(|terminal| {
+                    if terminal { return Err(err(e.pos, "E_RETURN", "sequence prefix cannot return")); }
+                    self.expression(tail)
+                });
+                self.frames.pop();
+                result
             }
             ExprKind::Ternary(cond, yes, no) => {
                 if self.expression(cond)? != Type::Bool {

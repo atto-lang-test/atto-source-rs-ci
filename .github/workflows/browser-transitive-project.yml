@@ -7,6 +7,11 @@ on:
     paths: ['src/**','tests/browser_project_v1.rs','tests/browser_project_v1_wasm.test.mjs','.github/workflows/browser-transitive-project.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: browser-transitive-project-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   compiler:
     runs-on: ubuntu-24.04
@@ -30,8 +35,8 @@ jobs:
           export ATTO_RUST_WASM_COMPILER="$PWD/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
           sha256sum "$ATTO_RUST_WASM_COMPILER"
           node --test --test-reporter=tap tests/browser_project_v1_wasm.test.mjs | tee "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# tests 15' "$RUNNER_TEMP/raw.tap"
-          grep -Fx '# pass 15' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# tests 26' "$RUNNER_TEMP/raw.tap"
+          grep -Fx '# pass 26' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/raw.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/raw.tap"
           git diff --exit-code HEAD

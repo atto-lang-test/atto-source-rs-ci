@@ -179,7 +179,7 @@ impl Cx {
                 return Err(err(e.pos, "E_TASK_CAPTURE", format!(
                     "cannot infer the type of captured '{name}'; annotate its binding")));
             };
-            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, omission_default: None });
+            params.push(Param { name: name.clone(), ty, mutable: false, pos: e.pos, omittable: false, none_default: None, receives: None, omission_default: None });
             args.push(Expr { kind: ExprKind::Var(name.clone()), pos: e.pos });
         }
         if let Some(name) = assigned.iter().find(|a| !bound.contains(*a) && env.contains_key(*a)) {
@@ -271,8 +271,8 @@ impl Cx {
                 captures.push((c.clone(), ty));
             }
             let synthetic = format!("{parent}__susplambda{}", index + 1);
-            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }).collect();
-            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, omission_default: None }));
+            let mut fparams: Vec<Param> = typed.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }).collect();
+            fparams.extend(captures.iter().map(|(n, t)| Param { name: n.clone(), ty: *t, mutable: false, pos, omittable: false, none_default: None, receives: None, omission_default: None }));
             self.generated.push(Func {
                 name: synthetic.clone(), pos, is_generator: false, is_suspending: true, is_pure: false,
                 declared_effects: None, params: fparams, ret, body: lambda_body,
@@ -469,7 +469,7 @@ fn take_susp_lambda_binds(body: &mut Vec<Stmt>, out: &mut Vec<SuspLambdaBind>, d
             if out.iter().any(|(n, ..)| n == name) {
                 return Err(err(*pos, "E_DUPLICATE", format!("suspending lambda '{name}' is bound twice")));
             }
-            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), *kind == BindKind::Let));
+            out.push((name.clone(), *pos, std::mem::take(params), *ret, std::mem::take(lb), kind.can_rebind()));
             continue;
         }
         for nested in nested_bodies_mut(&mut s) {
@@ -548,7 +548,7 @@ fn collect_bindings(body: &[Stmt], env: &mut BTreeMap<String, Option<Binding>>,
     rets: &BTreeMap<(String, usize), Type>, depth: usize) -> R<()> {
     let mut binds = Vec::new();
     visit_stmts(body, &mut |s| if let Stmt::Bind { kind, name, ty, init, .. } = s {
-        binds.push((name.clone(), *kind == BindKind::Let, *ty, init.clone()));
+        binds.push((name.clone(), kind.can_rebind(), *ty, init.clone()));
     });
     let _ = depth;
     // These binders do not have a flat, function-wide capture identity.
@@ -627,6 +627,19 @@ fn find_expr(e: &Expr, pred: &dyn Fn(&Expr) -> bool, depth: usize) -> Option<Pos
     found
 }
 
+/// Visit every expression of a callable body until `f` returns true. Task and
+/// lambda bodies are separate callables and are not entered.
+pub(super) fn any_method_expr(body: &[Stmt], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    fn walk(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool, found: &mut bool) {
+        if *found { return; }
+        if f(e) { *found = true; return; }
+        for_child_exprs(e, &mut |c| walk(c, f, found));
+    }
+    let mut found = false;
+    visit_stmts(body, &mut |s| for_stmt_exprs(s, &mut |e| walk(e, f, &mut found)));
+    found
+}
+
 fn contains_await(e: &Expr) -> bool {
     find_expr(e, &|x| matches!(x.kind, ExprKind::Await(_)), 0).is_some()
 }
@@ -667,7 +680,17 @@ fn for_child_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
+        ExprKind::Sequence(steps, tail) => {
+            for s in steps { for_stmt_exprs(s, f); }
+            f(tail);
+        }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Index(base, index) => { f(base); f(index); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for e in [start, end, step].into_iter().flatten() { f(e); }
+        }
+        ExprKind::Spread(item) => f(item),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }
@@ -802,7 +825,7 @@ fn stmt_pos(s: &Stmt) -> Pos {
 }
 
 /// Pre-order visit of every statement, including nested bodies.
-fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+pub(super) fn visit_stmts(body: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     for s in body {
         f(s);
         match s {
@@ -861,7 +884,17 @@ fn map_child_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         ExprKind::Ascribe(a, _, _) | ExprKind::Propagate(a) | ExprKind::Member(a, _) |
         ExprKind::Await(a) => f(a),
         ExprKind::Binary(_, a, b) => { f(a); f(b); }
+        ExprKind::Sequence(steps, tail) => {
+            for s in steps { map_stmt_exprs(s, f); }
+            f(tail);
+        }
         ExprKind::Ternary(c, a, b) => { f(c); f(a); f(b); }
+        ExprKind::Index(base, index) => { f(base); f(index); }
+        ExprKind::Slice { base, start, end, step } => {
+            f(base);
+            for e in [start, end, step].into_iter().flatten() { f(e); }
+        }
+        ExprKind::Spread(item) => f(item),
         ExprKind::Call(_, args) | ExprKind::New(_, args) | ExprKind::Array(args) |
         ExprKind::SpawnTask { args, .. } => for a in args { f(a); },
         ExprKind::MethodCall(recv, _, args) => { f(recv); for a in args { f(a); } }

@@ -98,6 +98,8 @@ pub enum Builtin {
     Xor,
     IntRem,
     IntMod,
+    /// `Integer.div_trunc` when the operands are not proven safe.
+    IntDiv,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -3119,7 +3121,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
-        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
             | BinOp::Shl | BinOp::LShr | BinOp::AShr),
@@ -4234,7 +4236,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
+                Builtin::And | Builtin::Or | Builtin::Xor
+                | Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -8548,12 +8551,14 @@ impl<'a> FnCx<'a> {
     }
 
     /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
-    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
-    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A divisor that is proven safe uses the plain Wasm instruction. Any other
+    /// division is checked while it runs and throws DivisionByZeroError or
+    /// ArithmeticOverflowError, which are ordinary errors that guest code can
+    /// catch. The plain instruction would trap instead, so it needs the proof.
     /// A small closed, effect-free typed expression is as safe as a literal
     /// when every intermediate operation is checked. This does not fold the
-    /// executable expression or grant dynamic division.
-    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+    /// executable expression.
+    fn checked_int_division(&self, a: TE, b: TE) -> TE {
         let safe = match proven_closed_i64(&b, &mut 64) {
             Some(0) => false,
             None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
@@ -8562,15 +8567,13 @@ impl<'a> FnCx<'a> {
         };
         if !safe {
             // Both operands have already been checked for types, names and
-            // ownership. An unreachable arm cannot execute this division. Do
-            // not emit a target trap or relax the live proof boundary.
+            // ownership. An unreachable arm cannot execute this division.
             if self.dead_division_arm {
-                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                return TE { e: TExpr::I64(0), ty: Type::Int };
             }
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+            return TE { e: TExpr::Builtin(Builtin::IntDiv, Box::new(a), Box::new(b)), ty: Type::Int };
         }
-        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+        TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int }
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -8602,7 +8605,7 @@ impl<'a> FnCx<'a> {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
             }
             if name == "div_trunc" {
-                return self.checked_int_division(left, right, pos);
+                return Ok(self.checked_int_division(left, right));
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
@@ -9000,14 +9003,14 @@ impl<'a> FnCx<'a> {
                 return Err(receives::read_only_param(pos));
             }
             let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
-            // An exclusive loan of the whole object allows what its owner may do.
-            let lent = live_receiver.is_some_and(|slot| self.loans.get(&slot)
-                .is_some_and(|loan| loan.mutable && loan.field.is_none()));
-            if lent {
+            // A mutable loan of the whole object is exclusive while it lives.
+            let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
+            let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
+            if lent_to_write {
                 if let Some(tr) = self.trace.as_mut() { tr.unavailable("a method that changes a lent object"); }
             }
-            if live_receiver.is_some_and(|slot| (!lent && self.loans.contains_key(&slot))
-                || self.loans.values().any(|loan| loan.owner == slot)) {
+            if (loan.is_some() && !lent_to_write) || live_receiver.is_some_and(|slot|
+                self.loans.values().any(|loan| loan.owner == slot)) {
                 return Err(Diagnostic::new(pos, "E_BORROW", if is_array {
                     "cannot change this array while it is lent, for example to a loop over it"
                 } else { "mutable class method conflicts with an active receiver loan" }));
@@ -9016,12 +9019,12 @@ impl<'a> FnCx<'a> {
             // exclusive owner its caller proved.
             let own = live_receiver == Some(0)
                 && matches!(self.owner, Owner::Class { c: here, ctor: false, is_static: false } if here == c);
-            let exclusive = lent || live_receiver.is_some_and(|slot| {
+            let exclusive = live_receiver.is_some_and(|slot| {
                 (own || self.fresh_class_roots.contains(&slot))
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });
-            if !exclusive {
+            if !exclusive && !lent_to_write {
                 return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
                     "cannot change this array through this name; declare the array with let or val"
                 } else { "mutable class method requires a fresh mutable owner without an active loan" }));

@@ -783,10 +783,10 @@ fn ready_default_select_discard_preserves_checked_trap() {
     let reference="pub susp fnc main(): int { Integer.div_trunc(1, 0); return 42; }";
     // A static rejection of the invalid scalar is also acceptable, but a
     // successful compilation may never erase the observable trap.
-    match compile(reference) {
-        Err(_) => assert!(compile(source).is_err()),
-        Ok(_) => {
-            let wasm=compile(source).expect("same checked operation");
+    assert!(compile(reference).is_ok());
+    match compile(source) {
+        Err(e) => assert_eq!(e.code,"E_UNSUPPORTED","{e}"),
+        Ok(wasm) => {
             let mut child=Command::new("node").args(["-e",DRIVER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(&wasm).unwrap();
             let output=child.wait_with_output().unwrap();

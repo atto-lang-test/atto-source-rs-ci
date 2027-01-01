@@ -1598,7 +1598,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     // Closed scalar sequence source profile; no aggregate identity or escape.
     // Other uses of the same arrays take the ordinary path.
     let closed = match sequence_index_guest::try_lower(&source_tokens) {
-        Err(denied) if denied.code == "E_UNSUPPORTED" && scalar_array::only_scalar(&source_tokens) => None,
+        Err(_) if scalar_array::only_scalar(&source_tokens) => None,
         other => other?,
     };
     if let Some(program) = closed {

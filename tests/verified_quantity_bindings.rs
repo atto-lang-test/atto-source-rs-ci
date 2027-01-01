@@ -20,6 +20,8 @@ fn rejects_quantity_boundary_laundering_and_unsupported_forms() {
     for (body,code) in [
         ("pub fnc main() -> int { val Duration a = 1<Second>; return 42; }","E_UNIT_SCALE"),
         ("pub fnc main() -> int { return 84 / 2; }","E_INT_DIVISION"),
+        ("type Narrow = i32 where self > 0; pub fnc main() -> int { val Narrow a = 42; val Narrow b = 2; return a / b; }","E_INT_DIVISION"),
+        ("type Narrow = i32 where self > 0; pub fnc main() -> int { val Narrow a = 42; return a / 2; }","E_INT_DIVISION"),
         ("pub fnc main() -> int { return Integer.div_trunc(84<Millis>, 2); }","E_TYPE"),
         ("pub fnc main() -> int { return Integer.rem(84, 2); }","E_UNSUPPORTED"),
         ("pub fnc main() -> int { val Duration a = 1<Meter>; return 42; }","E_UNIT_DIMENSION"),

@@ -77,6 +77,7 @@ pub(crate) enum Condition {
     Compare(Compare, Expr, Expr),
     And(Box<Condition>, Box<Condition>),
     Or(Box<Condition>, Box<Condition>),
+    Xor(Box<Condition>, Box<Condition>),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
@@ -183,7 +184,7 @@ enum Kind {
     #[token("%")]
     RemovedModulo,
     #[token("^^")]
-    RemovedDoubleCaret,
+    DoubleCaret,
     #[token("^")]
     RemovedCaret,
     #[regex(r"[0-9][0-9_]*")]
@@ -580,7 +581,10 @@ fn parse_scalar(
                     message: "unsupported token".into(),
                 });
             }
-            Kind::RemovedModulo | Kind::RemovedCaret | Kind::RemovedDoubleCaret => {
+            // Boolean exclusive disjunction between guard comparisons. The
+            // integer form has no lowering here and stays rejected.
+            Kind::DoubleCaret if guarded => {}
+            Kind::RemovedModulo | Kind::RemovedCaret | Kind::DoubleCaret => {
                 return Err(ParseError {
                     offset: range.start,
                     class: "removed_operator",
@@ -1338,20 +1342,32 @@ impl Parser {
         let b = self.expression()?;
         Ok(Condition::Compare(op, a, b))
     }
-    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+    // Each operator word has the precedence and evaluation of its punctuation.
+    fn take_operator(&mut self, kind: Kind, word: &str) -> Result<bool, ParseError> {
+        if self.peek() != Some(kind) && !self.word(word) {
+            return Ok(false);
+        }
+        self.charge_infix()?;
+        self.cursor += 1;
+        Ok(true)
+    }
+    fn condition_xor(&mut self) -> Result<Condition, ParseError> {
         let mut left = self.condition_atom()?;
-        while self.peek() == Some(Kind::And) {
-            self.charge_infix()?;
-            self.expect(Kind::And)?;
-            left = Condition::And(Box::new(left), Box::new(self.condition_atom()?));
+        while self.take_operator(Kind::DoubleCaret, "xor")? {
+            left = Condition::Xor(Box::new(left), Box::new(self.condition_atom()?));
+        }
+        Ok(left)
+    }
+    fn condition_and(&mut self) -> Result<Condition, ParseError> {
+        let mut left = self.condition_xor()?;
+        while self.take_operator(Kind::And, "and")? {
+            left = Condition::And(Box::new(left), Box::new(self.condition_xor()?));
         }
         Ok(left)
     }
     fn condition_or(&mut self) -> Result<Condition, ParseError> {
         let mut left = self.condition_and()?;
-        while self.peek() == Some(Kind::Or) {
-            self.charge_infix()?;
-            self.expect(Kind::Or)?;
+        while self.take_operator(Kind::Or, "or")? {
             left = Condition::Or(Box::new(left), Box::new(self.condition_and()?));
         }
         Ok(left)

@@ -105,6 +105,8 @@ pub mod allocation_census;
 pub mod error_path_census;
 pub mod error_census_wire_v1;
 pub mod loan_binding_census;
+/// Checks that loan evidence and Wasm belong to one chosen source.
+pub mod loan_output_check;
 mod implicit_local_loan_profile;
 /// Bounded compiler-host lifetime region solver; not guest admission.
 pub mod lifetime_regions_v1;

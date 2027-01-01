@@ -203,8 +203,8 @@ impl CheckedErrorOperand {
     pub(crate) fn as_expr(&self) -> &TE { &self.0 }
     fn into_expr(self) -> TE { self.0 }
 
-    /// A fixed message with two scratch locals, for the passes' own tests.
-    #[cfg(test)]
+    /// A new Error with a fixed message. The caller reserves the two scratch
+    /// locals, one Str and one Error, in its own frame.
     pub(crate) fn literal_message(offset: u32, len: u32, message_tmp: u32, handle_tmp: u32) -> Self {
         Self(TE {
             e: TExpr::ErrorNew {

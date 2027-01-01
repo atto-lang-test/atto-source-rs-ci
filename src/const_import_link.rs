@@ -100,7 +100,9 @@ fn file_constants(src: &str, path: &Path) -> R<BTreeMap<String, ConstExport>> {
         return Err(fail(Pos::default(), "E_SOURCE_LIMIT", "imported file exceeds byte limit"));
     }
     let tokens = lexer::lex(src)?;
-    file_constants_tokens(&crate::namespace::normalize(&tokens, Some(path))?)
+    let mut normalized = crate::namespace::normalize(&tokens, Some(path))?;
+    crate::extension_methods::lower(&mut normalized)?;
+    file_constants_tokens(&normalized)
 }
 
 fn file_constants_tokens(tokens: &[Token]) -> R<BTreeMap<String, ConstExport>> {
@@ -306,6 +308,8 @@ pub(crate) fn registry_provider(tokens: &[Token], start: usize) -> R<Option<Regi
         if let Some(value)=item.value{literals.insert(name,(item.public,value));}
         else{functions.insert(name,item.public);}
     }
+    let extensions:BTreeSet<String>=functions.keys()
+        .filter_map(|name|crate::extension_methods::method_name(name)).map(str::to_owned).collect();
     let mut body=Vec::new();
     for range in ranges {
         // Substitution is restricted to expression references. In particular,
@@ -314,7 +318,8 @@ pub(crate) fn registry_provider(tokens: &[Token], start: usize) -> R<Option<Regi
             let t=&tokens[i];
             if let Tok::Ident(s)=&t.tok {
                 if let Some((_,value))=literals.get(s) {
-                    if let Some(code)=is_disallowed_reference_context(tokens,i){
+                    if let Some(code)=is_disallowed_reference_context(tokens,i)
+                        .filter(|_|!is_extension_receiver(tokens,i,&extensions)){
                         return Err(fail(t.pos,code,"provider constant used in disallowed context"));
                     }
                     body.push(Token{tok:Tok::LParen,pos:t.pos});
@@ -334,6 +339,14 @@ pub(crate) fn registry_provider(tokens: &[Token], start: usize) -> R<Option<Regi
         if parsed!=functions{return Err(fail(Pos::default(),"E_INTERNAL","provider declaration inventory mismatch"));}
     }
     Ok(Some(RegistryProvider{literals,functions,function_tokens:body}))
+}
+
+/// `CONSTANT.name(...)`, where `name` is an active extension method.
+fn is_extension_receiver(tokens: &[Token], i: usize, extensions: &BTreeSet<String>) -> bool {
+    !i.checked_sub(1).is_some_and(|before| tokens[before].tok == Tok::Dot)
+        && tokens.get(i + 1).is_some_and(|t| t.tok == Tok::Dot)
+        && matches!(tokens.get(i + 2).map(|t| &t.tok), Some(Tok::Ident(name)) if extensions.contains(name))
+        && tokens.get(i + 3).is_some_and(|t| t.tok == Tok::LParen)
 }
 
 pub(crate) fn is_disallowed_reference_context(tokens: &[Token], i: usize) -> Option<&'static str> {
@@ -379,12 +392,14 @@ struct ConstSelection {
     pos: Pos,
 }
 
-fn retain_functions(output: &mut Vec<Token>, group: &crate::import_v2::MixedImport, path: String, pos: Pos) {
-    let mut functions = group.selectors.iter().filter(|item| item.kind == crate::import_v2::Kind::Fnc).peekable();
+/// Leave one kind of selection from a mixed group for the function linker.
+fn retain(output: &mut Vec<Token>, group: &crate::import_v2::MixedImport,
+    kind: crate::import_v2::Kind, spelling: &str, path: &str, pos: Pos) {
+    let mut functions = group.selectors.iter().filter(|item| item.kind == kind).peekable();
     if functions.peek().is_none() { return; }
     let mut push = |tok| output.push(Token { tok, pos });
     push(Tok::Ident("import".into()));
-    push(Tok::Ident("fnc".into()));
+    push(Tok::Ident(spelling.into()));
     push(Tok::LParen);
     while let Some(item) = functions.next() {
         push(Tok::Ident(item.path.clone()));
@@ -396,7 +411,7 @@ fn retain_functions(output: &mut Vec<Token>, group: &crate::import_v2::MixedImpo
     }
     push(Tok::RParen);
     push(Tok::Ident("from".into()));
-    push(Tok::Str(path));
+    push(Tok::Str(path.to_owned()));
     push(Tok::Semi);
 }
 
@@ -429,7 +444,8 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             i = end;
             if crate::import_v2::local_constant_group(&group) {
                 let crate::import_v2::Source::Local(path) = &group.source else { unreachable!() };
-                retain_functions(&mut output, &group, path.clone(), pos);
+                retain(&mut output, &group, crate::import_v2::Kind::Fnc, "fnc", path, pos);
+                retain(&mut output, &group, crate::import_v2::Kind::Extension, "extension", path, pos);
                 let path = source_path(logical, path, pos)?;
                 let names = group.selectors.into_iter()
                     .filter(|item| item.kind == crate::import_v2::Kind::Const)
@@ -511,8 +527,13 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             providers.insert(path.clone(), text);
         }
         for (remote, local) in names {
-            let item = loaded[&path].get(&remote).ok_or_else(|| fail(pos, "E_UNBOUND",
-                format!("file has no constant '{remote}'")))?;
+            let item = loaded[&path].get(&remote).ok_or_else(|| {
+                if loaded[&path].keys().any(|name| crate::extension_methods::method_name(name) == Some(&remote)) {
+                    fail(pos, "E_IMPORT_KIND", format!("export '{remote}' is an extension method, not a static constant"))
+                } else {
+                    fail(pos, "E_UNBOUND", format!("file has no constant '{remote}'"))
+                }
+            })?;
             if !item.public {
                 return Err(fail(pos, "E_PRIVATE", format!("constant '{remote}' is not public")));
             }
@@ -521,11 +542,19 @@ where F: FnMut(&Path) -> std::io::Result<String> {
             bound.insert(local, value.clone());
         }
     }
+    let extensions = crate::import_link::extension_bindings(&output, logical, &tokens[i..])?;
     for (j, item) in tokens[i..].iter().enumerate() {
         if let Tok::Ident(name) = &item.tok {
+            // Extension names have their own table, so `value.name(...)` may
+            // share a constant's name.
+            if tokens[i + j - 1].tok == Tok::Dot && extensions.contains(name) {
+                output.push(item.clone());
+                continue;
+            }
             if let Some(value) = bound.get(name) {
                 let absolute = i + j;
-                if let Some(code) = is_disallowed_reference_context(&tokens, absolute) {
+                if let Some(code) = is_disallowed_reference_context(&tokens, absolute)
+                    .filter(|_| !is_extension_receiver(&tokens, absolute, &extensions)) {
                     return Err(fail(item.pos, code,
                         format!("imported constant '{name}' used in disallowed context")));
                 }

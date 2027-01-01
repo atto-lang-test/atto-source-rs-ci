@@ -13,11 +13,13 @@ const attoc = process.argv[2] || process.env.ATTOC || join(here, '../target/debu
 const dir = join(here, 'fixtures/extension-methods-v1');
 const out = mkdtempSync(join(tmpdir(), 'atto-extension-'));
 
-function host() {
+// Both kinds of guest print a string as a pointer and length in their memory.
+function host(memory) {
   let text = '';
   const write = (value) => { text += value; };
   return {
-    imports: { print_i64: write, print_bool: (v) => write(v ? 'true' : 'false'), print_newline: () => write('\n') },
+    imports: { print_i64: write, print_bool: (v) => write(v ? 'true' : 'false'), print_newline: () => write('\n'),
+      print_str: (at, length) => write(Buffer.from(memory(), at, length).toString('utf8')) },
     text: () => text,
   };
 }
@@ -26,7 +28,7 @@ try {
   const names = readdirSync(dir).sort();
   const accepted = names.filter((name) => name.startsWith('accept-'));
   const rejected = names.filter((name) => name.startsWith('reject-'));
-  assert.deepEqual([accepted.length, rejected.length], [10, 30]);
+  assert.deepEqual([accepted.length, rejected.length], [11, 35]);
 
   let jsGuests = 0;
   for (const name of accepted) {
@@ -38,13 +40,15 @@ try {
     const wasm = join(out, `${name}.wasm`);
     execFileSync(attoc, [path, '-o', wasm], { timeout: 30_000 });
     const module = new WebAssembly.Module(readFileSync(wasm));
-    const wasmHost = host();
+    let instance;
+    const wasmHost = host(() => instance.exports.memory.buffer);
     const env = {};
     for (const { module: space, name: item } of WebAssembly.Module.imports(module)) {
       assert.ok(item in wasmHost.imports, `${name}: unexpected import ${item}`);
       (env[space] ??= {})[item] = wasmHost.imports[item];
     }
-    assert.equal(new WebAssembly.Instance(module, env).exports.main(), exit, `${name}: wasm result`);
+    instance = new WebAssembly.Instance(module, env);
+    assert.equal(instance.exports.main(), exit, `${name}: wasm result`);
     assert.equal(wasmHost.text(), stdout, `${name}: wasm stdout`);
 
     // The JavaScript target admits a smaller profile; it must refuse the
@@ -52,9 +56,11 @@ try {
     const js = join(out, `${name}.mjs`);
     const built = spawnSync(attoc, ['--emit=js', path, '-o', js], { encoding: 'utf8', timeout: 30_000 });
     if (built.status === 0) {
-      const jsHost = host();
+      let guest;
+      const jsHost = host(() => guest.memory.buffer);
       const { instantiate } = await import(pathToFileURL(js));
-      assert.equal(instantiate(jsHost.imports).exports.main(), exit, `${name}: js result`);
+      guest = instantiate(jsHost.imports).exports;
+      assert.equal(guest.main(), exit, `${name}: js result`);
       assert.equal(jsHost.text(), stdout, `${name}: js stdout`);
       jsGuests += 1;
     } else {

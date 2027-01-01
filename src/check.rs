@@ -7790,7 +7790,7 @@ impl<'a> FnCx<'a> {
                 Ok(projected)
             }
             // receivers that are not names recurse; keep that path thin.
-            // An extension's `self` is an ordinary scalar value.
+            // An extension's `self` is an ordinary value.
             ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
                 || self.is_extension_self(base) => {
                 let obj = self.value(base)?;
@@ -8817,7 +8817,7 @@ impl<'a> FnCx<'a> {
 
     #[inline(never)]
     fn member_on(&mut self, obj: TE, name: &str, pos: Pos) -> R<TE> {
-        if obj.ty == Type::Str {
+        if obj.ty == Type::Str && self.extension(obj.ty, name).is_none() {
             return Err(string_member_err(name, pos));
         }
         match obj.ty {
@@ -9218,7 +9218,8 @@ impl<'a> FnCx<'a> {
                 return Ok(TE { e: TExpr::AdtExpect { source: Box::new(recv), tmp, success_tag }, ty });
             }
         }
-        if recv.ty == Type::Str {
+        // Declarations and imports cannot reuse a string member's name.
+        if recv.ty == Type::Str && self.extension(recv.ty, name).is_none() {
             return self.string_method(recv, name, args, pos);
         }
         match recv.ty {

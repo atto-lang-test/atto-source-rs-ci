@@ -38,7 +38,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/check.rs)" = 6ed301b153172816d7a5f74eb744a1d63f24aef8
-          test "$(git hash-object src/wasm.rs)" = 1207936be586274c752a4b10c8717ac5f0b82742
+          test "$(git hash-object src/wasm.rs)" = 0efc03ac59973c9a5b972a1694be9122d78921cf
           test "$(git hash-object tests/preview_defer_recover.rs)" = 4560634c14fecc43c0d1c772202934cc9227490e
           test "$(git hash-object tests/defer_recover_guest.mjs)" = e4fe2e71e9d4a6359c89c64457304fa23d1e0279
           test "$(git hash-object src/ast.rs)" = 82afda4352f02a91d975393be2af4fe3be84b663

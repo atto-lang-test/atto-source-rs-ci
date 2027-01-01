@@ -25,9 +25,9 @@ for (const item of manifest.files) {
     'Atto source modified or not byte-identical: ' + item.copy);
   fixture.push(bytes.toString('utf8'));
 }
-// The browser compiler still refuses int/int division under language issue
-// S-25. Compile only whole, unmodified function definitions that do not use
-// that undecided operator; keep the source file blob SHA-verified above.
+// '/' on two ints is a double (S-25), and this pinned copy still assigns the
+// result to an int. Compile only whole, unmodified function definitions that
+// do not divide; keep the source file blob SHA-verified above.
 const admitted = new Set([
   'valid_mac', 'valid_vlan_id', 'valid_ethernet_frame',
   'valid_descriptor_ring', 'can_receive', 'can_transmit',

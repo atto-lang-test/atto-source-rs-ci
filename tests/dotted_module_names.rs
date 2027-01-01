@@ -137,3 +137,15 @@ fn fields_and_names_shared_with_a_short_module_are_ambiguous() {
     assert_eq!(code(compile(&main("val int foo = 41; return foo + foo.bar.one();"))),
         "E_MODULE_PATH_AMBIGUOUS");
 }
+
+#[test]
+fn a_plain_module_name_is_free_where_its_path_is_unused() {
+    let plain = "define module foo { pub fnc f(): int { return 40; } }\n";
+    for body in ["fnc g(int foo): int { return foo.f(); } pub fnc main(): int { return g(1); }",
+                 "pub fnc main(): int { const int foo = 1; return foo.f() + foo; }"] {
+        assert_eq!(code(compile(&format!("{plain}{body}"))), "E_MODULE_PATH_AMBIGUOUS", "{body}");
+    }
+    runs(&compile(&format!("{plain}fnc g(int foo): int {{ return foo; }}\n\
+        fnc h(): int {{ const int foo = 1; return foo; }}\n\
+        pub fnc main(): int {{ return foo.f() + g(1) + h(); }}\n")).unwrap(), 42);
+}

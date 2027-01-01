@@ -1,5 +1,5 @@
-// A serial actor handles one message at a time, so it may use its fields
-// directly; handle_state still works on them.
+// A serial actor handles one message at a time, and still reaches its state
+// only through handle_state.
 // expect-exit: 0
 // expect-stdout: main done
 // expect-stdout: 41
@@ -7,10 +7,10 @@
 define serial actor Counter as
     let int total = 0;
 
-    bump(): void { self.total += 1; return; }
+    bump(): void { self.handle_state(critical-write |s| -> { s.total += 1; }); return; }
 
     receive(ActorMail<int> mail): void {
-        self.total += mail.value;
+        self.handle_state(critical-write |s| -> { s.total += mail.value; });
         self.bump();
         stdio.println(self.handle_state(critical-read |s| -> s.total));
         return;

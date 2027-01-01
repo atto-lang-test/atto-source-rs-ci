@@ -285,7 +285,7 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   }
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
-    'pub fnc main(): int { return 1/0; }',
+    'pub fnc main(): int { return Integer.div_trunc(1, 0); }',
     'pub fnc main(): int { return true; }'
   ]){
     const denied=compile(source);

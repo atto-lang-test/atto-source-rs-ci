@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 const here = new URL('.', import.meta.url).pathname;
 const attoc = resolve(process.argv[2] || join(here, '../target/release/attoc'));
 const PINS = {
-  'shard_route.atto': 'a3c844321de3071292576f927db1c680f0e3287e9b2eed183e3490f3cc68e8f9',
+  'shard_route.atto': '1d2ed40845a92754f23946cf031404d60084946f108042758368cc660a5eff73',
   'shard-index-vectors-v1.json': 'f67062a5c35f230aae42750acfcf5f264fec131d8fd160b05bab2a7ae9e926fd',
 };
 
@@ -89,7 +89,7 @@ assert.deepEqual(evaluate(module, ['3, 3', '2, 3', '4, 3', '0, 0'].map(args => `
   [true, false, false, false]);
 
 // Control: a module that drops one digest bit per word must miss a vector.
-const broken = module.replace('(w / 256) & 255', '(w / 256) & 127');
+const broken = module.replace('Integer.div_trunc(w, 256) & 255', 'Integer.div_trunc(w, 256) & 127');
 assert.notEqual(broken, module);
 assert.ok(firstMismatch(broken, cases), 'a broken module must be detected');
 

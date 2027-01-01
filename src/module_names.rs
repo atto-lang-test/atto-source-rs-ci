@@ -62,6 +62,7 @@ pub(crate) fn qualifier(tokens: &[Token], at: usize, known: impl Fn(&str) -> boo
 /// lines bind, because those lines are not part of `tokens`.
 pub(crate) fn join<'a>(tokens: Vec<Token>, imported: impl IntoIterator<Item = &'a str>) -> R<Vec<Token>> {
     let mut known: BTreeSet<String> = imported.into_iter().map(str::to_owned).collect();
+    let mut declared_here = BTreeSet::new();
     let mut heads = BTreeMap::new();
     for at in 0..tokens.len() {
         let declared = word(&tokens, at) == Some("define")
@@ -71,9 +72,10 @@ pub(crate) fn join<'a>(tokens: Vec<Token>, imported: impl IntoIterator<Item = &'
         }
         let (name, end) = header_name(&tokens, at + 2)?;
         heads.insert(at + 2, end);
+        declared_here.insert(name.clone());
         known.insert(name);
     }
-    if !known.iter().any(|name| name.contains('.')) {
+    if declared_here.is_empty() && !known.iter().any(|name| name.contains('.')) {
         return Ok(tokens);
     }
     let mut joined = Vec::with_capacity(tokens.len());
@@ -89,9 +91,9 @@ pub(crate) fn join<'a>(tokens: Vec<Token>, imported: impl IntoIterator<Item = &'
         };
         let end = if let Some(end) = heads.get(&at) {
             *end
-        } else if let Some((_, count)) = qualifier(&tokens, at, |name| known.contains(name)) {
-            // A one-component qualifier such as `foo.f()` declares nothing.
-            if count > 1 {
+        } else if let Some((module, count)) = qualifier(&tokens, at, |name| known.contains(name)) {
+            // A plain import alias has its own shadowing rules in the linker.
+            if count > 1 || declared_here.contains(&module) {
                 scopes.used.push((name, token.pos));
             }
             at + 2 * count - 1
@@ -203,7 +205,7 @@ impl<'a> Scopes<'a> {
 fn reject_ambiguous(used: &[(&str, Pos)], names: &BTreeSet<&str>) -> R<()> {
     match used.iter().find(|(root, _)| names.contains(root)) {
         Some((root, pos)) => Err(Diagnostic::new(*pos, "E_MODULE_PATH_AMBIGUOUS", format!(
-            "'{root}' starts a dotted module name and is also a name in this scope; \
+            "'{root}' starts a module path and is also a name in this scope; \
              rename it or import the module with 'as'"))),
         None => Ok(()),
     }

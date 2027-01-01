@@ -36,7 +36,7 @@ impl<'a> Parser<'a> {
                 i+=1;while i<bytes.len()&&(bytes[i].is_ascii_alphanumeric()||bytes[i]==b'_'){i+=1}
             }else if c.is_ascii_digit(){
                 i+=1;while i<bytes.len()&&bytes[i].is_ascii_digit(){i+=1}
-            }else if b"(){};,:+-*/".contains(&c){i+=1}
+            }else if b"(){};,:+-*/.".contains(&c){i+=1}
             else{return Err(error("unsupported token"))}
             if tokens.len()>=4096{return Err(error("token budget"))}
             tokens.push(&source[start..i]);
@@ -73,6 +73,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("("){let e=self.expr(depth+1)?;self.need(")")?;return Ok(e)}
         if self.peek().as_bytes().first().is_some_and(u8::is_ascii_digit){return Ok(Expr::Literal(self.literal(false)?))}
+        if self.peek()=="Integer"&&self.tokens.get(self.at+1)==Some(&"."){return self.div_trunc(depth)}
         let n=self.ident()?;
         if self.take("("){
             if self.params.contains(&n){return Err(error("callee shadowed by parameter"))}
@@ -92,11 +93,26 @@ impl<'a> Parser<'a> {
         let idx=self.params.iter().position(|p|p==&n).ok_or_else(||error("unbound scalar"))?;
         Ok(Expr::Param(idx as u32))
     }
+    /// `Integer.div_trunc(a, b)`, the whole-number division. It throws
+    /// DivisionByZeroError and ArithmeticOverflowError; `/` is a double.
+    fn div_trunc(&mut self,depth:usize)->R<Expr>{
+        if self.params.iter().any(|p|p=="Integer")||self.functions.iter().any(|f|f.name=="Integer"){
+            return Err(error("Integer intrinsic is shadowed"))
+        }
+        self.at+=1;self.need(".")?;self.need("div_trunc")?;self.need("(")?;
+        let left=self.expr(depth+1)?;self.need(",")?;
+        let right=self.expr(depth+1)?;self.need(")")?;
+        Ok(Expr::Binary(Op::Div,Box::new(left),Box::new(right)))
+    }
     fn product(&mut self,depth:usize)->R<Expr>{
         let mut lhs=self.primary(depth)?;
         loop{
-            let op=if self.take("*"){Op::Mul}else if self.take("/"){Op::Div}else{break};
-            self.node()?;lhs=Expr::Binary(op,Box::new(lhs),Box::new(self.primary(depth)?));
+            if self.peek()=="/"{
+                return Err(Diagnostic::new(Pos::default(),"E_INT_DIVISION",
+                    "'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"))
+            }
+            if !self.take("*"){break}
+            self.node()?;lhs=Expr::Binary(Op::Mul,Box::new(lhs),Box::new(self.primary(depth)?));
         }
         Ok(lhs)
     }

@@ -20,14 +20,14 @@ define module core as
     fi
     let step = every_n;
     let remaining = sample_key;
-    while step <= sample_key / 2 do
+    while step <= Integer.div_trunc(sample_key, 2) do
       step = step + step;
     done
     while step >= every_n do
       if remaining >= step; do
         remaining = remaining - step;
       fi
-      step = step / 2;
+      step = Integer.div_trunc(step, 2);
     done
     return remaining == 0;
   }

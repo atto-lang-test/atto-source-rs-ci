@@ -388,7 +388,7 @@ impl Parser<'_> {
                 Tok::Star => left.unit.combine(&right.unit,false,pos)?,
                 Tok::Slash => {
                     if left.unit == Unit::scalar() && right.unit == Unit::scalar() {
-                        return Err(error(pos,"E_UNIT_SCALAR_DIVISION","legacy scalar division is outside quantity preview"));
+                        return Err(error(pos,"E_INT_DIVISION","'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
                     }
                     left.unit.combine(&right.unit,true,pos)?
                 }

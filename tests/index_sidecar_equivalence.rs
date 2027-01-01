@@ -176,7 +176,7 @@ fn canonical_unit_identity_admission(){
 }
 
 #[test]
-fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build() {
+fn emitting_index_lane_refuses_linked_source_without_altering_normal_build() {
     let temp = Temp::new();
     let root = &temp.0;
     std::fs::write(root.join("math.atto"), "pub fnc square(int x): int { return x * x; }").unwrap();
@@ -184,7 +184,8 @@ fn closed_index_lane_refuses_actual_linked_source_without_altering_normal_build(
     let ordinary = run(root, &["main.atto", "-o", "linked.wasm"]);
     assert!(ordinary.status.success(), "{}", String::from_utf8_lossy(&ordinary.stderr));
     assert!(std::fs::read(root.join("linked.wasm")).unwrap().starts_with(b"\0asm"));
-    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl"],
+    // Check-only indexing of linked sources is covered by index_imports.rs.
+    for args in [vec!["--check", "main.atto", "--index", "facts.jsonl", "--index-dependency-evidence"],
                  vec!["main.atto", "--index", "facts.jsonl", "-o", "indexed.wasm"]] {
         let result = run(root, &args);
         assert_eq!(result.status.code(), Some(2));

@@ -26,6 +26,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod paths;
 mod fresh_returns;
 mod receives;
 mod scalar_arrays;
@@ -733,7 +734,7 @@ struct Local {
 }
 
 /// None identifies a whole owner; Some is an authenticated scalar field slot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
 // None accumulator means no fall-through predecessor has contributed yet;
@@ -840,8 +841,10 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
-    /// Per open loop: owners that are gone on the `break` edges seen so far.
-    loop_exits: Vec<Option<BTreeMap<u32, Option<Pos>>>>,
+    /// Per open loop: the ownership state on its `break` and `continue` edges.
+    loop_edges: Vec<paths::LoopEdges>,
+    /// Per open `try`: the ownership state wherever an error can leave it.
+    throwing: Vec<paths::Throwing>,
     /// Loans that nothing uses after the `if` being checked. Each arm ends
     /// them after its own last use.
     arm_loans: Vec<(u32, String)>,
@@ -870,7 +873,7 @@ struct FnCx<'a> {
     /// no general Shared<T>, nested graph or cross-actor sharing is admitted.
     shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
-    loans: BTreeMap<u32, ScopedLoan>,
+    loans: paths::Loans,
     /// Loans held for the arguments of calls being checked.
     call_loans: u32,
     /// Parameters marked `rebind` without `mut`.
@@ -4447,7 +4450,8 @@ impl<'a> FnCx<'a> {
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
-            loop_exits: Vec::new(),
+            loop_edges: Vec::new(),
+            throwing: Vec::new(),
             arm_loans: Vec::new(),
             handler_scopes: 0,
             positive_divisor_params: BTreeSet::new(),
@@ -4458,7 +4462,7 @@ impl<'a> FnCx<'a> {
             projecting_owner: false,
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
-            loans: BTreeMap::new(),
+            loans: Default::default(),
             call_loans: 0,
             read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
@@ -4566,11 +4570,10 @@ impl<'a> FnCx<'a> {
         self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
-        let moved = std::mem::take(&mut self.moved);
+        let throwing = std::mem::take(&mut self.throwing);
         let shared_handles = std::mem::take(&mut self.shared_handles);
-        let fresh_class_roots = std::mem::take(&mut self.fresh_class_roots);
-        let borrowed_slots = std::mem::take(&mut self.borrowed_slots);
-        let loans = std::mem::take(&mut self.loans);
+        let outer = self.ownership();
+        self.set_ownership(Default::default());
         let prev_cursor = std::mem::replace(&mut self.recover_cursor, cursor);
         let prev_error = std::mem::replace(&mut self.recover_error, error);
         self.cleanup_depth += 1;
@@ -4578,11 +4581,9 @@ impl<'a> FnCx<'a> {
         self.cleanup_depth -= 1;
         self.recover_cursor = prev_cursor;
         self.recover_error = prev_error;
-        self.loans = loans;
+        self.set_ownership(outer);
         self.shared_handles = shared_handles;
-        self.moved = moved;
-        self.fresh_class_roots = fresh_class_roots;
-        self.borrowed_slots = borrowed_slots;
+        self.throwing = throwing;
         self.loops = loops;
         self.scopes = scopes;
         self.cleanup_io_shadow = outer_shadow;
@@ -4777,8 +4778,10 @@ impl<'a> FnCx<'a> {
                     tr.scope_ended(&locals, Pos::default());
                 }
             }
+            for l in &ended { self.loans.remove(&l.slot); }
+            // A borrower from an outer scope cannot be read after its lender ends.
+            self.loans.end_lenders(|owner| ended.iter().any(|l| l.slot == owner));
             for l in ended {
-                self.loans.remove(&l.slot);
                 self.shared_handles.remove(&l.slot);
                 self.moved.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
@@ -4805,8 +4808,9 @@ impl<'a> FnCx<'a> {
     }
 
     /// The body of one `if` or `match` arm or of a loop, in a scope that the
-    /// caller opened. Loans in `arm_loans` end inside it, and are alive again for
-    /// the next arm. When every path returns, no loan is used after the body.
+    /// caller opened. Loans in `arm_loans` end inside it; the caller starts the
+    /// next arm from its own state. When every path returns, no loan is used
+    /// after the body.
     fn arm_stmts(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
         let all;
         let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
@@ -4815,13 +4819,9 @@ impl<'a> FnCx<'a> {
                 .map(|local| (local.slot, local.name.clone())).collect::<Vec<_>>();
             all.as_slice()
         } else { arm_loans };
-        let held: Vec<(u32, ScopedLoan)> = arm_loans.iter()
-            .filter_map(|(slot, _)| self.loans.get(slot).map(|loan| (*slot, *loan)))
-            .collect();
         self.arm_loans = arm_loans.to_vec();
         let checked = self.stmts(body);
         self.arm_loans.clear();
-        self.loans.extend(held);
         checked
     }
 
@@ -4834,26 +4834,6 @@ impl<'a> FnCx<'a> {
             TExpr::Call(index, _) => self.g.gives_owner.contains(&index),
             _ => false,
         }
-    }
-
-    /// Checks a loop body and leaves the ownership state after the loop.
-    /// `may_skip`: the loop can end at its condition, so also before the first
-    /// iteration. Otherwise it only ends at a `break`.
-    fn looped(&mut self, body: &[Stmt], may_skip: bool) -> R<Vec<TStmt>> {
-        let before = self.moved.clone();
-        self.loops += 1;
-        self.loop_floors.push(self.nparams + self.locals.len() as u32);
-        self.loop_exits.push(None);
-        let r = self.arm(body, &[]);
-        let mut after = self.loop_exits.pop().flatten();
-        self.loop_floors.pop();
-        self.loops -= 1;
-        if may_skip {
-            join_moved_predecessor(&mut after, &before);
-            join_moved_predecessor(&mut after, &self.moved);
-        }
-        self.moved = after.unwrap_or(before);
-        r
     }
 
     /// A loop condition is evaluated before EACH iteration, not once.
@@ -4997,6 +4977,7 @@ impl<'a> FnCx<'a> {
             }
             let typed = self.stmt(stmt)?;
             self.arm_loans.clear();
+            self.note_throwing();
             // A direct, unconditional return is deliberately narrower than
             // the general returns() predicate (which also includes unwind).
             // No fact escapes this statement list or either branch.
@@ -5409,9 +5390,9 @@ impl<'a> FnCx<'a> {
                 }
                 // `set a <- new T();` after `set a <- b;`: the loan ends here.
                 let was_loan = self.borrowed_slots.contains(&slot);
-                if was_loan && !self.set_runs_once_here(slot) {
+                if was_loan && self.loans.get(&slot).is_some_and(|loan| loan.mutable) && !self.set_runs_once_here(slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", format!(
-                        "'{name}' borrows its value; setting it again is supported only in the block that declares it")));
+                        "'{name}' borrows its value for writing; setting it again is supported only in the block that declares it")));
                 }
                 if self.mutable_field_aliases.contains(&slot) {
                     self.live_field_alias(slot, *pos)?;
@@ -5450,8 +5431,8 @@ impl<'a> FnCx<'a> {
                     self.fresh_class_roots.remove(&slot);
                 }
                 if was_loan {
-                    // The binding held a loan, so nothing is known about it
-                    // from before, and this write runs on every path after it.
+                    // The binding may have held a loan, so nothing is known about
+                    // it from before. Later joins restore what other paths know.
                     self.loans.remove(&slot);
                     self.borrowed_slots.remove(&slot);
                     if fresh { self.fresh_class_roots.insert(slot); }
@@ -5524,53 +5505,63 @@ impl<'a> FnCx<'a> {
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
                 let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
-                let checked = (|| -> R<TStmt> {
-                    let body = self.scoped(body)?;
-                    // Conservative ownership: the handler and finally see
-                    // every move the body might have made before failing.
+                let protected = |cx: &mut Self| -> R<paths::Protected> {
+                    let mut after = None;
+                    let (body, thrown) = cx.throwing(|cx| cx.scoped(body))?;
+                    if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
                         Some((binder, handler)) => {
+                            cx.set_ownership(thrown);
                             // Bounded lexical Error handle; no first-class source type yet.
-                            if self.lookup(binder).is_some()
-                                || self.catch_views.iter().any(|(name, _)| name == binder)
-                                || self.g.names.contains_key(binder)
-                                || self.g.class(binder).is_some()
-                                || self.g.enum_(binder).is_some()
-                                || self.g.actor(binder).is_some()
+                            if cx.lookup(binder).is_some()
+                                || cx.catch_views.iter().any(|(name, _)| name == binder)
+                                || cx.g.names.contains_key(binder)
+                                || cx.g.class(binder).is_some()
+                                || cx.g.enum_(binder).is_some()
+                                || cx.g.actor(binder).is_some()
                                 || crate::prelude::core_constructor(binder)
                                 || matches!(binder.as_str(), "self" | "stdio" | "process" | "Error" | "And" | "Or" | "Xor" | "sleeper")
                             {
                                 return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
                             }
-                            let slot = ErrorHandleSlot(self.temp(Type::Error, *pos)?);
-                            let msg = ErrorHandleSlot(self.unwind.expect("try needs unwind slots").2);
-                            self.catch_views.push((binder.clone(), slot));
-                            let checked = self.scoped(handler);
-                            self.catch_views.pop();
+                            let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
+                            let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
+                            cx.catch_views.push((binder.clone(), slot));
+                            let checked = cx.scoped(handler);
+                            cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
-                            if let Some(c) = self.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
+                            if let Some(c) = cx.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
+                            if !leaves(&handler) { paths::arrive(&mut after, cx.ownership()); }
                             Some(handler)
                         },
                         None => None,
                     };
-                    let finally = match finally {
-                        Some(cleanup) => {
-                            let mut cleanup = self.scoped(cleanup)?;
-                            if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
-                            if exits_anywhere(&cleanup) {
-                                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
-                                    "a finally block must not return, throw or raise: it would replace the pending outcome"));
-                            }
-                            Some(cleanup)
+                    Ok((body, catch, after))
+                };
+                let checked = match finally {
+                    None => protected(self).map(|(body, catch, after)| {
+                        self.continue_from(after);
+                        (body, catch, None)
+                    }),
+                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), thrown)| {
+                        // The cleanup starts after any outcome of the other blocks.
+                        self.set_ownership(thrown.clone());
+                        let mut cleanup = self.scoped(cleanup)?;
+                        if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
+                        if exits_anywhere(&cleanup) {
+                            return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
+                                "a finally block must not return, throw or raise: it would replace the pending outcome"));
                         }
-                        None => None,
-                    };
-                    Ok(TStmt::Try { saved, body, catch, finally, pos: *pos })
-                })();
+                        // A cleanup that changes no owner leaves the other state as it was.
+                        if self.ownership() == thrown { self.continue_from(after); }
+                        Ok((body, catch, Some(cleanup)))
+                    }),
+                };
                 self.loops = loops;
                 self.handler_scopes = handler_scopes;
-                checked?
+                let (body, catch, finally) = checked?;
+                TStmt::Try { saved, body, catch, finally, pos: *pos }
             }
             Stmt::Defer { params, body, args, pos } => {
                 self.top_registration(*pos, "defer")?;
@@ -5685,7 +5676,8 @@ impl<'a> FnCx<'a> {
                 let checked = (|| {
                     let value_slot = self.declare(name, Type::Int, false, *pos)?;
                     let ix_g = self.ix_guard("for-in", Some(source), *pos, 0, &[]);
-                    let body = self.looped(body, true)?;
+                    let before = self.enter_loop(body);
+                    let (body, ()) = self.looped(body, true, before, *pos, |_| Ok(()))?;
                     self.ix_unguard(ix_g);
                     Ok(TStmt::ForIn { source: gen, handle_slot, value_slot, body })
                 })();
@@ -5740,7 +5732,7 @@ impl<'a> FnCx<'a> {
                     let c_src = c;
                     let c = self.cond(c, "if")?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
-                    let at_cond = self.moved.clone();
+                    let at_cond = self.ownership();
                     // Taken before the body: a nested if numbers its own guards.
                     let guard = self.guard_seq;
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
@@ -5749,10 +5741,8 @@ impl<'a> FnCx<'a> {
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
-                    if !leaves(&body) {
-                        join_moved_predecessor(&mut after, &self.moved);
-                    }
-                    self.moved = at_cond;
+                    if !leaves(&body) { paths::arrive(&mut after, self.ownership()); }
+                    self.set_ownership(at_cond);
                     out.push((c, body));
                 }
                 let other = match otherwise {
@@ -5762,13 +5752,11 @@ impl<'a> FnCx<'a> {
                         let mut body = self.arm(b, &arm_loans)?;
                         if let Some(h) = self.cov_branch("else", *if_pos, guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
-                        if !leaves(&body) {
-                            join_moved_predecessor(&mut after, &self.moved);
-                        }
+                        if !leaves(&body) { paths::arrive(&mut after, self.ownership()); }
                         Some(body)
                     }
                     None => {
-                        join_moved_predecessor(&mut after, &self.moved);
+                        paths::arrive(&mut after, self.ownership());
                         if let Some(t) = self.trace.as_mut() { t.loans_expired(&ended, *if_pos); }
                         // Coverage: the implicit empty else is its own outcome.
                         self.cov_hit("branch", "else-implicit", *if_pos).map(|h| vec![h])
@@ -5778,19 +5766,20 @@ impl<'a> FnCx<'a> {
                     t.branch_end(f);
                     t.loans_ended_in_arms(&ended);
                 }
+                self.continue_from(after);
                 for slot in &ended { self.loans.remove(slot); }
-                self.moved = after.unwrap_or_default();
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, pos } => {
                 self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
+                let before = self.enter_loop(body);
                 let c = self.repeated_cond(cond, "while")?;
                 self.check_cooperative_loop_loan(*pos)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
                 let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
-                let body = self.looped(body, true)?;
+                let (body, ()) = self.looped(body, true, before, *pos, |_| Ok(()))?;
                 self.ix_unguard(ix_g);
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
@@ -5806,7 +5795,8 @@ impl<'a> FnCx<'a> {
                     t.loop_begin(depth);
                     t.loop_body_begin(false);
                 }
-                let body = self.looped(body, false)?;
+                let before = self.enter_loop(body);
+                let (body, ()) = self.looped(body, false, before, *pos, |_| Ok(()))?;
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
                     cond: None,
@@ -5834,6 +5824,7 @@ impl<'a> FnCx<'a> {
                     let repeated_floor = self.nparams + self.locals.len() as u32;
                     let depth = self.scopes.len();
                     if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
+                    let before = self.enter_loop(body);
                     let c = match cond {
                         Some(c) => Some(self.repeated_cond(c, "for")?),
                         None => None,
@@ -5841,26 +5832,23 @@ impl<'a> FnCx<'a> {
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
                     let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
-                    let before = self.moved.clone();
-                    let b = self.looped(body, c.is_some())?;
-                    // The update runs after an iteration, not after the loop.
-                    let after = std::mem::replace(&mut self.moved, before);
-                    self.ix_unguard(ix_g);
-                    if let Some(t) = self.trace.as_mut() {
-                        // Back-edges run through the update block (also after continue).
-                        t.loop_update_begin();
-                    }
-                    self.loop_floors.push(repeated_floor);
-                    let update_result = match update {
-                        Some(u) => {
-                            let hit = self.cov_stmt(u);
-                            self.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                    let (b, u) = self.looped(body, c.is_some(), before, *pos, |cx| {
+                        cx.ix_unguard(ix_g);
+                        if let Some(t) = cx.trace.as_mut() {
+                            // Back-edges run through the update block (also after continue).
+                            t.loop_update_begin();
                         }
-                        None => Ok(Vec::new()),
-                    };
-                    self.loop_floors.pop();
-                    let u = update_result?;
-                    self.moved = after;
+                        cx.loop_floors.push(repeated_floor);
+                        let checked = match update {
+                            Some(u) => {
+                                let hit = cx.cov_stmt(u);
+                                cx.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                            }
+                            None => Ok(Vec::new()),
+                        };
+                        cx.loop_floors.pop();
+                        checked
+                    })?;
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                     out.push(TStmt::Loop {
@@ -5894,14 +5882,14 @@ impl<'a> FnCx<'a> {
                         t.loop_jump(matches!(s, Stmt::Break(_)), &locals, *pos);
                     }
                 }
+                // Owners made inside the loop are out of scope on this edge.
+                let leaving = self.ownership_outside(self.loop_floors.last().copied().unwrap_or(0));
+                let edges = self.loop_edges.last_mut().expect("the loop around this jump");
                 if matches!(s, Stmt::Break(_)) {
-                    // Owners made inside the loop are out of scope after it.
-                    let floor = self.loop_floors.last().copied().unwrap_or(0);
-                    let mut leaving = self.moved.clone();
-                    leaving.retain(|slot, _| *slot < floor);
-                    if let Some(exits) = self.loop_exits.last_mut() { join_moved_predecessor(exits, &leaving); }
+                    paths::arrive(&mut edges.after, leaving);
                     TStmt::Break
                 } else {
+                    paths::arrive(&mut edges.next, leaving);
                     TStmt::Continue
                 }
             }
@@ -6190,6 +6178,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             self.scopes.push(Vec::new());
+            let floor = self.next_slot();
             let r = (|| -> R<(TE, Vec<TStmt>)> {
                 let mut body = Vec::new();
                 if let Some(n) = bind {
@@ -6207,12 +6196,10 @@ impl<'a> FnCx<'a> {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
-                let at_arm = self.moved.clone();
+                let at_arm = self.ownership();
                 body.extend(self.arm_stmts(&arm.body, arm_loans)?);
-                if !leaves(&body) {
-                    join_moved_predecessor(&mut after, &self.moved);
-                }
-                self.moved = at_arm;
+                if !leaves(&body) { paths::arrive(&mut after, self.ownership_outside(floor)); }
+                self.set_ownership(at_arm);
                 let truth = TE {
                     e: TExpr::Bool(true),
                     ty: Type::Bool,
@@ -6261,7 +6248,7 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        self.moved = after.unwrap_or_default();
+        self.continue_from(after);
         // Guard effects are conditional on pattern selection. Until their CFG
         // is independently qualified, retain denial without exact provenance.
         if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
@@ -6397,6 +6384,7 @@ impl<'a> FnCx<'a> {
                 ty: Type::Bool,
             });
             self.scopes.push(Vec::new());
+            let floor = self.next_slot();
             let r = (|| -> R<(TE, Vec<TStmt>)> {
                 let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
@@ -6416,14 +6404,12 @@ impl<'a> FnCx<'a> {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
-                let at_arm = self.moved.clone();
+                let at_arm = self.ownership();
                 let checked_body = self.arm_stmts(&arm.body, arm_loans)?;
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
-                if !leaves(&checked_body) {
-                    join_moved_predecessor(&mut after, &self.moved);
-                }
-                self.moved = at_arm;
+                if !leaves(&checked_body) { paths::arrive(&mut after, self.ownership_outside(floor)); }
+                self.set_ownership(at_arm);
                 let mut chosen_body = vec![TStmt::Set(selected, TE {
                     e: TExpr::Bool(true),
                     ty: Type::Bool,
@@ -6467,7 +6453,7 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
-        self.moved = after.unwrap_or_default();
+        self.continue_from(after);
         // Guard effects are conditional on pattern selection. Until their CFG
         // is independently qualified, retain denial without exact provenance.
         if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
@@ -6993,8 +6979,7 @@ impl<'a> FnCx<'a> {
 
     /// `set a <- b;` on an object: `a` stops holding its old value and borrows.
     ///
-    /// Loans are not part of the state that branches and loops join, so this is
-    /// admitted only where it runs exactly once for each life of `a`.
+    /// Where paths join, `a` may borrow on one of them only: see `paths`.
     fn arrow_set_loan(&mut self, slot: u32, name: &str, ty: Type, place: &Expr, pos: Pos) -> R<TStmt> {
         let ExprKind::Var(source) = &place.kind else { return Err(arrow_field_loan(place.pos)) };
         let Some((owner, owner_ty)) = self.lookup(source).map(|l| (l.slot, l.ty)) else {
@@ -7004,14 +6989,9 @@ impl<'a> FnCx<'a> {
             return Err(type_err(place.pos,
                 format!("cannot assign {} to '{name}' of type {}", self.tn(owner_ty), self.tn(ty))));
         }
-        if self.scope_of(owner) > self.scope_of(slot) {
+        if self.suspending || slot < self.nparams {
             return Err(Diagnostic::new(pos, "E_BORROW", format!(
-                "'{name}' would outlive '{source}', which it borrows; write take! {source} to move the value")));
-        }
-        if self.suspending || !self.set_runs_once_here(slot) {
-            return Err(Diagnostic::new(pos, "E_BORROW", format!(
-                "'{name}' can borrow '{source}' only in the block that declares '{name}', outside suspending \
-                 functions; write take! {source} to move the value")));
+                "only a local outside a suspending function can borrow with set; write take! {source} to move the value")));
         }
         if self.shared_handles.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_SHARE",
@@ -8103,7 +8083,7 @@ impl<'a> FnCx<'a> {
                     if self.borrowed_slots.contains(&slot) && !self.loans.contains_key(&slot) {
                         if let Some(tr) = self.trace.as_mut() { tr.unavailable("expired class borrow"); }
                         return Err(Diagnostic::new(pos, "E_BORROW",
-                            "expired borrowed class alias cannot be used as an owner"));
+                            format!("'{name}' may borrow an object that is gone or no longer lent here; set it again first")));
                     }
                     if let Some(tr) = self.trace.as_mut() { tr.read(slot, pos); }
                     let Some(l) = self.lookup(name) else { unreachable!("local '{name}' vanished") };

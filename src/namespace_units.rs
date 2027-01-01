@@ -78,7 +78,7 @@ impl Decl {
     fn first(&self) -> &str { self.name.split('.').next().unwrap_or(&self.name) }
 }
 
-const NAMED: [&str; 9] = ["class", "record", "struct", "enum", "interface", "trait", "actor", "type", "module"];
+const NAMED: [&str; 10] = ["class", "record", "struct", "enum", "interface", "trait", "actor", "type", "module", "state"];
 
 /// The top-level declarations of a file, without checking them: the compiler
 /// has the last word about what is well formed.
@@ -87,6 +87,8 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
     let (mut i, mut depth) = (0usize, 0usize);
     // The first token of the declaration that is being read.
     let mut head = 0;
+    // In the body of a function that is not in braces.
+    let mut loose = false;
     while i < t.len() {
         match &t[i].tok {
             Tok::LBrace => depth += 1,
@@ -95,9 +97,20 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
             Tok::Ident(word) if depth == 0 => {
                 let function = matches!(word.as_str(), "fnc" | "routine");
                 let named = NAMED.contains(&word.as_str());
-                let Some(name) = text(t, i + 1).filter(|_| function || named) else { i += 1; continue };
+                let constant = word == "const" && !loose;
+                let name_at = if constant {
+                    // `const Type name = …`
+                    (i + 1..t.len()).find(|&at| matches!(t[at].tok, Tok::Assign | Tok::Semi)).map_or(t.len(), |at| at - 1)
+                } else if function && is(t, i + 1, &Tok::Star) && text(t, i + 2) == Some("gen") {
+                    i + 3
+                } else if word == "state" && text(t, i + 1) == Some("container") {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                let Some(name) = text(t, name_at).filter(|_| function || named || constant) else { i += 1; continue };
                 // `fnc string.shout()` is an extension method, not a name.
-                if function && is(t, i + 2, &Tok::Dot) { i += 2; continue; }
+                if function && is(t, name_at + 1, &Tok::Dot) { i += 2; continue; }
                 let modifiers = head..i;
                 let has = |what: &str| modifiers.clone().find(|&at| text(t, at) == Some(what));
                 let public_at = has("pub");
@@ -106,15 +119,16 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
                 let access = if internal_at.is_some() { Access::Internal }
                     else if public_at.is_some() && !scoped { Access::Public }
                     else { Access::Shared };
-                let (mut full, mut end) = (name.to_owned(), i + 2);
+                let (mut full, mut end) = (name.to_owned(), name_at + 1);
                 while word == "module" && is(t, end, &Tok::Dot) {
                     let Some(part) = text(t, end + 1) else { break };
                     full = format!("{full}.{part}");
                     end += 2;
                 }
-                out.push(Decl { name: full, kind: word.clone(), access, at: i + 1, public_at, internal_at,
+                out.push(Decl { name: full, kind: word.clone(), access, at: name_at, public_at, internal_at,
                     params: if function { parameter_types(t, end) } else { String::new() } });
                 i = end;
+                if function { loose = !braced_body(t, i); }
                 if named { i = skip_body(t, i, word == "type"); head = i; }
                 continue;
             }
@@ -125,9 +139,15 @@ fn declarations(t: &[Token]) -> Vec<Decl> {
     out
 }
 
-/// Where the file marks a declaration of its own `internal`.
-pub(crate) fn internal_marks(t: &[Token]) -> BTreeSet<usize> {
-    declarations(t).into_iter().filter_map(|d| d.internal_at).collect()
+/// The body of the function whose parameters start at `i` is `{ … }`.
+fn braced_body(t: &[Token], i: usize) -> bool {
+    (i..t.len()).find(|&at| matches!(t[at].tok, Tok::LBrace | Tok::Semi | Tok::ColonColon) || text(t, at) == Some("end"))
+        .is_some_and(|at| is(t, at, &Tok::LBrace))
+}
+
+/// Where the file marks a declaration of its own `internal`, and its name.
+pub(crate) fn internal_marks(t: &[Token]) -> BTreeMap<usize, String> {
+    declarations(t).into_iter().filter_map(|d| Some((d.internal_at?, d.name))).collect()
 }
 
 /// Past the body of a type or module: `as … end`, `{ … }`, or up to a semicolon.
@@ -433,7 +453,7 @@ pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &Pack
     let mut members: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut first: BTreeMap<(String, String), &str> = BTreeMap::new();
     if let Some(scope) = &files[entry].scope { first.insert(scope.clone(), entry); }
-    members.insert(entry, vec![entry]);
+    members.insert(entry, Vec::new());
     for (path, file) in files.iter().filter(|(path, _)| **path != entry) {
         let unit = match &file.scope {
             Some(scope) if !file.only_a_module() || first.get(scope) == Some(&entry) =>
@@ -442,6 +462,8 @@ pub(crate) fn join(sources: &BTreeMap<String, String>, entry: &str, graph: &Pack
         };
         members.entry(unit).or_default().push(path);
     }
+    // Last, like the linker does it: an alias must stand before its use.
+    members.entry(entry).or_default().push(entry);
     let unit = members.iter().flat_map(|(unit, paths)| paths.iter().map(move |path| (*path, *unit))).collect();
     let mut hidden = "AttoUnit".to_owned();
     while sources.values().any(|source| source.contains(&hidden)) { hidden.push('X'); }

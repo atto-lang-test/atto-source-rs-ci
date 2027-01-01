@@ -1030,7 +1030,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         let here = |d: Diagnostic| d.in_file(dependency.path);
         let source_tokens = body_tokens(&hdr).map_err(here)?;
         // Inside the module below, every unmarked name is private anyway.
-        let marks = crate::namespace_units::internal_marks(&source_tokens).into_iter().map(|at| {
+        let marks = crate::namespace_units::internal_marks(&source_tokens).into_keys().map(|at| {
             let start = byte_at(&hdr.body, source_tokens[at].pos)?;
             Ok((start, start + "internal".len()))
         }).collect::<R<Vec<_>>>()?;

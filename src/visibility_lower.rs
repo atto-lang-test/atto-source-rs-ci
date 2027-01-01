@@ -223,16 +223,13 @@ pub fn lower(t: Vec<Token>) -> R<Lowered> {
             }
             // The keyword belongs to a file's own declarations. Members are
             // private without it.
-            if !marks.contains(&i) {
+            let Some(name) = marks.get(&i) else {
                 return Err(error(pos, "E_VISIBILITY", "internal marks a top-level function, type or module"));
-            }
-            let at = if word(&t, i + 1, "define") { i + 2 } else { i + 1 };
-            if word(&t, at, "pub") {
+            };
+            if word(&t, i + 1, "define") && word(&t, i + 2, "pub") {
                 return Err(error(pos, "E_VISIBILITY", "internal declaration cannot be public"));
             }
-            let words = (at..t.len()).take_while(|&j| matches!(&t[j].tok,
-                Tok::Ident(s) if matches!(s.as_str(), "susp" | "async" | "abstract" | "final" | "sealed"))).count();
-            internal.insert(name(&t, at + words + 1)?);
+            internal.insert(name.clone());
             i += 1;
             continue;
         }

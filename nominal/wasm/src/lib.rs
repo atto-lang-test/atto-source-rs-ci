@@ -349,10 +349,10 @@ impl Lower<'_, '_> {
                 self.take(count);
                 let done = self.label("called");
                 put!(self, "block {done} =>i64");
-                for (class, function) in targets {
+                for (class, function) in targets.list() {
                     put!(self, "local.get t0 i32.wrap_i64 i64.load i64.const {} i64.eq if class", class + 1);
                     (0..count).for_each(|index| put!(self, "local.get t{index}"));
-                    self.call(*function);
+                    self.call(function);
                     put!(self, "br {done} end");
                 }
                 put!(self, "unreachable end");

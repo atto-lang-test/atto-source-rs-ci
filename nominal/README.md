@@ -18,7 +18,7 @@ node nominal/run.mjs program.wasm
 
 The checker is written in atto-source.cranelift; the LLVM compiler uses the same copy. So a program
 is accepted here exactly when those compilers accept it, apart from the list below. Both folders come
-from atto-source.llvm at `8194995b6c5cdf430773a985dabe5d719ea4608d`. Fix the checker there, not here.
+from atto-source.llvm at `521a04bdcca360e1c2611a5c384d252cbd78814d`. Fix the checker there, not here.
 To verify the copies:
 
 ```sh

@@ -1,8 +1,8 @@
 //! Shared Java/LLVM typed ternary contract through the actual Rust compiler.
 //! Source vectors are stored in canonical .atto guest fixtures.
-use oreslang_source_rs::{
-    cfg, compile, compile_checked_i64, effects, flow, frontend, mir, safety, static_facts,
-};
+#[cfg(target_os = "linux")]
+use oreslang_source_rs::compile_checked_i64;
+use oreslang_source_rs::{cfg, compile, effects, flow, frontend, mir, safety, static_facts};
 
 fn checked(source: &str) -> Result<mir::Module, String> {
     let program = frontend::parse(source).map_err(|error| error.to_string())?;

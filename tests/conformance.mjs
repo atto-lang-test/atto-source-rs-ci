@@ -449,7 +449,8 @@ for (const row of siteManifest.cases) {
     assert.match(row.site_blob, /^[a-f0-9]{40}$/, 'expected exact upstream Git blob');
     const blobSha = createHash('sha1')
       .update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
-    assert.equal(blobSha, row.site_blob, 'unreviewed source drift');
+    // compiler_blob: the source this compiler needs, until the site ships it.
+    assert.equal(blobSha, row.compiler_blob ?? row.site_blob, 'unreviewed source drift');
     const compiled = compile(source);
     if (row.kind === 'reject') {
       assert.equal(compiled.ok, false, 'rejected source must fail to compile');

@@ -26,13 +26,20 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod loop_loans;
+mod paths;
+mod fresh_returns;
 mod receives;
+mod scalar_arrays;
 pub mod typed_cfg_census;
+pub mod error_exit_plan_v1;
 pub mod scalar_frame_events;
 pub mod lambda_types;
 mod direct_lambda;
+mod function_values;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
+mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
@@ -95,6 +102,8 @@ pub enum Builtin {
     Xor,
     IntRem,
     IntMod,
+    /// `Integer.div_trunc` when the operands are not proven safe.
+    IntDiv,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -284,8 +293,19 @@ pub enum TExpr {
     /// Checked physical-array cell load at a compiler-planned in-bounds
     /// byte offset. Never represented as a class field or untrusted pointer.
     CollectionLoad { array: Box<TE>, offset: u32 },
+    /// Integer cell of a layout array at a computed address, for an index the
+    /// generated accessor already checked. With `store`, writes it instead.
+    LayoutCell { obj: Box<TE>, index: u32, map: crate::layout_array_lower::CellMap, store: Option<Box<TE>> },
     /// Bounded source-compiled Array allocation in guest linear memory.
     CollectionAlloc(u32),
+    /// Element of a `scalar_array` object, both in locals. Traps when the index
+    /// is outside the array. With `store`, writes the element instead.
+    ArrayCell { array: u32, index: u32, store: Option<Box<TE>> },
+    /// Address of `cells` new cells that start with the elements of `from`, a
+    /// `scalar_array` object in a local. `tmp` is an i32 scratch local. With
+    /// `grow`, `from` gives up its own cells, which stay in place when nothing
+    /// was allocated after them.
+    ArrayStorage { from: u32, cells: Box<TE>, tmp: u32, grow: bool },
     /// ordinary class field read
     FieldGet {
         obj: Box<TE>,
@@ -591,6 +611,20 @@ struct MethodInfo {
     idx: u32,
     params: Vec<Type>,
     ret: Type,
+    /// Every `return` gives an object made in the body, see `fresh_returns`.
+    returns_new: bool,
+}
+
+/// The v2 guest mailbox carries one i64. A nominal envelope may expose a
+/// single public integer projection, never the sender's object address.
+/// Keep the nominal type through admission and compare it before lowering.
+fn integer_mail_field(classes: &[ClassInfo], ty: Type) -> Option<&FieldInfo> {
+    let Type::Class(id) = ty else { return None };
+    let class = classes.get(id as usize)?;
+    let [field] = class.fields.as_slice() else { return None };
+    (!class.state_container && class.methods.is_empty() && class.ctor_idx.is_none()
+        && field.visibility == FieldVisibility::Public && field.ty == Type::Int)
+        .then_some(field)
 }
 
 struct ClassInfo {
@@ -612,9 +646,6 @@ struct ClassInfo {
 
 struct ActorInfo {
     name: String,
-    kind: ActorKind,
-    /// Declared with `state { ... }`.
-    sealed: bool,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
@@ -653,8 +684,12 @@ type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 struct Globals<'a> {
     /// How calls pass `mut` and `rebind` class parameters.
     receives: receives::PassingTable,
+    /// Functions and methods whose result has no other owner, by index.
+    gives_owner: BTreeSet<u32>,
     /// Checking a body only to see whether it passes: export nothing.
     probing: bool,
+    /// How the probed body receives its own parameters; calls use `receives`.
+    trial: Vec<Option<receives::Passing>>,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -667,6 +702,7 @@ struct Globals<'a> {
     enums: &'a [EnumDecl],
     actors: Vec<ActorInfo>,
     type_names: &'a [(String, Pos)],
+    extension_imports: &'a [crate::extension_methods::Activation],
 }
 
 /// Where the code being checked lives.
@@ -699,7 +735,7 @@ struct Local {
 }
 
 /// None identifies a whole owner; Some is an authenticated scalar field slot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ScopedLoan { owner: u32, field: Option<u32>, mutable: bool }
 
 // None accumulator means no fall-through predecessor has contributed yet;
@@ -796,6 +832,9 @@ std::thread_local! {
 struct FnCx<'a> {
     g: &'a Globals<'a>,
     owner: Owner,
+    /// Linked file whose extensions are active here; empty for the entry file.
+    /// `None` for a lifted lambda, whose source file is not recorded.
+    extension_scope: Option<String>,
     ret: Type,
     scopes: Vec<Vec<Local>>,
     locals: Vec<Type>,
@@ -803,12 +842,23 @@ struct FnCx<'a> {
     loops: u32,
     /// First slot declared inside each enclosing loop body.
     loop_floors: Vec<u32>,
+    /// Per open loop: the ownership state on its `break` and `continue` edges.
+    loop_edges: Vec<paths::LoopEdges>,
+    /// Per open `try`: the ownership state wherever an error can leave it.
+    throwing: Vec<paths::Throwing>,
+    /// Loans that nothing uses after the `if` being checked. Each arm ends
+    /// them after its own last use.
+    arm_loans: Vec<(u32, String)>,
+    /// Scopes around the innermost `try`. Its handlers can still use their loans
+    /// after a `return`.
+    handler_scopes: usize,
     /// Immutable integer parameters proved strictly positive on this path.
     positive_divisor_params: BTreeSet<u32>,
     /// Existing may-moved membership, with optional checked-input origin.
     /// Unguarded branch joins retain only unanimous origins.
     moved: BTreeMap<u32, Option<Pos>>,
-    /// Directly constructed class roots, never aliases received from calls/fields.
+    /// Directly constructed class roots, also after a move into another local;
+    /// never aliases received from calls/fields.
     fresh_class_roots: BTreeSet<u32>,
     /// Stable CLASS borrow provenance; expiry never grants ownership.
     borrowed_slots: BTreeSet<u32>,
@@ -824,7 +874,7 @@ struct FnCx<'a> {
     /// no general Shared<T>, nested graph or cross-actor sharing is admitted.
     shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
-    loans: BTreeMap<u32, ScopedLoan>,
+    loans: paths::Loans,
     /// Loans held for the arguments of calls being checked.
     call_loans: u32,
     /// Parameters marked `rebind` without `mut`.
@@ -931,15 +981,14 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
             }
         }
         Type::Callable(_) => {
-            // Type recognition and structural signature validation are
-            // available now, but the browser backend has no callable value
-            // storage or verified indirect-call ABI. Stop before emitting.
+            // function_values replaces the type of every local, parameter and
+            // result. What is left is a field, a message or a type argument.
             let signature = callable_ir::CallableSignature::from_source_type(
                 t, type_names, Pos { line: 1, col: 1 })?;
             return Err(Diagnostic::new(
                 type_names[match t { Type::Callable(i) => i as usize, _ => unreachable!() }].1,
                 "E_UNSUPPORTED",
-                format!("callable value type {} is parsed and checked but requires validated Wasm indirect dispatch",
+                format!("a function of type {} can only be a local, a parameter or a result",
                     signature.source_spelling()),
             ));
         }
@@ -954,15 +1003,12 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
     })
 }
 
-/// A state field may be named directly only where one message is handled at a
-/// time. Every other actor may have several receives in flight, and a field
-/// declared in `state { ... }` is sealed in any actor.
+/// No actor names its state directly, serial actors included. A serial actor
+/// handles one message at a time, so its guard needs no lock, but the source
+/// looks the same.
 fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
-    let way_out = if actor.kind == ActorKind::Serial { String::new() } else {
-        format!(", or handle one message at a time with 'define serial actor {}'", actor.name)
-    };
     Diagnostic::new(pos, "E_SEALED", format!(
-        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }}){way_out}",
+        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }})",
         actor.name))
 }
 
@@ -1603,12 +1649,14 @@ mod compiler_copy_descriptor_tests {
             assert_eq!(r.concrete_class,0);
             assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
         }
-        // Moving an owner into a new lexical binding does not manufacture
-        // the direct-new/fresh-copier marker for the destination.
-        let source=format!("{prefix}pub fnc main(): int {{ let a = new Boxed(); let b = a; let c = copy! b; return c.n; }}");
-        let records=observe_copy(&source);
-        assert_eq!(records.len(),1);
-        assert!(!records[0].fresh_root_marker && !records[0].moved);
+        // A move hands the marker on. A call result has it when the function
+        // is known to make the object itself.
+        for (init,fresh) in [("new Boxed()",true),("make()",true),("pass()",false)] {
+            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} fnc pass(): Boxed {{ let p = make(); return p; }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
+            let records=observe_copy(&source);
+            assert_eq!(records.len(),1);
+            assert!(records[0].fresh_root_marker == fresh && !records[0].moved, "{init}");
+        }
     }
     #[test]
     fn compiler_descriptors_feed_shared_inventory_without_granting_copy() {
@@ -1769,8 +1817,11 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
             }
         }
     }
+    let specialized = static_callback::specialize(p);
+    let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
-    let lowered = direct_lambda::lower(&desugared)?;
+    let valued = function_values::lower(&desugared)?;
+    let lowered = direct_lambda::lower(&valued)?;
     let checked=check_lowered(&lowered,bodies,origin,queries)?;
     if let Some(expected)=expected{crate::direct_census_identity::verify(expected,&lowered,&checked)?;}
     Ok(checked)
@@ -1779,6 +1830,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
 fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     origin: &mut Option<(String, Pos, bool)>,
     queries: Option<crate::bounded_set_guest::GeneratedQueries>) -> R<TProgram> {
+    let installed = crate::scalar_array::install(p, p.scalar_arrays | scalar_arrays::literal_types(p));
+    let p = &*installed;
     // Validate the bounded CFG and integer-only suspension/lifetime profile
     // before registering signatures. Reject unsupported generator effects
     // before emission; never substitute eager iterator materialization.
@@ -1894,6 +1947,8 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let actor_names: Vec<String> = p.actors.iter().map(|a| a.name.clone()).collect();
     let res = |t: Type| resolve(t, tn, &class_names, &p.enums, &actor_names);
 
+    crate::extension_methods::check_declarations(&p.funcs)?;
+
     // ---- top-level signatures keep indices 0..funcs.len()
     let mut sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)> = BTreeMap::new();
     let mut overloads: OverloadTable = BTreeMap::new();
@@ -1995,6 +2050,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 idx: 0,
                 params: m.params.iter().map(|q| res(q.ty)).collect::<R<Vec<_>>>()?,
                 ret: res(m.ret)?,
+                // Every array that leaves a function has one name, see `scalar_arrays`.
+                returns_new: fresh_returns::returns_new(m) || matches!(res(m.ret)?,
+                    Type::Class(i) if crate::scalar_array::element(&p.classes[i as usize].name).is_some()),
             });
         }
         Ok(out)
@@ -2084,8 +2142,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     for (ci, c) in p.classes.iter().enumerate() {
         // An argument or result must not be able to refer to the object while
         // the method changes it. Field writes are limited where they are checked.
+        // An array holds only values, so it cannot refer to the object either.
         let detached = |ty: Type| -> R<bool> {
-            Ok(matches!(res(ty)?, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+            Ok(match res(ty)? {
+                Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_) => true,
+                Type::Class(i) => crate::scalar_array::element(&p.classes[i as usize].name).is_some(),
+                _ => false,
+            })
         };
         for method in c.methods.iter().filter(|method| method.mutable_receiver) {
             let mut admitted = !c.state_container && !method.is_static
@@ -2093,7 +2156,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             for param in &method.params { admitted &= detached(param.ty)?; }
             if !admitted {
                 return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
-                    "a method that changes its object can take and return only int, bool, float, string and enum values so far"));
+                    "a method that changes its object can take and return only int, bool, float, string and enum values and arrays so far"));
             }
         }
         // A caller can construct or rewrite the public AST without the parser.
@@ -2205,12 +2268,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
+                if !matches!(t, Type::Int | Type::Bool) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
@@ -2238,8 +2301,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         actors.push(ActorInfo {
             name: a.name.clone(),
-            kind: a.kind,
-            sealed: a.sealed,
             fields,
             methods,
             receive_idx,
@@ -2261,7 +2322,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     }
     let mut g = Globals {
         receives: BTreeMap::new(),
+        gives_owner: BTreeSet::new(),
         probing: false,
+        trial: Vec::new(),
         pure_indices,
         sigs,
         overloads,
@@ -2272,11 +2335,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         enums: &p.enums,
         actors,
         type_names: tn,
+        extension_imports: &p.extension_imports,
         suspending: p.funcs.iter().filter(|f| f.is_suspending)
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
 
-    let marked = marked_bodies(p, &g)?;
+    let (marked, gives_owner) = marked_bodies(p, &g)?;
+    g.gives_owner = gives_owner;
     receives::settle(&mut g, &marked);
     let g = g;
 
@@ -2539,6 +2604,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             (info.shallow_copy_idx, crate::copy_graph_v1::CopyMode::Shallow, "copy"),
         ] {
             let Some(copy_idx) = copy_idx else { continue; };
+            if scalar_arrays::is_array(&g, me).is_some() {
+                funcs[copy_idx as usize] = Some(scalar_arrays::copier(&c.name, method_name, me));
+                continue;
+            }
             authenticate_flat_copy_aot(&g.classes, ci as u32, c.pos, mode)?;
             let source = TE { e: TExpr::Local(0), ty: me };
             let cloned = TE { e: TExpr::Local(1), ty: me };
@@ -2565,6 +2634,10 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             funcs[copy_idx as usize] = Some(generated);
         }
         for (m, mi) in c.methods.iter().zip(&info.methods) {
+            if scalar_arrays::is_array(&g, me).is_some() {
+                funcs[mi.idx as usize] = Some(scalar_arrays::method(&c.name, me, mi));
+                continue;
+            }
             let owner = Owner::Class {
                 c: ci as u32,
                 ctor: false,
@@ -3074,7 +3147,7 @@ const ARITHMETIC_DIAGNOSTICS: [&str; 3] =
 /// ordinary arithmetic error.
 pub(crate) fn may_fail_arithmetic(value: &TE) -> bool {
     match &value.e {
-        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _) => true,
+        TExpr::Neg(_) | TExpr::Builtin(Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv, _, _) => true,
         TExpr::Bin(op, a, _) => a.ty == Type::Int && matches!(op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
             | BinOp::Shl | BinOp::LShr | BinOp::AShr),
@@ -3128,7 +3201,7 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_)
         | TExpr::StrConst(_, _) | TExpr::Local(_) | TExpr::PrintStr { .. }
         | TExpr::EnumVal(_) | TExpr::GlobalGet(_) | TExpr::Alloc(_)
-        | TExpr::CollectionAlloc(_)
+        | TExpr::CollectionAlloc(_) | TExpr::ArrayCell { store: None, .. }
         | TExpr::TraceSpanBegin { .. } | TExpr::TraceSpanEnd { .. }
         | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_)
         | TExpr::ErrorSameIdentity(_, _) => EscapeEffects::default(),
@@ -3138,12 +3211,15 @@ fn operand_escape_effects(value: &TE, effects: &[EscapeEffects]) -> EscapeEffect
         | TExpr::AdtPayload(v) | TExpr::AdtPropagate { source: v, .. } | TExpr::AdtExpect { source: v, .. }
         | TExpr::FieldGet { obj: v, .. }
         | TExpr::CollectionLoad { array: v, .. }
+        | TExpr::LayoutCell { obj: v, store: None, .. }
+        | TExpr::ArrayCell { store: Some(v), .. } | TExpr::ArrayStorage { cells: v, .. }
         | TExpr::StateFieldRead { obj: v, .. }
         | TExpr::PrintObj { obj: v, .. } | TExpr::ErrorNew { message: v, .. } =>
             expr_escape_effects(v, effects),
         TExpr::Trap { value: v, .. } =>
             expr_escape_effects(v, effects).without_throw(),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b)
+        | TExpr::LayoutCell { obj: a, store: Some(b), .. }
         | TExpr::Send { target: a, value: b } =>
             combine([a.as_ref(), b.as_ref()], effects),
         TExpr::Sequence(steps, tail) =>
@@ -3333,6 +3409,16 @@ fn audit_cleanup_call_effects(funcs: &[TFunc], declared: &[Func]) -> R<()> {
         Ok(())
     }
     for f in funcs { verify_scopes(&f.body, &effects)?; }
+    crate::index_export::checked_records(|records| {
+        for r in records {
+            let i = r.index as usize;
+            if let (Some(decl), Some(actual)) = (declared.get(i), effects.get(i)) {
+                if r.owner == "top" && r.qname == decl.name {
+                    r.record_contract(decl, actual.throws, actual.raises);
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -3349,6 +3435,8 @@ fn tn_plain(t: Type, tn: &[(String, Pos)], classes: &[String], enums: &[EnumDecl
 /// Actors are isolated from sibling classes, enums and other actors.
 fn actor_type_ok(g: &Globals, actor: &str, t: Type, pos: Pos) -> R<()> {
     match t {
+        // Arrays are part of the language, not a declaration beside the actor.
+        Type::Class(_) if scalar_arrays::is_array(g, t).is_some() => Ok(()),
         Type::Class(i) => Err(isolation(pos, actor, "sibling class", &g.classes[i as usize].name)),
         Type::Enum(i) => Err(isolation(pos, actor, "sibling enum", &g.enums[i as usize].name)),
         Type::ActorRef(i) => Err(isolation(pos, actor, "actor", &g.actors[i as usize].name)),
@@ -3551,7 +3639,7 @@ fn ctor_init_stmts(
             Stmt::Assign { value, .. } => {
                 ctor_init_expr(value, flow, fields)?; true
             }
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, pos, .. } => {
                 if !matches!(target.kind, ExprKind::SelfRef) {
                     ctor_init_expr(target, flow, fields)?;
                 }
@@ -3843,22 +3931,28 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// Verified callable signature and its source body. Grouping this
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
-/// Every body that declares a `mut` or `rebind` class parameter.
-fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<'a>>> {
+/// Every body that declares a class parameter, and the index of every body whose
+/// result has no other owner.
+fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<(Vec<receives::MarkedBody<'a>>, BTreeSet<u32>)> {
     use receives::{marker, rebinds, MarkedBody};
     let mut out = Vec::new();
+    let mut gives_owner = BTreeSet::new();
     let mut add = |params: &'a [Param], types: &[Type], receiver: Option<(Type, bool)>, rest: MarkedBody<'a>| {
         let markers: Vec<_> = params.iter().zip(types).map(|(q, t)| marker(q, *t)).collect();
-        if markers.iter().all(Option::is_none) { return; }
+        let plain: Vec<_> = params.iter().zip(types).map(|(q, t)| receives::plain(g, q, *t, rest.suspends)).collect();
+        if matches!(rest.ret, Type::Class(_)) && !rest.suspends
+            && fresh_returns::gives_owner(rest.body, params, &markers) {
+            gives_owner.insert(rest.index);
+        }
+        if markers.iter().all(Option::is_none) && !plain.contains(&true) { return; }
         let named = receiver.iter().map(|&(ty, mutable)| ("self", ty, mutable))
             .chain(params.iter().zip(types).map(|(q, t)| (q.name.as_str(), *t, rebinds(q, *t)))).collect();
-        out.push(MarkedBody { named, markers, ..rest });
+        out.push(MarkedBody { named, markers, plain, ..rest });
     };
     let body = |owner, index, ret, body: &'a [Stmt], label: String, pos| MarkedBody {
-        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(),
+        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(), plain: Vec::new(),
     };
     for (i, f) in p.funcs.iter().enumerate() {
-        if f.params.iter().all(|q| q.receives.is_none()) { continue; }
         // Overloaded and omittable families admit no class parameter.
         let Some((index, types, ret)) = g.sigs.get(&(f.name.clone(), f.params.len())) else { continue };
         if *index != i as u32 { continue; }
@@ -3866,6 +3960,7 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
             return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED",
                 "a generator cannot declare mut or rebind class parameters"));
         }
+        if f.is_generator { continue; }
         add(&f.params, types, None, MarkedBody { suspends: f.is_suspending,
             ..body(Owner::TopLevel, *index, *ret, &f.body, f.name.clone(), f.pos) });
     }
@@ -3883,7 +3978,7 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
                 body(owner, mi.idx, mi.ret, &m.body, format!("{}.{}", c.name, m.name), m.pos));
         }
     }
-    Ok(out)
+    Ok((out, gives_owner))
 }
 
 struct BodyCheckInput<'a> {
@@ -3924,6 +4019,9 @@ fn body_check_with_return_origin(
     let mut cx = FnCx::new(g, owner, ret, imports, data);
     cx.declared_pure = g.pure_indices.contains(&index);
     cx.nparams = named.len() as u32;
+    if matches!(owner, Owner::TopLevel) {
+        cx.extension_scope = crate::import_link::file_scope(label);
+    }
     cx.suspending = matches!(owner, Owner::TopLevel)
         && g.suspending.contains(&(label.to_string(), named.len()));
     if let Some((mail_name, payload)) = mail {
@@ -3954,7 +4052,10 @@ fn body_check_with_return_origin(
     if traced {
         let mut trace = crate::borrow_export::FnTrace::new();
         for (i, (_, t, _)) in named.iter().enumerate() {
-            trace.init(i as u32, is_copy_scalar(*t), pos);
+            match receives::lent(g, index, i) {
+                Some(writes) => trace.lent_parameter(i as u32, writes, pos),
+                None => trace.init(i as u32, is_copy_scalar(*t), pos),
+            }
         }
         cx.trace = Some(trace);
     }
@@ -4002,7 +4103,7 @@ fn body_check_with_return_origin(
             ));
         }
         Ok(tbody)
-    });
+    }).and_then(|tbody| receives::decided(g, index, pos).map(|()| tbody));
     if !g.probing { crate::borrow_export::record(
         label,
         cx.trace.take(),
@@ -4033,7 +4134,13 @@ fn body_check_with_return_origin(
         crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
     }
     if let Some(mut r)=cx.loan_census.take(){
-        let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
+        let expected:Vec<(usize,bool)>=body.iter().enumerate().filter_map(|(i,s)|match s{
+            Stmt::Bind{init,..}=>match &init.kind{
+                ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=>Some((i,*mutable)),
+                _=>None,
+            },
+            _=>None,
+        }).collect();
         r.source_issues=expected;
         crate::loan_binding_census::record(r);
     }
@@ -4056,6 +4163,18 @@ fn returns(body: &[TStmt]) -> bool {
                 matches!(&c.e, TExpr::Bool(true)) && returns(body))) && !breaks(body),
         TStmt::Block(b) | TStmt::StateCriticalWrite(b) => returns(b),
         _ => false,
+    })
+}
+
+/// Control never reaches the statement after `body`: it returns, or it jumps to
+/// another point of the loop around it. `break` and `continue` cannot cross a
+/// `try`, so no handler or `finally` block runs in between.
+fn leaves(body: &[TStmt]) -> bool {
+    body.iter().any(|s| match s {
+        TStmt::Break | TStmt::Continue => true,
+        TStmt::If(arms, Some(other)) => arms.iter().all(|(_, b)| leaves(b)) && leaves(other),
+        TStmt::Block(b) => leaves(b),
+        _ => returns(std::slice::from_ref(s)),
     })
 }
 
@@ -4150,7 +4269,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             let read_only = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
-                BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or |
+                BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or | BinOp::Xor |
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr => true,
             };
@@ -4159,7 +4278,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Builtin(op, a, b) => {
             // Fail closed when the builtin catalog adds a new operation.
             let read_only = match op {
-                Builtin::And | Builtin::Or | Builtin::Xor | Builtin::IntRem | Builtin::IntMod => true,
+                Builtin::And | Builtin::Or | Builtin::Xor
+                | Builtin::IntRem | Builtin::IntMod | Builtin::IntDiv => true,
             };
             read_only && pure_expr(a, pure_indices) && pure_expr(b, pure_indices)
         }
@@ -4188,7 +4308,8 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
         TExpr::Print { .. } | TExpr::PrintStr { .. } |
         TExpr::PrintStrVal { .. } | TExpr::PrintObj { .. } |
         TExpr::FieldGet { .. } | TExpr::StateFieldRead { .. } | TExpr::GlobalGet(_) |
-        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) |
+        TExpr::CollectionLoad { .. } | TExpr::CollectionAlloc(_) | TExpr::LayoutCell { .. } |
+        TExpr::ArrayCell { .. } | TExpr::ArrayStorage { .. } |
         TExpr::Alloc(_) | TExpr::Spawn(_) | TExpr::RemoteActor(_) | TExpr::Send { .. } |
         TExpr::AdtNew { .. } | TExpr::Trap { .. } |
         TExpr::ErrorNew { .. } | TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) |
@@ -4281,6 +4402,9 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         TExpr::FieldGet { obj, .. } | TExpr::StateFieldRead { obj, .. } |
         TExpr::PrintObj { obj, .. } => any_in(obj, f),
         TExpr::CollectionLoad { array, .. } => any_in(array, f),
+        TExpr::LayoutCell { obj, store, .. } => any_in(obj, f) || store.as_ref().is_some_and(|v| any_in(v, f)),
+        TExpr::ArrayCell { store, .. } => store.as_ref().is_some_and(|v| any_in(v, f)),
+        TExpr::ArrayStorage { cells, .. } => any_in(cells, f),
         TExpr::Send { target, value } => any_in(target, f) || any_in(value, f),
         TExpr::I64(_) | TExpr::F64(_) | TExpr::Bool(_) | TExpr::StrConst(..) |
         TExpr::ErrorHandle(_) | TExpr::ErrorMessage(_) | TExpr::ErrorSameIdentity(..) |
@@ -4330,12 +4454,17 @@ impl<'a> FnCx<'a> {
         FnCx {
             g,
             owner,
+            extension_scope: Some(String::new()),
             ret,
             scopes: vec![Vec::new()],
             locals: Vec::new(),
             nparams: 0,
             loops: 0,
             loop_floors: Vec::new(),
+            loop_edges: Vec::new(),
+            throwing: Vec::new(),
+            arm_loans: Vec::new(),
+            handler_scopes: 0,
             positive_divisor_params: BTreeSet::new(),
             moved: BTreeMap::new(),
             fresh_class_roots: BTreeSet::new(),
@@ -4344,7 +4473,7 @@ impl<'a> FnCx<'a> {
             projecting_owner: false,
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
-            loans: BTreeMap::new(),
+            loans: Default::default(),
             call_loans: 0,
             read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
@@ -4452,11 +4581,10 @@ impl<'a> FnCx<'a> {
         self.cleanup_io_shadow = [outer_shadow[0] || self.lookup("stdio").is_some(), outer_shadow[1] || self.lookup("process").is_some(), outer_shadow[2] || self.lookup("Integer").is_some()];
         let scopes = std::mem::replace(&mut self.scopes, vec![bound, Vec::new()]);
         let loops = std::mem::replace(&mut self.loops, 0);
-        let moved = std::mem::take(&mut self.moved);
+        let throwing = std::mem::take(&mut self.throwing);
         let shared_handles = std::mem::take(&mut self.shared_handles);
-        let fresh_class_roots = std::mem::take(&mut self.fresh_class_roots);
-        let borrowed_slots = std::mem::take(&mut self.borrowed_slots);
-        let loans = std::mem::take(&mut self.loans);
+        let outer = self.ownership();
+        self.set_ownership(Default::default());
         let prev_cursor = std::mem::replace(&mut self.recover_cursor, cursor);
         let prev_error = std::mem::replace(&mut self.recover_error, error);
         self.cleanup_depth += 1;
@@ -4464,11 +4592,9 @@ impl<'a> FnCx<'a> {
         self.cleanup_depth -= 1;
         self.recover_cursor = prev_cursor;
         self.recover_error = prev_error;
-        self.loans = loans;
+        self.set_ownership(outer);
         self.shared_handles = shared_handles;
-        self.moved = moved;
-        self.fresh_class_roots = fresh_class_roots;
-        self.borrowed_slots = borrowed_slots;
+        self.throwing = throwing;
         self.loops = loops;
         self.scopes = scopes;
         self.cleanup_io_shadow = outer_shadow;
@@ -4663,8 +4789,10 @@ impl<'a> FnCx<'a> {
                     tr.scope_ended(&locals, Pos::default());
                 }
             }
+            for l in &ended { self.loans.remove(&l.slot); }
+            // A borrower from an outer scope cannot be read after its lender ends.
+            self.loans.end_lenders(|owner| ended.iter().any(|l| l.slot == owner));
             for l in ended {
-                self.loans.remove(&l.slot);
                 self.shared_handles.remove(&l.slot);
                 self.moved.remove(&l.slot);
                 self.fresh_class_roots.remove(&l.slot);
@@ -4682,13 +4810,41 @@ impl<'a> FnCx<'a> {
         r
     }
 
-    fn looped(&mut self, body: &[Stmt]) -> R<Vec<TStmt>> {
-        self.loops += 1;
-        self.loop_floors.push(self.nparams + self.locals.len() as u32);
-        let r = self.scoped(body);
-        self.loop_floors.pop();
-        self.loops -= 1;
+    /// One arm of an `if`, or a loop body.
+    fn arm(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
+        self.scopes.push(Vec::new());
+        let r = self.arm_stmts(body, arm_loans);
+        self.pop_scope();
         r
+    }
+
+    /// The body of one `if` or `match` arm or of a loop, in a scope that the
+    /// caller opened. Loans in `arm_loans` end inside it; the caller starts the
+    /// next arm from its own state. When every path returns, no loan is used
+    /// after the body.
+    fn arm_stmts(&mut self, body: &[Stmt], arm_loans: &[(u32, String)]) -> R<Vec<TStmt>> {
+        let all;
+        let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
+            all = self.scopes.iter().skip(self.handler_scopes).flatten()
+                .filter(|local| self.loans.contains_key(&local.slot))
+                .map(|local| (local.slot, local.name.clone())).collect::<Vec<_>>();
+            all.as_slice()
+        } else { arm_loans };
+        self.arm_loans = arm_loans.to_vec();
+        let checked = self.stmts(body);
+        self.arm_loans.clear();
+        checked
+    }
+
+    /// A moved root has no other name, so the local that receives it is a root
+    /// too. `moved` tells a move from an alias of the same local. The same holds
+    /// for the result of a call that always gives its object away.
+    fn sole_owner(&self, value: &TE) -> bool {
+        match value.e {
+            TExpr::Local(source) => self.moved.contains_key(&source) && self.fresh_class_roots.contains(&source),
+            TExpr::Call(index, _) => self.g.gives_owner.contains(&index),
+            _ => false,
+        }
     }
 
     /// A loop condition is evaluated before EACH iteration, not once.
@@ -4781,6 +4937,17 @@ impl<'a> FnCx<'a> {
         // A syntactic future-use witness is stable within this immutable body.
         // Slots (not names) distinguish shadowed or newly introduced loans.
         let mut next_use = BTreeMap::new();
+        // Loans from around this arm that nothing uses after it.
+        let outer_loans = std::mem::take(&mut self.arm_loans);
+        if !outer_loans.is_empty() {
+            let fuel = &mut self.nll_fuel;
+            let unused: Vec<u32> = outer_loans.iter()
+                .filter(|(_, name)| !body.iter().any(|s| loan_liveness::stmt_mentions(s, name, fuel)))
+                .map(|(slot, _)| *slot)
+                .collect();
+            if let Some(tr) = self.trace.as_mut() { tr.loans_expired(&unused, Pos::default()); }
+            for slot in unused { self.loans.remove(&slot); }
+        }
         // Local to this checked statement list. No facts cross a branch,
         // loop, call, loan operation or nested lexical scope.
         let mut owner_sites = BTreeMap::<u32, (usize, Type)>::new();
@@ -4808,7 +4975,20 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
+            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. }) && !self.suspending && !self.loans.is_empty() {
+                let loans = &self.loans;
+                let fuel = &mut self.nll_fuel;
+                self.arm_loans = self.scopes.last().unwrap().iter()
+                    .map(|local| (local.slot, &local.name))
+                    .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
+                    .filter(|(slot, name)| loans.contains_key(slot) &&
+                        !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
+                    .map(|(slot, name)| (slot, name.clone()))
+                    .collect();
+            }
             let typed = self.stmt(stmt)?;
+            self.arm_loans.clear();
+            self.note_throwing();
             // A direct, unconditional return is deliberately narrower than
             // the general returns() predicate (which also includes unwind).
             // No fact escapes this statement list or either branch.
@@ -4903,7 +5083,8 @@ impl<'a> FnCx<'a> {
             }
             if let Some(hit) = coverage_hit { checked.push(hit); }
             checked.push(typed);
-            // Never retire an outer-scope loan inside a child scope.
+            // Never retire an outer-scope loan inside a child scope, except
+            // one that nothing uses after this arm of an `if`.
             // Count all syntactic possible uses, not only the straight line.
             // On budget exhaustion, the visitor treats the loan as live.
             let loans = &self.loans;
@@ -4913,10 +5094,11 @@ impl<'a> FnCx<'a> {
                 Vec::new()
             } else {
                 self.scopes.last().unwrap().iter()
-                    .filter(|local| loans.contains_key(&local.slot) &&
-                        !loan_liveness::has_future_use(body, i, local.slot, &local.name,
-                            fuel, &mut next_use))
-                    .map(|local| local.slot)
+                    .map(|local| (local.slot, &local.name))
+                    .chain(outer_loans.iter().map(|(slot, name)| (*slot, name)))
+                    .filter(|(slot, name)| loans.contains_key(slot) &&
+                        !loan_liveness::has_future_use(body, i, *slot, name, fuel, &mut next_use))
+                    .map(|(slot, _)| slot)
                     .collect()
             };
             if let Some(r)=self.loan_census.as_mut(){r.after(i,&ended);}
@@ -5042,6 +5224,17 @@ impl<'a> FnCx<'a> {
                     if let Some(ix) = self.ix.as_mut() { ix.gap("nominal Error ownership and allocation provenance not qualified"); }
                     return Ok(TStmt::Set(slot, operand.0));
                 }
+                let init = match &init.kind {
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
+                        match self.arrow_source(rhs) {
+                            ArrowSource::Loan(place) =>
+                                return self.arrow_let_loan(*kind, name, *ty, place, *pos),
+                            ArrowSource::Owned(rhs) => rhs,
+                            ArrowSource::Checked => init,
+                        }
+                    }
+                    _ => init,
+                };
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
                     if *mutable { self.check_owner_change(*pos)?; }
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
@@ -5090,7 +5283,11 @@ impl<'a> FnCx<'a> {
                 } else {
                     None
                 };
-                let permissions = BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_)));
+                let permissions = match kind {
+                    // `val` is `const mut`: a fixed name, and contents that may change.
+                    BindKind::Val if scalar_arrays::is_array(self.g, v.ty).is_some() => BindingPermissions::receiver(true),
+                    _ => BindingPermissions::local(*kind, matches!(v.ty, Type::Class(_))),
+                };
                 let slot = self.declare_local(name, v.ty, permissions, *pos, true)?;
                 if let Some(constant) = constant {
                     self.const_scalars.insert(slot, constant);
@@ -5155,7 +5352,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => false,
                 };
-                if fresh_copy || fresh_alias ||
+                if fresh_copy || fresh_alias || self.sole_owner(&v) || self.fresh_array(&v) ||
                     (matches!(init.kind, ExprKind::New(..)) && matches!(v.ty, Type::Class(_))) {
                     self.fresh_class_roots.insert(slot);
                 }
@@ -5199,8 +5396,14 @@ impl<'a> FnCx<'a> {
                         format!("cannot reassign val binding '{name}'"),
                     ));
                 }
-                if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
+                if self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
+                }
+                // `set a <- new T();` after `set a <- b;`: the loan ends here.
+                let was_loan = self.borrowed_slots.contains(&slot);
+                if was_loan && self.loans.get(&slot).is_some_and(|loan| loan.mutable) && !self.set_runs_once_here(slot) {
+                    return Err(Diagnostic::new(*pos, "E_BORROW", format!(
+                        "'{name}' borrows its value for writing; setting it again is supported only in the block that declares it")));
                 }
                 if self.mutable_field_aliases.contains(&slot) {
                     self.live_field_alias(slot, *pos)?;
@@ -5213,13 +5416,15 @@ impl<'a> FnCx<'a> {
                     let (obj, offset) = self.live_field_alias(slot, *pos)?;
                     return Ok(TStmt::FieldSet { obj, offset, ty, value: v });
                 }
-                // A fresh constructor has no source binding to retire. Retain
-                // the normal class, loan and mutability checks for replacement.
                 let value = match &value.kind {
-                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
-                        if cfg!(feature = "local-owner-permissions")
-                            && matches!(ty, Type::Class(_))
-                            && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
+                        match self.arrow_source(rhs) {
+                            ArrowSource::Loan(place) =>
+                                return self.arrow_set_loan(slot, name, ty, place, *pos),
+                            ArrowSource::Owned(rhs) => rhs,
+                            ArrowSource::Checked => value,
+                        }
+                    }
                     _ => value,
                 };
                 let v = self.consume_expected(value, ty)?;
@@ -5231,11 +5436,21 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !cfg!(feature = "local-owner-permissions") || !matches!(value.kind, ExprKind::New(..)) {
+                let fresh = matches!(value.kind, ExprKind::New(..))
+                    || self.sole_owner(&v) || self.fresh_array(&v);
+                if !fresh {
                     self.fresh_class_roots.remove(&slot);
                 }
+                if was_loan {
+                    // The binding may have held a loan, so nothing is known about
+                    // it from before. Later joins restore what other paths know.
+                    self.loans.remove(&slot);
+                    self.borrowed_slots.remove(&slot);
+                    if fresh { self.fresh_class_roots.insert(slot); }
+                    self.arrow_loan_unproved();
+                }
                 // Canonically the operand reads come first, then the write.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, *pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, *pos); }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -5273,7 +5488,15 @@ impl<'a> FnCx<'a> {
                 }
                 TStmt::StateCriticalWrite(checked)
             }
-            Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
+                // `self.f = p;`, as in a constructor, keeps its meaning.
+                if *arrow && matches!(self.place_type(value), Some(Type::Class(_) | Type::Array(_))) {
+                    return Err(Diagnostic::new(value.pos, "E_OWNERSHIP", format!(
+                        "field '{field}' can outlive this object, so a plain name cannot set it; \
+                         write take! to move the object or copy! to copy it")));
+                }
+                self.field_assign(target, field, value, *pos)?
+            }
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
                 if method == "next" && args.is_empty()
                     && matches!(&base.kind, ExprKind::Var(n) if self.recover_cursor.as_deref() == Some(n.as_str())) =>
@@ -5292,52 +5515,64 @@ impl<'a> FnCx<'a> {
                 let saved = self.temp(Type::Bool, *pos)?;
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
-                let checked = (|| -> R<TStmt> {
-                    let body = self.scoped(body)?;
-                    // Conservative ownership: the handler and finally see
-                    // every move the body might have made before failing.
+                let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
+                let protected = |cx: &mut Self| -> R<paths::Protected> {
+                    let mut after = None;
+                    let (body, thrown) = cx.throwing(|cx| cx.scoped(body))?;
+                    if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
                         Some((binder, handler)) => {
+                            cx.set_ownership(thrown);
                             // Bounded lexical Error handle; no first-class source type yet.
-                            if self.lookup(binder).is_some()
-                                || self.catch_views.iter().any(|(name, _)| name == binder)
-                                || self.g.names.contains_key(binder)
-                                || self.g.class(binder).is_some()
-                                || self.g.enum_(binder).is_some()
-                                || self.g.actor(binder).is_some()
+                            if cx.lookup(binder).is_some()
+                                || cx.catch_views.iter().any(|(name, _)| name == binder)
+                                || cx.g.names.contains_key(binder)
+                                || cx.g.class(binder).is_some()
+                                || cx.g.enum_(binder).is_some()
+                                || cx.g.actor(binder).is_some()
                                 || crate::prelude::core_constructor(binder)
                                 || matches!(binder.as_str(), "self" | "stdio" | "process" | "Error" | "And" | "Or" | "Xor" | "sleeper")
                             {
                                 return Err(Diagnostic::new(*pos, "E_RESERVED", "caught Error binder conflicts with an existing name"));
                             }
-                            let slot = ErrorHandleSlot(self.temp(Type::Error, *pos)?);
-                            let msg = ErrorHandleSlot(self.unwind.expect("try needs unwind slots").2);
-                            self.catch_views.push((binder.clone(), slot));
-                            let checked = self.scoped(handler);
-                            self.catch_views.pop();
+                            let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
+                            let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
+                            cx.catch_views.push((binder.clone(), slot));
+                            let checked = cx.scoped(handler);
+                            cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
-                            if let Some(c) = self.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
+                            if let Some(c) = cx.cov_hit("error", "catch", *pos) { handler.insert(0, c); }
+                            if !leaves(&handler) { paths::arrive(&mut after, cx.ownership()); }
                             Some(handler)
                         },
                         None => None,
                     };
-                    let finally = match finally {
-                        Some(cleanup) => {
-                            let mut cleanup = self.scoped(cleanup)?;
-                            if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
-                            if exits_anywhere(&cleanup) {
-                                return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
-                                    "a finally block must not return, throw or raise: it would replace the pending outcome"));
-                            }
-                            Some(cleanup)
+                    Ok((body, catch, after))
+                };
+                let checked = match finally {
+                    None => protected(self).map(|(body, catch, after)| {
+                        self.continue_from(after);
+                        (body, catch, None)
+                    }),
+                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), thrown)| {
+                        // The cleanup starts after any outcome of the other blocks.
+                        self.set_ownership(thrown.clone());
+                        let mut cleanup = self.scoped(cleanup)?;
+                        if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
+                        if exits_anywhere(&cleanup) {
+                            return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
+                                "a finally block must not return, throw or raise: it would replace the pending outcome"));
                         }
-                        None => None,
-                    };
-                    Ok(TStmt::Try { saved, body, catch, finally, pos: *pos })
-                })();
+                        // A cleanup that changes no owner leaves the other state as it was.
+                        if self.ownership() == thrown { self.continue_from(after); }
+                        Ok((body, catch, Some(cleanup)))
+                    }),
+                };
                 self.loops = loops;
-                checked?
+                self.handler_scopes = handler_scopes;
+                let (body, catch, finally) = checked?;
+                TStmt::Try { saved, body, catch, finally, pos: *pos }
             }
             Stmt::Defer { params, body, args, pos } => {
                 self.top_registration(*pos, "defer")?;
@@ -5427,10 +5662,15 @@ impl<'a> FnCx<'a> {
                     "yield and yield* require a compiled generator continuation"));
             }
             Stmt::ForIn { name, source, body, pos } => {
-                let gen = self.consume(source)?;
+                let lent = self.lent_array(source)?;
+                let named = lent.is_some();
+                let gen = match lent { Some(array) => array, None => self.consume(source)? };
+                if let Some(element) = scalar_arrays::is_array(self.g, gen.ty) {
+                    return self.array_loop(name, source, (gen, element, named), body, *pos);
+                }
                 if gen.ty != Type::GeneratorInt {
                     return Err(type_err(source.pos,
-                        format!("for-in expects Generator<int>, found {}", self.tn(gen.ty))));
+                        format!("for-in expects an array or Generator<int>, found {}", self.tn(gen.ty))));
                 }
                 if !generator_forin_safe_body(body) {
                     return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
@@ -5447,7 +5687,8 @@ impl<'a> FnCx<'a> {
                 let checked = (|| {
                     let value_slot = self.declare(name, Type::Int, false, *pos)?;
                     let ix_g = self.ix_guard("for-in", Some(source), *pos, 0, &[]);
-                    let body = self.looped(body)?;
+                    let before = self.enter_loop(body);
+                    let (body, ()) = self.looped(body, true, before, *pos, |_| Ok(()))?;
                     self.ix_unguard(ix_g);
                     Ok(TStmt::ForIn { source: gen, handle_slot, value_slot, body })
                 })();
@@ -5488,7 +5729,10 @@ impl<'a> FnCx<'a> {
             },
             Stmt::If { arms, otherwise, pos: if_pos } => {
                 // Ownership after the if is the union over arms that can
-                // fall through; arms that always return do not contribute.
+                // fall through; arms that always return or leave the
+                // iteration do not contribute.
+                let arm_loans = std::mem::take(&mut self.arm_loans);
+                let ended: Vec<u32> = arm_loans.iter().map(|(slot, _)| *slot).collect();
                 let mut out = Vec::new();
                 let mut after = None;
                 // L3 export: each condition runs in a test block; arms and the
@@ -5499,52 +5743,54 @@ impl<'a> FnCx<'a> {
                     let c_src = c;
                     let c = self.cond(c, "if")?;
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_begin(f); }
-                    let at_cond = self.moved.clone();
+                    let at_cond = self.ownership();
                     // Taken before the body: a nested if numbers its own guards.
                     let guard = self.guard_seq;
                     let ix_g = self.ix_guard(if arm_i == 0 { "if" } else { "elif" }, Some(c_src), *if_pos, arm_i as u32, &ix_prior);
-                    let mut body = self.scoped(b)?;
+                    let mut body = self.arm(b, &arm_loans)?;
                     if let Some(h) = self.cov_branch(&format!("arm{arm_i}"), c_src.pos, guard) { body.insert(0, h); }
                     self.ix_unguard(ix_g);
                     ix_prior.extend(ix_g);
                     if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.as_mut()) { t.arm_end(f); }
-                    if !returns(&body) {
-                        join_moved_predecessor(&mut after, &self.moved);
-                    }
-                    self.moved = at_cond;
+                    if !leaves(&body) { paths::arrive(&mut after, self.ownership()); }
+                    self.set_ownership(at_cond);
                     out.push((c, body));
                 }
                 let other = match otherwise {
                     Some(b) => {
                         let guard = self.guard_seq;
                         let ix_g = self.ix_guard("else", None, *if_pos, ix_prior.len() as u32, &ix_prior);
-                        let mut body = self.scoped(b)?;
+                        let mut body = self.arm(b, &arm_loans)?;
                         if let Some(h) = self.cov_branch("else", *if_pos, guard) { body.insert(0, h); }
                         self.ix_unguard(ix_g);
-                        if !returns(&body) {
-                            join_moved_predecessor(&mut after, &self.moved);
-                        }
+                        if !leaves(&body) { paths::arrive(&mut after, self.ownership()); }
                         Some(body)
                     }
                     None => {
-                        join_moved_predecessor(&mut after, &self.moved);
+                        paths::arrive(&mut after, self.ownership());
+                        if let Some(t) = self.trace.as_mut() { t.loans_expired(&ended, *if_pos); }
                         // Coverage: the implicit empty else is its own outcome.
                         self.cov_hit("branch", "else-implicit", *if_pos).map(|h| vec![h])
                     }
                 };
-                if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) { t.branch_end(f); }
-                self.moved = after.unwrap_or_default();
+                if let (Some(t), Some(f)) = (self.trace.as_mut(), branch.take()) {
+                    t.branch_end(f);
+                    t.loans_ended_in_arms(&ended);
+                }
+                self.continue_from(after);
+                for slot in &ended { self.loans.remove(slot); }
                 TStmt::If(out, other)
             }
             Stmt::While { cond, body, pos } => {
                 self.check_cooperative_loop_loan(*pos)?;
                 let depth = self.scopes.len();
                 if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
+                let before = self.enter_loop(body);
                 let c = self.repeated_cond(cond, "while")?;
                 self.check_cooperative_loop_loan(*pos)?;
                 if let Some(t) = self.trace.as_mut() { t.loop_body_begin(true); }
                 let ix_g = self.ix_guard("while", Some(cond), cond.pos, 0, &[]);
-                let body = self.looped(body)?;
+                let (body, ()) = self.looped(body, true, before, *pos, |_| Ok(()))?;
                 self.ix_unguard(ix_g);
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
@@ -5560,7 +5806,8 @@ impl<'a> FnCx<'a> {
                     t.loop_begin(depth);
                     t.loop_body_begin(false);
                 }
-                let body = self.looped(body)?;
+                let before = self.enter_loop(body);
+                let (body, ()) = self.looped(body, false, before, *pos, |_| Ok(()))?;
                 if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                 TStmt::Loop {
                     cond: None,
@@ -5588,6 +5835,7 @@ impl<'a> FnCx<'a> {
                     let repeated_floor = self.nparams + self.locals.len() as u32;
                     let depth = self.scopes.len();
                     if let Some(t) = self.trace.as_mut() { t.loop_begin(depth); }
+                    let before = self.enter_loop(body);
                     let c = match cond {
                         Some(c) => Some(self.repeated_cond(c, "for")?),
                         None => None,
@@ -5595,22 +5843,23 @@ impl<'a> FnCx<'a> {
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_body_begin(c.is_some()); }
                     let ix_g = match cond { Some(cc) => self.ix_guard("for", Some(cc), cc.pos, 0, &[]), None => None };
-                    let b = self.looped(body)?;
-                    self.ix_unguard(ix_g);
-                    if let Some(t) = self.trace.as_mut() {
-                        // Back-edges run through the update block (also after continue).
-                        t.loop_update_begin();
-                    }
-                    self.loop_floors.push(repeated_floor);
-                    let update_result = match update {
-                        Some(u) => {
-                            let hit = self.cov_stmt(u);
-                            self.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                    let (b, u) = self.looped(body, c.is_some(), before, *pos, |cx| {
+                        cx.ix_unguard(ix_g);
+                        if let Some(t) = cx.trace.as_mut() {
+                            // Back-edges run through the update block (also after continue).
+                            t.loop_update_begin();
                         }
-                        None => Ok(Vec::new()),
-                    };
-                    self.loop_floors.pop();
-                    let u = update_result?;
+                        cx.loop_floors.push(repeated_floor);
+                        let checked = match update {
+                            Some(u) => {
+                                let hit = cx.cov_stmt(u);
+                                cx.stmt(u).map(|u| hit.into_iter().chain([u]).collect())
+                            }
+                            None => Ok(Vec::new()),
+                        };
+                        cx.loop_floors.pop();
+                        checked
+                    })?;
                     self.check_cooperative_loop_loan(*pos)?;
                     if let Some(t) = self.trace.as_mut() { t.loop_end(); }
                     out.push(TStmt::Loop {
@@ -5644,9 +5893,14 @@ impl<'a> FnCx<'a> {
                         t.loop_jump(matches!(s, Stmt::Break(_)), &locals, *pos);
                     }
                 }
+                // Owners made inside the loop are out of scope on this edge.
+                let leaving = self.ownership_outside(self.loop_floors.last().copied().unwrap_or(0));
+                let edges = self.loop_edges.last_mut().expect("the loop around this jump");
                 if matches!(s, Stmt::Break(_)) {
+                    paths::arrive(&mut edges.after, leaving);
                     TStmt::Break
                 } else {
+                    paths::arrive(&mut edges.next, leaving);
                     TStmt::Continue
                 }
             }
@@ -5697,6 +5951,13 @@ impl<'a> FnCx<'a> {
     /// rejects unreachable arms and requires exhaustiveness (Java reference:
     /// "unreachable match arm", "non-exhaustive match").
     fn match_stmt(&mut self, subject: &Expr, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
+        let arm_loans = std::mem::take(&mut self.arm_loans);
+        let checked = self.match_arms(subject, arms, &arm_loans, pos);
+        for (slot, _) in &arm_loans { self.loans.remove(slot); }
+        checked
+    }
+
+    fn match_arms(&mut self, subject: &Expr, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
         let subj = self.value(subject)?;
         let sty = subj.ty;
         // Expand only the parser-owned approval arm before ordinary match
@@ -5715,7 +5976,7 @@ impl<'a> FnCx<'a> {
             lowered.as_slice()
         } else { arms };
         if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
-            return self.match_adt(subj, arms, pos);
+            return self.match_adt(subj, arms, arm_loans, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
             return Err(Diagnostic::new(
@@ -5928,6 +6189,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             self.scopes.push(Vec::new());
+            let floor = self.next_slot();
             let r = (|| -> R<(TE, Vec<TStmt>)> {
                 let mut body = Vec::new();
                 if let Some(n) = bind {
@@ -5945,12 +6207,10 @@ impl<'a> FnCx<'a> {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
-                let at_arm = self.moved.clone();
-                body.extend(self.stmts(&arm.body)?);
-                if !returns(&body) {
-                    join_moved_predecessor(&mut after, &self.moved);
-                }
-                self.moved = at_arm;
+                let at_arm = self.ownership();
+                body.extend(self.arm_stmts(&arm.body, arm_loans)?);
+                if !leaves(&body) { paths::arrive(&mut after, self.ownership_outside(floor)); }
+                self.set_ownership(at_arm);
                 let truth = TE {
                     e: TExpr::Bool(true),
                     ty: Type::Bool,
@@ -5999,7 +6259,7 @@ impl<'a> FnCx<'a> {
                 ),
             ));
         }
-        self.moved = after.unwrap_or_default();
+        self.continue_from(after);
         // Guard effects are conditional on pattern selection. Until their CFG
         // is independently qualified, retain denial without exact provenance.
         if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
@@ -6065,7 +6325,7 @@ impl<'a> FnCx<'a> {
     /// Check a concrete tagged ADT match. Only v1 profiles are admitted:
     /// Option<int> and Result<int,string>. Each variant has a unique tag;
     /// the payload read occurs only inside its matching guarded arm.
-    fn match_adt(&mut self, subj: TE, arms: &[MatchArm], pos: Pos) -> R<TStmt> {
+    fn match_adt(&mut self, subj: TE, arms: &[MatchArm], arm_loans: &[(u32, String)], pos: Pos) -> R<TStmt> {
         let sty = subj.ty;
         let tmp = self.temp(sty, pos)?;
         let get = || TE { e: TExpr::Local(tmp), ty: sty };
@@ -6135,6 +6395,7 @@ impl<'a> FnCx<'a> {
                 ty: Type::Bool,
             });
             self.scopes.push(Vec::new());
+            let floor = self.next_slot();
             let r = (|| -> R<(TE, Vec<TStmt>)> {
                 let mut candidate_body = Vec::new();
                 if let Some(name) = payload_name {
@@ -6154,14 +6415,12 @@ impl<'a> FnCx<'a> {
                     Some(g) => Some(self.cond(g, "match guard")?),
                     None => None,
                 };
-                let at_arm = self.moved.clone();
-                let checked_body = self.stmts(&arm.body)?;
+                let at_arm = self.ownership();
+                let checked_body = self.arm_stmts(&arm.body, arm_loans)?;
                 let exits = returns(&checked_body);
                 all_exiting &= exits;
-                if !exits {
-                    join_moved_predecessor(&mut after, &self.moved);
-                }
-                self.moved = at_arm;
+                if !leaves(&checked_body) { paths::arrive(&mut after, self.ownership_outside(floor)); }
+                self.set_ownership(at_arm);
                 let mut chosen_body = vec![TStmt::Set(selected, TE {
                     e: TExpr::Bool(true),
                     ty: Type::Bool,
@@ -6205,7 +6464,7 @@ impl<'a> FnCx<'a> {
             return Err(Diagnostic::new(pos, "E_MATCH",
                 format!("non-exhaustive match for {}; cover both variants or use on _", self.tn(sty))));
         }
-        self.moved = after.unwrap_or_default();
+        self.continue_from(after);
         // Guard effects are conditional on pattern selection. Until their CFG
         // is independently qualified, retain denial without exact provenance.
         if !preserve_origins { self.moved.values_mut().for_each(|origin| *origin = None); }
@@ -6293,7 +6552,7 @@ impl<'a> FnCx<'a> {
                     if !loan.mutable {
                         let slot = local.slot;
                         if let Some(tr) = self.trace.as_mut() {
-                            tr.field_write(slot, Some(loan.owner), pos);
+                            tr.field_write(slot, true, pos);
                         }
                         return Err(Diagnostic::new(pos, "E_BORROW", "shared borrow cannot mutate a field"));
                     }
@@ -6329,7 +6588,7 @@ impl<'a> FnCx<'a> {
                     let checked = self.consume_expected(value, fty)?;
                     if checked.ty != fty { return Err(type_err(value.pos, "borrowed field assignment type mismatch")); }
                     if let Some(tr) = self.trace.as_mut() {
-                        tr.field_write(slot, Some(loan.owner), pos);
+                        tr.field_write(slot, true, pos);
                     }
                     return Ok(TStmt::FieldSet { obj: TE { e: TExpr::Local(slot), ty: Type::Class(c) },
                         offset, ty: fty, value: checked });
@@ -6348,7 +6607,7 @@ impl<'a> FnCx<'a> {
                         "cannot mutate a field through a readonly borrowed handle"));
                 }
                 if self.moved.contains_key(&slot) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
@@ -6356,7 +6615,7 @@ impl<'a> FnCx<'a> {
                 // Keep specific borrow diagnostics ahead of write authority checks.
                 if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
                     // Export the attempted write before the rejection (#968).
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
@@ -6406,14 +6665,14 @@ impl<'a> FnCx<'a> {
                 }
                 if self.loans.values().any(|loan| loan.owner == slot &&
                     (loan.field.is_none() || loan.field == Some(offset))) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active loan"));
                 }
                 let checked = self.consume_expected(value, fty)?;
                 // RHS may execute nested calls and take! the owner, or
                 // introduce an overlapping loan. Revalidate AFTER effects.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                 if self.moved.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "class field assignment RHS moved its owner"));
@@ -6518,7 +6777,7 @@ impl<'a> FnCx<'a> {
                         ))
                     }
                 };
-                if !self.state_write_scope && (actor.sealed || actor.kind != ActorKind::Serial) {
+                if !self.state_write_scope {
                     return Err(sealed_actor_state(actor, field, pos));
                 }
                 let (global, fty, mode) = (f.slot, f.ty, f.mode);
@@ -6548,6 +6807,7 @@ impl<'a> FnCx<'a> {
     /// Construct an ADT only where the full expected type is unambiguous.
     /// Neither Null nor a bare payload implicitly converts to an ADT.
     fn consume_expected(&mut self, e: &Expr, want: Type) -> R<TE> {
+        if let ExprKind::Array(items) = &e.kind { return self.array_literal(items, Some(want), e.pos); }
         let (variant, argument): (&str, Option<&Expr>) = match &e.kind {
             ExprKind::Call(name, args) if crate::prelude::core_constructor(name) && name != "None" => {
                 if args.len() != 1 {
@@ -6675,6 +6935,111 @@ impl<'a> FnCx<'a> {
             .map(|local| local.ty).filter(|ty| matches!(ty, Type::Class(_))).ok_or_else(ended)?;
         if self.moved.contains_key(&loan.owner) { return Err(ended()); }
         Ok((TE { e: TExpr::Local(loan.owner), ty }, offset))
+    }
+
+    /// Type of a plain name or a field path, without reading it.
+    fn place_type(&self, e: &Expr) -> Option<Type> {
+        match &e.kind {
+            ExprKind::Var(name) => self.lookup(name).filter(|l| l.mail.is_none()).map(|l| l.ty),
+            ExprKind::SelfRef => match self.owner {
+                Owner::Class { c, is_static: false, .. } => Some(Type::Class(c)),
+                _ => None,
+            },
+            ExprKind::Member(base, field) => match self.place_type(base)? {
+                Type::Class(c) => self.g.classes[c as usize].fields.iter()
+                    .find(|f| f.name == *field).map(|f| f.ty),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the right side of `let a <- ..` or `set a <- ..` does, by its type:
+    /// a plain name lends an object and copies a value; everything that makes
+    /// or gives up a value moves it in.
+    fn arrow_source<'e>(&self, rhs: &'e Expr) -> ArrowSource<'e> {
+        let (place, lends) = match &rhs.kind {
+            ExprKind::Ownership(OwnershipOp::Borrow, false, inner) => (&**inner, true),
+            _ => (rhs, false),
+        };
+        match self.place_type(place) {
+            Some(Type::Class(_)) => ArrowSource::Loan(place),
+            Some(ty) if is_value(ty) => ArrowSource::Owned(place),
+            None if !lends && matches!(rhs.kind, ExprKind::New(..) | ExprKind::Array(_) | ExprKind::Call(..)
+                | ExprKind::MethodCall(..)
+                | ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)) =>
+                ArrowSource::Owned(rhs),
+            _ => ArrowSource::Checked,
+        }
+    }
+
+    /// `let a <- b;` on an object: the read-only loan of `val a = borrow! b;`,
+    /// in a binding that may get another value later.
+    fn arrow_let_loan(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
+                      place: &Expr, pos: Pos) -> R<TStmt> {
+        if !matches!(place.kind, ExprKind::Var(_)) {
+            return Err(arrow_field_loan(place.pos));
+        }
+        let checked = self.borrow_binding(kind, name, annotation, place, false, pos)?;
+        // The live loan still denies every write through the borrower.
+        let local = self.scopes.last_mut().and_then(|s| s.last_mut()).expect("the new borrower");
+        debug_assert!(local.name == name);
+        local.permissions = BindingPermissions::local(kind, true);
+        Ok(checked)
+    }
+
+    /// `set a <- b;` on an object: `a` stops holding its old value and borrows.
+    ///
+    /// Where paths join, `a` may borrow on one of them only: see `paths`.
+    fn arrow_set_loan(&mut self, slot: u32, name: &str, ty: Type, place: &Expr, pos: Pos) -> R<TStmt> {
+        let ExprKind::Var(source) = &place.kind else { return Err(arrow_field_loan(place.pos)) };
+        let Some((owner, owner_ty)) = self.lookup(source).map(|l| (l.slot, l.ty)) else {
+            return Err(Diagnostic::new(place.pos, "E_UNBOUND", format!("unknown name '{source}'")));
+        };
+        if owner_ty != ty {
+            return Err(type_err(place.pos,
+                format!("cannot assign {} to '{name}' of type {}", self.tn(owner_ty), self.tn(ty))));
+        }
+        if self.suspending || slot < self.nparams {
+            return Err(Diagnostic::new(pos, "E_BORROW", format!(
+                "only a local outside a suspending function can borrow with set; write take! {source} to move the value")));
+        }
+        if self.shared_handles.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "loaning a frozen shared class handle needs typed shared-borrow provenance (not yet supported)"));
+        }
+        if self.borrowed_slots.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "reborrowing a borrowed handle requires a verified lifetime contract"));
+        }
+        if self.loans.values().any(|loan| loan.owner == owner && loan.mutable) {
+            return Err(Diagnostic::new(pos, "E_BORROW", "conflicting loans of overlapping class places"));
+        }
+        let value = self.value(place)?;
+        self.arrow_loan_unproved();
+        self.moved.remove(&slot);
+        self.fresh_class_roots.remove(&slot);
+        self.loans.insert(slot, ScopedLoan { owner, field: None, mutable: false });
+        self.borrowed_slots.insert(slot);
+        Ok(TStmt::Set(slot, value))
+    }
+
+    /// The exporters model a loan as a new binder, not as a change of one.
+    fn arrow_loan_unproved(&mut self) {
+        if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan held by a binding that is set again"); }
+        if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
+    }
+
+    fn scope_of(&self, slot: u32) -> Option<usize> {
+        self.scopes.iter().position(|s| s.iter().any(|l| l.slot == slot))
+    }
+
+    /// The current statement is in the block that declares `slot`, and no loop
+    /// repeats it while `slot` lives.
+    fn set_runs_once_here(&self, slot: u32) -> bool {
+        slot >= self.nparams
+            && self.scope_of(slot) == self.scopes.len().checked_sub(1)
+            && self.loop_floors.last().is_none_or(|floor| slot >= *floor)
     }
 
     /// Class loans are bound to lexical locals; no owner transfer or escape.
@@ -6935,9 +7300,17 @@ impl<'a> FnCx<'a> {
                                     });
                                 }
                                 if !shallow {
-                                    if let Some(tr) = self.trace.as_mut() { tr.deep_copied(owner_slot, pos); }
+                                    if let Some(tr) = self.trace.as_mut() {
+                                        // L3 copies owners only; do not report a loan as one.
+                                        if self.loans.contains_key(&owner_slot) {
+                                            tr.unavailable("deep copy through a loan not represented in L3");
+                                        } else {
+                                            tr.deep_copied(owner_slot, pos);
+                                        }
+                                    }
                                 }
-                                if self.loans.contains_key(&owner_slot)
+                                // Reading through a shared loan is fine; the copy is new.
+                                if self.loans.get(&owner_slot).is_some_and(|l| l.mutable)
                                     || self.loans.values().any(|l| l.owner == owner_slot && l.mutable)
                                 {
                                     return Err(Diagnostic::new(pos, "E_BORROW",
@@ -6960,6 +7333,12 @@ impl<'a> FnCx<'a> {
                         authenticate_flat_copy_aot(&self.g.classes, ci, pos, mode)?;
                         return Ok(TE { e: TExpr::Call(copy_idx, vec![value]), ty: Type::Class(ci) });
                     }
+                }
+                // share! gives Shared<T>, so it can never stand for the plain value
+                // (atto-spec chapter 27). Values need no operator at all.
+                if action == OwnershipOp::Share && matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str) {
+                    return Err(Diagnostic::new(pos, "E_SHARE",
+                        "share! gives Shared<T>, not a plain number, bool or string; use the value itself"));
                 }
                 if !matches!(value.ty, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)) {
                     if action == OwnershipOp::DeepCopy {
@@ -7000,12 +7379,12 @@ impl<'a> FnCx<'a> {
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
             OwnershipOp::BindingTransfer => {
-                // Phase one: checked intrinsic by-value scalars only. Do not
-                // infer owner retirement or move permission from this spelling.
+                // The statement resolved loans and moves (arrow_source), so
+                // only an expression without an owner may reach this point.
                 let value = self.value(inner)?;
-                if !matches!(value.ty, Type::Int | Type::Bool) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                        "binding transfer requires an intrinsic int/bool value in this profile"));
+                if !is_value(value.ty) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
+                        "'<-' does not support this source of type {} yet", self.tn(value.ty))));
                 }
                 Ok(value)
             }
@@ -7064,6 +7443,7 @@ impl<'a> FnCx<'a> {
             }
             self.moved.insert(slot, Some(e.pos));
         }
+        self.owned_array(&v, e.pos)?;
         Ok(v)
     }
 
@@ -7275,12 +7655,15 @@ impl<'a> FnCx<'a> {
                 }
                 Ok(projected)
             }
-            // receivers that are not names recurse; keep that path thin
-            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            // receivers that are not names recurse; keep that path thin.
+            // An extension's `self` is an ordinary scalar value.
+            ExprKind::Member(base, name) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let obj = self.value(base)?;
                 self.member_on(obj, name, e.pos)
             }
-            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef) => {
+            ExprKind::MethodCall(base, name, args) if !matches!(base.kind, ExprKind::Var(_) | ExprKind::SelfRef)
+                || self.is_extension_self(base) => {
                 let recv = self.value(base)?;
                 self.method_on(recv, name, args, e.pos)
             }
@@ -7326,6 +7709,9 @@ impl<'a> FnCx<'a> {
                             TE { e: TExpr::Neg(Box::new(v)), ty: Type::Int }
                         }
                     } else {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.overflow_sites.insert((pos.line, pos.col));
+                        }
                         TE {
                             e: TExpr::Neg(Box::new(v)),
                             ty: Type::Int,
@@ -7393,6 +7779,20 @@ impl<'a> FnCx<'a> {
     fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
         let op = &op;
         Ok({
+            // `xor` and `^^` on two bools are the eager Xor(bool,bool) builtin.
+            if matches!(op, BinOp::Xor | BinOp::BitXor) && a.ty == Type::Bool && b.ty == Type::Bool {
+                return Ok(TE { e: TExpr::Builtin(Builtin::Xor, Box::new(a), Box::new(b)), ty: Type::Bool });
+            }
+            if *op == BinOp::Xor {
+                return Err(type_err(pos, format!(
+                    "'xor' requires two bool operands, found {} and {}; use ^^ for integer XOR",
+                    self.tn(a.ty), self.tn(b.ty))));
+            }
+            if *op == BinOp::BitXor && (a.ty != Type::Int || b.ty != Type::Int) {
+                return Err(type_err(pos, format!(
+                    "'^^' requires two int or two bool operands, found {} and {}",
+                    self.tn(a.ty), self.tn(b.ty))));
+            }
             if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr) {
                 if a.ty != Type::Int || b.ty != Type::Int {
@@ -7423,10 +7823,15 @@ impl<'a> FnCx<'a> {
                 let both = a.ty == Type::Str && b.ty == Type::Str;
                 return match op {
                     // Java: '+' joins two strings; it never converts other operands
-                    BinOp::Add if both => Ok(TE {
-                        e: TExpr::Str(StrOp::Concat, Box::new(a), Some(Box::new(b))),
-                        ty: Type::Str,
-                    }),
+                    BinOp::Add if both => {
+                        if let Some(ix) = self.ix.as_mut() {
+                            ix.heap_sites.insert((pos.line, pos.col));
+                        }
+                        Ok(TE {
+                            e: TExpr::Str(StrOp::Concat, Box::new(a), Some(Box::new(b))),
+                            ty: Type::Str,
+                        })
+                    }
                     // Java String.compareTo order
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if both => Ok(TE {
                         e: TExpr::Bin(
@@ -7500,11 +7905,17 @@ impl<'a> FnCx<'a> {
                     });
                 }
             }
+            // A site says that the operation can overflow, not that it does.
+            if a.ty == Type::Int && b.ty == Type::Int && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                if let Some(ix) = self.ix.as_mut() {
+                    ix.overflow_sites.insert((pos.line, pos.col));
+                }
+            }
             let ty = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => Type::Int,
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
-                BinOp::Shl | BinOp::LShr | BinOp::AShr =>
-                    unreachable!("bitwise operations handled before numeric promotion"),
+                BinOp::Shl | BinOp::LShr | BinOp::AShr | BinOp::Xor =>
+                    unreachable!("bitwise and xor operations handled before numeric promotion"),
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Type::Bool,
                 BinOp::Eq | BinOp::Ne => {
                     if a.ty != b.ty {
@@ -7697,7 +8108,7 @@ impl<'a> FnCx<'a> {
                     if self.borrowed_slots.contains(&slot) && !self.loans.contains_key(&slot) {
                         if let Some(tr) = self.trace.as_mut() { tr.unavailable("expired class borrow"); }
                         return Err(Diagnostic::new(pos, "E_BORROW",
-                            "expired borrowed class alias cannot be used as an owner"));
+                            format!("'{name}' may borrow an object that is gone or no longer lent here; set it again first")));
                     }
                     if let Some(tr) = self.trace.as_mut() { tr.read(slot, pos); }
                     let Some(l) = self.lookup(name) else { unreachable!("local '{name}' vanished") };
@@ -7779,6 +8190,9 @@ impl<'a> FnCx<'a> {
                 checked?
             }
             ExprKind::SelfRef => {
+                if let Some(receiver) = self.lookup(crate::extension_methods::RECEIVER) {
+                    return Ok(TE { e: TExpr::Local(receiver.slot), ty: receiver.ty });
+                }
                 return Err(match self.owner {
                     Owner::Class { is_static: false, .. } | Owner::Actor { .. } => Diagnostic::new(
                         pos,
@@ -7826,24 +8240,12 @@ impl<'a> FnCx<'a> {
             },
             ExprKind::MethodCall(base, name, args) => self.method_call(base, name, args, pos)?,
             ExprKind::Array(elements) => {
-                // Diagnose direct unshadowed nominal type names using ordinary
-                // value lookup precedence. No array evaluation or allocation.
-                for element in elements {
-                    if let ExprKind::Var(name) = &element.kind {
-                        if self.lookup(name).is_none() && !self.g.names.contains_key(name)
-                            && (self.g.class(name).is_some() || self.g.enum_(name).is_some()
-                                || self.g.actor(name).is_some()) {
-                            return Err(Diagnostic::new(element.pos, "E_TYPE_NOT_VALUE",
-                                format!("the type name '{name}' is not a value")));
-                        }
-                    }
-                }
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "array literals are parsed but not yet lowered to browser Wasm"));
+                self.array_literal(elements, None, pos)?
             },
-            ExprKind::Index(..) | ExprKind::Slice { .. } =>
+            ExprKind::Index(base, index) => self.array_element(base, std::slice::from_ref(index), pos)?,
+            ExprKind::Slice { .. } =>
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "collection indexing and slicing are parsed but not yet lowered to browser Wasm")),
+                    "collection slicing is parsed but not yet lowered to browser Wasm")),
             ExprKind::Spread(..) =>
                 return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                     "spread arguments and collection spread are parsed but not yet lowered to browser Wasm")),
@@ -7878,6 +8280,7 @@ impl<'a> FnCx<'a> {
     }
 
     fn new_object(&mut self, class: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if crate::scalar_array::element(class).is_some() { return self.new_array(class, pos); }
         if let Some(me) = self.actor_name() {
             return Err(isolation(pos, me, "sibling class", class));
         }
@@ -8103,6 +8506,8 @@ impl<'a> FnCx<'a> {
             // deliberately not generic borrowing or affine ownership.
             let v = self.consume_expected(a, *want)?;
             if v.ty != *want {
+                // A call of a function value passes the value itself first.
+                let (i, callee) = if function_values::is_dispatcher(callee) { (i.saturating_sub(1), "function value") } else { (i, callee) };
                 return Err(type_err(
                     a.pos,
                     format!(
@@ -8138,6 +8543,20 @@ impl<'a> FnCx<'a> {
     }
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
+        // Decode only mail.value.<declared field>. This does not construct a
+        // class handle, authorize sibling class access or expose a raw word.
+        if let ExprKind::Member(root, projection) = &base.kind {
+            if let ExprKind::Var(n) = &root.kind {
+                if let Some(payload) = self.lookup(n).and_then(|l| l.mail) {
+                    if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                        if projection == "value" && name == field.name {
+                            return Ok(TE { e: TExpr::Local(0), ty: Type::Int });
+                        }
+                        return Err(type_err(pos, "invalid nominal mailbox field projection"));
+                    }
+                }
+            }
+        }
         if let ExprKind::Var(n) = &base.kind {
             self.reject_moved_error(n, base.pos)?;
             if let Some(slot) = self.lexical_error_slot(n) {
@@ -8160,6 +8579,8 @@ impl<'a> FnCx<'a> {
             if let Some(l) = self.lookup(n) {
                 if let Some(payload) = l.mail {
                     return match name {
+                        "value" if matches!(payload, Type::Class(_)) => Err(type_err(pos,
+                            "read the declared integer field of the mailbox payload")),
                         "value" if payload == Type::Bool => Ok(TE {
                             e: TExpr::Bin(
                                 BinOp::Ne,
@@ -8219,7 +8640,7 @@ impl<'a> FnCx<'a> {
                     let actor = &self.g.actors[a as usize];
                     let guarded = self.state_read_scope || self.state_write_scope;
                     return match actor.fields.iter().find(|f| f.name == name) {
-                        Some(_) if !guarded && (actor.sealed || actor.kind != ActorKind::Serial) =>
+                        Some(_) if !guarded =>
                             Err(sealed_actor_state(actor, name, pos)),
                         Some(f) => Ok(TE {
                             e: TExpr::GlobalGet(f.slot),
@@ -8272,6 +8693,8 @@ impl<'a> FnCx<'a> {
                 "E_PRIVATE",
                 "actor fields are private mailbox-owned state; communicate with send(...)",
             )),
+            t if self.extension(t, name).is_some() => Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                format!("'{name}' is an extension method; call it with ()"))),
             t => Err(type_err(pos, format!("{} has no member '{name}'", self.tn(t)))),
         }
     }
@@ -8363,12 +8786,14 @@ impl<'a> FnCx<'a> {
     }
 
     /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
-    /// Same proof boundary as the LLVM bundled frontend. Never substitute a
-    /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
+    /// A divisor that is proven safe uses the plain Wasm instruction. Any other
+    /// division is checked while it runs and throws DivisionByZeroError or
+    /// ArithmeticOverflowError, which are ordinary errors that guest code can
+    /// catch. The plain instruction would trap instead, so it needs the proof.
     /// A small closed, effect-free typed expression is as safe as a literal
     /// when every intermediate operation is checked. This does not fold the
-    /// executable expression or grant dynamic division.
-    fn checked_int_division(&self, a: TE, b: TE, pos: Pos) -> R<TE> {
+    /// executable expression.
+    fn checked_int_division(&self, a: TE, b: TE) -> TE {
         let safe = match proven_closed_i64(&b, &mut 64) {
             Some(0) => false,
             None => matches!(&b.e, TExpr::Local(slot) if self.positive_divisor_params.contains(slot)),
@@ -8377,18 +8802,17 @@ impl<'a> FnCx<'a> {
         };
         if !safe {
             // Both operands have already been checked for types, names and
-            // ownership. An unreachable arm cannot execute this division. Do
-            // not emit a target trap or relax the live proof boundary.
+            // ownership. An unreachable arm cannot execute this division.
             if self.dead_division_arm {
-                return Ok(TE { e: TExpr::I64(0), ty: Type::Int });
+                return TE { e: TExpr::I64(0), ty: Type::Int };
             }
-            return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                "checked integer division requires a proven nonzero divisor and no MIN/-1 overflow, or typed ordinary-error lowering"));
+            return TE { e: TExpr::Builtin(Builtin::IntDiv, Box::new(a), Box::new(b)), ty: Type::Int };
         }
-        Ok(TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int })
+        TE { e: TExpr::Bin(BinOp::Div, Box::new(a), Box::new(b)), ty: Type::Int }
     }
 
     fn method_call(&mut self, base: &Expr, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if name == crate::scalar_array::STORE { return self.array_element(base, args, pos); }
         // The sealed named integer operations are not infix operators or
         // arbitrary static dispatch. A shadowed receiver cannot grant access.
         if matches!(&base.kind, ExprKind::Var(n) if n == "Integer") && matches!(name, "rem" | "mod" | "div_trunc") {
@@ -8416,7 +8840,7 @@ impl<'a> FnCx<'a> {
                 tr.unavailable("named checked remainder requires a dedicated scalar proof rule");
             }
             if name == "div_trunc" {
-                return self.checked_int_division(left, right, pos);
+                return Ok(self.checked_int_division(left, right));
             }
             let op = if name == "rem" { Builtin::IntRem } else { Builtin::IntMod };
             return Ok(TE { e: TExpr::Builtin(op, Box::new(left), Box::new(right)), ty: Type::Int });
@@ -8665,11 +9089,13 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_SHARED_MUTATION",
                         "method dispatch through a frozen shared handle is not yet effect-proven"));
                 }
-                // Calls on a loan may only return copyable, lifetime-independent
-                // values. Owned object returns need result-lifetime provenance.
+                // A call on a loan may return copyable values, or an object that
+                // the method made itself. Any other object could be the lender's.
                 if matches!(&recv.e, TExpr::Local(slot) if self.loans.contains_key(slot)) {
                     if let Some(m) = self.g.classes[c as usize].methods.iter().find(|m| m.name == name && m.params.len() == args.len()) {
-                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt) {
+                        if matches!(m.ret, Type::Class(_) | Type::ActorRef(_) | Type::GeneratorInt)
+                            && !(m.returns_new && matches!(m.ret, Type::Class(_)))
+                        {
                             return Err(Diagnostic::new(pos, "E_BORROW",
                                 "borrowed receiver cannot return an owned handle without result provenance"));
                         }
@@ -8711,6 +9137,15 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
+                let v = if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                    // self.value above checked the explicit move, including
+                    // live loans, shared handles, loop fences and later reuse.
+                    if !matches!(args[0].kind, ExprKind::Ownership(OwnershipOp::Take, false, _)) {
+                        return Err(Diagnostic::new(args[0].pos, "E_OWNERSHIP",
+                            "nominal actor mail requires move! or take! of an owned local"));
+                    }
+                    self.field_get(v, &field.name, args[0].pos)?
+                } else { v };
                 self.imports.push(Import::ActorSend);
                 Ok(TE {
                     e: TExpr::Send {
@@ -8720,8 +9155,44 @@ impl<'a> FnCx<'a> {
                     ty: Type::Void,
                 })
             }
-            t => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            t => match self.extension(t, name) {
+                Some(target) => self.extension_call(recv, target, name, args, pos),
+                None => Err(type_err(pos, format!("{} has no method '{name}'", self.tn(t)))),
+            },
         }
+    }
+
+    fn is_extension_self(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::SelfRef)
+            && self.lookup(crate::extension_methods::RECEIVER).is_some()
+    }
+
+    /// The extension active in this file for exactly this static receiver type and name.
+    fn extension(&self, receiver: Type, name: &str) -> Option<(u32, Vec<Type>, Type)> {
+        let generated = crate::extension_methods::callable_name(receiver, name)?;
+        let scope = self.extension_scope.as_deref()?;
+        let symbol = match self.g.extension_imports.iter().find(|a| a.scope == scope && a.name == generated) {
+            Some(import) => import.symbol.clone(),
+            None if scope.is_empty() => generated,
+            None => crate::module_lower::member_name(scope, &generated),
+        };
+        let arity = *self.g.names.get(&symbol)?.first()?;
+        self.g.sigs.get(&(symbol, arity)).cloned()
+    }
+
+    /// Lower `recv.name(args)` to a direct call; `recv` is evaluated first.
+    fn extension_call(&mut self, recv: TE, (idx, params, ret): (u32, Vec<Type>, Type),
+        name: &str, args: &[Expr], pos: Pos) -> R<TE> {
+        if matches!(self.owner, Owner::FieldInit { .. }) {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "calls in a field initializer"));
+        }
+        if let Some(me) = self.actor_name() {
+            return Err(isolation(pos, me, "file/module callable", name));
+        }
+        self.arity(name, params.len() - 1, args.len(), pos)?;
+        let mut targs = vec![recv];
+        targs.extend(self.args(name, args, &params[1..])?);
+        Ok(TE { e: TExpr::Call(idx, targs), ty: ret })
     }
 
     fn instance_call(&mut self, recv: TE, c: u32, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
@@ -8772,10 +9243,21 @@ impl<'a> FnCx<'a> {
                 "cannot move a method receiver while evaluating its arguments"));
         }
         if m.mutable_receiver {
-            if live_receiver.is_some_and(|slot| self.loans.contains_key(&slot)
-                || self.loans.values().any(|loan| loan.owner == slot)) {
-                return Err(Diagnostic::new(pos, "E_BORROW",
-                    "mutable class method conflicts with an active receiver loan"));
+            if live_receiver.is_some_and(|slot| self.read_only_params.contains(&slot)) {
+                return Err(receives::read_only_param(pos));
+            }
+            let is_array = scalar_arrays::is_array(self.g, Type::Class(c)).is_some();
+            // A mutable loan of the whole object is exclusive while it lives.
+            let loan = live_receiver.and_then(|slot| self.loans.get(&slot));
+            let lent_to_write = loan.is_some_and(|loan| loan.mutable && loan.field.is_none());
+            if lent_to_write {
+                if let Some(tr) = self.trace.as_mut() { tr.unavailable("a method that changes a lent object"); }
+            }
+            if (loan.is_some() && !lent_to_write) || live_receiver.is_some_and(|slot|
+                self.loans.values().any(|loan| loan.owner == slot)) {
+                return Err(Diagnostic::new(pos, "E_BORROW", if is_array {
+                    "cannot change this array while it is lent, for example to a loop over it"
+                } else { "mutable class method conflicts with an active receiver loan" }));
             }
             // Inside a method that changes the object, `self` is already the
             // exclusive owner its caller proved.
@@ -8786,9 +9268,10 @@ impl<'a> FnCx<'a> {
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });
-            if !exclusive {
-                return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                    "mutable class method requires a fresh mutable owner without an active loan"));
+            if !exclusive && !lent_to_write {
+                return Err(Diagnostic::new(pos, "E_OWNERSHIP", if is_array {
+                    "cannot change this array through this name; declare the array with let or val"
+                } else { "mutable class method requires a fresh mutable owner without an active loan" }));
             }
         }
         Ok(TE {
@@ -8827,11 +9310,33 @@ impl<'a> FnCx<'a> {
         Ok(Item::Typed(ty))
     }
 
+    /// `CELL(i, shift, mul, mask, add [, value])` inside a generated accessor.
+    fn layout_cell(&mut self, args: &[Expr], pos: Pos) -> R<TE> {
+        let denied = || Diagnostic::new(pos, "E_INTERNAL", "malformed layout array accessor");
+        let Owner::Class { c, ctor: false, is_static: false } = self.owner else { return Err(denied()) };
+        if !self.g.classes[c as usize].name.starts_with(crate::layout_array_lower::CLASS_PREFIX) || args.len() < 5 {
+            return Err(denied());
+        }
+        let TExpr::Local(index) = self.expr(&args[0])?.e else { return Err(denied()) };
+        let mut part = [0u32; 4];
+        for (slot, arg) in part.iter_mut().zip(&args[1..5]) {
+            let TExpr::I64(n) = self.expr(arg)?.e else { return Err(denied()) };
+            *slot = u32::try_from(n).map_err(|_| denied())?;
+        }
+        let map = crate::layout_array_lower::CellMap { shift: part[0], mul: part[1], mask: part[2], add: part[3] };
+        let store = match args.get(5) { Some(v) => Some(Box::new(self.expr(v)?)), None => None };
+        if store.as_ref().is_some_and(|v| v.ty != Type::Int) { return Err(denied()); }
+        let ty = if store.is_some() { Type::Void } else { Type::Int };
+        Ok(TE { e: TExpr::LayoutCell {
+            obj: Box::new(TE { e: TExpr::Local(0), ty: Type::Class(c) }), index, map, store }, ty })
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], pos: Pos) -> R<TE> {
         if crate::bounded_sequence_guest::is_marker(name) {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "expected a bounded local collection with valid static keys and persistent operations"));
         }
+        if name == crate::layout_array_lower::CELL { return self.layout_cell(args, pos); }
         self.reject_moved_error(name, pos)?;
         if self.lexical_error_slot(name).is_some() {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "lexical Error is not callable"));
@@ -9238,6 +9743,9 @@ impl<'a> FnCx<'a> {
 
     /// `Name{a=1, b=true}`: the Java reference's object rendering.
     fn print_object(&mut self, v: TE, c: u32, newline: bool, pos: Pos) -> R<TE> {
+        if scalar_arrays::is_array(self.g, v.ty).is_some() {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED", "printing a whole array is not supported yet; print its elements in a loop"));
+        }
         let class = &self.g.classes[c as usize];
         // Internal scalar products retain real guest-heap field storage but
         // display their documented positional notation, not the compiler's
@@ -9375,6 +9883,25 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 }
 
 /// Identity-free admitted scalars: value copies, never ownership roots.
+/// Strings and scalars are values: naming one never lends or moves it.
+fn is_value(t: Type) -> bool {
+    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))
+}
+
+fn arrow_field_loan(pos: Pos) -> Diagnostic {
+    Diagnostic::new(pos, "E_BORROW", "'<-' can borrow only an object that a local names, not one in a field yet")
+}
+
+/// The right side of a local's `<-`.
+enum ArrowSource<'e> {
+    /// A named object: a read-only loan.
+    Loan(&'e Expr),
+    /// A value, a new object or an explicit `take!`/`copy!`: the same as `=`.
+    Owned(&'e Expr),
+    /// Anything else: only a value result is admitted.
+    Checked,
+}
+
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
         | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
@@ -9482,6 +10009,7 @@ impl FnCx<'_> {
                 if let Some(info) = self.g.classes.get(ci as usize) {
                     if info.new_idx == *target {
                         if let Some(ix) = self.ix.as_mut() {
+                            ix.heap_sites.insert((e.pos.line, e.pos.col));
                             if ix.checked_new_sites.len() < 4096 && class.len() <= 1024 {
                                 ix.checked_new_sites.push(crate::index_export::CheckedNewSite {
                                     class: class.clone(), pos: e.pos, direct_return: false,
@@ -9494,6 +10022,13 @@ impl FnCx<'_> {
                 }
             }
             if let Some(callee) = self.ix_callee(e, te) {
+                // An extension's receiver is its callee's first formal.
+                let receiver = match (&e.kind, &te.e) {
+                    (ExprKind::MethodCall(base, name, _), TExpr::Call(idx, targs)) if targs.first()
+                        .and_then(|recv| self.extension(recv.ty, name))
+                        .is_some_and(|target| target.0 == *idx) => Some(&**base),
+                    _ => None,
+                };
                 let args: &[Expr] = match &e.kind {
                     ExprKind::Call(_, a) | ExprKind::New(_, a) | ExprKind::MethodCall(_, _, a) => a,
                     _ => &[],
@@ -9501,7 +10036,7 @@ impl FnCx<'_> {
                 let mut reads = Vec::new();
                 let mut direct = Vec::new();
                 let mut gaps = Vec::new();
-                for a in args {
+                for a in receiver.into_iter().chain(args) {
                     let (s, g) = self.ix_slots(a);
                     reads.push(s);
                     gaps.extend(g);

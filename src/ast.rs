@@ -105,6 +105,11 @@ pub struct Program {
     pub type_names: Vec<(String, Pos)>,
     /// Interned Array specializations shared by all ordinary declarations.
     pub array_types: Vec<ArrayType>,
+    /// The `crate::scalar_array` types that the source names, as bits.
+    pub scalar_arrays: u8,
+    pub has_array_literal: bool,
+    /// `import extension` bindings resolved by the file linker.
+    pub(crate) extension_imports: Vec<crate::extension_methods::Activation>,
     /// Real nominal declarations retained by the regular production AST
     /// instead of being silently reinterpreted as scalar classes.
     pub newtypes: Vec<NewtypeDecl>,
@@ -339,8 +344,6 @@ pub struct ActorDecl {
     pub receives: Option<Type>,
     pub sends: Option<ActorSendEffect>,
     pub fields: Vec<Field>,
-    /// The fields come from `state { ... }` and are reached only through handle_state.
-    pub sealed: bool,
     pub receive: Option<Receive>,
     pub methods: Vec<Method>,
 }
@@ -447,6 +450,8 @@ pub enum Stmt {
         target: Expr,
         field: String,
         value: Expr,
+        /// Written `set target.field <- value`, where `=` may mean something else.
+        arrow: bool,
         pos: Pos,
     },
     Expr(Expr),
@@ -595,6 +600,9 @@ pub enum BinOp {
     And,
     /// `|` inside an if/while condition: eager, left-to-right OR
     Or,
+    /// `xor`: eager Boolean exclusive or, bool operands only. `^^` parses as
+    /// `BitXor` and the checker selects its meaning from the operand types.
+    Xor,
 }
 
 impl BinOp {
@@ -606,7 +614,8 @@ impl BinOp {
             BinOp::Div => "/",
             BinOp::BitAnd => "&",
             BinOp::BitOr => "|",
-            BinOp::BitXor => "^",
+            BinOp::BitXor => "^^",
+            BinOp::Xor => "xor",
             BinOp::Shl => "<<<",
             BinOp::LShr => ">>>",
             BinOp::AShr => "ashr",

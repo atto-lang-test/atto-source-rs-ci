@@ -59,6 +59,25 @@ const programs = [
       5n, 0n, 0n, 0n, 50n, 0n, 0n, 0n, 500n, 0n, 0n, 0n,
     ],
   },
+  // The same loop over ordinary locals; the last aosoa(2) block has empty lanes.
+  {
+    name: 'loop-aos',
+    filename: 'layout-array-memory-aos.atto',
+    expectedReturn: 113n,
+    expectedWords: [111n, 201n, 112n, 202n, 113n, 203n],
+  },
+  {
+    name: 'loop-soa',
+    filename: 'layout-array-memory-soa.atto',
+    expectedReturn: 113n,
+    expectedWords: [111n, 112n, 113n, 201n, 202n, 203n],
+  },
+  {
+    name: 'loop-aosoa',
+    filename: 'layout-array-memory-aosoa.atto',
+    expectedReturn: 113n,
+    expectedWords: [111n, 112n, 201n, 202n, 113n, 0n, 203n, 0n],
+  },
 ];
 
 const run = (input, output) => spawnSync(attoc, [input, '-o', output], {

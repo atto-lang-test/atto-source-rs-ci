@@ -783,10 +783,10 @@ fn ready_default_select_discard_preserves_checked_trap() {
     let reference="pub susp fnc main(): int { Integer.div_trunc(1, 0); return 42; }";
     // A static rejection of the invalid scalar is also acceptable, but a
     // successful compilation may never erase the observable trap.
-    match compile(reference) {
-        Err(_) => assert!(compile(source).is_err()),
-        Ok(_) => {
-            let wasm=compile(source).expect("same checked operation");
+    assert!(compile(reference).is_ok());
+    match compile(source) {
+        Err(e) => assert_eq!(e.code,"E_UNSUPPORTED","{e}"),
+        Ok(wasm) => {
             let mut child=Command::new("node").args(["-e",DRIVER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(&wasm).unwrap();
             let output=child.wait_with_output().unwrap();
@@ -863,4 +863,30 @@ fn ready_select_nested_effect_cannot_disappear_into_closed_literal() {
     }
     let control="pub susp fnc main(): int { await select<void> { default: -> { stdio.println(\"await select task\"); } }; return 42; }";
     assert_eq!(run(control),r#"{"value":"42","stdout":"await select task\n","now":0}"#);
+}
+#[test]
+fn plain_scalar_task_loop_cooperates_on_existing_fuel_boundaries() {
+    let src = "pub susp fnc main(): int { let n=0; while n < 10000 do n=n+1; done return n; }";
+    let (wasm, bounds) = atto_compiler::compile_with_task_turn_bound(src)
+        .expect("bounded scalar loop");
+    assert_eq!(wasm, compile(src).unwrap());
+    assert_eq!(bounds.len(), 1);
+    let driver = r#"
+const assert = require('node:assert/strict');
+const moduleBytes = require('node:fs').readFileSync(0);
+const mod = new WebAssembly.Module(moduleBytes);
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const x = new WebAssembly.Instance(mod, {}).exports;
+const h = x.atto_task_main();
+assert.deepEqual(Array.from({length:3}, () => x.atto_task_resume(h, 0n)), [6,6,0]);
+assert.equal(x.atto_task_result(h), 10000n);
+assert.equal(x.panic_code.value, 0);
+x.atto_task_close(h);
+"#;
+    let mut child = Command::new("node").args(["-e", driver])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("Node required for real loop cooperation test");
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "loop cooperation guest: {}", String::from_utf8_lossy(&output.stderr));
 }

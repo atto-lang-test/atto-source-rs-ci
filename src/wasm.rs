@@ -55,12 +55,16 @@ pub const PANIC_REFINEMENT: i32 = 7;
 pub const PANIC_SHIFT_DISTANCE: i32 = 8;
 /// Terminal ADT expectation failure; distinct from refinement and shift panics.
 pub const PANIC_EXPECT: i32 = 9;
+/// An array index outside the array: a contained trap, not a throw.
+pub const PANIC_INDEX: i32 = crate::sequence_index_guest::INDEX_PANIC;
 /// Live recursive guest frames per receive invocation (or `main`). Same
 /// default quota as the Java backend, so a program overflows at the same
 /// source depth in every browser instead of at each engine's native limit.
 pub const MAX_CALL_DEPTH: i32 = 1024;
 /// Fixed memory size, in 64 KiB pages, of a module that allocates objects.
 pub const HEAP_PAGES: u32 = 16;
+/// The next free byte, in a module that allocates.
+const HEAP_GLOBAL: u32 = 1;
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -152,6 +156,7 @@ struct Layout {
     class_getters: Vec<Option<(Type, Type, u32)>>,
     helpers: u32,
     named_remainder: Option<u32>,
+    named_division: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
     // Appended on demand after every existing source/runtime/coverage function.
@@ -302,6 +307,12 @@ impl Emit<'_> {
     fn set(&mut self, slot: u32) {
         self.op(0x21);
         uleb(&mut self.code, slot as u64);
+    }
+    /// A field of the array in local `array`, as an i32.
+    fn array_field(&mut self, array: u32, offset: u32) {
+        self.get(array);
+        field_op(&mut self.code, Type::Int, offset, false);
+        self.op(0xA7); // i32.wrap_i64
     }
     fn global_get(&mut self, slot: u32) {
         self.op(0x23);
@@ -911,7 +922,7 @@ impl Emit<'_> {
                 BinOp::Gt => 0x64,
                 BinOp::Le => 0x65,
                 BinOp::Ge => 0x66,
-                BinOp::And | BinOp::Or |
+                BinOp::And | BinOp::Or | BinOp::Xor |
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr =>
                     unreachable!("bitwise operations require int"),
@@ -930,6 +941,7 @@ impl Emit<'_> {
             BinOp::LShr => self.checked_shift_opcode(0x88),
             BinOp::And => self.op(0x71), // i32.and
             BinOp::Or => self.op(0x72),  // i32.or
+            BinOp::Xor => self.op(0x73), // i32.xor
             BinOp::Lt => self.op(0x53),
             BinOp::Le => self.op(0x57),
             BinOp::Gt => self.op(0x55),
@@ -1120,6 +1132,10 @@ impl Emit<'_> {
                         let h = self.l.named_remainder.expect("named remainder helper planned");
                         self.call(self.l.helper(h + u32::from(*b == Builtin::IntMod)));
                     }
+                    Builtin::IntDiv => {
+                        let h = self.l.named_division.expect("named division helper planned");
+                        self.call(self.l.helper(h));
+                    }
                 }
             }
             TExpr::Print { value, newline } => {
@@ -1265,6 +1281,93 @@ impl Emit<'_> {
                 assert!(matches!(v.ty, Type::Int | Type::Float));
                 self.expr(array);
                 field_op(&mut self.code, v.ty, *offset, false);
+            }
+            TExpr::LayoutCell { obj, index, map, store } => {
+                // Address = obj + 8 * cell; the accessor checked the index, so
+                // every step fits in 32 bits. `add` becomes the static offset.
+                self.expr(obj);
+                self.get(*index);
+                self.op(0xA7); // i32.wrap_i64
+                if map.shift > 0 {
+                    self.i32c(map.shift as i32);
+                    self.op(0x76); // i32.shr_u
+                }
+                self.i32c((map.mul * 8) as i32);
+                self.op(0x6C); // i32.mul
+                self.op(0x6A); // i32.add
+                if map.mask > 0 {
+                    self.get(*index);
+                    self.op(0xA7);
+                    self.i32c(map.mask as i32);
+                    self.op(0x71); // i32.and
+                    self.i32c(3);
+                    self.op(0x74); // i32.shl
+                    self.op(0x6A);
+                }
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, Type::Int, map.add * 8, store.is_some());
+            }
+            TExpr::ArrayCell { array, index, store } => {
+                use crate::scalar_array::{DATA, SIZE};
+                self.get(*index);
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, SIZE, false);
+                self.op(0x5A); // i64.ge_u, so a negative index fails too
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_INDEX);
+                self.close();
+                // data + 8 * index. Both fit in 32 bits after the check.
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, DATA, false);
+                self.get(*index);
+                self.i64c(3);
+                self.op(0x86); // i64.shl
+                self.op(0x7C); // i64.add
+                self.op(0xA7); // i32.wrap_i64
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, store.as_ref().map_or(v.ty, |v| v.ty), 0, store.is_some());
+            }
+            TExpr::ArrayStorage { from, cells, tmp, grow } => {
+                use crate::scalar_array::{CAPACITY, DATA, SIZE};
+                if *grow {
+                    // data + 8 * capacity == heap pointer: take only the rest.
+                    self.array_field(*from, DATA);
+                    self.array_field(*from, CAPACITY);
+                    self.i32c(3);
+                    self.op(0x74);
+                    self.op(0x6A);
+                    self.global_get(HEAP_GLOBAL);
+                    self.op(0x46); // i32.eq
+                    self.open(0x04, I64, Frame::Other);
+                    self.expr(cells);
+                    self.op(0xA7);
+                    self.array_field(*from, CAPACITY);
+                    self.op(0x6B); // i32.sub
+                    self.i32c(3);
+                    self.op(0x74);
+                    self.call(self.l.helper(H_ALLOC));
+                    self.op(0x1A); // drop
+                    self.get(*from);
+                    field_op(&mut self.code, Type::Int, DATA, false);
+                    self.op(0x05); // else
+                }
+                // At most twice the cells that already fit in this memory, or
+                // the length of a literal, so the byte count cannot wrap.
+                self.expr(cells);
+                self.op(0xA7);
+                self.i32c(3);
+                self.op(0x74); // i32.shl
+                self.call(self.l.helper(H_ALLOC));
+                self.set(*tmp);
+                self.get(*tmp);
+                self.array_field(*from, DATA);
+                self.array_field(*from, SIZE);
+                self.i32c(3);
+                self.op(0x74);
+                self.code.extend_from_slice(&[0xFC, 0x0A, 0x00, 0x00]); // memory.copy
+                self.get(*tmp);
+                self.op(0xAD); // i64.extend_i32_u
+                if *grow { self.close(); }
             }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);
@@ -2020,7 +2123,7 @@ fn coverage_hit(code: &mut Vec<u8>, slot: u32) {
     code.push(0x0b);
 }
 
-fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
+fn checked_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // Test zero before the signed MIN/-1 overflow case, then perform actual div_s.
     let mut c = vec![0x20, 1, 0x50, 0x04, 0x40];
     arith_fault(&mut c, PANIC_DIV_ZERO);
@@ -2080,6 +2183,7 @@ pub(crate) fn emit_host_backed_task(p:&TProgram)->Vec<u8>{
 /// Opt-in emission profile; the default is the ordinary browser artifact.
 #[derive(Default)]
 struct EmitProfile {
+    startup: Option<(crate::actor_init::Plan,u32)>,
     quantity_division: bool,
     function_coverage: bool,
     sequence_runner: Option<u32>,
@@ -2090,23 +2194,12 @@ struct EmitProfile {
     private_scalar_memory: bool,
 }
 
-fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
-    let EmitProfile { quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
-    // Private panic tag after throw (0) and raise (1); see `panic`.
-    let panic_tag = has_panic_cleanup(p).then(|| 1 + u32::from(p.raise_tag));
-    let _panic_scope = PanicTagScope::enter(panic_tag);
-    let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
-    // Pilot admission excludes all other optional globals except panic and
-    // recursion depth; counters precede the latter.
-    let coverage_base = 1u32;
-    let heap_global = 1;
-    let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
-    let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
-    // Preserve the exact old helper/function indices when neither operation is used.
-    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
+/// Whether the program uses any of `kinds` and so needs their helpers.
+fn uses_builtin(p: &TProgram, kinds: &[Builtin]) -> bool {
+    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(kind, _, _) if kinds.contains(kind));
     let in_expr = |e: &TE| crate::check::any_in(e, &named);
     let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
-    let uses_named = p.funcs.iter().any(|f| in_stmts(&f.body))
+    p.funcs.iter().any(|f| in_stmts(&f.body))
         || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
         || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
             TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
@@ -2119,9 +2212,33 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
             crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
             crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
-        }));
+        }))
+}
+
+pub(crate) fn emit_actor_startup(p:&TProgram,plan:crate::actor_init::Plan,start:u32)->Vec<u8>{
+    emit_inner(p,EmitProfile {startup:Some((plan,start)),..Default::default()})
+}
+
+fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
+    let mut init_params=vec![I32];
+    if let Some((plan,_))=&profile.startup {init_params.resize(1+plan.slots,I64);}
+    let EmitProfile { startup, quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
+    // Private panic tag after throw (0) and raise (1); see `panic`.
+    let panic_tag = has_panic_cleanup(p).then(|| 1 + u32::from(p.raise_tag));
+    let _panic_scope = PanicTagScope::enter(panic_tag);
+    let coverage_count = if function_coverage { p.funcs.len() as u32 } else { 0 };
+    // Pilot admission excludes all other optional globals except panic and
+    // recursion depth; counters precede the latter.
+    let coverage_base = 1u32;
+    let heap_global = HEAP_GLOBAL;
+    let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
+    let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
+    // Preserve the exact old helper/function indices when neither operation is used.
+    let uses_named = uses_builtin(p, &[Builtin::IntRem, Builtin::IntMod]);
+    let uses_division = uses_builtin(p, &[Builtin::IntDiv]);
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
-    let after_named = after_quantity + 2 * u32::from(uses_named);
+    let after_remainder = after_quantity + 2 * u32::from(uses_named);
+    let after_named = after_remainder + u32::from(uses_division);
     let arith = p.arith_errors.map(|errors|
         ArithFault { errors, func: p.imports.len() as u32 + after_named });
     let _arith_scope = ArithFaultScope::enter(arith);
@@ -2136,6 +2253,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         },
         helpers: helper_count,
         named_remainder: uses_named.then_some(after_quantity),
+        named_division: uses_division.then_some(after_remainder),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
         // Same order as the function name section: imports, helpers, source
@@ -2179,7 +2297,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::PrintStr => Sig(vec![I32, I32], vec![]),
             Import::PrintNewline => Sig(vec![], vec![]),
             Import::PrintF64 => Sig(vec![F64], vec![]),
-            Import::ActorSpawn => Sig(vec![I32], vec![I32]),
+            Import::ActorSpawn => Sig(init_params.clone(), vec![I32]),
             Import::ActorSend => Sig(vec![I32, I64], vec![]),
             Import::StateRegister => Sig(vec![I32], vec![]),
             Import::StateEnter => Sig(vec![I32, I32], vec![I64]),
@@ -2188,7 +2306,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             Import::TraceSpanEnd => Sig(vec![I64], vec![]),
         };
         name(&mut import_sec, "atto");
-        name(&mut import_sec, imp.name());
+        name(&mut import_sec, if startup.is_some() && matches!(imp,Import::ActorSpawn) {"actor_spawn_init"} else {imp.name()});
         import_sec.push(0x00);
         uleb(&mut import_sec, types.idx(sig) as u64);
     }
@@ -2210,8 +2328,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         let alloc = p.heap.then(|| layout.helper(H_ALLOC));
         helpers.extend(string_helpers(layout.str_helper(S_BYTES_EQ), alloc));
     }
-    if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
+    if quantity_division { helpers.push(checked_div_body()); helpers.push(refinement_check_body()); }
     if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
+    if uses_division { helpers.push(checked_div_body()); }
     if arith_records { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
     debug_assert_eq!(helpers.len() as u32, helper_count);
     for (sig, locals, code) in helpers {
@@ -2290,7 +2409,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             landings: Vec::new(),
         };
         if function_coverage { coverage_hit(&mut e.code, coverage_base + i as u32); }
-        if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
+        if let Some(order)=startup.as_ref().and_then(|(plan,_)|plan.site(&f.name)) {
+            e.i32c(0);
+            for slot in 0..order.len() {
+                e.get(order.iter().position(|k|*k==slot).unwrap() as u32);
+            }
+            e.call(layout.import(Import::ActorSpawn));
+            e.op(0x0f);
+        } else if let Some(gen_id) = p.generators.iter().position(|g| g.function == i as u32) {
             // Creator is lazy: allocate a 56-byte checked continuation frame
             // and return its generation-fenced handle. No body runs here.
             e.i32c(gen_id as i32);
@@ -2345,7 +2471,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let actor_init_idx = layout.func(p.funcs.len() as u32
         + if p.generators.is_empty() { 0 } else { 4 });
     if has_actors {
-        func_types.push(types.idx(Sig(vec![I32], vec![])));
+        func_types.push(types.idx(Sig(init_params.clone(), vec![])));
         let mut e = Emit {
             l: &layout,
             code: vec![0],
@@ -2353,7 +2479,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             void_main: false,
             active_iterators: Vec::new(),
             state_ticket_slot: None,
-            shift_slot: 1, // actor_init has one i32 parameter and no user locals
+            shift_slot: init_params.len() as u32,
             shift_used: false,
             state_write_depth: 0,
             uw: None,
@@ -2367,7 +2493,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             e.op(0x46);
             e.open(0x04, 0x40, Frame::Other);
             for (g, init) in &a.inits {
-                e.stmt(&TStmt::GlobalSet(*g, init.clone()));
+                if let Some((plan,start))=&startup {
+                    for i in 1..=plan.slots { e.get(i as u32); }
+                    e.call(layout.func(*start));
+                    e.global_set(layout.state_base+g);
+                } else {
+                    e.stmt(&TStmt::GlobalSet(*g, init.clone()));
+                }
             }
             e.op(0x0F);
             e.close();
@@ -2734,6 +2866,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Every helper needs a name here, or all later names shift.
     if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
     if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
+    if uses_division { helper_names.push("atto.int_div"); }
     if arith_records { helper_names.push("atto.arith_error"); }
     debug_assert_eq!(helper_names.len() as u32, helper_count);
     let mut all: Vec<String> = p
@@ -3051,8 +3184,8 @@ mod class_getter_current_main_tests {
     }
     #[test]
     fn legacy_consumption_is_not_relaxed_by_physical_elision() {
-        let s = "define class Parcel as pub let int value = 42; end\nfnc get(Parcel p): int { return p.value; }\npub fnc main(): int { let p = new Parcel(); return get(p) + p.value; }";
-        assert!(crate::compile(s).is_err());
+        let s = "define class Parcel as pub let int value = 42; end\nfnc get(rebind Parcel p): int { return p.value; }\npub fnc main(): int { let p = new Parcel(); return get(take! p) + p.value; }";
+        assert_eq!(crate::compile(s).unwrap_err().code, "E_MOVED");
     }
 }
 

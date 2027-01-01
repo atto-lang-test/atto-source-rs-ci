@@ -62,6 +62,14 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                     calls.push(*idx as usize);
                     work.extend(args.iter().map(Work::Expr));
                 }
+                TExpr::LayoutCell { obj, store, .. } => {
+                    work.push(Work::Expr(obj));
+                    if let Some(v) = store { work.push(Work::Expr(v)); }
+                }
+                TExpr::ArrayCell { store, .. } => {
+                    if let Some(v) = store { work.push(Work::Expr(v)); }
+                }
+                TExpr::ArrayStorage { cells: v, .. } |
                 TExpr::ErrorNew { message: v, .. } |
                 TExpr::RefinementCheck(v, ..) |
                 TExpr::IntToFloat(v) | TExpr::FNeg(v) | TExpr::Neg(v) |

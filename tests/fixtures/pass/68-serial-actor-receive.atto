@@ -5,8 +5,8 @@
 define serial actor Counter as
     let int count = 0;
     receive(ActorMail<int> msg): void {
-        self.count = self.count + msg.value;
-        stdio.println(self.count);
+        self.handle_state(critical-write |s| -> { s.count = s.count + msg.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.count));
         return;
     }
 end

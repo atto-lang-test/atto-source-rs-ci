@@ -55,14 +55,18 @@ fn expect_word(tokens: &[Token], i: &mut usize, word_name: &str, pos: Pos) -> R<
 }
 
 fn source_path(logical: &Path, selector: &str, pos: Pos) -> R<PathBuf> {
-    if logical.is_absolute() || !(selector.starts_with("./") || selector.starts_with("../"))
+    if logical.is_absolute() || !crate::project_root_import::is_file(selector)
         || selector.contains('\\') || selector.contains('\0') {
         return Err(fail(pos, "E_IMPORT_PATH",
-            "constant file import needs a project-relative ./ or ../ .atto path"));
+            "a constant import starts with ./, ../ or + (the package root)"));
     }
+    let (folder, selector) = match crate::project_root_import::below_root(selector, pos)? {
+        Some(path) => (Path::new(""), path),
+        None => (logical.parent().unwrap_or_else(|| Path::new("")), selector),
+    };
     let mut normalized = PathBuf::new();
-    for c in logical.parent().unwrap_or_else(|| Path::new("")).components()
-        .chain(Path::new(selector).components()) {
+    let selector = crate::project_root_import::with_extension(selector);
+    for c in folder.components().chain(Path::new(&*selector).components()) {
         match c {
             Component::CurDir => {},
             Component::Normal(name) => normalized.push(name),
@@ -502,7 +506,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                 return Err(fail(pos, "E_SOURCE_LIMIT", "too many imported files"));
             }
             let text = load(&path).map_err(|err| fail(pos, "E_IMPORT",
-                format!("cannot load source file: {:?}", err.kind())))?;
+                format!("cannot load source file: {}", crate::import_link::load_reason(&err))))?;
             loaded.insert(path.clone(), file_constants(&text, &path)?);
             providers.insert(path.clone(), text);
         }

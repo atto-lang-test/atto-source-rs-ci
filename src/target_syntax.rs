@@ -243,8 +243,17 @@ impl Cursor<'_> {
                 return Err(self.err("E_SOURCE_LIMIT", "too many parameters"));
             }
             let pos = self.pos();
-            let type_name = self.type_name()?;
-            let name = self.ident()?;
+            // `a: int` and `int a` mean the same, and one list may mix them.
+            let name_first = matches!(self.tok(), Tok::Ident(_))
+                && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Colon));
+            let (name, type_name) = if name_first {
+                let name = self.ident()?;
+                self.expect(&Tok::Colon, "expected ':' after parameter name")?;
+                (name, self.type_name()?)
+            } else {
+                let type_name = self.type_name()?;
+                (self.ident()?, type_name)
+            };
             if params.iter().any(|p: &ReceiverParam| p.name == name) {
                 return Err(Diagnostic::new(pos, "E_DUPLICATE",
                     format!("duplicate method parameter '{name}'")));
@@ -772,9 +781,8 @@ fn parse_target_declarations_normalized(toks: &[Token], v2: bool, version: Langu
                                 matches!(chars.next(), Some(ch) if ch.is_alphabetic() || ch == '_')
                                     && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
                             });
-                        if !package && !path.starts_with("./") && !path.starts_with("../")
-                            && !dotted_namespace {
-                            return Err(c.err("E_SYNTAX", "file imports require ./ or ../; bare packages require a dotted namespace or pkg"));
+                        if !package && !crate::project_root_import::is_file(&path) && !dotted_namespace {
+                            return Err(c.err("E_SYNTAX", "file imports start with ./, ../ or +; bare packages require a dotted namespace or pkg"));
                         }
                         c.next();
                     }

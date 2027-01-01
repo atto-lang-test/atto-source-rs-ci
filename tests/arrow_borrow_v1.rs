@@ -829,4 +829,56 @@ fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
   let a = new Parcel(); let b = new Parcel(); set a <- b; drop! a; return b.value;
 }"#),
+    ("arr-let", Runs(42), r#"pub fnc main(): int {
+  let b = [40, 2]; let a <- b; return a[0] + b[1];
+}"#),
+    ("arr-set", Runs(42), r#"pub fnc main(): int {
+  let a = [1]; let b = [40, 2]; set a <- b; return a[0] + b[1];
+}"#),
+    ("arr-literal", Runs(42), r#"pub fnc main(): int {
+  let a <- [40]; a.add(2); set a <- [41, 1]; return a[0] + a[1];
+}"#),
+    ("arr-take", Runs(42), r#"pub fnc main(): int {
+  let a = [1]; let b = [40]; set a <- take! b; a.add(2); return a[0] + a[1];
+}"#),
+    ("arr-take-read", Rejected("E_MOVED"), r#"pub fnc main(): int {
+  let a = [1]; let b = [40]; set a <- take! b; return b[0];
+}"#),
+    ("arr-write-lender", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [40]; let a <- b; b[0] = 1; return a[0];
+}"#),
+    ("arr-add-lender", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [40]; let a <- b; b.add(1); return a[0];
+}"#),
+    ("arr-write-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [40]; let a <- b; a[0] = 1; return b[0];
+}"#),
+    ("arr-add-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [40]; let a <- b; a.add(1); return b[0];
+}"#),
+    ("arr-set-write-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let a = [1]; let b = [40]; set a <- b; a[0] = 1; return b[0];
+}"#),
+    ("arr-set-add-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let a = [1]; let b = [40]; set a <- b; a.add(1); return b[0];
+}"#),
+    ("arr-loop-borrower", Runs(42), r#"pub fnc main(): int {
+  let b = [40, 2]; let a <- b; let n = 0; for x in a { set n <- n + x; } return n;
+}"#),
+    ("arr-own-after-loan", Runs(42), r#"pub fnc main(): int {
+  let a = [1]; let b = [40]; set a <- b; set a <- [2]; a.add(1); b.add(39); return a[0] + b[0];
+}"#),
+    ("arr-take-borrower", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [40]; let a <- b; let c <- take! a; return c[0];
+}"#),
+    ("arr-return-loan", Rejected("E_BORROW"), r#"fnc f(): Array<int> { let b = [1]; let a <- b; return a; }
+pub fnc main(): int {
+  return f()[0];
+}"#),
+    ("arr-in-array-loop", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let a = [1]; let b = [1, 2]; for x in b { set a <- b; } return a[0];
+}"#),
+    ("arr-change-in-own-loop", Rejected("E_BORROW"), r#"pub fnc main(): int {
+  let b = [1, 2]; let a <- b; for x in a { b.add(x); } return b[0];
+}"#),
 ];

@@ -11,10 +11,9 @@ fn contains_call(e: &Expr) -> bool {
         Expr::Call { .. } => true,
         Expr::Integer(_) | Expr::Bool(_) | Expr::Name(_) => false,
         Expr::Negate(v) => contains_call(v),
-        Expr::Add(a, b)
-        | Expr::Subtract(a, b)
-        | Expr::Multiply(a, b)
-        | Expr::Equals(a, b) => contains_call(a) || contains_call(b),
+        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) | Expr::Equals(a, b) => {
+            contains_call(a) || contains_call(b)
+        }
         Expr::Conditional {
             condition,
             when_true,
@@ -37,10 +36,7 @@ fn rewrite(e: &mut Expr, targets: &HashMap<String, String>, count: &mut usize) {
             }
         }
         Expr::Negate(v) => rewrite(v, targets, count),
-        Expr::Add(a, b)
-        | Expr::Subtract(a, b)
-        | Expr::Multiply(a, b)
-        | Expr::Equals(a, b) => {
+        Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) | Expr::Equals(a, b) => {
             rewrite(a, targets, count);
             rewrite(b, targets, count);
         }
@@ -68,16 +64,28 @@ fn resolve_targets(
         let mut path = Vec::new();
         let mut seen = HashSet::new();
         let terminal = loop {
-            if let Some(known) = memo.get(&current) { break known.clone(); }
-            if leaves.contains_key(current.as_str()) { break Some(current); }
-            let Some(next) = direct.get(&current) else { break None };
-            if !seen.insert(current.clone()) { break None; }
+            if let Some(known) = memo.get(&current) {
+                break known.clone();
+            }
+            if leaves.contains_key(current.as_str()) {
+                break Some(current);
+            }
+            let Some(next) = direct.get(&current) else {
+                break None;
+            };
+            if !seen.insert(current.clone()) {
+                break None;
+            }
             path.push(current);
             current = next.clone();
         };
-        for symbol in path { memo.insert(symbol, terminal.clone()); }
+        for symbol in path {
+            memo.insert(symbol, terminal.clone());
+        }
     }
-    memo.into_iter().filter_map(|(name, target)| target.map(|t| (name, t))).collect()
+    memo.into_iter()
+        .filter_map(|(name, target)| target.map(|t| (name, t)))
+        .collect()
 }
 
 // Private wrappers without locals must forward every formal exactly once,
@@ -178,7 +186,9 @@ mod tests {
         let mut m = crate::mir::lower(crate::frontend::parse(source).unwrap()).unwrap();
         assert_eq!(elide(&mut m).unwrap(), 3);
         for f in &m.functions[1..] {
-            let Expr::Call { name, .. } = &f.return_value else { panic!("call") };
+            let Expr::Call { name, .. } = &f.return_value else {
+                panic!("call")
+            };
             assert_eq!(name, "leaf");
         }
         assert_eq!(elide(&mut m).unwrap(), 0);
@@ -198,10 +208,13 @@ mod tests {
         ]);
         let leaves = HashMap::from([("leaf", 2)]);
         let result = resolve_targets(&direct, &leaves);
-        assert_eq!(result, HashMap::from([
-            ("safe".to_string(), "leaf".to_string()),
-            ("outer".to_string(), "leaf".to_string()),
-        ]));
+        assert_eq!(
+            result,
+            HashMap::from([
+                ("safe".to_string(), "leaf".to_string()),
+                ("outer".to_string(), "leaf".to_string()),
+            ])
+        );
         let source = "fnc leaf(int a,int b):int{return a-b;} pub fnc visible(int a,int b):int{return leaf(a,b);} fnc w(int a,int b):int{return visible(a,b);} pub fnc main():int{return w(44,2);}";
         let mut m = crate::mir::lower(crate::frontend::parse(source).unwrap()).unwrap();
         assert_eq!(elide(&mut m).unwrap(), 0);

@@ -279,6 +279,8 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   const overflow=await run('pub fnc main(): int { return 9223372036854775807+1; }');
   assert.throws(()=>overflow.main(),/E_PANIC:1/);
   assert.equal(overflow.panic_code.value,1);
+  const zero=await run('pub fnc main(): int { return Integer.div_trunc(1, 0); }');
+  assert.throws(()=>zero.main(),/E_PANIC/);
   for(const alias of ['suspends','susp','⧖','∂']){
     const denied=compile(alias+' fnc main(): int { return 42; }');
     assert.notEqual(denied.status,0,alias);
@@ -286,7 +288,6 @@ test('actual compiler ABI emits checked scalar ESM and rejects unlowered effects
   }
   for(const source of [
     'pub fnc main(): int { return "not an int"; }',
-    'pub fnc main(): int { return Integer.div_trunc(1, 0); }',
     'pub fnc main(): int { return true; }'
   ]){
     const denied=compile(source);

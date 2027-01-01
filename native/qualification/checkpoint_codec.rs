@@ -33,6 +33,15 @@ pub mod dispatcher;
 #[cfg(not(test))]
 #[path = "../../src/lexer.rs"]
 pub mod lexer;
+/// Stands in for `src/project_root_import.rs`, which also needs more of the
+/// compiler. No source with imports is read here.
+#[cfg(not(test))]
+mod project_root_import {
+    use crate::{diag::Diagnostic, lexer::Token};
+    pub(crate) fn normalize(_: &mut Vec<Token>) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod qualification {
     use super::dispatcher;

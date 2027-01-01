@@ -23,7 +23,10 @@ fn check(cases: &[Case]) {
     for (id, want, source) in cases {
         match (want, compile(source)) {
             (Runs(value), Ok(wasm)) => {
-                let hex: String = wasm.iter().map(|b| format!("{b:02x}")).collect();
+                let hex = wasm.iter().fold(String::new(), |mut hex, byte| {
+                    hex.push_str(&format!("{byte:02x}"));
+                    hex
+                });
                 guests.push_str(&format!("{id} {value} {hex}\n"));
             }
             (Rejected(code), Err(error)) if error.code == *code => {}

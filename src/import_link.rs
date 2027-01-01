@@ -278,7 +278,7 @@ fn imports(toks: &[Token], logical: &Path) -> R<(Vec<Import>, Vec<Token>)> {
         }
         require_word(toks, &mut i, "from", pos)?;
         if word(toks.get(i), "pkg") {
-            return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver"));
+            return Err(diagnostic(pos, "E_UNSUPPORTED", "package imports require a package resolver: build with attoc --package"));
         }
         let value = match toks.get(i).map(|t| &t.tok) {
             Some(Tok::Str(s)) => s,

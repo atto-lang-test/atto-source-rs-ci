@@ -44,7 +44,7 @@ pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
 pub use task_plan::MAX_TASK_SLOTS;
-pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
+pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_HEADER_BYTES, TASK_SLOT_BYTES};
 pub mod callable_ir;
 mod inheritance;
 mod receiver_effects;
@@ -2461,6 +2461,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             } else if let Some(pos) = return_origin {
                 *origin = Some((f.name.clone(), pos, false));
             }
+        }).map_err(|d| match bodies.get(&f.name).and_then(|(file, _, _)| file.to_str()) {
+            Some(file) => d.in_file(file),
+            None => d,
         })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.

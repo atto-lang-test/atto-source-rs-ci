@@ -122,6 +122,34 @@ import tools from "+src/tools";
 - `ns` means `namespace`. An import of a `+` path without a kind is a namespace import.
 - A path may leave out `.atto`.
 
+## Names of one namespace
+
+In a build with `--package` or `--package-root`, files of one folder share a namespace. They use each other's top-level declarations without an import:
+
+```atto
+// src/limits.atto
+fnc max_header(): int { return 8192; }          // every file of this folder
+internal fnc rounded(int n): int { return n; }  // this file only
+
+// src/main.atto
+pub fnc main(): int { return max_header(); }
+```
+
+| First line of the file | Shares names with |
+| --- | --- |
+| none, or `use folder namespace;` | files of this folder |
+| `use namespace a.b;` | files of that namespace, in any folder. `a/b` and `a.b` are folders of it too |
+| `use default namespace;` | files of the package's top folder |
+| `use file namespace;` | nothing |
+
+- `internal` works on functions, types and modules. An import cannot reach it either.
+- A namespace holds a name once. Two functions may share one when their parameter types differ.
+- Folders above and below are other namespaces: import from them, and only what is `pub`.
+- `attoc` looks for other files only when the program does not compile without them. An error then lists the files it read.
+- The rules are in atto-spec `decisions/2026-12-31-folder-namespaces.md` and `decisions/2026-12-31-same-namespace-access.md`.
+
+Limits: outside the program's own namespace, shared files can hold only functions, classes and modules, as for any import. A file that holds only a module must import what it uses from such a namespace. The browser project API cannot list a folder, so there only files that are imported share names.
+
 ## Packages that use other packages
 
 `attoc --package app/src/main.atto -o out.wasm` follows the `[dependencies]` of the nearest `.atto.pkg.toml`:
@@ -356,11 +384,11 @@ and at most one `yield* child()` or `yield* child(limit)` per
 function. Delegation targets are statically checked and acyclic; their
 arguments may be a signed-i64-compatible nonnegative literal or their
 parent's immutable parameter. Computed delegate arguments remain gated.
-Generator creation is lazy: it allocates a uniform 184-byte arena-owned
-continuation frame (immutable i64 parameter, legacy counter, one child handle,
-and up to 16 isolated i64 live-local slots). Every generator uses the same
-frame size to make recycling safe across generator types. Only a consumer
-pull advances
+Generator creation is lazy: it allocates an arena-owned continuation frame of
+56 to 184 bytes (immutable i64 parameter, legacy counter, one child handle,
+and one i64 slot for each local that lives across a yield, at most 16).
+Generators with equally large frames share a free list, so a recycled frame
+always has the right size. Only a consumer pull advances
 its resume PC and yields one item. The typed `for value in values() do ...
 done` loop owns a **fresh** iterator and automatically calls the guest
 close operation on completion, `break`, and early function `return`.
@@ -368,7 +396,7 @@ Closed frames are recycled with incremented generations, detecting stale
 handles and forbidding a double insertion into the free list. Before
 entering the free list, close transitions through CLOSING, detaches and closes
 an active child, then wipes the last yielded value, captured scalar parameter,
-counter and all 16 local slots. Header generation survives closure solely
+counter and all local slots. Header generation survives closure solely
 for stale-handle fencing. The checked handle verifier also checks the actual
 allocated arena high-water mark, not only the fixed Wasm memory limit.
 

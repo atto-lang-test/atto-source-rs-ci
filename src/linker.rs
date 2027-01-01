@@ -16,7 +16,7 @@ type R<T> = Result<T, Diagnostic>;
 const MAX_UNITS: usize = 64;
 const MAX_IMPORTS: usize = 32;
 const BUILTIN_ALLOC_PREFIX: &str = "__atto_builtin/alloc/";
-const BUILTIN_ALIGNED_PATH: &str = "__atto_builtin/alloc/aligned.atto";
+pub(crate) const BUILTIN_ALIGNED_PATH: &str = "__atto_builtin/alloc/aligned.atto";
 /// Prefix of every linked module identity; source cannot spell it.
 pub(crate) const MODULE_ID: &str = "__atto_q_";
 const MANIFEST_BINDING_PREFIX: &str = "__atto_manifest_import_";
@@ -31,36 +31,38 @@ pub struct LinkUnit<'a> {
 }
 
 #[derive(Clone, Debug)]
-struct Import {
-    name: String,
+pub(crate) struct Import {
+    pub(crate) name: String,
     /// Local binding in the importing file (`as` alias, else `name`).
-    local: String,
-    path: String,
-    pos: Pos,
+    pub(crate) local: String,
+    pub(crate) path: String,
+    pub(crate) pos: Pos,
     /// Explicit namespace import is never an ambient package or host lookup.
-    namespace: bool,
+    pub(crate) namespace: bool,
     /// `import * as Local`: `name` is bound to the target's namespace leaf.
-    star: bool,
+    pub(crate) star: bool,
 }
 
 #[derive(Clone)]
-struct ExtensionImport { path: String, export: String, local: String, pos: Pos }
+pub(crate) struct ExtensionImport {
+    pub(crate) path: String, pub(crate) export: String, pub(crate) local: String, pub(crate) pos: Pos,
+}
 
 #[derive(Clone)]
-struct Header {
+pub(crate) struct Header {
     /// Declared namespace, or the folder-derived default when undeclared.
-    namespace: Option<String>,
+    pub(crate) namespace: Option<String>,
     /// True only for an explicit `use [default] namespace` header.
-    explicit_namespace: bool,
-    imports: Vec<Import>,
+    pub(crate) explicit_namespace: bool,
+    pub(crate) imports: Vec<Import>,
     /// Typed selections: (provider path, export, kind, pos).
     /// Checked against the provider's real declarations even when unused.
-    selected: Vec<(String, String, Kind, Pos)>,
+    pub(crate) selected: Vec<(String, String, Kind, Pos)>,
     /// `import extension` bindings. They never enter the binding table.
-    extensions: Vec<ExtensionImport>,
+    pub(crate) extensions: Vec<ExtensionImport>,
     /// Names from the older `import fnc { a }` form: (provider path, name, pos).
-    braced: Vec<(String, String, Pos)>,
-    body: String,
+    pub(crate) braced: Vec<(String, String, Pos)>,
+    pub(crate) body: String,
 }
 
 fn err(pos: Pos, code: &'static str, message: impl Into<String>) -> Diagnostic {
@@ -235,7 +237,7 @@ fn path_in_package(from: &str, rel: &str, pos: Pos) -> R<String> {
 /// Consume only a first-position namespace header and following import module
 /// declarations. No import is executable merely because its name occurs in a
 /// namespace. The path must resolve exactly among provided input units.
-fn header(source: &str, file: &str) -> R<Header> {
+pub(crate) fn header(source: &str, file: &str) -> R<Header> {
     unit_memo::header(source, file, header_uncached).map_err(|d| d.in_file(file))
 }
 
@@ -260,6 +262,8 @@ fn header_uncached(source: &str, file: &str) -> R<Header> {
     let mut namespace = None;
     let mut imports = Vec::new();
     let mut spans = Vec::new();
+    // `normalize` drops a header that names no namespace.
+    if crate::namespace::is_scope_header(&raw) { spans.push(span(source, &raw, 0, 3)?); }
     if word(&t, i, "use") {
         if !word(&t, i + 1, "namespace") {
             return Err(err(t[i].pos, "E_SYNTAX", "expected namespace header before imports"));
@@ -702,17 +706,18 @@ fn qualify_function_imports(body: &str, bindings: &[(Vec<String>, String)]) -> R
 /// the root. None when a component is not a valid identifier.
 fn default_namespace(file: &str) -> Option<String> {
     let stem = package_graph::split(file).1.strip_suffix(".atto")?;
-    let parts: Vec<&str> = match stem.rsplit_once('/') {
-        Some((dir, _)) => dir.split('/').collect(),
-        None => vec![stem],
+    // `net/http` and `net.http` are one name, and `-` is written `_`.
+    let name = match stem.rsplit_once('/') {
+        Some((dir, _)) => dir.replace('/', ".").replace('-', "_"),
+        None => stem.to_owned(),
     };
-    let valid = |p: &&str| {
+    let valid = |p: &str| {
         let mut chars = p.chars();
         matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
             && !p.starts_with("__")
     };
-    parts.iter().all(valid).then(|| parts.join("."))
+    name.split('.').all(valid).then_some(name)
 }
 
 /// Header with each `import * as` bound to its target's namespace leaf.
@@ -1022,15 +1027,22 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let _source_tokens = body_tokens(&hdr)?;
-        let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
+        let here = |d: Diagnostic| d.in_file(dependency.path);
+        let source_tokens = body_tokens(&hdr).map_err(here)?;
+        // Inside the module below, every unmarked name is private anyway.
+        let marks = crate::namespace_units::internal_marks(&source_tokens).into_keys().map(|at| {
+            let start = byte_at(&hdr.body, source_tokens[at].pos)?;
+            Ok((start, start + "internal".len()))
+        }).collect::<R<Vec<_>>>()?;
+        let body = erase(hdr.body.clone(), marks);
+        let any_public = top_level_declarations(&hdr.body).map_err(here)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
                 "imported namespace must explicitly publish a function or class"));
         }
         // Internal executable bridge only. No new user-facing module
         // declaration or runtime namespace value is manufactured.
-        let bridged = format!("define pub module {} as\n{}\nend\n", imp.name, hdr.body);
+        let bridged = format!("define pub module {} as\n{}\nend\n", imp.name, body);
         let synthetic_import = Import {
             star: false,
             name: imp.name.clone(),
@@ -1043,9 +1055,9 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // hidden bindings of this file's own imports.
         let bridge = Header { namespace: None, explicit_namespace: false, imports: Vec::new(), selected: Vec::new(),
             extensions: Vec::new(), braced: Vec::new(), body: bridged };
-        return linked_module(&synthetic_import, &bridge, &hdr.imports, dependency, entry_package);
+        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, entry_package);
     }
-    linked_module(imp, &hdr, &hdr.imports, dependency, entry_package)
+    linked_module(imp, &hdr, 0, &hdr.imports, dependency, entry_package)
 }
 
 /// Spell `Import.Class` type names as one identifier. The class itself lives in
@@ -1072,7 +1084,14 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
     out
 }
 
-fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+/// `added` lines stand before the file's own text in `hdr.body`.
+fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+    // An error in the imported text belongs to that file. One about the import
+    // itself has `imp.pos`, which the caller places in the importing file.
+    let here = |mut d: Diagnostic| {
+        if d.pos.line > added { d.pos.line -= added; }
+        d.in_file(dependency.path)
+    };
     // Cache only source-local facts. Package identity belongs to the current
     // import edge, so always recheck it, even on an exact body hit.
     if let Some((source, public)) = unit_memo::module(&hdr.body, &imp.name) {
@@ -1083,10 +1102,10 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
-    let tokens = body_tokens(hdr)?;
+    let tokens = body_tokens(hdr).map_err(here)?;
     // Only a real, file-owned module declaration may satisfy an import.
-    let mut visible = visibility_lower::lower(tokens.clone())?;
-    let lowered = module_lower::lower_with_manifest(visible.tokens)?;
+    let mut visible = visibility_lower::lower(tokens.clone()).map_err(here)?;
+    let lowered = module_lower::lower_with_manifest(visible.tokens).map_err(here)?;
     if lowered.modules.len() != 1 || lowered.modules[0].name != imp.name {
         return Err(err(
             imp.pos,
@@ -1094,7 +1113,7 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = parser::Parser::new(name_imported_types(lowered.tokens, imports)).parse_program()?;
+    let parsed = parser::Parser::new(name_imported_types(lowered.tokens, imports)).parse_program().map_err(here)?;
     // Module-owned classes are flattened with the module prefix; any other
     // top-level class would be ambient authority outside the import.
     if parsed.classes.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
@@ -1115,7 +1134,7 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
             "imported module source cannot expose unrelated file-level symbols",
         ));
     }
-    visibility_lower::resolve_exports_with_modules(&mut visible.exports, &parsed, &lowered.modules)?;
+    visibility_lower::resolve_exports_with_modules(&mut visible.exports, &parsed, &lowered.modules).map_err(here)?;
     let module = &lowered.modules[0];
     let allowed = visible.exports.iter().find(|e| e.name == imp.name);
     // A module that is neither `pub` nor exported belongs to its package, like
@@ -1129,17 +1148,25 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
     let mut i = 0;
     while i < tokens.len() {
         if word(&tokens, i, "export") {
-            let (_, next) = visibility_lower::parse_export_directive(&tokens, i)?;
+            let (_, next) = visibility_lower::parse_export_directive(&tokens, i).map_err(here)?;
             spans.push(span(&hdr.body, &tokens, i, next - 1)?);
             i = next;
             continue;
         }
-        if word(&tokens, i, "internal") || word(&tokens, i, "external") || word(&tokens, i, "protected") {
-            return Err(err(
+        // Nothing outside the file can name an `internal` declaration, and the
+        // module around it keeps every unmarked name private.
+        if word(&tokens, i, "internal") {
+            let start = byte_at(&hdr.body, tokens[i].pos)?;
+            spans.push((start, start + "internal".len()));
+            i += 1;
+            continue;
+        }
+        if word(&tokens, i, "external") || word(&tokens, i, "protected") {
+            return Err(here(err(
                 tokens[i].pos,
                 "E_UNSUPPORTED",
-                "imported module cannot contain unresolved local/foreign/protected modifiers",
-            ));
+                "imported module cannot contain unresolved foreign/protected modifiers",
+            )));
         }
         // An imported inline-public module is made file-local in the
         // combined guest, so it cannot become an accidental re-export.
@@ -1168,6 +1195,9 @@ pub(crate) fn import_paths(source: &str, file: &str) -> R<Vec<String>> {
 /// emitted. Postorder ensures that imported declarations precede their users.
 /// Every edge checks visibility against its immediate *consumer's* package,
 /// never against a globally trusted entry-package string.
+/// Visit a file and what it imports. An error names the file it is in.
+/// `joined` units may form a circle: their files were checked before.
+#[allow(clippy::too_many_arguments)]
 fn visit<'a>(
     path: &'a str,
     files: &BTreeMap<&'a str, &'a LinkUnit<'a>>,
@@ -1176,8 +1206,24 @@ fn visit<'a>(
     ordered: &mut Vec<(String, String)>,
     edges: &mut usize,
     entry: &'a str,
+    joined: bool,
+) -> R<()> {
+    visit_file(path, files, states, providers, ordered, edges, entry, joined).map_err(|d| d.in_file(path))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_file<'a>(
+    path: &'a str,
+    files: &BTreeMap<&'a str, &'a LinkUnit<'a>>,
+    states: &mut BTreeMap<&'a str, u8>,
+    providers: &mut BTreeMap<&'a str, String>,
+    ordered: &mut Vec<(String, String)>,
+    edges: &mut usize,
+    entry: &'a str,
+    joined: bool,
 ) -> R<()> {
     match states.get(path).copied() {
+        Some(1) if joined => return Ok(()),
         Some(1) => return Err(err(Pos::default(), "E_IMPORT_CYCLE", format!("cyclic module import at '{path}'"))),
         Some(2) => return Ok(()),
         _ => {}
@@ -1186,9 +1232,9 @@ fn visit<'a>(
         .get(path)
         .ok_or_else(|| err(Pos::default(), "E_UNBOUND", format!("missing source file '{path}'")))?;
     states.insert(path, 1);
-    let hdr = header_bound(unit.source, path, files).map_err(|d| d.in_file(path))?;
-    check_selections(&hdr, files).map_err(|d| d.in_file(path))?;
-    check_extension_scope(&hdr).map_err(|d| d.in_file(path))?;
+    let hdr = header_bound(unit.source, path, files)?;
+    check_selections(&hdr, files)?;
+    check_extension_scope(&hdr)?;
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
@@ -1218,18 +1264,18 @@ fn visit<'a>(
     for imp in &hdr.imports {
         *edges += 1;
         if *edges > MAX_UNITS * MAX_IMPORTS {
-            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded").in_file(path));
+            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded"));
         }
         if imp.path == path {
-            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself").in_file(path));
+            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself"));
         }
         let dep = files
             .get(imp.path.as_str())
-            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)).in_file(path))?;
+            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)))?;
         // Module visibility and real ownership must be checked on every
         // edge, even when another parent already traversed this dependency.
-        imported_module(imp, dep, unit.package).map_err(|d| d.in_file(path))?;
-        visit(dep.path, files, states, providers, ordered, edges, entry)?;
+        imported_module(imp, dep, unit.package)?;
+        visit(dep.path, files, states, providers, ordered, edges, entry, joined)?;
     }
     states.insert(path, 2);
     if let Some(provider) = provider {
@@ -1250,8 +1296,10 @@ fn preflight_file_authority(
     entry_modules: &BTreeSet<&str>,
     root_funcs: &BTreeMap<String, ()>,
     entry_records: &BTreeSet<String>,
-    is_entry: bool,
+    // What an imported file takes from the entry's unit; `None` is the entry.
+    taken: Option<&BTreeSet<String>>,
 ) -> R<()> {
+    let is_entry = taken.is_none();
     let hdr = header(source, path)?;
     let tokens = body_tokens(&hdr)?;
     let lexical = visibility_lower::lower(tokens.clone())?;
@@ -1278,6 +1326,7 @@ fn preflight_file_authority(
                 "source must not forge a compiler-owned module identity",
             ));
         }
+        if taken.is_some_and(|names| names.contains(name)) { continue; }
         if !is_entry && entry_records.contains(name) {
             return Err(err(
                 token.pos,
@@ -1367,17 +1416,27 @@ fn qualify_bound_modules(source: &str, aliases: &BTreeMap<String, String>) -> R<
 /// Root '+' and local './' imports both resolve within the supplied file map.
 /// Cyclic edges, duplicate module identities and re-exports fail closed.
 pub fn compile_linked(entry_path: &str, units: &[LinkUnit<'_>]) -> R<Vec<u8>> {
-    compile_linked_impl(entry_path, units, None)
+    compile_linked_impl(entry_path, units, None, None)
+}
+
+/// Compile units that `namespace_units::join` wrote and checked. `entry_names`
+/// lists what each unit uses of the entry's unit, which it cannot import.
+pub(crate) fn compile_joined(
+    entry_path: &str, units: &[LinkUnit<'_>], original_digests: &BTreeMap<String, String>,
+    entry_names: &BTreeMap<String, BTreeSet<String>>,
+) -> R<Vec<u8>> {
+    compile_linked_impl(entry_path, units, Some(original_digests), Some(entry_names))
 }
 
 pub(crate) fn compile_linked_with_digests(
     entry_path: &str, units: &[LinkUnit<'_>], original_digests: &BTreeMap<String, String>,
 ) -> R<Vec<u8>> {
-    compile_linked_impl(entry_path, units, Some(original_digests))
+    compile_linked_impl(entry_path, units, Some(original_digests), None)
 }
 
 fn compile_linked_impl(
     entry_path: &str, units: &[LinkUnit<'_>], original_digests: Option<&BTreeMap<String, String>>,
+    joined: Option<&BTreeMap<String, BTreeSet<String>>>,
 ) -> R<Vec<u8>> {
     if units.is_empty() || units.len() > MAX_UNITS {
         return Err(err(Pos::default(), "E_SOURCE_LIMIT", "invalid linked source-unit count"));
@@ -1439,7 +1498,7 @@ fn compile_linked_impl(
     let mut states = BTreeMap::new();
     let mut providers = BTreeMap::new();
     let mut edges = 0;
-    visit(entry_path, &files, &mut states, &mut providers, &mut ordered, &mut edges, entry_path)?;
+    visit(entry_path, &files, &mut states, &mut providers, &mut ordered, &mut edges, entry_path, joined.is_some())?;
     // The caller must supply precisely the reachable source graph. Never
     // silently ignore a source unit that was included in a verified snapshot:
     // it may hide stale, malicious, or unauthorized package content.
@@ -1518,9 +1577,11 @@ fn compile_linked_impl(
             root_funcs.insert(function.name, ());
         }
     }
+    let nothing = BTreeSet::new();
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records, *path == entry_path)
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records,
+                (*path != entry_path).then(|| joined.and_then(|names| names.get(*path)).unwrap_or(&nothing)))
                 .map_err(|d| d.in_file(path))?;
         }
     }
@@ -1632,7 +1693,7 @@ fn compile_linked_impl(
 
 /// Turn a position in the linked text into one in the file that holds it.
 /// `places` lists each piece: its line count, its file and that file's text.
-fn original_place(diagnostic: &mut Diagnostic, linked: &str, places: &[(u32, String, String)]) {
+pub(crate) fn original_place(diagnostic: &mut Diagnostic, linked: &str, places: &[(u32, String, String)]) {
     if diagnostic.file.is_some() || diagnostic.pos.line == 0 { return; }
     let mut line = diagnostic.pos.line;
     for (count, file, source) in places {

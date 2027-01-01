@@ -133,7 +133,8 @@ struct Binding {
 pub(crate) fn file_scope(symbol: &str) -> Option<String> {
     if symbol.starts_with('$') && !symbol.starts_with(LIFTED) { return None; }
     Some(crate::module_lower::member_owner(symbol)
-        .filter(|owner| owner.starts_with(RESERVED)).unwrap_or_default().to_owned())
+        .filter(|owner| owner.starts_with(RESERVED) || owner.starts_with(crate::linker::MODULE_ID))
+        .unwrap_or_default().to_owned())
 }
 
 /// A file's parsed declarations as a typed export view.

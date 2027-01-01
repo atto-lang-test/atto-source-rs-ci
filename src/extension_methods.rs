@@ -143,6 +143,13 @@ fn declared_types(t: &[Token]) -> BTreeMap<&str, &str> {
         .collect()
 }
 
+/// Is token `i` the method name in an `extension mtd (...) name` header?
+pub(crate) fn is_header_name(t: &[Token], i: usize) -> bool {
+    i >= 1 && is(t, i - 1, &Tok::RParen)
+        && t[..i].iter().rposition(|t| t.tok == Tok::LParen)
+            .is_some_and(|open| open >= 2 && word(t, open - 1) == Some("mtd") && word(t, open - 2) == Some("extension"))
+}
+
 fn receiver_error(pos: Pos, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(pos, "E_EXTENSION_RECEIVER", message)
 }

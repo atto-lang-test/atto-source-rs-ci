@@ -34,13 +34,14 @@ pub fnc main(): int {
 - Extension names have their own table, so a function and an extension can share a local name.
 - Two active extensions with the same receiver and name reject with `E_DUPLICATE`, even if neither is called.
 - One file can export constants, functions and extensions, and one `import` statement can select all three. The browser's transitive project linker does not link constants yet, with or without extensions.
+- Package mode (`--package`, `--package-root`) follows the same rules between the files of one package.
 - The file linker merges files into one program, so it records each import against the importing file. The checker then looks up a call in the scope of the function that contains it.
 
 ## Rejected for now
 
 | Form | Diagnostic |
 | --- | --- |
-| `import extension` from a package or in package mode (`--package`, `--package-root`) | `E_UNSUPPORTED` or `E_SYNTAX` |
+| `import extension` from another package (`from pkg "..."`) | `E_UNSUPPORTED` or `E_SYNTAX` |
 | `import extension` through the single-source API, which cannot load files | `E_UNSUPPORTED` |
 | Other receiver types | `E_UNSUPPORTED` |
 | Generic, generator, suspending or omittable-parameter extensions | `E_UNSUPPORTED` |

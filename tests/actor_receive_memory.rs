@@ -257,7 +257,7 @@ fn string_fields_keep_their_text_and_nothing_else_stays() {
 
 #[test]
 fn a_replaced_text_gives_its_memory_back() {
-    // 50,000 texts of 64 KiB through a 1 MiB memory.
+    // 2,000 texts of 64 KiB through a 1 MiB memory.
     let source = r#"
 define actor Last as
   let String text = "";

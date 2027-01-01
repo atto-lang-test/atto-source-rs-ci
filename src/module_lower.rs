@@ -20,6 +20,40 @@ pub(crate) fn member_name(owner: &str, name: &str) -> String {
     format!("{PREFIX}{}_{}_{}_{}", owner.len(), owner, name.len(), name)
 }
 
+/// The module of a generated member name, and what follows that name.
+fn split_member(symbol: &str) -> Option<(&str, &str, &str)> {
+    fn part(s: &str) -> Option<(&str, &str)> {
+        let (len, rest) = s.split_once('_')?;
+        let len = len.parse::<usize>().ok()?;
+        Some((rest.get(..len)?, rest.get(len..)?))
+    }
+    let (owner, rest) = part(symbol.strip_prefix(PREFIX)?)?;
+    let (name, rest) = part(rest.strip_prefix('_')?)?;
+    Some((owner, name, rest))
+}
+
+pub(crate) fn member_owner(symbol: &str) -> Option<&str> { split_member(symbol).map(|(owner, _, _)| owner) }
+
+/// Undo `member_name` wherever it occurs in `text`: `module.member`, as the
+/// author wrote it. For reports only; never feed the result back to a linker.
+pub(crate) fn written_name(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(PREFIX) {
+        out.push_str(&rest[..at]);
+        match split_member(&rest[at..]) {
+            Some((owner, name, tail)) => {
+                out.push_str(owner);
+                out.push('.');
+                out.push_str(name);
+                rest = tail;
+            }
+            None => { out.push_str(PREFIX); rest = &rest[at + PREFIX.len()..]; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[derive(Clone)]
 struct Member {
     generated: String,
@@ -41,6 +75,8 @@ pub struct ModuleDecl {
 pub struct Lowered {
     pub tokens: Vec<Token>,
     pub modules: Vec<ModuleDecl>,
+    /// First token that belongs to no module, if any.
+    pub(crate) outside: Option<Pos>,
 }
 
 fn word(tokens: &[Token], i: usize, expected: &str) -> bool {
@@ -77,6 +113,7 @@ pub fn lower(toks: Vec<Token>) -> R<Vec<Token>> {
 pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     if !toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "module")) {
         return Ok(Lowered {
+            outside: toks.iter().find(|t| t.tok != Tok::Eof).map(|t| t.pos),
             tokens: toks,
             modules: vec![],
         });
@@ -301,11 +338,13 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     }
     if modules.is_empty() {
         return Ok(Lowered {
+            outside: toks.iter().find(|t| t.tok != Tok::Eof).map(|t| t.pos),
             tokens: toks,
             modules: vec![],
         }); // Normal class/actor syntax remains untouched.
     }
 
+    let outside = expanded.iter().find(|(t, scope)| scope.is_none() && t.tok != Tok::Eof).map(|(t, _)| t.pos);
     // Unqualified sibling function calls inside their own module (`a()` in
     // `define module M as fnc a() ... pub fnc b() { return a(); } end`).
     // Conservative: a name is rewritten only when EVERY unqualified use of it
@@ -411,5 +450,6 @@ pub fn lower_with_manifest(toks: Vec<Token>) -> R<Lowered> {
     Ok(Lowered {
         tokens: out,
         modules: declarations,
+        outside,
     })
 }

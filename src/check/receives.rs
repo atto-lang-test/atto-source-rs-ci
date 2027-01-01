@@ -1,5 +1,8 @@
-//! Class parameters marked `mut` or `rebind`, after atto-spec
+//! Class parameters, after atto-spec
 //! decisions/2026-12-31-ownership-operators-call-site-only.md.
+//!
+//! A plain `T x` is a read-only loan, and a caller cannot give it a value.
+//! `mut` and `rebind` parameters may receive ownership:
 //!
 //! The marker lets a caller write `take!`. It never turns a loan into
 //! ownership: a parameter that is lent a value holds a loan, and a call that
@@ -9,11 +12,13 @@ use super::*;
 /// Owner of a loan that lives in the caller. No local has this slot.
 const CALLER_OWNER: u32 = u32::MAX;
 
-/// How a call passes a marked class parameter.
+/// How a call passes a class parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Passing {
     /// Marked `mut`: a loan is exclusive, and the body may write.
     pub writes: bool,
+    /// Without a marker: always a loan, and `take!` is rejected.
+    pub plain: bool,
     pub mode: Mode,
 }
 
@@ -48,6 +53,8 @@ pub(super) struct MarkedBody<'a> {
     pub alias: Option<u32>,
     pub named: Vec<(&'a str, Type, bool)>,
     pub markers: Vec<Option<Receives>>,
+    /// By parameter: a class without a marker.
+    pub plain: Vec<bool>,
     pub suspends: bool,
     pub ret: Type,
     pub body: &'a [Stmt],
@@ -58,6 +65,14 @@ pub(super) struct MarkedBody<'a> {
 /// The marker of a parameter whose type can be lent.
 pub(super) fn marker(param: &Param, ty: Type) -> Option<Receives> {
     param.receives.filter(|_| matches!(ty, Type::Class(_)))
+}
+
+/// A class parameter without a marker. Tuples are values with a private class
+/// behind them, and a body that can suspend still takes its arguments over.
+pub(super) fn plain(g: &Globals, param: &Param, ty: Type, suspends: bool) -> bool {
+    let Type::Class(class) = ty else { return false };
+    param.receives.is_none() && !suspends
+        && !g.classes[class as usize].name.starts_with("__atto_tuple_private_")
 }
 
 /// Whether `set` may give the name a new value. Reassigning an owned object
@@ -73,10 +88,13 @@ pub(super) fn rebinds(param: &Param, ty: Type) -> bool {
 /// the loop ends after at most one round per parameter.
 pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
     for body in bodies {
-        let passing: Vec<_> = body.markers.iter().map(|m| m.map(|m| Passing {
-            writes: m.writes,
-            mode: if body.suspends { Mode::SuspendingOwner } else { Mode::Loan },
-        })).collect();
+        let passing: Vec<_> = body.markers.iter().zip(&body.plain).map(|(marker, &plain)| match marker {
+            Some(m) => Some(Passing {
+                writes: m.writes, plain: false,
+                mode: if body.suspends { Mode::SuspendingOwner } else { Mode::Loan },
+            }),
+            None => plain.then_some(Passing { writes: false, plain, mode: Mode::Loan }),
+        }).collect();
         if let Some(alias) = body.alias { g.receives.insert(alias, passing.clone()); }
         g.receives.insert(body.index, passing);
     }
@@ -88,7 +106,7 @@ pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
             let current = g.receives[&body.index].clone();
             let mut next = current.clone();
             for (i, passing) in current.iter().enumerate() {
-                let Some(lent @ Passing { mode: Mode::Loan, .. }) = *passing else { continue };
+                let Some(lent @ Passing { mode: Mode::Loan, plain: false, .. }) = *passing else { continue };
                 // One loan at a time: another parameter must not decide this one.
                 let free: Vec<_> = current.iter().map(|p| p.map(|p| Passing { mode: Mode::Free, ..p })).collect();
                 let mut trial = free.clone();
@@ -231,6 +249,10 @@ impl FnCx<'_> {
         let gives_owner = matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)
             | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)
             | ExprKind::New(..) | ExprKind::Call(..) | ExprKind::MethodCall(..));
+        if passing.plain && matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)) {
+            return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
+                "parameter {} of '{callee}' only reads its value; declare it rebind or mut to receive ownership", i + 1)));
+        }
         let exclusive = passing.writes || explicit_mut;
         if !gives_owner { self.trace_loan(place, want, exclusive, passing.mode); }
         let value = if gives_owner { self.consume_expected(arg, want)? } else { self.value(place)? };

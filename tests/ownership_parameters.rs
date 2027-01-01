@@ -117,7 +117,7 @@ fn a_parameter_that_keeps_needs_take() {
 
 #[test]
 fn a_value_given_up_is_gone() {
-    for call in ["read(take! a)", "plain(take! a)", "read_mut(take! a)", "keep(take! a).v"] {
+    for call in ["read(take! a)", "read_mut(take! a)", "keep(take! a).v"] {
         fails("", &format!("val a = new P(); val x = {call}; return a.v;"), "E_MOVED");
     }
     fails("", "val a = new P(); return two(take! a, a);", "E_MOVED");
@@ -215,4 +215,40 @@ fn a_marked_parameter_does_not_hide_another_error() {
     fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val b = take! a; return a.v; }", body, "E_MOVED");
     fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val r = borrow! a; val b = take! a; return r.v; }", body, "E_BORROW");
     fails("fnc f(mut P p): int { p.v = 1; return missing; }", body, "E_UNBOUND");
+}
+
+/// `T x` is a read-only loan: the caller keeps the value, and cannot give it up.
+#[test]
+fn a_parameter_without_a_marker_only_reads() {
+    let more = "fnc both(P a, P b): int { return a.v + b.v; }
+fnc on(P p): int { return plain(p) + read(p); }
+define class Reader as
+  let int seen = 0;
+  constructor(P p) { self.seen = p.v; }
+  pub fnc get(): int { return self.seen; }
+  pub fnc read(P p): int { return p.v; }
+end";
+    for body in [
+        "val a = new P(); return plain(a) + plain(borrow! a) - a.v;",
+        "return plain(new P());",
+        "val a = new P(); return both(a, a) - a.v;",
+        "val a = new P(); return on(a) - a.v;",
+        "val a = new P(); val r = new Reader(a); return r.get() + r.read(a) - a.v;",
+    ] {
+        passes(more, body);
+    }
+    for (decls, body, code) in [
+        ("", "val a = new P(); return plain(take! a);", "E_OWNERSHIP"),
+        (more, "val a = new P(); val r = new Reader(take! a); return r.get();", "E_OWNERSHIP"),
+        ("fnc f(P p): P { return p; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): P { return take! p; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): int { p.v = 1; return p.v; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): int { write(borrow! p); return p.v; }", "return 0;", "E_BORROW"),
+        ("fnc f(P a, mut P b): int { b.v = a.v; return b.v; }", "val a = new P(); return f(a, borrow! a);", "E_BORROW"),
+        ("fnc f(P a, rebind P b): int { return a.v + b.v; }", "val a = new P(); return f(a, take! a);", "E_BORROW"),
+    ] {
+        fails(decls, body, code);
+    }
+    // Scalars and tuples are values, not objects to lend.
+    passes("fnc add(int a, int b): int { return a + b; }", "val n = 21; return add(n, n);");
 }

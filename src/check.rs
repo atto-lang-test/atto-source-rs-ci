@@ -3838,22 +3838,22 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// Verified callable signature and its source body. Grouping this
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
-/// Every body that declares a `mut` or `rebind` class parameter.
+/// Every body that declares a class parameter.
 fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<'a>>> {
     use receives::{marker, rebinds, MarkedBody};
     let mut out = Vec::new();
     let mut add = |params: &'a [Param], types: &[Type], receiver: Option<(Type, bool)>, rest: MarkedBody<'a>| {
         let markers: Vec<_> = params.iter().zip(types).map(|(q, t)| marker(q, *t)).collect();
-        if markers.iter().all(Option::is_none) { return; }
+        let plain: Vec<_> = params.iter().zip(types).map(|(q, t)| receives::plain(g, q, *t, rest.suspends)).collect();
+        if markers.iter().all(Option::is_none) && !plain.contains(&true) { return; }
         let named = receiver.iter().map(|&(ty, mutable)| ("self", ty, mutable))
             .chain(params.iter().zip(types).map(|(q, t)| (q.name.as_str(), *t, rebinds(q, *t)))).collect();
-        out.push(MarkedBody { named, markers, ..rest });
+        out.push(MarkedBody { named, markers, plain, ..rest });
     };
     let body = |owner, index, ret, body: &'a [Stmt], label: String, pos| MarkedBody {
-        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(),
+        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(), plain: Vec::new(),
     };
     for (i, f) in p.funcs.iter().enumerate() {
-        if f.params.iter().all(|q| q.receives.is_none()) { continue; }
         // Overloaded and omittable families admit no class parameter.
         let Some((index, types, ret)) = g.sigs.get(&(f.name.clone(), f.params.len())) else { continue };
         if *index != i as u32 { continue; }
@@ -3861,6 +3861,7 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
             return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED",
                 "a generator cannot declare mut or rebind class parameters"));
         }
+        if f.is_generator { continue; }
         add(&f.params, types, None, MarkedBody { suspends: f.is_suspending,
             ..body(Owner::TopLevel, *index, *ret, &f.body, f.name.clone(), f.pos) });
     }

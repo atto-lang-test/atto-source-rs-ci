@@ -117,7 +117,7 @@ fn rejected_scalar_field_store_exports_the_failed_ownership_operation() {
     ]);
 
     let moved_by_rhs = main_record(concat!(
-        "fnc consume(C c): int { return 42; } ",
+        "fnc consume(rebind C c): int { return 42; } ",
         "pub fnc main(): int { let c = new C(); c.x = consume(take! c); return 0; }",
     ));
     assert_eq!(code(&moved_by_rhs), Some("E_MOVED"));
@@ -173,12 +173,14 @@ fn return_inside_a_block_closes_live_loans_and_records_nothing_after() {
 }
 
 #[test]
-fn passing_a_class_local_moves_it_on_current_main() {
-    // Faithful to this compiler today: ordinary arguments consume class
-    // locals. The spec's implicit-argument-borrow-v1 says they should borrow;
-    // L2 (BCV1-003) tracks that divergence, not this exporter.
+fn passing_a_class_local_lends_it_and_take_moves_it() {
     let r = main_record(
         "fnc f(C p): int { return p.x; } pub fnc main(): int { val c = new C(); val a = f(c); return c.x; }",
+    );
+    assert_eq!(code(&r), None);
+    assert_eq!(ops(&r), ["Init(1)", "Borrow(1,1000001,shared)", "EndBorrow(1000001)", "Init(2,copy)", "Read(1)", "Return"]);
+    let r = main_record(
+        "fnc f(rebind C p): int { return p.x; } pub fnc main(): int { val c = new C(); val a = f(take! c); return c.x; }",
     );
     assert_eq!(code(&r), Some("E_MOVED"));
     assert_eq!(ops(&r), ["Init(1)", "Read(1)", "Move(1->1000001)", "Init(2,copy)", "Read(1)", "Return"]);
@@ -194,10 +196,11 @@ fn dropped_scalar_reads_precede_release() {
 }
 
 #[test]
-fn parameters_are_initialized_owners() {
+fn a_scalar_parameter_is_an_owner_and_a_class_parameter_a_loan() {
     let records = export("fnc f(C p, int n): int { return p.x + n; } pub fnc main(): int { return 1; }");
     let f = records.iter().find(|r| r.function == "f").unwrap();
-    assert_eq!(ops(f), ["Init(1)", "Init(2,copy)", "Read(1)", "Read(2)", "Return"]);
+    assert_eq!(ops(f), ["Init(1000001,copy)", "Borrow(1000001,1,shared)", "Init(2,copy)", "Read(1000001)", "Read(2)",
+        "EndBorrow(1)", "Return"]);
 }
 
 #[test]
@@ -422,10 +425,18 @@ fn transferring_a_loan_binder_leaves_the_loan_live_at_return() {
 
 #[test]
 fn expression_level_borrow_is_born_escaping() {
-    let records = export("fnc leak(C owner): C { return borrow! owner; } pub fnc main(): int { return 0; }");
-    let leak = records.iter().find(|r| r.function == "leak").unwrap();
-    assert_eq!(code(leak), Some("E_BORROW"));
-    assert_eq!(ops(leak), ["Init(1)", "Read(1)", "Borrow(1,1000001,shared)", "Return"]);
+    for (source, expected) in [
+        ("fnc leak(): C { val owner = new C(); return borrow! owner; }",
+            vec!["Init(1)", "Read(1)", "Borrow(1,1000001,shared)", "Return"]),
+        // The caller's loan must not outlive the call either.
+        ("fnc leak(C owner): C { return borrow! owner; }",
+            vec!["Init(1000001,copy)", "Borrow(1000001,1,shared)", "Read(1000001)", "Return"]),
+    ] {
+        let records = export(&format!("{source} pub fnc main(): int {{ return 0; }}"));
+        let leak = records.iter().find(|r| r.function == "leak").unwrap();
+        assert_eq!(code(leak), Some("E_BORROW"), "{source}");
+        assert_eq!(ops(leak), expected, "{source}");
+    }
 }
 
 #[test]
@@ -572,7 +583,7 @@ fn conditionally_moved_loop_local_owner_is_released_by_a_drop_flag() {
 #[test]
 fn call_argument_temporaries_are_released_inside_loops() {
     let r = main_record(
-        "fnc f(C p): int { return p.x; } pub fnc main(): int { val int n = 2; while n > 0 { val c = new C(); val a = f(c); } return n; }",
+        "fnc f(rebind C p): int { return p.x; } pub fnc main(): int { val int n = 2; while n > 0 { val c = new C(); val a = f(take! c); } return n; }",
     );
     assert_eq!(code(&r), None);
     let body = cfg(&r)[2].clone();
@@ -651,8 +662,8 @@ pub fnc main(): int { return 0; }");
 const LENDING: &str = "fnc read(rebind C c): int { return c.x; }
 fnc both(rebind C a, rebind C b): int { return a.x + b.x; }
 fnc mixed(rebind C a, mut C b): int { b.x = 2; return a.x; }
-fnc keep(C c): int { return c.x; }
-fnc read_and_keep(rebind C a, C b): int { return a.x + b.x; }
+fnc keep(rebind C c): int { return c.x; }
+fnc read_and_keep(rebind C a, rebind C b): int { return a.x + b.x; }
 ";
 
 fn lending(body: &str) -> Record {

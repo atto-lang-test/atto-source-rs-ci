@@ -402,6 +402,10 @@ impl FnTrace {
         if !self.active() {
             return;
         }
+        if self.is_loan_binder(owner_slot) {
+            // Lending a loan on: the loan itself leaves its scope.
+            return self.escape_binder(owner_slot);
+        }
         let (owner, loan) = (owner_id(owner_slot), self.temp());
         self.push(Ev::Borrow { owner, loan, mutable }, pos);
         if self.active() {

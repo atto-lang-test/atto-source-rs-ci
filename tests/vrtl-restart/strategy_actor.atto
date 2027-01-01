@@ -6,50 +6,51 @@
 define serial actor VirtualRestartStrategy as
     let int remaining = 4;
     receive(ActorMail<int> mail): void {
-        if mail.value == -1 then
-            stdio.println(self.remaining);
+        let int remaining = self.handle_state(critical-read |s| -> s.remaining);
+        if mail.value == -1 do
+            stdio.println(remaining);
             return;
         fi
-        if mail.value == -2 then
-            self.remaining = 4;
+        if mail.value == -2 do
+            self.handle_state(critical-write |s| -> { s.remaining = 4; });
             stdio.println(0);
             return;
         fi
-        if mail.value < 0 then
+        if mail.value < 0 do
             stdio.println(-4);
             return;
         fi
-        if mail.value > 8 then
+        if mail.value > 8 do
             stdio.println(-4);
             return;
         fi
         let int mask = 7;
         let int cost = 3;
-        if mail.value < 3 then
+        if mail.value < 3 do
             set cost = 1;
-            if mail.value == 0 then
+            if mail.value == 0 do
                 set mask = 1;
             fi
-            if mail.value == 1 then
+            if mail.value == 1 do
                 set mask = 2;
             fi
-            if mail.value == 2 then
+            if mail.value == 2 do
                 set mask = 4;
             fi
         fi
-        if mail.value == 7 then
+        if mail.value == 7 do
             set mask = 6;
             set cost = 2;
         fi
-        if mail.value == 8 then
+        if mail.value == 8 do
             set mask = 4;
             set cost = 1;
         fi
-        if cost > self.remaining then
+        if cost > remaining do
             stdio.println(-3);
             return;
         fi
-        self.remaining = self.remaining - cost;
+        self.handle_state(critical-write |s| -> { s.remaining = s.remaining - cost; });
         stdio.println(mask);
         return;
     }

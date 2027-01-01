@@ -6,51 +6,57 @@ define serial actor VirtualSlidingRestartBudget as
     let int last = 0;
     let int used = 0;
     receive(ActorMail<int> mail): void {
-        if mail.value == -1 then
-            stdio.println(self.used);
+        let int oldest = self.handle_state(critical-read |s| -> s.oldest);
+        let int newest = self.handle_state(critical-read |s| -> s.newest);
+        let int last = self.handle_state(critical-read |s| -> s.last);
+        let int used = self.handle_state(critical-read |s| -> s.used);
+        if mail.value == -1 do
+            stdio.println(used);
             return;
         fi
-        if mail.value == -2 then
-            stdio.println(self.last);
+        if mail.value == -2 do
+            stdio.println(last);
             return;
         fi
-        if mail.value == -3 then
-            stdio.println(self.oldest);
+        if mail.value == -3 do
+            stdio.println(oldest);
             return;
         fi
-        if mail.value < 0 then
+        if mail.value < 0 do
             stdio.println(-4);
             return;
         fi
-        if mail.value < self.last then
+        if mail.value < last do
             stdio.println(-2);
             return;
         fi
-        self.last = mail.value;
-        if self.used == 2 then
-            if mail.value - self.oldest >= 10 then
-                self.oldest = self.newest;
-                self.newest = 0;
-                self.used = 1;
+        set last = mail.value;
+        if used == 2 do
+            if mail.value - oldest >= 10 do
+                set oldest = newest;
+                set newest = 0;
+                set used = 1;
             fi
         fi
-        if self.used == 1 then
-            if mail.value - self.oldest >= 10 then
-                self.oldest = 0;
-                self.used = 0;
+        if used == 1 do
+            if mail.value - oldest >= 10 do
+                set oldest = 0;
+                set used = 0;
             fi
         fi
-        if self.used == 2 then
+        if used == 2 do
+            self.handle_state(critical-write |s| -> { s.oldest = oldest; s.newest = newest; s.last = last; s.used = used; });
             stdio.println(-3);
             return;
         fi
-        if self.used == 0 then
-            self.oldest = mail.value;
+        if used == 0 do
+            set oldest = mail.value;
         else
-            self.newest = mail.value;
+            set newest = mail.value;
         fi
-        self.used = self.used + 1;
-        stdio.println(self.used);
+        set used = used + 1;
+        self.handle_state(critical-write |s| -> { s.oldest = oldest; s.newest = newest; s.last = last; s.used = used; });
+        stdio.println(used);
         return;
     }
 end

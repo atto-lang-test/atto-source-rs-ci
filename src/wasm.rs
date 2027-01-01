@@ -55,6 +55,8 @@ pub const PANIC_REFINEMENT: i32 = 7;
 pub const PANIC_SHIFT_DISTANCE: i32 = 8;
 /// Terminal ADT expectation failure; distinct from refinement and shift panics.
 pub const PANIC_EXPECT: i32 = 9;
+/// An array index outside the array: a contained trap, not a throw.
+pub const PANIC_INDEX: i32 = crate::sequence_index_guest::INDEX_PANIC;
 /// Live recursive guest frames per receive invocation (or `main`). Same
 /// default quota as the Java backend, so a program overflows at the same
 /// source depth in every browser instead of at each engine's native limit.
@@ -1291,6 +1293,47 @@ impl Emit<'_> {
                 }
                 if let Some(value) = store { self.expr(value); }
                 field_op(&mut self.code, Type::Int, map.add * 8, store.is_some());
+            }
+            TExpr::ArrayCell { array, index, store } => {
+                use crate::scalar_array::{DATA, SIZE};
+                self.get(*index);
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, SIZE, false);
+                self.op(0x5A); // i64.ge_u, so a negative index fails too
+                self.open(0x04, 0x40, Frame::Other);
+                panic(&mut self.code, PANIC_INDEX);
+                self.close();
+                // data + 8 * index. Both fit in 32 bits after the check.
+                self.get(*array);
+                field_op(&mut self.code, Type::Int, DATA, false);
+                self.get(*index);
+                self.i64c(3);
+                self.op(0x86); // i64.shl
+                self.op(0x7C); // i64.add
+                self.op(0xA7); // i32.wrap_i64
+                if let Some(value) = store { self.expr(value); }
+                field_op(&mut self.code, store.as_ref().map_or(v.ty, |v| v.ty), 0, store.is_some());
+            }
+            TExpr::ArrayStorage { from, cells, tmp } => {
+                use crate::scalar_array::{DATA, SIZE};
+                // At most twice the cells that already fit in this memory, or
+                // the length of a literal, so the byte count cannot wrap.
+                self.expr(cells);
+                self.op(0xA7);
+                self.i32c(3);
+                self.op(0x74); // i32.shl
+                self.call(self.l.helper(H_ALLOC));
+                self.set(*tmp);
+                self.get(*tmp);
+                for (offset, bytes) in [(DATA, false), (SIZE, true)] {
+                    self.get(*from);
+                    field_op(&mut self.code, Type::Int, offset, false);
+                    self.op(0xA7);
+                    if bytes { self.i32c(3); self.op(0x74); }
+                }
+                self.code.extend_from_slice(&[0xFC, 0x0A, 0x00, 0x00]); // memory.copy
+                self.get(*tmp);
+                self.op(0xAD); // i64.extend_i32_u
             }
             TExpr::FieldGet { obj, offset } => {
                 self.expr(obj);

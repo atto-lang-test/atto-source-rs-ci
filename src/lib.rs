@@ -12,6 +12,7 @@ pub mod left_right_metadata;
 pub mod browser_fs_abi_v1;
 mod actor_init;
 pub mod ast;
+mod scalar_array;
 /// Bounded cooperative receive profile with its own single-frame Wasm API.
 pub mod actor_cooperate;
 pub mod callback_contract;
@@ -1595,7 +1596,12 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         original_tokens
     };
     // Closed scalar sequence source profile; no aggregate identity or escape.
-    if let Some(program) = sequence_index_guest::try_lower(&source_tokens)? {
+    // Other uses of the same arrays take the ordinary path.
+    let closed = match sequence_index_guest::try_lower(&source_tokens) {
+        Err(denied) if denied.code == "E_UNSUPPORTED" && scalar_array::only_scalar(&source_tokens) => None,
+        other => other?,
+    };
+    if let Some(program) = closed {
         if output != WasmOutput::Plain { return Err(output.unsupported()); }
         if coverage_export::enabled() { return Err(coverage_unsupported()); }
         if javascript { return Err(js_scalar::unsupported()); }
@@ -1617,6 +1623,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let (layout_program, source_tokens) = match collection_layout_guest::try_lower(&source_tokens) {
         Ok(Some(program)) => (Some(program), source_tokens),
         Ok(None) => (None, source_tokens),
+        Err(_) if scalar_array::only_scalar(&source_tokens) => (None, source_tokens),
         Err(bounded) => match layout_array_lower::lower(&source_tokens) {
             Ok(Some(lowered)) => (None, lowered),
             Err(general) if (general.pos.line, general.pos.col) > (bounded.pos.line, bounded.pos.col) =>
@@ -1677,13 +1684,11 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
         let _ = tuple_binding_admission::inspect(&source_tokens)?;
         let mut parser = parser::Parser::with_version(source_tokens.clone(), version);
         let parsed = parser.parse_program()?;
-        if parsed.array_types.is_empty() {
+        if !parsed.array_types.is_empty() {
+            let _ = check::check(&parsed)?;
             return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-                "E_UNSUPPORTED", "Array generic source has no validated collection type"));
+                "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
         }
-        let _ = check::check(&parsed)?;
-        return Err(Diagnostic::new(Pos { line: 1, col: 1 },
-            "E_UNSUPPORTED", "general-purpose collection execution is not enabled"));
     }
     // A nominal struct is a value; never accidentally dispatch a new
     // out-of-line struct receiver through shape_lower's identity-bearing

@@ -652,6 +652,8 @@ struct Globals<'a> {
     receives: receives::PassingTable,
     /// Checking a body only to see whether it passes: export nothing.
     probing: bool,
+    /// How the probed body receives its own parameters; calls use `receives`.
+    trial: Vec<Option<receives::Passing>>,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -2254,6 +2256,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let mut g = Globals {
         receives: BTreeMap::new(),
         probing: false,
+        trial: Vec::new(),
         pure_indices,
         sigs,
         overloads,
@@ -3994,7 +3997,7 @@ fn body_check_with_return_origin(
             ));
         }
         Ok(tbody)
-    });
+    }).and_then(|tbody| receives::decided(g, index, pos).map(|()| tbody));
     if !g.probing { crate::borrow_export::record(
         label,
         cx.trace.take(),

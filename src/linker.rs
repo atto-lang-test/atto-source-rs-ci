@@ -1031,11 +1031,6 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Internal executable bridge only. No new user-facing module
         // declaration or runtime namespace value is manufactured.
         let bridged = format!("define pub module {} as\n{}\nend\n", imp.name, hdr.body);
-        let synthetic_unit = LinkUnit {
-            path: dependency.path,
-            package: dependency.package,
-            source: &bridged,
-        };
         let synthetic_import = Import {
             star: false,
             name: imp.name.clone(),
@@ -1044,9 +1039,40 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
             pos: imp.pos,
             namespace: false,
         };
-        return imported_module(&synthetic_import, &synthetic_unit, entry_package);
+        // Built here, not read back from text: the body may already name the
+        // hidden bindings of this file's own imports.
+        let bridge = Header { namespace: None, explicit_namespace: false, imports: Vec::new(), selected: Vec::new(),
+            extensions: Vec::new(), braced: Vec::new(), body: bridged };
+        return linked_module(&synthetic_import, &bridge, &hdr.imports, dependency, entry_package);
     }
+    linked_module(imp, &hdr, &hdr.imports, dependency, entry_package)
+}
 
+/// Spell `Import.Class` type names as one identifier. The class itself lives in
+/// another file, which the check of a single file does not see.
+fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let pair = match (&tokens[i].tok, tokens.get(i + 1).map(|t| &t.tok), tokens.get(i + 2).map(|t| &t.tok)) {
+            (Tok::Ident(owner), Some(Tok::Dot), Some(Tok::Ident(name)))
+                if imports.iter().any(|import| &import.local == owner)
+                    && (i == 0 || tokens[i - 1].tok != Tok::Dot)
+                    && (i > 0 && word(&tokens, i - 1, "new")
+                        || !matches!(tokens.get(i + 3).map(|t| &t.tok), Some(Tok::LParen | Tok::Dot))) =>
+                Some(module_lower::member_name(owner, name)),
+            _ => None,
+        };
+        let pos = tokens[i].pos;
+        match pair {
+            Some(name) => { out.push(Token { tok: Tok::Ident(name), pos }); i += 3; }
+            None => { out.push(tokens[i].clone()); i += 1; }
+        }
+    }
+    out
+}
+
+fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
     // Cache only source-local facts. Package identity belongs to the current
     // import edge, so always recheck it, even on an exact body hit.
     if let Some((source, public)) = unit_memo::module(&hdr.body, &imp.name) {
@@ -1057,7 +1083,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
-    let tokens = body_tokens(&hdr)?;
+    let tokens = body_tokens(hdr)?;
     // Only a real, file-owned module declaration may satisfy an import.
     let mut visible = visibility_lower::lower(tokens.clone())?;
     let lowered = module_lower::lower_with_manifest(visible.tokens)?;
@@ -1068,7 +1094,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = parser::Parser::new(lowered.tokens).parse_program()?;
+    let parsed = parser::Parser::new(name_imported_types(lowered.tokens, imports)).parse_program()?;
     // Module-owned classes are flattened with the module prefix; any other
     // top-level class would be ambient authority outside the import.
     if parsed.classes.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
@@ -1125,7 +1151,7 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         }
         i += 1;
     }
-    let source = erase(hdr.body, spans);
+    let source = erase(hdr.body.clone(), spans);
     if let Some(key) = cache_key {
         unit_memo::remember_module(key, &source, public);
     }
@@ -1685,7 +1711,7 @@ fn demangle_linked_names(message: &str, owners: &BTreeMap<String, &str>) -> Stri
     out.push_str(rest);
     // Only exact generated identities are demangled, never arbitrary prefixes.
     for (alias, name) in owners { out = out.replace(alias.as_str(), name); }
-    out
+    crate::extension_methods::written_names(&out)
 }
 
 /// Interface and source identity of one unit in a linked package graph.

@@ -1,4 +1,4 @@
-//! Extension methods on int, bool and string (atto-spec S-64).
+//! Extension methods on int, bool and string (atto-spec S-69).
 //! Guest results are checked by tests/extension_methods_guest.mjs and
 //! tests/extension_imports_guest.mjs.
 use atto_compiler::{compile, compile_with_imports};
@@ -225,4 +225,35 @@ fn packages_reject_invalid_extension_imports() {
     let module = "define pub module Lib as\n pub extension mtd (int self) step(): int { return 1; }\nend\n";
     let main = "import module Lib from './lib.atto';\npub fnc main(): int { return Lib.step(1); }";
     assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
+}
+
+/// Class receivers need package mode: plain file imports do not link types.
+#[test]
+fn package_fixtures_report_the_intended_codes() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/extension-methods-v1/package");
+    let read = |path: String| std::fs::read_to_string(path).unwrap();
+    let support: Vec<(String, String)> = ["shapes", "points"].iter()
+        .map(|name| (format!("support/{name}.atto"), read(format!("{dir}/support/{name}.atto")))).collect();
+    let support: Vec<(&str, &str)> = support.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    let (mut accepted, mut rejected) = (0, 0);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".atto") { continue; }
+        let source = read(format!("{dir}/{name}"));
+        // The linker rejects files that nothing imports.
+        let support = if source.contains("points.atto") { &support[..] } else { &support[..1] };
+        match source.lines().next().unwrap().strip_prefix("// expect-error: ") {
+            Some(code) => {
+                let d = package(&source, support).expect_err(&name);
+                assert_eq!(d.code, code, "{name}: {d}");
+                assert!(!d.message.contains("__atto") && !d.message.contains("extension self"), "{name}: {d}");
+                rejected += 1;
+            }
+            None => {
+                package(&source, support).unwrap_or_else(|d| panic!("{name}: {d}"));
+                accepted += 1;
+            }
+        }
+    }
+    assert_eq!((accepted, rejected), (9, 17));
 }

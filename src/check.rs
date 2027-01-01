@@ -8,8 +8,8 @@
 //!   `type mut name` parameters are reassignable (grammar.ebnf, Java).
 //! * top-level overload identity is name + arity (Java reference).
 //! * a non-void function must return on every path (Java reference).
-//! * `int / int` is rejected: its result type is undecided (spec S-25; Java
-//!   yields `float`, LLVM rejects).
+//! * `int / int` is a double (spec S-25): both operands widen first. Whole-number
+//!   division is `Integer.div_trunc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +26,7 @@ pub(crate) fn local_owner_writable(kind: BindKind) -> bool {
     BindingPermissions::local(kind, true).can_write_referent()
 }
 mod loan_liveness;
+mod receives;
 pub mod typed_cfg_census;
 pub mod scalar_frame_events;
 pub mod lambda_types;
@@ -39,6 +40,7 @@ pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
 mod inheritance;
+mod receiver_effects;
 
 /// Conservative proof over a closed typed tree; no calls, locals, casts,
 /// refinement checks, state reads or other potentially effectful nodes.
@@ -574,6 +576,8 @@ struct FieldInfo {
     /// Future referent-write authorization is independent of rebinding.
     #[allow(dead_code)]
     referent_mutable: bool,
+    /// Declared without a binding word; methods may not write it.
+    implicit_binding: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
 }
@@ -647,6 +651,10 @@ fn constant_default(value: &DefaultLiteral, ty: Type, tmp: u32, pos: Pos, data: 
 type OverloadTable = BTreeMap<(String, usize), Vec<(u32, Vec<Type>, Type)>>;
 
 struct Globals<'a> {
+    /// How calls pass `mut` and `rebind` class parameters.
+    receives: receives::PassingTable,
+    /// Checking a body only to see whether it passes: export nothing.
+    probing: bool,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -817,6 +825,10 @@ struct FnCx<'a> {
     shared_handles: BTreeSet<u32>,
     /// Borrowed class locals keyed by their own slot.
     loans: BTreeMap<u32, ScopedLoan>,
+    /// Loans held for the arguments of calls being checked.
+    call_loans: u32,
+    /// Parameters marked `rebind` without `mut`.
+    read_only_params: BTreeSet<u32>,
     /// Proven typed compile-time scalar bindings only; ordinary locals never enter.
     const_scalars: BTreeMap<u32, ConstScalar>,
     /// Compiler-issued lexical protected state permissions.
@@ -1423,7 +1435,7 @@ mod compiler_copy_descriptor_tests {
     fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
-            deferred_final: false, referent_mutable, slot: 0 }
+            deferred_final: false, referent_mutable, implicit_binding: false, slot: 0 }
     }
     fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
         COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
@@ -1735,6 +1747,13 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     queries: Option<crate::bounded_set_guest::GeneratedQueries>)->R<TProgram>{
     *origin = None;
     validate_unlowered_nominal_types(p)?;
+    let resolved;
+    let p = if p.classes.iter().any(|c| !c.methods.is_empty()) {
+        let mut program = p.clone();
+        receiver_effects::resolve(&mut program)?;
+        resolved = program;
+        &resolved
+    } else { p };
     let flattened;
     let p=if !p.contracts.is_empty() || p.classes.iter().any(|c| !c.bases.is_empty() || !c.implements.is_empty() || c.methods.iter().any(|m|m.override_member)) {
         flattened=inheritance::lower(p)?;
@@ -2054,6 +2073,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 binding: f.binding,
                 deferred_final: f.binding == FieldBinding::Final && f.init.is_none(),
                 referent_mutable: f.referent_mutable,
+                implicit_binding: f.implicit_binding,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
             });
         }
@@ -2062,14 +2082,18 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
-        let scalar_receiver_value = |ty| matches!(ty, Type::Int | Type::Bool | Type::Float);
+        // An argument or result must not be able to refer to the object while
+        // the method changes it. Field writes are limited where they are checked.
+        let detached = |ty: Type| -> R<bool> {
+            Ok(matches!(res(ty)?, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+        };
         for method in c.methods.iter().filter(|method| method.mutable_receiver) {
-            if c.state_container || method.is_static || c.fields.is_empty()
-                || c.fields.iter().any(|field| !scalar_receiver_value(field.ty))
-                || method.params.iter().any(|param| !scalar_receiver_value(param.ty))
-                || !(method.ret == Type::Void || scalar_receiver_value(method.ret)) {
+            let mut admitted = !c.state_container && !method.is_static
+                && (method.ret == Type::Void || detached(method.ret)?);
+            for param in &method.params { admitted &= detached(param.ty)?; }
+            if !admitted {
                 return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
-                    "mutable class methods require scalar fields, arguments and results"));
+                    "a method that changes its object can take and return only int, bool, float, string and enum values so far"));
             }
         }
         // A caller can construct or rewrite the public AST without the parser.
@@ -2235,7 +2259,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             }
         }
     }
-    let g = Globals {
+    let mut g = Globals {
+        receives: BTreeMap::new(),
+        probing: false,
         pure_indices,
         sigs,
         overloads,
@@ -2250,7 +2276,13 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             .map(|f| (f.name.clone(), f.params.len())).collect(),
     };
 
-    let main = match g.sigs.get(&("main".to_string(), 0)) {
+    let marked = marked_bodies(p, &g)?;
+    receives::settle(&mut g, &marked);
+    let g = g;
+
+    // Only a check-only index run can add LIBRARY_ENTRY, and only without a main.
+    let main = match g.sigs.get(&("main".to_string(), 0))
+        .or_else(|| g.sigs.get(&(crate::index_export::LIBRARY_ENTRY.to_string(), 0))) {
         Some((i, _, ret)) => {
             if !matches!(ret, Type::Int | Type::Void) {
                 return Err(Diagnostic::new(
@@ -2328,7 +2360,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             .params
             .iter()
             .zip(&params)
-            .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
+            .map(|(q, t)| (q.name.as_str(), *t, receives::rebinds(q, *t)))
             .collect();
         let hidden_names = f.params.iter().enumerate().filter(|(_, q)| q.omittable)
             .map(|(i, _)| format!("\0omitted:{i}")).collect::<Vec<_>>();
@@ -2428,7 +2460,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 k.params
                     .iter()
                     .zip(&info.ctor_params)
-                    .map(|(q, t)| (q.name.as_str(), *t, q.mutable)),
+                    .map(|(q, t)| (q.name.as_str(), *t, receives::rebinds(q, *t))),
             );
             let owner = Owner::Class {
                 c: ci as u32,
@@ -2542,7 +2574,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             if !m.is_static {
                 named.push(("self", me, mi.mutable_receiver));
             }
-            named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, q.mutable)));
+            named.extend(m.params.iter().zip(&mi.params).map(|(q, t)| (q.name.as_str(), *t, receives::rebinds(q, *t))));
             let label = format!("{}.{}", c.name, m.name);
             let body = body_check(
                 &g,
@@ -2595,7 +2627,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         for (m, mi) in a.methods.iter().zip(&info.methods) {
             for (q, t) in m.params.iter().zip(&mi.params).map(|(q, t)| (q, *t)).chain(std::iter::once((
                 &Param {
-                    omittable: false, none_default: None, omission_default: None,
+                    omittable: false, none_default: None, receives: None, omission_default: None,
                     name: String::new(),
                     ty: mi.ret,
                     mutable: false,
@@ -2609,7 +2641,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 .params
                 .iter()
                 .zip(&mi.params)
-                .map(|(q, t)| (q.name.as_str(), *t, q.mutable))
+                .map(|(q, t)| (q.name.as_str(), *t, receives::rebinds(q, *t)))
                 .collect();
             let label = format!("{}.{}", a.name, m.name);
             let body = body_check(
@@ -2758,7 +2790,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         Some(ArithErrors::Records(packed))
     };
-    let mut globals = globals;
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
@@ -3812,6 +3843,49 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// Verified callable signature and its source body. Grouping this
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
+/// Every body that declares a `mut` or `rebind` class parameter.
+fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<'a>>> {
+    use receives::{marker, rebinds, MarkedBody};
+    let mut out = Vec::new();
+    let mut add = |params: &'a [Param], types: &[Type], receiver: Option<(Type, bool)>, rest: MarkedBody<'a>| {
+        let markers: Vec<_> = params.iter().zip(types).map(|(q, t)| marker(q, *t)).collect();
+        if markers.iter().all(Option::is_none) { return; }
+        let named = receiver.iter().map(|&(ty, mutable)| ("self", ty, mutable))
+            .chain(params.iter().zip(types).map(|(q, t)| (q.name.as_str(), *t, rebinds(q, *t)))).collect();
+        out.push(MarkedBody { named, markers, ..rest });
+    };
+    let body = |owner, index, ret, body: &'a [Stmt], label: String, pos| MarkedBody {
+        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(),
+    };
+    for (i, f) in p.funcs.iter().enumerate() {
+        if f.params.iter().all(|q| q.receives.is_none()) { continue; }
+        // Overloaded and omittable families admit no class parameter.
+        let Some((index, types, ret)) = g.sigs.get(&(f.name.clone(), f.params.len())) else { continue };
+        if *index != i as u32 { continue; }
+        if f.is_generator && f.params.iter().zip(types).any(|(q, t)| marker(q, *t).is_some()) {
+            return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED",
+                "a generator cannot declare mut or rebind class parameters"));
+        }
+        add(&f.params, types, None, MarkedBody { suspends: f.is_suspending,
+            ..body(Owner::TopLevel, *index, *ret, &f.body, f.name.clone(), f.pos) });
+    }
+    for (ci, c) in p.classes.iter().enumerate() {
+        let (info, c_index) = (&g.classes[ci], ci as u32);
+        let me = Type::Class(c_index);
+        if let (Some(k), Some(index)) = (&c.ctor, info.ctor_idx) {
+            let owner = Owner::Class { c: c_index, ctor: true, is_static: false };
+            add(&k.params, &info.ctor_params, Some((me, false)), MarkedBody { alias: Some(info.new_idx),
+                ..body(owner, index, Type::Void, &k.body, "constructor".into(), k.pos) });
+        }
+        for (m, mi) in c.methods.iter().zip(&info.methods) {
+            let owner = Owner::Class { c: c_index, ctor: false, is_static: m.is_static };
+            add(&m.params, &mi.params, (!m.is_static).then_some((me, mi.mutable_receiver)),
+                body(owner, mi.idx, mi.ret, &m.body, format!("{}.{}", c.name, m.name), m.pos));
+        }
+    }
+    Ok(out)
+}
+
 struct BodyCheckInput<'a> {
     owner: Owner,
     /// Function index of the checked body in `TProgram::funcs`.
@@ -3876,7 +3950,7 @@ fn body_check_with_return_origin(
         }
     }
     // Opt-in L3 conformance export (borrow_export): top-level fnc only.
-    let traced = crate::borrow_export::enabled() && matches!(owner, Owner::TopLevel) && mail.is_none();
+    let traced = !g.probing && crate::borrow_export::enabled() && matches!(owner, Owner::TopLevel) && mail.is_none();
     if traced {
         let mut trace = crate::borrow_export::FnTrace::new();
         for (i, (_, t, _)) in named.iter().enumerate() {
@@ -3884,7 +3958,7 @@ fn body_check_with_return_origin(
         }
         cx.trace = Some(trace);
     }
-    let indexed = crate::index_export::enabled();
+    let indexed = !g.probing && crate::index_export::enabled();
     if indexed {
         let mut ix = crate::index_export::FnIx::new();
         for l in &cx.scopes[0] {
@@ -3893,10 +3967,10 @@ fn body_check_with_return_origin(
         }
         cx.ix = Some(ix);
     }
-    if crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
+    if !g.probing && crate::loan_binding_census::enabled() && matches!(owner, Owner::TopLevel) && label=="main" && named.is_empty() {
         cx.loan_census=Some(crate::loan_binding_census::Record{function:index,bindings:vec![],source_issues:vec![],valid:body.iter().all(|s|matches!(s,Stmt::Bind{..}|Stmt::Assign{..}|Stmt::FieldAssign{..}|Stmt::Expr(_)|Stmt::Return(..)))});
     }
-    if crate::coverage_export::enabled() {
+    if !g.probing && crate::coverage_export::enabled() {
         let qname = match owner {
             Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
             _ => label.to_string(),
@@ -3906,6 +3980,7 @@ fn body_check_with_return_origin(
         };
         cx.cov_fn = Some((index, format!("{qname}/{arity}")));
     }
+    cx.bind_marked_params(index);
     let entry_hit = cx.cov_hit("function", "", pos);
     cx.scopes.push(Vec::new());
     let checked = cx.stmts(body);
@@ -3928,13 +4003,13 @@ fn body_check_with_return_origin(
         }
         Ok(tbody)
     });
-    crate::borrow_export::record(
+    if !g.probing { crate::borrow_export::record(
         label,
         cx.trace.take(),
         "class, actor and constructor bodies are outside structured-cfg-v1",
         checked.as_ref().err(),
         pos,
-    );
+    ); }
     if indexed {
         let qname = match owner {
             Owner::Class { c, ctor: true, .. } => format!("{}.constructor", g.classes[c as usize].name),
@@ -4270,6 +4345,8 @@ impl<'a> FnCx<'a> {
             nll_fuel: NLL_WORK_BUDGET,
             shared_handles: BTreeSet::new(),
             loans: BTreeMap::new(),
+            call_loans: 0,
+            read_only_params: BTreeSet::new(),
             const_scalars: BTreeMap::new(),
             state_write_scope: false,
             state_read_scope: false,
@@ -6283,6 +6360,9 @@ impl<'a> FnCx<'a> {
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
+                if self.read_only_params.contains(&slot) {
+                    return Err(receives::read_only_param(pos));
+                }
                 if cfg!(feature = "local-owner-permissions") && !writable_referent {
                     return Err(Diagnostic::new(pos, "E_IMMUTABLE",
                         "direct class field writes require a 'val', 'const mut' or 'let mut' binding"));
@@ -6402,6 +6482,12 @@ impl<'a> FnCx<'a> {
                     local.slot == 0 && local.permissions.can_write_referent()) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         format!("cannot mutate field '{field}' through read-only binding 'self'")));
+                } else if !ctor && f.implicit_binding {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
+                        "a method cannot change field '{field}' because it is not declared with 'let'")));
+                } else if !ctor && !matches!(fty, Type::Int | Type::Bool | Type::Float | Type::Enum(_)) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE", format!(
+                        "a method can change only int, bool, float and enum fields so far, not '{field}'")));
                 }
                 let v = self.value(value)?;
                 if v.ty != fty {
@@ -6633,6 +6719,9 @@ impl<'a> FnCx<'a> {
         }
         if self.borrowed_slots.contains(&owner) {
             return Err(Diagnostic::new(pos, "E_BORROW", "reborrowing a borrowed handle requires a verified lifetime contract"));
+        }
+        if mutable && self.read_only_params.contains(&owner) {
+            return Err(receives::read_only_param(pos));
         }
         if cfg!(feature = "local-owner-permissions") && mutable && owner >= self.nparams
             && matches!(owner_ty, Type::Class(_)) && !writable
@@ -7401,12 +7490,9 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                if a.ty == Type::Int && b.ty == Type::Int {
-                    if *op == BinOp::Div {
-                        return self.checked_int_division(a, b, pos);
-                    }
-                } else {
-                    // Java binary numeric promotion: an int operand widens to float.
+                // `/` is always a double, so two ints widen as well.
+                if a.ty != Type::Int || b.ty != Type::Int || *op == BinOp::Div {
+                    // Binary numeric promotion: an int operand widens to float.
                     let widen = |v: TE| -> TE {
                         if v.ty == Type::Int {
                             TE {
@@ -7837,7 +7923,7 @@ impl<'a> FnCx<'a> {
                 tr.unavailable("nested immutable allocation layout not represented in L3");
             }
         }
-        let targs = self.args(&format!("{class} constructor"), args, &params)?;
+        let targs = self.args_of(idx, None, &format!("{class} constructor"), args, &params)?;
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: Type::Class(ci),
@@ -7966,7 +8052,7 @@ impl<'a> FnCx<'a> {
                     self.timer_suspend(name, args, op.pos),
                 ExprKind::Call(name, args) if self.g.suspending.contains(&(name.clone(), args.len())) => {
                     let (idx, params, ret) = self.g.sigs[&(name.clone(), args.len())].clone();
-                    let targs = self.args(name, args, &params)?;
+                    let targs = self.args_of(idx, None, name, args, &params)?;
                     Ok((CheckedSuspension::Pending(TSuspend::Call { function: idx, args: targs }), ret))
                 }
                 _ => {
@@ -7998,7 +8084,7 @@ impl<'a> FnCx<'a> {
             ExprKind::SpawnTask { func, args, detached } => {
                 let (idx, params, _) = self.g.sigs.get(&(func.clone(), args.len())).cloned()
                     .ok_or_else(|| Diagnostic::new(e.pos, "E_UNBOUND", "unknown task body"))?;
-                let targs = self.args(func, args, &params)?;
+                let targs = self.args_of(idx, None, func, args, &params)?;
                 let ty = if *detached { Type::Void } else { Type::FutureInt };
                 Ok((CheckedSuspension::Pending(TSuspend::Spawn { function: idx, args: targs, detached: *detached }), ty))
             }
@@ -8290,7 +8376,7 @@ impl<'a> FnCx<'a> {
             && class.ctor_params.iter().all(|t| scalar(*t))
     }
 
-    /// Truncating i64 division, shared by int `/` and `Integer.div_trunc`.
+    /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
     /// Same proof boundary as the LLVM bundled frontend. Never substitute a
     /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
     /// A small closed, effect-free typed expression is as safe as a literal
@@ -8468,7 +8554,7 @@ impl<'a> FnCx<'a> {
                     }
                     let label = format!("{n}.{name}");
                     self.arity(&label, m.params.len(), args.len(), pos)?;
-                    let targs = self.args(&label, args, &m.params)?;
+                    let targs = self.args_of(m.idx, None, &label, args, &m.params)?;
                     return Ok(TE {
                         e: TExpr::Call(m.idx, targs),
                         ty: m.ret,
@@ -8528,7 +8614,7 @@ impl<'a> FnCx<'a> {
                     };
                     let label = format!("{}.{name}", actor.name);
                     self.arity(&label, m.params.len(), args.len(), pos)?;
-                    let targs = self.args(&label, args, &m.params)?;
+                    let targs = self.args_of(m.idx, None, &label, args, &m.params)?;
                     return Ok(TE {
                         e: TExpr::Call(m.idx, targs),
                         ty: m.ret,
@@ -8694,7 +8780,7 @@ impl<'a> FnCx<'a> {
             _ => None,
         };
         let mut targs = vec![recv];
-        targs.extend(self.args(&label, args, &m.params)?);
+        targs.extend(self.args_of(m.idx, live_receiver, &label, args, &m.params)?);
         if live_receiver.is_some_and(|slot| self.moved.contains_key(&slot)) {
             return Err(Diagnostic::new(pos, "E_BORROW",
                 "cannot move a method receiver while evaluating its arguments"));
@@ -8705,8 +8791,12 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_BORROW",
                     "mutable class method conflicts with an active receiver loan"));
             }
+            // Inside a method that changes the object, `self` is already the
+            // exclusive owner its caller proved.
+            let own = live_receiver == Some(0)
+                && matches!(self.owner, Owner::Class { c: here, ctor: false, is_static: false } if here == c);
             let exclusive = live_receiver.is_some_and(|slot| {
-                self.fresh_class_roots.contains(&slot)
+                (own || self.fresh_class_roots.contains(&slot))
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });
@@ -9096,7 +9186,7 @@ impl<'a> FnCx<'a> {
             let (idx, params, ret) = family[plan.candidate].clone();
             // The ordinary ownership/type checker still verifies every operand
             // against the selected signature, in source order, exactly once.
-            let targs = self.args(name, args, &params)?;
+            let targs = self.args_of(idx, None, name, args, &params)?;
             return Ok(TE { e: TExpr::Call(idx, targs), ty: ret });
         }
         let (idx, params, ret) = match self.g.sigs.get(&key) {
@@ -9121,7 +9211,7 @@ impl<'a> FnCx<'a> {
                 })
             }
         };
-        let targs = self.args(name, args, &params)?;
+        let targs = self.args_of(idx, None, name, args, &params)?;
         Ok(TE {
             e: TExpr::Call(idx, targs),
             ty: ret,

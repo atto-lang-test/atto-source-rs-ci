@@ -779,8 +779,8 @@ fn ready_default_select_closed_scalar_expressions_and_types() {
 
 #[test]
 fn ready_default_select_discard_preserves_checked_trap() {
-    let source="pub susp fnc main(): int { await select<int> { default: -> 1 / 0 }; return 42; }";
-    let reference="pub susp fnc main(): int { 1 / 0; return 42; }";
+    let source="pub susp fnc main(): int { await select<int> { default: -> Integer.div_trunc(1, 0) }; return 42; }";
+    let reference="pub susp fnc main(): int { Integer.div_trunc(1, 0); return 42; }";
     // A static rejection of the invalid scalar is also acceptable, but a
     // successful compilation may never erase the observable trap.
     match compile(reference) {

@@ -63,8 +63,8 @@ pub fnc main(): int { return bounded(43); }
 fn unsupported_dynamic_division_preserves_original_compiler_rejection() {
     let source=r#"
 pub fnc guarded(int a, int b): int {
-    if (b > 0) { return a / b; }
-    else { return a / b; }
+    if (b > 0) { return Integer.div_trunc(a, b); }
+    else { return Integer.div_trunc(a, b); }
 }
 pub fnc main(): int { return guarded(84, 2); }
 "#;

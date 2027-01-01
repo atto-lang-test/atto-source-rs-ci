@@ -330,6 +330,9 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
+/// Constructor delegation targets by constructor, and their certified ranks.
+type DelegationPlan = (Vec<Option<usize>>, Vec<u8>);
+
 #[derive(Clone, Copy)]
 enum NamedPatternTemplate {
     Closed(i128, i128),
@@ -533,12 +536,19 @@ struct TypeFirstField {
     init_was_colon: bool,
 }
 
+/// A receiver written in a method header. `alias` is its name when not `self`.
+struct WrittenReceiver {
+    mutable: bool,
+    alias: Option<String>,
+}
+
 /// Canonical name/return spelling after parsing any callable header.
 /// Keep result inference and body-style markers explicit instead of an
 /// eight-tuple that can be destructured in the wrong order.
 struct CallableHeader {
     name: String,
     pos: Pos,
+    receiver: Option<WrittenReceiver>,
     params: Vec<Param>,
     ret: Type,
     infer: bool,
@@ -693,7 +703,7 @@ impl StructWithTarget {
     /// The experimental attached-value guest profile admits only literal or
     /// immutable scalar parameter arguments. No nominal flattening, self reads,
     /// computed expressions or effects are admitted on a delegation edge.
-    pub(crate) fn delegation_plan(&self) -> R<Option<(Vec<Option<usize>>, Vec<u8>)>> {
+    pub(crate) fn delegation_plan(&self) -> R<Option<DelegationPlan>> {
         use crate::constructor_delegation_rank::{certify, validate, MAX_CONSTRUCTORS};
         let invalid = || Diagnostic::new(self.pos, "E_STRUCT_INIT", "invalid or cyclic scalar constructor delegation");
         if self.delegations.len() != self.constructors.len() { return Err(invalid()); }
@@ -1382,7 +1392,6 @@ impl Parser {
         Self::check_named_stage_profile(&self.toks)?;
         crate::lexer::reject_unsafe_guest_tokens(&self.toks)?;
         Self::check_named_stage_profile(&self.toks)?;
-        self.lower_closed_receiver()?;
         let mut prog = Program::default();
         let mut globals = std::collections::BTreeSet::new();
         let mut decls = 0usize;
@@ -1829,7 +1838,7 @@ impl Parser {
                 pending.push((owner, pos, start, self.i));
                 continue;
             }
-            if !self.is_word("define") && !(self.is_word("type") && self.word_at(3) == Some("struct")) {
+            if !(self.is_word("define") || self.is_word("type") && self.word_at(3) == Some("struct")) {
                 break;
             }
             let start = self.i;
@@ -1981,7 +1990,8 @@ impl Parser {
                     let l = scalar(l, fields, params, initialized)?;
                     let r = scalar(r, fields, params, initialized)?;
                     match (op, l, r) {
-                        (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                        (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                        (BinOp::Add | BinOp::Sub | BinOp::Mul |
                          BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                          BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                         (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -1991,6 +2001,11 @@ impl Parser {
                         _ => Err(invalid()),
                     }
                 }
+                ExprKind::MethodCall(..) => match e.integer_operation() {
+                    Some((a, b)) if scalar(a, fields, params, initialized)? == Type::Int
+                        && scalar(b, fields, params, initialized)? == Type::Int => Ok(Type::Int),
+                    _ => Err(invalid()),
+                },
                 ExprKind::Ternary(cond, yes, no) => {
                     let c = scalar(cond, fields, params, initialized)?;
                     let y = scalar(yes, fields, params, initialized)?;
@@ -2272,7 +2287,7 @@ impl Parser {
                 defaults.rewrite(&params, &mut body)?;
                 if mutable_receiver { out.mutable_methods.push(out.methods.len()); }
                 out.method_defaults.push(defaults);
-                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
+                out.methods.push(Method { name: name.clone(), pos, public, is_static: false, override_member: false, mutable_receiver: false, readonly_receiver: false, params, ret, body });
             }
             self.scalar_vars.truncate(scope);
         } else {
@@ -2320,6 +2335,7 @@ impl Parser {
             self.eat_word("method");
             let (method_name, mpos) = self.ident("a trait/interface method")?;
             self.expect(Tok::LParen, "'('")?;
+            let receiver = self.parse_written_receiver()?;
             let params = self.parse_params(false)?;
             let (ret, infer) = self.parse_return_spec(&params)?;
             if infer { return Err(unsupported(mpos, "inferred trait/interface return type")); }
@@ -2338,7 +2354,8 @@ impl Parser {
                     format!("duplicate member '{method_name}' with arity {} in '{name}'", params.len())));
             }
             methods.push(Method { name: method_name, pos: mpos, public: true,
-                is_static: false, override_member: false, mutable_receiver: false, params, ret, body });
+                is_static: false, override_member: false, mutable_receiver: receiver.as_ref().is_some_and(|r| r.mutable),
+                readonly_receiver: receiver.is_some_and(|r| !r.mutable), params, ret, body });
         }
         Ok(ContractDecl { name, pos, public, interface, methods })
     }
@@ -3057,9 +3074,10 @@ impl Parser {
                     // Field binding does not grant mutable receiver authority;
                     // explicit val/final/const remain non-rebindable and
                     // separate referent 'mut' never bypasses loan checks.
-                    let f = self.parse_type_first_field(
+                    let mut f = self.parse_type_first_field(
                         visibility, FieldMode::Constructor, FieldBinding::Let, false
                     )?;
+                    f.field.implicit_binding = true;
                     m.fields.push(f.field);
                 }
                 _ => {
@@ -3096,6 +3114,7 @@ impl Parser {
             visibility,
             mode: FieldMode::Final,
             binding: FieldBinding::Final,
+            implicit_binding: false,
             referent_mutable: false,
             init: Some(init),
         })
@@ -3119,7 +3138,7 @@ impl Parser {
             return Ok(TypeFirstField {
                 field: Field {
                     name, pos, ty, visibility, mode, binding,
-                    referent_mutable, init: None,
+                    implicit_binding: false, referent_mutable, init: None,
                 },
                 init_was_colon: false,
             });
@@ -3137,6 +3156,7 @@ impl Parser {
                 visibility,
                 mode,
                 binding,
+                implicit_binding: false,
                 referent_mutable,
                 init,
             },
@@ -3214,6 +3234,58 @@ impl Parser {
         false
     }
 
+    /// The receiver a method writes out, after its opening parenthesis:
+    /// `(mut self)(int n)`, `(mut this)(int n)`, `(mut self, int n)`, or the
+    /// same without `mut`. A written receiver never adds a value slot.
+    /// `self peer` stays a typed formal: its second identifier is a name.
+    fn parse_written_receiver(&mut self) -> R<Option<WrittenReceiver>> {
+        let Some((receiver, own_list)) = self.written_receiver() else { return Ok(None) };
+        self.i += 1 + usize::from(receiver.mutable);
+        if own_list {
+            self.i += 2;
+        } else if self.eat(&Tok::Comma) {
+            if *self.peek() == Tok::RParen {
+                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
+                    "inline self receiver needs a following value formal after ','"));
+            }
+        } else {
+            return Ok(Some(receiver));
+        }
+        if self.written_receiver().is_some() {
+            return Err(Diagnostic::new(self.pos(), "E_DUPLICATE_RECEIVER", "a method names its receiver once"));
+        }
+        Ok(Some(receiver))
+    }
+
+    /// Reads the receiver at the cursor without moving. The flag says that it
+    /// has its own parentheses; only that form may use a name other than `self`.
+    fn written_receiver(&self) -> Option<(WrittenReceiver, bool)> {
+        let mutable = self.is_word("mut");
+        let at = usize::from(mutable);
+        let name = self.word_at(at)?;
+        let own_list = *self.peek_at(at + 1) == Tok::RParen && *self.peek_at(at + 2) == Tok::LParen;
+        if name == "self" {
+            let ends = matches!(self.peek_at(at + 1), Tok::Comma | Tok::RParen);
+            return ends.then_some((WrittenReceiver { mutable, alias: None }, own_list));
+        }
+        (own_list && !is_reserved(name))
+            .then(|| (WrittenReceiver { mutable, alias: Some(name.to_owned()) }, true))
+    }
+
+    /// Reads `name` as `self` from here on and returns the tokens to restore.
+    /// Member names (`x.name`) and labels (`name: value`) are left alone.
+    fn rename_receiver(&mut self, name: &str) -> Vec<Token> {
+        let original = self.toks.clone();
+        for n in self.i..self.toks.len() {
+            let member = n > 0 && original[n - 1].tok == Tok::Dot;
+            let label = original.get(n + 1).is_some_and(|t| t.tok == Tok::Colon);
+            if !member && !label && matches!(&original[n].tok, Tok::Ident(word) if word == name) {
+                self.toks[n].tok = Tok::Ident("self".to_owned());
+            }
+        }
+        original
+    }
+
     /// Normalize name-first and return-first headers to one callable signature.
     /// The left arrow is a single lexical token and never a value operator.
     fn parse_named_callable_header(
@@ -3248,27 +3320,19 @@ impl Parser {
             return Err(unsupported(self.pos(), "generic named callables"));
         }
         self.expect(Tok::LParen, "'('")?;
-        // A leading *standalone* self is the preexisting implicit readonly
-        // instance receiver, never an additional caller-visible value slot.
-        // Keep the value formal `self peer` separate: the second identifier
-        // means it is a typed parameter, not the receiver declaration.
-        if what == "a method name" && self.is_word("self")
-            && matches!(self.peek_at(1), Tok::Comma | Tok::RParen)
-        {
-            if !allow_inline_self {
-                return Err(unsupported(self.pos(), "static methods cannot declare self receivers"));
+        let receiver = if what == "a method name" {
+            let at = self.pos();
+            let receiver = self.parse_written_receiver()?;
+            if receiver.is_some() && !allow_inline_self {
+                return Err(unsupported(at, "static methods cannot declare self receivers"));
             }
-            self.advance();
-            if self.eat(&Tok::Comma) && *self.peek() == Tok::RParen {
-                return Err(Diagnostic::new(self.pos(), "E_SYNTAX",
-                    "inline self receiver needs a following value formal after ','"));
+            if self.in_actor && receiver.as_ref().is_some_and(|r| r.mutable || r.alias.is_some()) {
+                return Err(unsupported(at, "written actor receivers other than 'self'"));
             }
-        } else if what == "a method name" && self.is_word("mut")
-            && self.word_at(1) == Some("self")
-        {
-            // The current Method AST has no checked receiver-mutation proof.
-            return Err(unsupported(self.pos(), "mutable inline self receiver needs ownership proof"));
-        }
+            receiver
+        } else {
+            None
+        };
         let params = self.parse_params(what == "a function name")?;
         if what == "a method name" && *self.peek() == Tok::LParen {
             return Err(unsupported(self.pos(), "curried method parameter lists"));
@@ -3285,26 +3349,38 @@ impl Parser {
             self.parse_return_spec(&params)?
         };
         Ok(CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first: return_first || angle_type,
+            name, pos, receiver, params, ret, infer, arrow_type, colon_type, return_first: return_first || angle_type,
         })
     }
 
     /// Method head after `mtd`/`fnc`/legacy `method`/`static fnc` keywords.
     fn parse_method(&mut self, public: bool, is_static: bool, override_member: bool) -> R<Method> {
         let CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, receiver, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a method name", !is_static)?;
         // For an explicit inferred result, the comma/end body still has a
         // checked tail return, never a silently discarded terminal expression.
+        let alias = receiver.as_ref().and_then(|r| r.alias.clone());
+        let original = alias.as_ref().map(|name| self.rename_receiver(name));
+        let start = self.i;
         let body = self.parse_callable_body(arrow_type, colon_type, return_first,
             if infer { Type::Int } else { ret })?;
+        if let (Some(name), Some(original)) = (alias, original) {
+            self.toks = original;
+            if let Some(token) = self.toks[start..self.i].iter()
+                .find(|t| matches!(&t.tok, Tok::Ident(word) if word == "self")) {
+                return Err(Diagnostic::new(token.pos, "E_UNBOUND",
+                    format!("this method names its receiver '{name}', not 'self'")));
+            }
+        }
         let ret = if infer { self.infer_callable_return(&body, &params)? } else { ret };
         Ok(Method {
             name,
             pos,
             public,
             is_static, override_member,
-            mutable_receiver: false,
+            mutable_receiver: receiver.as_ref().is_some_and(|r| r.mutable),
+            readonly_receiver: receiver.is_some_and(|r| !r.mutable),
             params,
             ret,
             body,
@@ -3587,7 +3663,7 @@ impl Parser {
             false
         };
         let CallableHeader {
-            name, pos, params, ret, infer, arrow_type, colon_type, return_first,
+            name, pos, receiver: _, params, ret, infer, arrow_type, colon_type, return_first,
         } = self.parse_named_callable_header("a function name", false)?;
         // Record literal scalar or explicit infer name-first clauses, never
         // aliases, typeof or prefix forms. Inference is not a missing clause.
@@ -4006,6 +4082,49 @@ impl Parser {
         if self.is_word("structural") {
             return Err(unsupported(pos, "structural parameters"));
         }
+        let receives = self.receiving_modifiers()?;
+        let (mut param, writes) = self.parse_unmarked_param(allow_omittable && receives.is_none())?;
+        if writes && receives.is_some_and(|r| r.writes) {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
+        }
+        let receives = if writes { Some(Receives { rebind: receives.is_some(), writes }) } else { receives };
+        if let Some(marker) = receives {
+            if param.mutable {
+                return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate mut formal"));
+            }
+            // Every closed profile that refuses a rebindable formal refuses this too.
+            param.mutable = marker.rebind;
+            param.receives = Some(marker);
+        }
+        Ok(param)
+    }
+
+    /// `mut`, `rebind` or `rebind mut` in front of a parameter. `rebind` stays
+    /// usable as a type or parameter name: `(rebind x)`, `(rebind: int)`.
+    fn receiving_modifiers(&mut self) -> R<Option<Receives>> {
+        let pos = self.pos();
+        let rebind = self.is_word("rebind") && match self.peek_at(1) {
+            Tok::Ident(_) => !matches!(self.peek_at(2),
+                Tok::Comma | Tok::RParen | Tok::Question | Tok::Assign),
+            Tok::LParen | Tok::LBracket => true,
+            _ => false,
+        };
+        if rebind { self.advance(); }
+        let writes = self.eat_word("mut");
+        if writes && self.is_word("mut") || rebind && self.is_word("rebind") && self.word_at(1).is_some() {
+            return Err(Diagnostic::new(pos, "E_SYNTAX", "duplicate parameter modifier"));
+        }
+        let operator = matches!(self.word_at(0),
+            Some("take" | "move" | "borrow" | "share" | "copy")) && *self.peek_at(1) == Tok::Bang;
+        if operator {
+            return Err(Diagnostic::new(pos, "E_SIGNATURE",
+                "ownership operators belong to call sites; mark the parameter 'mut' or 'rebind'"));
+        }
+        Ok((rebind || writes).then_some(Receives { rebind, writes }))
+    }
+
+    /// The parameter, and whether a name-first `x: mut T` marks it.
+    fn parse_unmarked_param(&mut self, allow_omittable: bool) -> R<(Param, bool)> {
         let name_first = matches!(self.peek(), Tok::Ident(_))
             && (*self.peek_at(1) == Tok::Colon
                 || (*self.peek_at(1) == Tok::Question && *self.peek_at(2) == Tok::Colon));
@@ -4013,15 +4132,17 @@ impl Parser {
             let (name, pos) = self.ident("a parameter name")?;
             let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
             self.expect(Tok::Colon, "':' after parameter name")?;
+            let writes = self.eat_word("mut");
             let ty = self.parse_type_in_context(false, true)?;
             let mutable = self.eat_word("mut");
-            return self.finish_param(name, ty, mutable, omittable, allow_omittable, pos);
+            return self.finish_param(name, ty, mutable, omittable, allow_omittable && !writes, pos)
+                .map(|param| (param, writes));
         }
         let ty = self.parse_type_in_context(false, true)?;
         let mutable = self.eat_word("mut");
         let (name, pos) = self.ident("a parameter name")?;
         let omittable = !self.default_pair() && !self.none_fallback() && self.eat(&Tok::Question);
-        self.finish_param(name, ty, mutable, omittable, allow_omittable, pos)
+        self.finish_param(name, ty, mutable, omittable, allow_omittable, pos).map(|param| (param, false))
     }
 
     // Keep '?' tokens separate from propagation and ternary. Only adjacent
@@ -4099,7 +4220,7 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_OMITTABLE_DEFAULT",
                 "omittable scalar requires a supported explicit default"));
         }
-        Ok(Param { name, ty, mutable, omittable, none_default, omission_default, pos })
+        Ok(Param { name, ty, mutable, omittable, none_default, omission_default, receives: None, pos })
     }
 
     // ----------------------------------------------------------- statements
@@ -4827,6 +4948,8 @@ impl Parser {
                 self.advance();
                 self.parse_state_critical_stmt()
             }
+            Some("set") if self.word_at(1) == Some("self") && *self.peek_at(2) == Tok::Dot =>
+                self.parse_field_set(),
             // Plain `<-` and '=' keep the ordinary checked assignment arms below
             // (move origins, self-move denial, index lineage).
             Some("set") if self.explicit_scalar_set_at(0)
@@ -5801,6 +5924,62 @@ impl Parser {
             matches!(self.peek_at(n + 1), Tok::Ident(_) | Tok::PlusPlus | Tok::MinusMinus)
     }
 
+    /// The operator of a `set`: none for `<-` and `=`.
+    fn parse_set_operator(&mut self) -> R<Option<BinOp>> {
+        Ok(if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
+            None
+        } else if self.eat(&Tok::PlusAssign) {
+            Some(BinOp::Add)
+        } else {
+            let op = match self.peek() {
+                Tok::Minus => BinOp::Sub,
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
+                    "explicit set requires a local or a field of 'self' and ++, --, <-, =, +=, -=, *= or /=")),
+            };
+            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
+                return Err(self.expected("a contiguous compound assignment operator"));
+            }
+            self.advance();
+            self.advance();
+            Some(op)
+        })
+    }
+
+    /// `set self.field <- value;`, the same checked write as `self.field = value;`.
+    /// `self` names one place, so a compound form may read it again.
+    fn parse_field_set(&mut self) -> R<Stmt> {
+        let pos = self.pos();
+        self.expect_word("set")?;
+        self.advance(); // self
+        self.expect(Tok::Dot, "'.'")?;
+        let (field, _) = self.ident("a field name")?;
+        let target = Expr { kind: ExprKind::SelfRef, pos };
+        let (at, one) = (self.pos(), Expr { kind: ExprKind::Int(Some(1)), pos });
+        let (op, value) = if self.eat(&Tok::PlusPlus) {
+            (Some(BinOp::Add), one)
+        } else if self.eat(&Tok::MinusMinus) {
+            (Some(BinOp::Sub), one)
+        } else {
+            let op = self.parse_set_operator()?;
+            // A compound form puts the value under one more node.
+            self.grow(1)?;
+            let value = self.parse_expr();
+            self.height -= 1;
+            (op, value?)
+        };
+        self.terminator()?;
+        let value = match op {
+            None => value,
+            Some(op) => {
+                let old = Expr { kind: ExprKind::Member(Box::new(target.clone()), field.clone()), pos };
+                Expr { kind: ExprKind::Binary(op, Box::new(old), Box::new(value)), pos: at }
+            }
+        };
+        Ok(Stmt::FieldAssign { target, field, value, pos })
+    }
+
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
         let pos = self.pos();
         if self.in_suspending || self.in_generator || self.state_method {
@@ -5823,25 +6002,7 @@ impl Parser {
         if self.eat(&Tok::MinusMinus) {
             return Ok((name, Some(BinOp::Sub), one(), true, pos));
         }
-        let op = if self.eat(&Tok::LeftArrow) || self.eat(&Tok::Assign) {
-            None
-        } else if self.eat(&Tok::PlusAssign) {
-            Some(BinOp::Add)
-        } else {
-            let op = match self.peek() {
-                Tok::Minus => BinOp::Sub,
-                Tok::Star => BinOp::Mul,
-                Tok::Slash => BinOp::Div,
-                _ => return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET",
-                    "explicit scalar set requires a local and ++, --, <-, =, +=, -=, *= or /=")),
-            };
-            if *self.peek_at(1) != Tok::Assign || !self.joined_at(0) {
-                return Err(self.expected("a contiguous compound assignment operator"));
-            }
-            self.advance();
-            self.advance();
-            Some(op)
-        };
+        let op = self.parse_set_operator()?;
         // Account for the compiler-generated ascriptions and binary parent.
         self.grow(3)?;
         let result = self.parse_expr();
@@ -5929,6 +6090,8 @@ impl Parser {
                 Self::nested_set_pure_rhs(a, depth + 1),
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
                 Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1),
+            ExprKind::MethodCall(..) => e.integer_operation().is_some_and(|(a, b)|
+                Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1)),
             _ => false,
         }
     }
@@ -8264,8 +8427,11 @@ impl Parser {
             if depth >= 128 {
                 return Err(Diagnostic::new(e.pos, "E_NESTING", "named stage expression nesting limit"));
             }
+            let named_operation = e.integer_operation().is_some() && param != "Integer" && name != "Integer";
             match &mut e.kind {
                 ExprKind::Int(_) => Ok(()),
+                ExprKind::MethodCall(_, _, args) if named_operation => args.iter_mut()
+                    .try_for_each(|arg| closed(arg, param, name, hidden, depth + 1)),
                 ExprKind::Var(n) if n == param => Ok(()),
                 ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) =>
                     closed(inner, param, name, hidden, depth + 1),
@@ -10475,4 +10641,3 @@ mod inherited_class_headers {
     }
 }
 
-mod closed_receiver;

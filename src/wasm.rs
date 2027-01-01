@@ -20,6 +20,7 @@
 //!   spawned actor in its own Wasm instance, calls `actor_init` once,
 //!   then `actor_receive` per message in
 //!   FIFO order. Actor state lives in that instance's globals.
+//!   Memory that a receive allocated is zeroed and reused after it returns.
 //!
 //! * with a `susp fnc main`, the task ABI `atto.task.v1` replaces `main`:
 //!   exports `atto_task_main/resume/request/result/close` and a custom
@@ -1641,7 +1642,8 @@ pub(crate) fn helper_bodies() -> Vec<(Sig, Vec<u8>, Vec<u8>)> {
 }
 
 /// `alloc(size: i32) -> i32`: bump-allocate from `heap_ptr`; panic 3 when the
-/// fixed memory is exhausted. Objects are never freed (no GC in this subset).
+/// fixed memory is exhausted. There is no GC and no per-object free: an actor's
+/// memory is reclaimed as a whole after each receive (`reclaim_receive`).
 ///
 /// Check size against the *remaining* capacity before computing `p + size`.
 /// A wrapped i32 sum could otherwise pass the old upper-bound comparison and
@@ -1661,6 +1663,46 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
     uleb(&mut c, heap_global as u64);
     c.extend_from_slice(&[0x20, 1, 0x0B]); // return p
     (Sig(vec![I32], vec![I32]), vec![1u8, 1, I32], c)
+}
+
+/// Whether everything a receive allocates is dead when it returns.
+///
+/// Actor state is this instance's globals and mail is `int` or `bool`, so no
+/// pointer can leave a receive. A receive that suspends would keep its frame
+/// across turns: none can today, and one that does is not reclaimed.
+///
+/// The host refuses to see a state container address twice. That is safe here
+/// only because actors cannot create containers (`E_ISOLATION`, pinned in
+/// tests/actor_receive_memory.rs).
+fn reclaims_after_receive(p: &TProgram) -> bool {
+    p.heap
+        && !p.tasks.iter().any(|t| p.actors.iter().any(|a| a.receive == Some(t.function)))
+        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool))
+}
+
+/// After a receive: zero `[mark, heap_ptr)`, then `heap_ptr = mark`.
+///
+/// `mark` (local 3) is read before the receive, so a host that nests one
+/// receive in another reclaims only the inner one. A receive that traps skips
+/// this; its instance has failed and the host replaces it.
+fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u32>) {
+    // p = mark; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
+    // while (p != heap_ptr) { i8[p] = 0; p += 1 }
+    c.extend_from_slice(&[0x20, 3, 0x21, 4]);
+    for (step, store) in [(8u8, &[0x42, 0, 0x37, 0, 0][..]), (1, &[0x41, 0, 0x3A, 0, 0][..])] {
+        c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40, 0x23]);
+        uleb(c, heap_global as u64);
+        c.extend_from_slice(&[0x20, 4, 0x6B, 0x41, step, 0x49, 0x0D, 1, 0x20, 4]);
+        c.extend_from_slice(store);
+        c.extend_from_slice(&[0x20, 4, 0x41, step, 0x6A, 0x21, 4, 0x0C, 0, 0x0B, 0x0B]);
+    }
+    c.extend_from_slice(&[0x20, 3, 0x24]);
+    uleb(c, heap_global as u64);
+    if let Some(free) = gen_free_global {
+        // Closed generator frames in the free list were just reclaimed.
+        c.extend_from_slice(&[0x41, 0, 0x24]);
+        uleb(c, free as u64);
+    }
 }
 
 /// Push `(ptr: i32, len: i32)` of the packed string in local `l`.
@@ -2337,7 +2379,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         bodies.push(e.code);
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
-        let mut c = vec![0];
+        let reclaim = reclaims_after_receive(p);
+        // Locals 3 and 4: the heap mark and the scrub cursor.
+        let mut c = if reclaim { vec![1, 2, I32] } else { vec![0] };
+        if reclaim {
+            c.push(0x23);
+            uleb(&mut c, heap_global as u64);
+            c.extend_from_slice(&[0x21, 3]); // mark = heap_ptr
+        }
         if depth_used {
             // Each receive invocation starts its own logical stack at depth 0.
             c.extend_from_slice(&[0x41, 0, 0x24]);
@@ -2368,6 +2417,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
                 c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
                 uleb(&mut c, layout.func(r) as u64);
+                if reclaim {
+                    reclaim_receive(&mut c, heap_global, layout.gen_free_global);
+                }
                 c.extend_from_slice(&[0x0F, 0x0B]);
             }
         }

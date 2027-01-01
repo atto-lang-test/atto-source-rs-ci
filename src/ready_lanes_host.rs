@@ -203,7 +203,7 @@ impl<const A: usize, const L: usize, const C: usize> ReadyLanes<A, L, C> {
             }
             for entry in &q.entries[..q.len] {
                 let t = entry.as_ref()?;
-                let Some(a) = actors.get(t.actor) else { return None };
+                let a = actors.get(t.actor)?;
                 if seen[t.actor] || !Self::matches(a, *t, Phase::Ready, lane) {
                     return None;
                 }

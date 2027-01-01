@@ -3269,7 +3269,7 @@ mod frame_class_global_tests {
     /// cannot call generators yet; this holds the rule for when they can.
     #[test]
     fn reclaiming_after_a_receive_empties_every_generator_free_list() {
-        let code = |lists| { let mut c = Vec::new(); super::reclaim_receive(&mut c, 1, lists); c };
+        let code = |lists| { let mut c = Vec::new(); super::reclaim_receive(&mut c, 1, lists, None); c };
         let none = code(0..0);
         assert_eq!(code(5..8)[none.len()..], [0x41, 0, 0x24, 5, 0x41, 0, 0x24, 6, 0x41, 0, 0x24, 7]);
     }

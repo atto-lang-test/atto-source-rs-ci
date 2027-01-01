@@ -8,8 +8,8 @@
 //!   `type mut name` parameters are reassignable (grammar.ebnf, Java).
 //! * top-level overload identity is name + arity (Java reference).
 //! * a non-void function must return on every path (Java reference).
-//! * `int / int` is rejected: its result type is undecided (spec S-25; Java
-//!   yields `float`, LLVM rejects).
+//! * `int / int` is a double (spec S-25): both operands widen first. Whole-number
+//!   division is `Integer.div_trunc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7476,12 +7476,9 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                if a.ty == Type::Int && b.ty == Type::Int {
-                    if *op == BinOp::Div {
-                        return self.checked_int_division(a, b, pos);
-                    }
-                } else {
-                    // Java binary numeric promotion: an int operand widens to float.
+                // `/` is always a double, so two ints widen as well.
+                if a.ty != Type::Int || b.ty != Type::Int || *op == BinOp::Div {
+                    // Binary numeric promotion: an int operand widens to float.
                     let widen = |v: TE| -> TE {
                         if v.ty == Type::Int {
                             TE {
@@ -8365,7 +8362,7 @@ impl<'a> FnCx<'a> {
             && class.ctor_params.iter().all(|t| scalar(*t))
     }
 
-    /// Truncating i64 division, shared by int `/` and `Integer.div_trunc`.
+    /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
     /// Same proof boundary as the LLVM bundled frontend. Never substitute a
     /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
     /// A small closed, effect-free typed expression is as safe as a literal

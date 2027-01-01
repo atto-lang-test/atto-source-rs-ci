@@ -6,19 +6,19 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const compiler=realpathSync(process.argv[2]);
 const positives=[
- ['fnc half(int x):int{return x/(1+1);} pub fnc main():int{return half(-5);}',-2n],
- ['pub fnc main():int{return (40+2)/(1-2);}',-42n],
- ['pub fnc main():int{return -9223372036854775808/(3-2);}',-9223372036854775808n],
- ['pub fnc main():int{return 42/((8/2)-2);}',21n],
- ['pub fnc main():int{return 42/(3*2);}',7n],
+ ['fnc half(int x):int{return Integer.div_trunc(x, 1+1);} pub fnc main():int{return half(-5);}',-2n],
+ ['pub fnc main():int{return Integer.div_trunc(40+2, 1-2);}',-42n],
+ ['pub fnc main():int{return Integer.div_trunc(-9223372036854775808, 3-2);}',-9223372036854775808n],
+ ['pub fnc main():int{return Integer.div_trunc(42, Integer.div_trunc(8, 2)-2);}',21n],
+ ['pub fnc main():int{return Integer.div_trunc(42, 3*2);}',7n],
 ];
 const negatives=[
- 'pub fnc main():int{return 42/(1-1);}',
- 'pub fnc main():int{return -9223372036854775808/(1-2);}',
- 'pub fnc main():int{return 42/(9223372036854775807+1);}',
- 'pub fnc main():int{return 42/(9223372036854775807*2);}',
- 'fnc d():int{return 2;} pub fnc main():int{return 42/d();}',
- 'fnc calc(int n):int{return 42/n;} pub fnc main():int{return calc(2);}',
+ 'pub fnc main():int{return Integer.div_trunc(42, 1-1);}',
+ 'pub fnc main():int{return Integer.div_trunc(-9223372036854775808, 1-2);}',
+ 'pub fnc main():int{return Integer.div_trunc(42, 9223372036854775807+1);}',
+ 'pub fnc main():int{return Integer.div_trunc(42, 9223372036854775807*2);}',
+ 'fnc d():int{return 2;} pub fnc main():int{return Integer.div_trunc(42, d());}',
+ 'fnc calc(int n):int{return Integer.div_trunc(42, n);} pub fnc main():int{return calc(2);}',
  'pub fnc main():int{return 42/('+Array(34).fill('1').join('+')+');}',
 ];
 for(const [source,expected] of [...positives,...negatives.map(s=>[s,null])]){

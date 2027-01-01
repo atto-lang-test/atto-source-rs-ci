@@ -41,5 +41,5 @@ fn rejects_quantity_boundary_laundering_and_unsupported_forms() {
 #[test]
 fn closed_untyped_quantity_profile_keeps_scalar_division_denial() {
     let source = "define dimension Time; define unit Second: Time; pub fnc main() -> int { return 84 / 2; }";
-    assert_eq!(compile(source).unwrap_err().code, "E_UNIT_SCALAR_DIVISION");
+    assert_eq!(compile(source).unwrap_err().code, "E_INT_DIVISION");
 }

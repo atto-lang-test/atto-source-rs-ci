@@ -276,9 +276,7 @@ impl Context {
                     BinOp::Add if left == Type::Str && right == Type::Str => Ok(Type::Str),
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
                         if num(left) && num(right) => {
-                        if *op == BinOp::Div && left == Type::Int && right == Type::Int {
-                            Err(err(e.pos, "E_UNSUPPORTED", "int / int semantics unresolved"))
-                        } else if left == Type::Float || right == Type::Float {
+                        if *op == BinOp::Div || left == Type::Float || right == Type::Float {
                             Ok(Type::Float)
                         } else {
                             Ok(Type::Int)

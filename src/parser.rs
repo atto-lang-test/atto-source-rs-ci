@@ -1983,7 +1983,8 @@ impl Parser {
                     let l = scalar(l, fields, params, initialized)?;
                     let r = scalar(r, fields, params, initialized)?;
                     match (op, l, r) {
-                        (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                        (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                        (BinOp::Add | BinOp::Sub | BinOp::Mul |
                          BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                          BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                         (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -1992,6 +1993,11 @@ impl Parser {
                         _ => Err(invalid()),
                     }
                 }
+                ExprKind::MethodCall(..) => match e.integer_operation() {
+                    Some((a, b)) if scalar(a, fields, params, initialized)? == Type::Int
+                        && scalar(b, fields, params, initialized)? == Type::Int => Ok(Type::Int),
+                    _ => Err(invalid()),
+                },
                 ExprKind::Ternary(cond, yes, no) => {
                     let c = scalar(cond, fields, params, initialized)?;
                     let y = scalar(yes, fields, params, initialized)?;

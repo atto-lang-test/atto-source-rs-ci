@@ -58,7 +58,7 @@ fn values_match_an_i128_reference() {
 }
 
 #[test]
-fn emits_the_same_wasm_as_int_division() {
+fn the_operator_is_not_truncating_division() {
     for (named, infix) in [
         ("Integer.div_trunc(x, y)", "x / y"),
         ("Integer.div_trunc(x + 1, y)", "(x + 1) / y"),
@@ -67,7 +67,8 @@ fn emits_the_same_wasm_as_int_division() {
         let source = |e: &str| {
             format!("fnc divide(int x, int y): int {{ {GUARD} return {e}; }} pub fnc main(): int {{ return divide(84, 2); }}")
         };
-        assert_eq!(compile(&source(named)).expect(named), compile(&source(infix)).expect(infix), "{named}");
+        compile(&source(named)).expect(named);
+        assert_eq!(compile(&source(infix)).expect_err(infix).code, "E_TYPE", "{infix}");
     }
 }
 

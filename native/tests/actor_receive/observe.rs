@@ -77,7 +77,9 @@ fn benchmark(guest: &Path) -> io::Result<()> {
 
 fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
     let denial = mode.strip_prefix("deny-");
-    let mode = denial.unwrap_or(mode);
+    // The serial counter fixture, two turns that print 7 and 42.
+    let counter = mode.strip_prefix("counter-");
+    let mode = denial.or(counter).unwrap_or(mode);
     let (out, sender) = UnixStream::pair()?;
     let (events, trace) = UnixStream::pair()?;
     let out = (mode != "closed-output").then_some(out);
@@ -138,6 +140,17 @@ fn observe(guest: &Path, mode: &str, timing: bool) -> io::Result<Duration> {
             "full-trace" | "blocking-trace" | "closed-trace" | "writable-blocking-trace"
         ));
         assert!(events.is_empty());
+    } else if counter.is_some() {
+        if output_full || mode == "closed-output" || mode == "writable-blocking-output" {
+            assert_eq!(status.code(), Some(1));
+            assert!(output.is_empty());
+            assert_eq!(events, b"ready Serial\nsent\n");
+        } else {
+            assert!(trace_full || mode == "closed-trace" || mode == "writable-blocking-trace");
+            assert!(status.success());
+            assert_eq!(output, b"742");
+            assert!(events.is_empty());
+        }
     } else if mode == "inherit-output" {
         assert_eq!(status.code(), Some(1));
         assert_eq!(events, b"ready Concurrent\nsent\nfailed\n");

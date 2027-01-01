@@ -131,8 +131,8 @@ counter=tests/fixtures/counter-lifecycle.atto
 run_counter() {
     "$compiler" --check "$1"
     "$compiler" "$1" "$work/counter.o"
-    cc -Wl,-z,text "$work/counter.o" "$work/libone.a" -ldl -lpthread -lm -o "$work/counter"
-    ATTO_WORKERS_MAX_CHILDREN=1 ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >"$work/out" 2>"$work/events"
+    cc "${ldflags[@]}" "$work/counter.o" "$work/libone.a" -ldl -lpthread -lm
+    ATTO_WORKERS_MAX_CHILDREN=1 timeout 10 "$work/observe" "$work/run" >"$work/out" 2>"$work/events"
     printf '%s' "$2" | cmp - "$work/out"
     {
         echo 'ready Serial'
@@ -141,12 +141,10 @@ run_counter() {
     } | cmp - "$work/events"
 }
 run_counter "$counter" 742 2
-if [[ -c /dev/full ]]; then
-    status=0
-    ATTO_TRACE_ONE=1 timeout 10 "$work/counter" >/dev/full 2>"$work/events" || status=$?
-    test "$status" = 1
-    printf 'ready Serial\nsent\n' | cmp - "$work/events"
-fi
+for mode in full-output full-trace blocking-output blocking-trace \
+    writable-blocking-output writable-blocking-trace closed-output closed-trace; do
+    timeout 10 "$work/observe" "$work/run" "counter-$mode"
+done
 counter_source() {
     sed '/worker.send(4)/,$d;s/under workers/with { supervisor = workers; }/' "$counter"
     for ((i=1;i<=$1;i++)); do
@@ -162,4 +160,4 @@ status=0
 test "$status" = 1
 grep -q E_TURN_LIMIT "$work/error"
 test ! -e "$work/no.o"
-echo 'PASS serial counter, sink failure, 64 turns and 65-turn rejection'
+echo 'PASS serial counter, stalled and closed sockets, 64 turns and 65-turn rejection'

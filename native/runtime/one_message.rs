@@ -76,6 +76,17 @@ fn try_record(fd: i32, text: &str) -> Result<(), ()> {
     Ok(())
 }
 
+// Stop the trace on its first incomplete record. A slow diagnostic
+// consumer must never delay a child or corrupt subsequent records.
+fn tracer() -> impl FnMut(&str) {
+    let mut trace = std::env::var_os("ATTO_TRACE_ONE").is_some();
+    move |record| {
+        if trace && try_record(2, record).is_err() {
+            trace = false;
+        }
+    }
+}
+
 fn run(serial: i64, input: i64, count: i64) -> Result<(), ()> {
     let mode = match serial {
         0 => Mode::Concurrent,
@@ -85,14 +96,7 @@ fn run(serial: i64, input: i64, count: i64) -> Result<(), ()> {
     if !(1..=8).contains(&count) {
         return Err(());
     }
-    let mut trace = std::env::var_os("ATTO_TRACE_ONE").is_some();
-    let mut event = |record| {
-        // Stop the trace on its first incomplete record. A slow diagnostic
-        // consumer must never delay a child or corrupt subsequent records.
-        if trace && try_record(2, record).is_err() {
-            trace = false;
-        }
-    };
+    let mut event = tracer();
     let mut gate = Gate::<8, 1>::new(budget(child_limit()?));
     // Preflight the closed group before constructing or publishing any child.
     let mut permits = Vec::with_capacity(count as usize);
@@ -186,7 +190,7 @@ fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) 
     if !(1..=64).contains(&count) || state < 0 {
         return Err(());
     }
-    let trace = std::env::var_os("ATTO_TRACE_ONE").is_some();
+    let mut event = tracer();
     let mut gate = Gate::<8, 1>::new(budget(child_limit()?));
     let p = gate.reserve(budget(1)).map_err(|_| ())?;
     let init = gate.begin_init(&p).map_err(|_| ())?;
@@ -195,10 +199,7 @@ fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) 
         return Err(());
     }
     let actor = actor.map_err(|_| ())?;
-    if trace {
-        let _ = writeln!(std::io::stderr(), "ready Serial");
-    }
-    let mut out = std::io::stdout().lock();
+    event("ready Serial\n");
     let mut result = Ok(());
     for i in 0..count {
         // SAFETY: the compiler supplies this trusted scalar turn input accessor.
@@ -214,9 +215,7 @@ fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) 
         let ticket = actor
             .submit_with_access(Kind::Data, mail, access)
             .map_err(|_| ())?;
-        if trace {
-            let _ = writeln!(std::io::stderr(), "sent");
-        }
+        event("sent\n");
         let outcome = actor
             .dispatch(ticket, |frame| {
                 state = receive(state, *frame);
@@ -228,15 +227,11 @@ fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) 
         }
         actor.retire(ticket).map_err(|_| ())?;
         gate.finish_receive(&lease).map_err(|_| ())?;
-        result = write!(out, "{state}")
-            .and_then(|_| out.flush())
-            .map_err(|_| ());
+        result = try_record(1, &state.to_string());
         if result.is_err() {
             break;
         }
-        if trace {
-            let _ = writeln!(std::io::stderr(), "output");
-        }
+        event("output\n");
     }
     actor.fence();
     gate.retire(&p).map_err(|_| ())?;
@@ -249,9 +244,7 @@ fn counter(mut state: i64, count: i64, receive: extern "C" fn(i64, i64) -> i64) 
         return Err(());
     }
     result?;
-    if trace {
-        let _ = writeln!(std::io::stderr(), "done");
-    }
+    event("done\n");
     Ok(())
 }
 

@@ -90,7 +90,7 @@ impl Cursor<'_> {
         let binding = if explicit_alias {
             if kind == Kind::Namespace { self.path()?.join(".") } else { self.ident()? }
         } else if kind == Kind::Namespace { parts.join(".") } else { parts.last().unwrap().clone() };
-        // Extension names live in their own table (atto-spec S-64, I5).
+        // Extension names live in their own table (atto-spec S-69, I5).
         if out.iter().any(|s| s.binding == binding
             && (s.kind == Kind::Extension) == (kind == Kind::Extension)) {
             return Err(self.err("E_DUPLICATE", "duplicate mixed import binding"));

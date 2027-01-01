@@ -162,6 +162,8 @@ jobs:
           sha256sum target/wasm32-unknown-unknown/release/atto_compiler.wasm
       - name: Run extension import guests through native and wasm32 linkers
         run: node tests/extension_imports_guest.mjs target/release/attoc target/wasm32-unknown-unknown/release/atto_compiler.wasm
+      - name: Run extension methods on imported classes
+        run: node tests/extension_package_guest.mjs target/release/attoc
       - name: Execute callable sequences with native and wasm32 compilers
         env:
           ATTOC: target/release/attoc

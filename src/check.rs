@@ -8,8 +8,8 @@
 //!   `type mut name` parameters are reassignable (grammar.ebnf, Java).
 //! * top-level overload identity is name + arity (Java reference).
 //! * a non-void function must return on every path (Java reference).
-//! * `int / int` is rejected: its result type is undecided (spec S-25; Java
-//!   yields `float`, LLVM rejects).
+//! * `int / int` is a double (spec S-25): both operands widen first. Whole-number
+//!   division is `Integer.div_trunc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +40,7 @@ pub use task_plan::MAX_TASK_SLOTS;
 pub(crate) use task_plan::{task_slot_offset, TASK_FRAME_BYTES};
 pub mod callable_ir;
 mod inheritance;
+mod receiver_effects;
 
 /// Conservative proof over a closed typed tree; no calls, locals, casts,
 /// refinement checks, state reads or other potentially effectful nodes.
@@ -575,6 +576,8 @@ struct FieldInfo {
     /// Future referent-write authorization is independent of rebinding.
     #[allow(dead_code)]
     referent_mutable: bool,
+    /// Declared without a binding word; methods may not write it.
+    implicit_binding: bool,
     /// byte offset (classes) or state global (actors)
     slot: u32,
 }
@@ -609,9 +612,6 @@ struct ClassInfo {
 
 struct ActorInfo {
     name: String,
-    kind: ActorKind,
-    /// Declared with `state { ... }`.
-    sealed: bool,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     receive_idx: Option<u32>,
@@ -953,15 +953,12 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
     })
 }
 
-/// A state field may be named directly only where one message is handled at a
-/// time. Every other actor may have several receives in flight, and a field
-/// declared in `state { ... }` is sealed in any actor.
+/// No actor names its state directly, serial actors included. A serial actor
+/// handles one message at a time, so its guard needs no lock, but the source
+/// looks the same.
 fn sealed_actor_state(actor: &ActorInfo, field: &str, pos: Pos) -> Diagnostic {
-    let way_out = if actor.kind == ActorKind::Serial { String::new() } else {
-        format!(", or handle one message at a time with 'define serial actor {}'", actor.name)
-    };
     Diagnostic::new(pos, "E_SEALED", format!(
-        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }}){way_out}",
+        "state '{field}' of actor '{0}' cannot be read or written directly; use self.handle_state(critical-read |s| -> s.{field}) or self.handle_state(critical-write |s| -> {{ ... }})",
         actor.name))
 }
 
@@ -1434,7 +1431,7 @@ mod compiler_copy_descriptor_tests {
     fn field(ty: Type, referent_mutable: bool) -> FieldInfo {
         FieldInfo { name: "field".into(), ty, visibility: FieldVisibility::Public,
             mode: FieldMode::Final, binding: FieldBinding::Val,
-            deferred_final: false, referent_mutable, slot: 0 }
+            deferred_final: false, referent_mutable, implicit_binding: false, slot: 0 }
     }
     fn observe_copy(source: &str) -> Vec<CopyLocalObservation> {
         COPY_LOCAL_OBSERVATIONS.with(|r| { assert!(r.replace(Some(vec![])).is_none()); });
@@ -1746,6 +1743,13 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
     queries: Option<crate::bounded_set_guest::GeneratedQueries>)->R<TProgram>{
     *origin = None;
     validate_unlowered_nominal_types(p)?;
+    let resolved;
+    let p = if p.classes.iter().any(|c| !c.methods.is_empty()) {
+        let mut program = p.clone();
+        receiver_effects::resolve(&mut program)?;
+        resolved = program;
+        &resolved
+    } else { p };
     let flattened;
     let p=if !p.contracts.is_empty() || p.classes.iter().any(|c| !c.bases.is_empty() || !c.implements.is_empty() || c.methods.iter().any(|m|m.override_member)) {
         flattened=inheritance::lower(p)?;
@@ -2065,6 +2069,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
                 binding: f.binding,
                 deferred_final: f.binding == FieldBinding::Final && f.init.is_none(),
                 referent_mutable: f.referent_mutable,
+                implicit_binding: f.implicit_binding,
                 slot: if actor { global_base + i as u32 } else { i as u32 * FIELD_BYTES },
             });
         }
@@ -2073,14 +2078,18 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
 
     let mut classes = Vec::new();
     for (ci, c) in p.classes.iter().enumerate() {
-        let scalar_receiver_value = |ty| matches!(ty, Type::Int | Type::Bool | Type::Float);
+        // An argument or result must not be able to refer to the object while
+        // the method changes it. Field writes are limited where they are checked.
+        let detached = |ty: Type| -> R<bool> {
+            Ok(matches!(res(ty)?, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)))
+        };
         for method in c.methods.iter().filter(|method| method.mutable_receiver) {
-            if c.state_container || method.is_static || c.fields.is_empty()
-                || c.fields.iter().any(|field| !scalar_receiver_value(field.ty))
-                || method.params.iter().any(|param| !scalar_receiver_value(param.ty))
-                || !(method.ret == Type::Void || scalar_receiver_value(method.ret)) {
+            let mut admitted = !c.state_container && !method.is_static
+                && (method.ret == Type::Void || detached(method.ret)?);
+            for param in &method.params { admitted &= detached(param.ty)?; }
+            if !admitted {
                 return Err(Diagnostic::new(method.pos, "E_UNSUPPORTED_TYPE",
-                    "mutable class methods require scalar fields, arguments and results"));
+                    "a method that changes its object can take and return only int, bool, float, string and enum values so far"));
             }
         }
         // A caller can construct or rewrite the public AST without the parser.
@@ -2225,8 +2234,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         actors.push(ActorInfo {
             name: a.name.clone(),
-            kind: a.kind,
-            sealed: a.sealed,
             fields,
             methods,
             receive_idx,
@@ -2268,7 +2275,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     receives::settle(&mut g, &marked);
     let g = g;
 
-    let main = match g.sigs.get(&("main".to_string(), 0)) {
+    // Only a check-only index run can add LIBRARY_ENTRY, and only without a main.
+    let main = match g.sigs.get(&("main".to_string(), 0))
+        .or_else(|| g.sigs.get(&(crate::index_export::LIBRARY_ENTRY.to_string(), 0))) {
         Some((i, _, ret)) => {
             if !matches!(ret, Type::Int | Type::Void) {
                 return Err(Diagnostic::new(
@@ -2776,7 +2785,6 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         }
         Some(ArithErrors::Records(packed))
     };
-    let mut globals = globals;
     globals.extend((0..crate::coverage_export::count()).map(|_| Type::Int));
     Ok(TProgram {
         funcs,
@@ -6469,6 +6477,12 @@ impl<'a> FnCx<'a> {
                     local.slot == 0 && local.permissions.can_write_referent()) {
                     return Err(Diagnostic::new(pos, "E_OWNERSHIP",
                         format!("cannot mutate field '{field}' through read-only binding 'self'")));
+                } else if !ctor && f.implicit_binding {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
+                        "a method cannot change field '{field}' because it is not declared with 'let'")));
+                } else if !ctor && !matches!(fty, Type::Int | Type::Bool | Type::Float | Type::Enum(_)) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE", format!(
+                        "a method can change only int, bool, float and enum fields so far, not '{field}'")));
                 }
                 let v = self.value(value)?;
                 if v.ty != fty {
@@ -6499,7 +6513,7 @@ impl<'a> FnCx<'a> {
                         ))
                     }
                 };
-                if !self.state_write_scope && (actor.sealed || actor.kind != ActorKind::Serial) {
+                if !self.state_write_scope {
                     return Err(sealed_actor_state(actor, field, pos));
                 }
                 let (global, fty, mode) = (f.slot, f.ty, f.mode);
@@ -7457,12 +7471,9 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
-                if a.ty == Type::Int && b.ty == Type::Int {
-                    if *op == BinOp::Div {
-                        return self.checked_int_division(a, b, pos);
-                    }
-                } else {
-                    // Java binary numeric promotion: an int operand widens to float.
+                // `/` is always a double, so two ints widen as well.
+                if a.ty != Type::Int || b.ty != Type::Int || *op == BinOp::Div {
+                    // Binary numeric promotion: an int operand widens to float.
                     let widen = |v: TE| -> TE {
                         if v.ty == Type::Int {
                             TE {
@@ -8203,7 +8214,7 @@ impl<'a> FnCx<'a> {
                     let actor = &self.g.actors[a as usize];
                     let guarded = self.state_read_scope || self.state_write_scope;
                     return match actor.fields.iter().find(|f| f.name == name) {
-                        Some(_) if !guarded && (actor.sealed || actor.kind != ActorKind::Serial) =>
+                        Some(_) if !guarded =>
                             Err(sealed_actor_state(actor, name, pos)),
                         Some(f) => Ok(TE {
                             e: TExpr::GlobalGet(f.slot),
@@ -8346,7 +8357,7 @@ impl<'a> FnCx<'a> {
             && class.ctor_params.iter().all(|t| scalar(*t))
     }
 
-    /// Truncating i64 division, shared by int `/` and `Integer.div_trunc`.
+    /// Truncating i64 division: `Integer.div_trunc`. Int `/` is a double.
     /// Same proof boundary as the LLVM bundled frontend. Never substitute a
     /// terminal Wasm trap for a guest ordinary error on an unproven divisor.
     /// A small closed, effect-free typed expression is as safe as a literal
@@ -8761,8 +8772,12 @@ impl<'a> FnCx<'a> {
                 return Err(Diagnostic::new(pos, "E_BORROW",
                     "mutable class method conflicts with an active receiver loan"));
             }
+            // Inside a method that changes the object, `self` is already the
+            // exclusive owner its caller proved.
+            let own = live_receiver == Some(0)
+                && matches!(self.owner, Owner::Class { c: here, ctor: false, is_static: false } if here == c);
             let exclusive = live_receiver.is_some_and(|slot| {
-                self.fresh_class_roots.contains(&slot)
+                (own || self.fresh_class_roots.contains(&slot))
                     && self.scopes.iter().flatten().any(|local|
                         local.slot == slot && local.permissions.can_write_referent())
             });

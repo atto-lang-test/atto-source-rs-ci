@@ -90,6 +90,13 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(
             Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
             Box::new(member_expr(b, params, fields)?)),
+        // A parameter named Integer shadows the intrinsic.
+        ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+            && !params.contains_key("Integer") => {
+            let (a, b) = e.integer_operation().unwrap();
+            ExprKind::MethodCall(base.clone(), name.clone(),
+                vec![member_expr(a, params, fields)?, member_expr(b, params, fields)?])
+        }
         _ => return Err(denied(pos, "attached member requires a closed scalar expression")),
     };
     Ok(Expr { kind, pos })
@@ -456,7 +463,8 @@ impl MainLower<'_> {
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = (self.scalar_type(a)?, self.scalar_type(b)?);
                 match (op, a, b) {
-                    (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
+                    (BinOp::Div, Type::Int, Type::Int) => Ok(Type::Float),
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul |
                      BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                      BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                     (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
@@ -469,6 +477,10 @@ impl MainLower<'_> {
                 let (c, y, n) = (self.scalar_type(cond)?, self.scalar_type(yes)?, self.scalar_type(no)?);
                 if c == Type::Bool && y == n { Ok(y) } else { Err(invalid()) }
             }
+            ExprKind::MethodCall(..) => match e.integer_operation() {
+                Some((a, b)) if self.scalar_type(a)? == Type::Int && self.scalar_type(b)? == Type::Int => Ok(Type::Int),
+                _ => Err(invalid()),
+            },
             ExprKind::Call(name, _) => self.methods.values().flatten()
                 .find(|entry| &entry.function == name).map(|entry| entry.result)
                 .ok_or_else(invalid),
@@ -500,6 +512,12 @@ impl MainLower<'_> {
                 Box::new(self.expr(b)?)),
             ExprKind::Ternary(c, a, b) => ExprKind::Ternary(Box::new(self.expr(c)?),
                 Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            // A local value named Integer shadows the intrinsic.
+            ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+                && !self.values.contains_key("Integer") => {
+                let (a, b) = e.integer_operation().unwrap();
+                ExprKind::MethodCall(base.clone(), name.clone(), vec![self.expr(a)?, self.expr(b)?])
+            }
             ExprKind::MethodCall(base, name, args) => {
                 let ExprKind::Var(owner) = &base.kind else {
                     return Err(denied(pos, "attached method requires a named initialized local struct"));

@@ -7,7 +7,7 @@ const SCALAR_ACTOR: &str = r#"
 define serial actor Counter as
   let int total = 0;
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     return;
   }
 end

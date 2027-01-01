@@ -51,6 +51,9 @@ pub enum Callee {
     /// A qualified name the exporter resolves against recorded functions
     /// (for example `Class.constructor` for `new Class(..)`).
     Named(String),
+    /// A function of another file, as that file's index names it
+    /// (`src/math.atto::square/1`).
+    Linked(String),
     /// A compiler builtin or host import (`stdio.println`, `And`, ..).
     Builtin(String),
     /// `spawn Actor()`.
@@ -261,6 +264,10 @@ pub fn begin_check_only() {
     LIBRARY.with(|l| l.set(Library::Allowed));
 }
 
+/// Name of the entry a library gets. Source cannot spell it, so a call to an
+/// undeclared `main` stays an unknown function instead of finding this one.
+pub(crate) const LIBRARY_ENTRY: &str = "<library entry>";
+
 /// True once the current unit was checked as a library. Read before `finish`.
 pub fn is_library() -> bool { LIBRARY.with(|l| l.get() == Library::Entered) }
 
@@ -272,7 +279,7 @@ pub(crate) fn enter_library(p: &mut Program) {
         return;
     }
     p.funcs.push(Func {
-        name: "main".into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
+        name: LIBRARY_ENTRY.into(), pos: Pos { line: 1, col: 1 }, is_generator: false,
         // The task scheduler requires a suspending entry for suspending code.
         is_suspending: p.funcs.iter().any(|f| f.is_suspending),
         is_pure: false, declared_effects: None, params: Vec::new(), ret: Type::Void,
@@ -292,7 +299,7 @@ pub fn finish() -> Vec<FnRecord> {
     all.reverse();
     all.sort_by_key(|r| r.index);
     if LIBRARY.with(|l| l.replace(Library::Off)) == Library::Entered {
-        all.retain(|r| !(r.owner == "top" && r.qname == "main"));
+        all.retain(|r| !(r.owner == "top" && r.qname == LIBRARY_ENTRY));
     }
     all
 }
@@ -471,6 +478,12 @@ pub fn site_key(function_key: &str, ordinal: usize) -> String {
 
 /// Serialize one unit as `atto-index-facts-v1` JSONL (header line first).
 pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
+    linked_facts_lines(records, ctx, &[])
+}
+
+/// `facts_lines` for a unit that imports files. Each dependency is the unit
+/// key and source hash of a file the checker read, or tried to read (`None`).
+pub fn linked_facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>, dependencies: &[(String, Option<String>)]) -> String {
     let mut out = String::new();
     // A name/arity pair is not an overload identity. Preserve legacy keys
     // for unique signatures; disambiguate collisions using the checker's
@@ -497,6 +510,7 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
                 Some(Some(k)) => (k.clone(), "EXACT"),
                 _ => (n.clone(), "UNKNOWN"),
             },
+            Callee::Linked(key) => (key.clone(), "EXACT"),
             Callee::Builtin(n) => (format!("builtin:{n}"), "EXACT"),
             Callee::Spawn(a) => (format!("actor:{a}"), "EXACT"),
             Callee::Send(Some(a)) => match by_name.get(format!("{a}.receive").as_str()) {
@@ -512,12 +526,17 @@ pub fn facts_lines(records: &[FnRecord], ctx: &FactsContext<'_>) -> String {
         None => "null".into(),
     };
     out.push_str(&format!(
-        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}}}"#,
+        r#"{{"kind":"unit","schema":{},"unit":{},"source_sha256":{},"compiler":{},"compiler_version":{},"compiler_git_sha":{},"outcome":{},"diagnostic":{},"precision":"start-pos","lines":{}{}{}}}"#,
         esc(SCHEMA), esc(ctx.unit), esc(ctx.source_sha256), esc(ctx.compiler), esc(ctx.compiler_version),
         ctx.compiler_git_sha.map(esc).unwrap_or_else(|| "null".into()),
         esc(if ctx.rejected.is_some() { "rejected" } else { "accepted" }), module_diag,
         ctx.source.lines().count(),
-        if ctx.library { r#","library":true"# } else { "" }));
+        if ctx.library { r#","library":true"# } else { "" },
+        if dependencies.is_empty() { String::new() } else {
+            format!(r#","dependencies":[{}]"#, dependencies.iter().map(|(unit, sha256)| format!(
+                r#"{{"unit":{},"sha256":{}}}"#, esc(unit), sha256.as_deref().map(esc).unwrap_or_else(|| "null".into())))
+                .collect::<Vec<_>>().join(","))
+        }));
     out.push('\n');
     for r in records {
         let fid = fkey(r);

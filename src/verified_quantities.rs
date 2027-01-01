@@ -31,6 +31,8 @@ impl Unit {
 pub(crate) enum ArithmeticFailure { Overflow, DivisionByZero }
 pub(crate) type Outcome = Result<i64, ArithmeticFailure>;
 // Closed expressions are checked but are not admitted by either typed compiler entry.
+// One short-lived value per compile, so the size difference costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Lowered { Closed, Typed(crate::check::TProgram) }
 #[derive(Clone)]
 struct Value { unit: Unit, number: Outcome }
@@ -386,7 +388,7 @@ impl Parser<'_> {
                 Tok::Star => left.unit.combine(&right.unit,false,pos)?,
                 Tok::Slash => {
                     if left.unit == Unit::scalar() && right.unit == Unit::scalar() {
-                        return Err(error(pos,"E_UNIT_SCALAR_DIVISION","legacy scalar division is outside quantity preview"));
+                        return Err(error(pos,"E_INT_DIVISION","'/' on two ints gives a double, which this profile does not have; whole-number division is Integer.div_trunc(a, b)"));
                     }
                     left.unit.combine(&right.unit,true,pos)?
                 }

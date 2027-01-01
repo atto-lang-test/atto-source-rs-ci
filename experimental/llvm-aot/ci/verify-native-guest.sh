@@ -227,10 +227,10 @@ run_div_case() {
 }
 # The canonical frontend admits statically proven nonzero divisors, not
 # untyped ordinary errors. Keep unproven divisions fail-closed.
-run_div_case div_trunc 'fnc q(int a): int { return a / 3; } pub fnc main(): int { return (q(-7) == -2) ? 42 : 0; }' 42
-run_div_case div_min 'fnc q(int a): int { return a / 1; } pub fnc main(): int { return (q(-9223372036854775808) == -9223372036854775808) ? 42 : 0; }' 42
-run_div_case div_neg 'fnc q(int a): int { return a / -3; } pub fnc main(): int { return (q(7) == -2) ? 42 : 0; }' 42
-run_div_case div_neg_one 'pub fnc main(): int { return ((-42 / -1) == 42) ? 42 : 0; }' 42
+run_div_case div_trunc 'fnc q(int a): int { return Integer.div_trunc(a, 3); } pub fnc main(): int { return (q(-7) == -2) ? 42 : 0; }' 42
+run_div_case div_min 'fnc q(int a): int { return Integer.div_trunc(a, 1); } pub fnc main(): int { return (q(-9223372036854775808) == -9223372036854775808) ? 42 : 0; }' 42
+run_div_case div_neg 'fnc q(int a): int { return Integer.div_trunc(a, -3); } pub fnc main(): int { return (q(7) == -2) ? 42 : 0; }' 42
+run_div_case div_neg_one 'pub fnc main(): int { return ((Integer.div_trunc(-42, -1)) == 42) ? 42 : 0; }' 42
 run_div_case eager_and 'fnc fault(int a): bool { return (a + 1) == 1; } pub fnc main(): int { if false, fault(9223372036854775807) then return 1; fi return 42; }' 132
 run_div_case eager_or 'fnc fault(int a): bool { return (a + 1) == 1; } pub fnc main(): int { if true | fault(9223372036854775807) then return 42; fi return 0; }' 132
 reject_div_case() {
@@ -243,7 +243,7 @@ reject_div_case() {
   test ! -e "$work/$name.exe"
   test ! -L "$work/$name.exe"
 }
-reject_div_case div_zero 'pub fnc main(): int { return 42 / 0; }'
-reject_div_case div_overflow 'pub fnc main(): int { return -9223372036854775808 / -1; }'
-reject_div_case div_dynamic 'fnc q(int a, int b): int { return a / b; } pub fnc main(): int { return q(42, 1); }'
+reject_div_case div_zero 'pub fnc main(): int { return Integer.div_trunc(42, 0); }'
+reject_div_case div_overflow 'pub fnc main(): int { return Integer.div_trunc(-9223372036854775808, -1); }'
+reject_div_case div_dynamic 'fnc q(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return q(42, 1); }'
 echo 'NATIVE_CHECKED_DIVISION_PASS success=4 eager_boolean_controls=2 frontend_rejections=3'

@@ -1,26 +1,31 @@
-//! Checked int/int -> int; explicit float operands retain floating division.
+//! `/` is a double, also on two ints; `Integer.div_trunc` is the whole-number division.
 //! Compiles source to Wasm; actual guest execution is tested by Node suites.
 use atto_compiler::compile;
 
 #[test]
-fn signed_int_division_has_int_result_and_wasm_artifact() {
+fn truncating_and_double_division_emit_wasm() {
     for source in [
-        "pub fnc main(): int { return 5 / 2; }",
-        "pub fnc main(): int { return -5 / 2; }",
-        "pub fnc main(): int { val result: int = 5 / 2; return result; }",
+        "pub fnc main(): int { return Integer.div_trunc(5, 2); }",
+        "pub fnc main(): int { return Integer.div_trunc(-5, 2); }",
+        "pub fnc main(): int { val result: int = Integer.div_trunc(5, 2); return result; }",
         "fnc half(float a, float b): float { return a / b; } pub fnc main(): int { if half(5.0, 2.0) eq 2.5 then return 42; fi return 1; }",
     ] {
         let guest = compile(source).unwrap_or_else(|e| panic!("division: {e}"));
         assert_eq!(&guest[..8], b"\0asm\x01\0\0\0");
     }
     // A divisor that is not proven nonzero is rejected before any guest exists.
-    let unproven = "fnc quotient(int a, int b): int { return a / b; } pub fnc main(): int { return quotient(-7, 3); }";
+    let unproven = "fnc quotient(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return quotient(-7, 3); }";
     assert_eq!(compile(unproven).unwrap_err().code, "E_UNSUPPORTED");
 }
 
 #[test]
-fn explicit_float_division_cannot_implicitly_narrow() {
+fn double_division_cannot_implicitly_narrow() {
     for source in [
+        "pub fnc main(): int { return 5 / 2; }",
+        "pub fnc main(): int { return 4 / 2; }",
+        "pub fnc main(): int { val int n = 4 / 2; return n; }",
+        "pub fnc main(): int { let int n = 4; set n /= 2; return n; }",
+        "fnc half(int n): int { return n / 2; } pub fnc main(): int { return half(4); }",
         "pub fnc main(): int { return 5.0 / 2.0; }",
         "pub fnc main(): int { val result: int = 5.0 / 2.0; return result; }",
         "pub fnc main(): int { return true / 2; }",

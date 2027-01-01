@@ -20,6 +20,13 @@ pub mod collection_layout_plan;
 #[cfg(not(test))]
 #[path = "../../src/diag_types.rs"]
 pub mod diag;
+/// Stands in for `src/extension_methods.rs`, which needs the whole compiler.
+/// The syntax tree only names this type, and nothing here creates one.
+#[cfg(not(test))]
+mod extension_methods {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Activation;
+}
 #[cfg(test)]
 #[path = "../src/receive_admission_v1.rs"]
 pub mod dispatcher;

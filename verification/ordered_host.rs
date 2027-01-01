@@ -3,6 +3,10 @@
 #![allow(dead_code)]
 #[path = "../src/buffered_stdio.rs"]
 mod buffered_stdio;
+#[path = "../src/locality_budget.rs"]
+mod locality_budget;
+#[path = "../src/ready_slots.rs"]
+mod ready_slots;
 #[path = "../src/stdio_scheduler.rs"]
 mod stdio_scheduler;
 use buffered_stdio::{Admission, Error, Owner, Ticket};

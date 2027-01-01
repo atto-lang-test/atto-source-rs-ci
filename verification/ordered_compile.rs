@@ -1,13 +1,6 @@
-//! Build with rustc --edition=2021. Only trusted compiler modules are linked.
-#![allow(dead_code)]
-#[path = "../src/diag.rs"]
-mod diag;
-#[path = "../src/lexer.rs"]
-mod lexer;
-#[path = "../src/ordered_output.rs"]
-mod ordered_output;
-#[path = "../src/runtime_parking_effects.rs"]
-mod runtime_parking_effects;
+//! Run with cargo run --example ordered_compile. Checks the literal output profile
+//! and prints the two generated guest functions.
+use atto_compiler::ordered_output;
 fn main() {
     let source = include_str!("ordered_guest.atto");
     let compile = ordered_output::compile;

@@ -43,6 +43,8 @@ union, a string, an array, a number or a reference to another actor.
 - Each message is one turn. Between turns only the state is kept, as at most `--state-bytes` bytes. All other
   memory is cleared, so an actor does not grow with the number of its messages.
 - A turn that fails leaves the state of the turn before it. `on_start` runs again after that.
+- A running actor can get another version of its code, if both modules name the same type for its state and take the
+  same messages. `on_start` does not run again then. The VM of atto-source.llvm does this.
 - The custom section `atto.tenant.actors.v1` lists the actors, and the type and shape of every message.
   `src/tenant.rs` describes the functions the host calls.
 

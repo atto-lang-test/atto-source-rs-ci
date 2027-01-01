@@ -167,8 +167,10 @@ struct Layout {
     /// global index of actor-state global 0
     state_base: u32,
     coverage_rank: Option<(u32, Vec<u32>)>,
-    /// Per-instance free-list for 32-byte generator continuation frames.
-    gen_free_global: Option<u32>,
+    /// First per-class free-list global; class `c` uses `base + c`.
+    gen_free_base: Option<u32>,
+    /// Number of generator frame size classes (0 when there are no generators).
+    gen_free_count: u32,
     /// Function index within source funcs+runtime helpers: first appended
     /// generator operation is new(); then checked_ptr, next, close.
     gen_first_func: u32,
@@ -178,8 +180,10 @@ struct Layout {
     raise_tag: bool,
     /// Module-private panic tag index; present only with panic cleanup.
     panic_tag: Option<u32>,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
+    /// (current frame i32, wake value i64, first per-class free list i32) globals.
     task_globals: Option<(u32, u32, u32)>,
+    /// Number of task frame size classes (0 when there are no tasks).
+    task_free_count: u32,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -1756,28 +1760,128 @@ fn alloc_body(heap_global: u32, limit: i64) -> (Sig, Vec<u8>, Vec<u8>) {
 
 /// Whether everything a receive allocates is dead when it returns.
 ///
-/// Actor state is this instance's globals and mail is `int` or `bool`, so no
-/// pointer can leave a receive. A receive that suspends would keep its frame
-/// across turns: none can today, and one that does is not reclaimed.
+/// Actor state is this instance's globals and mail is `int` or `bool`, so the
+/// only pointers that leave a receive are the texts of String fields, which
+/// `keep_state_text` saves. A receive that suspends keeps its frame across
+/// turns, so its memory is reclaimed when the last frame closes instead.
+/// One that cannot suspend cannot start a task either.
 ///
 /// The host refuses to see a state container address twice. That is safe here
 /// only because actors cannot create containers (`E_ISOLATION`, pinned in
 /// tests/actor_receive_memory.rs).
 fn reclaims_after_receive(p: &TProgram) -> bool {
     p.heap
-        && !p.tasks.iter().any(|t| p.actors.iter().any(|a| a.receive == Some(t.function)))
-        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool))
+        && p.globals.iter().all(|t| matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str))
 }
 
-/// After a receive: zero `[mark, heap_ptr)`, then `heap_ptr = mark`.
+/// An actor's String field can hold text that a receive made.
+fn has_state_text(p: &TProgram) -> bool {
+    reclaims_after_receive(p) && p.globals.contains(&Type::Str)
+}
+
+// Locals of actor_receive after its three parameters.
+const MARK: u8 = 3;
+const CURSOR: u8 = 4;
+/// Where the kept text ends; the scrub starts here. Only with String fields.
+const KEPT: u8 = 5;
+
+/// Two globals: where the text of this actor's String fields starts, and the
+/// heap pointer after the last receive.
+#[derive(Clone, Copy)]
+struct StateText { start: u32, top: u32 }
+
+/// Before a receive: `mark` = where the kept text starts, so the receive's
+/// memory and the old text are compacted together. If anything else has used
+/// the heap since the last receive, `mark` = heap_ptr and that stays.
+fn mark_before_state_text(c: &mut Vec<u8>, heap_global: u32, text: StateText) {
+    let global = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); };
+    global(c, heap_global);
+    global(c, text.top);
+    c.extend_from_slice(&[0x46, 0x04, I32]); // heap_ptr == top ?
+    global(c, text.start);
+    c.push(0x05);
+    global(c, heap_global);
+    c.extend_from_slice(&[0x0B, 0x21, MARK]);
+}
+
+/// After a receive: move the text of the String fields (globals `fields`) down
+/// to `mark`, in address order, and set `KEPT` to its end. Fields may share
+/// bytes, as a slice does with its whole; shared bytes are kept once. Literals
+/// lie below `mark` and do not move. Nothing is allocated, so this cannot fail.
+fn keep_state_text(c: &mut Vec<u8>, fields: &[u32], text: StateText) {
+    // (from, to): the run of bytes being kept and its new place; run_end: its old end.
+    const LAST: u8 = 6;
+    const LAST_FIELD: u8 = 7;
+    const NEXT: u8 = 8;
+    const NEXT_FIELD: u8 = 9;
+    const FROM: u8 = 10;
+    const RUN_END: u8 = 11;
+    const TO: u8 = 12;
+    const LEN: u8 = 13;
+    let get = |c: &mut Vec<u8>, l: u8| c.extend_from_slice(&[0x20, l]);
+    let set = |c: &mut Vec<u8>, l: u8| c.extend_from_slice(&[0x21, l]);
+    let pointer = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); c.extend_from_slice(&[0x42, 32, 0x88, 0xA7]); };
+    let length = |c: &mut Vec<u8>, g: u32| { c.push(0x23); uleb(c, g as u64); c.push(0xA7); };
+    let number = |c: &mut Vec<u8>, n: usize| { c.push(0x41); sleb(c, n as i64); };
+    for l in [KEPT, LAST, RUN_END] { get(c, MARK); set(c, l); }
+    c.extend_from_slice(&[0x41, 0x7F, 0x21, LAST_FIELD]);
+    c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]); // block, loop
+    // The field with the lowest (pointer, number) after the last one. A moved
+    // text only gets a lower pointer, so no field is taken twice.
+    c.extend_from_slice(&[0x41, 0x7F, 0x21, NEXT, 0x41, 0x7F, 0x21, NEXT_FIELD]);
+    for (k, &g) in fields.iter().enumerate() {
+        length(c, g);
+        c.extend_from_slice(&[0x45, 0x45]); // length != 0
+        pointer(c, g); get(c, LAST); c.push(0x4B); // pointer >u last
+        pointer(c, g); get(c, LAST); c.push(0x46);
+        number(c, k); get(c, LAST_FIELD); c.extend_from_slice(&[0x4A, 0x71, 0x72, 0x71]); // or equal and k > last
+        pointer(c, g); get(c, NEXT); c.extend_from_slice(&[0x49, 0x71, 0x04, 0x40]); // and pointer <u next
+        pointer(c, g); set(c, NEXT); number(c, k); set(c, NEXT_FIELD);
+        c.push(0x0B);
+    }
+    get(c, NEXT_FIELD);
+    c.extend_from_slice(&[0x41, 0x7F, 0x46, 0x0D, 1]); // none left: done
+    get(c, NEXT); set(c, LAST);
+    get(c, NEXT_FIELD); set(c, LAST_FIELD);
+    for (k, &g) in fields.iter().enumerate() {
+        get(c, NEXT_FIELD); number(c, k); c.extend_from_slice(&[0x46, 0x04, 0x40]);
+        length(c, g); set(c, LEN);
+        c.push(0x0B);
+    }
+    // next >=u run_end: a new run starts here.
+    get(c, NEXT); get(c, RUN_END); c.extend_from_slice(&[0x4F, 0x04, 0x40]);
+    get(c, NEXT); set(c, FROM); get(c, NEXT); set(c, RUN_END); get(c, KEPT); set(c, TO);
+    c.push(0x0B);
+    // next + len >u run_end: keep the bytes that are not kept yet.
+    get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.extend_from_slice(&[0x4B, 0x04, 0x40]);
+    get(c, KEPT); get(c, RUN_END);
+    get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.push(0x6B);
+    c.extend_from_slice(&[0xFC, 0x0A, 0x00, 0x00]); // memory.copy, which allows overlap
+    get(c, KEPT); get(c, NEXT); get(c, LEN); c.push(0x6A); get(c, RUN_END); c.extend_from_slice(&[0x6B, 0x6A]); set(c, KEPT);
+    get(c, NEXT); get(c, LEN); c.push(0x6A); set(c, RUN_END);
+    c.push(0x0B);
+    for (k, &g) in fields.iter().enumerate() {
+        get(c, NEXT_FIELD); number(c, k); c.extend_from_slice(&[0x46, 0x04, 0x40]);
+        get(c, TO); get(c, NEXT); get(c, FROM); c.extend_from_slice(&[0x6B, 0x6A, 0xAD, 0x42, 32, 0x86]); // new pointer << 32
+        get(c, LEN); c.extend_from_slice(&[0xAD, 0x84, 0x24]);
+        uleb(c, g as u64);
+        c.push(0x0B);
+    }
+    c.extend_from_slice(&[0x0C, 0, 0x0B, 0x0B]);
+    get(c, MARK); c.push(0x24); uleb(c, text.start as u64);
+}
+
+/// After a receive: zero `[end, heap_ptr)`, then `heap_ptr = end`, where `end`
+/// is `mark`, or `KEPT` rounded up to 8 if the actor has String fields.
 ///
-/// `mark` (local 3) is read before the receive, so a host that nests one
+/// `mark` is read before the receive, so a host that nests one
 /// receive in another reclaims only the inner one. A receive that traps skips
 /// this; its instance has failed and the host replaces it.
-fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u32>) {
-    // p = mark; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
+fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free: std::ops::Range<u32>, text: Option<StateText>) {
+    let end = if text.is_some() { KEPT } else { MARK };
+    // p = end; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
     // while (p != heap_ptr) { i8[p] = 0; p += 1 }
-    c.extend_from_slice(&[0x20, 3, 0x21, 4]);
+    c.extend_from_slice(&[0x20, end, 0x21, CURSOR]);
     for (step, store) in [(8u8, &[0x42, 0, 0x37, 0, 0][..]), (1, &[0x41, 0, 0x3A, 0, 0][..])] {
         c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40, 0x23]);
         uleb(c, heap_global as u64);
@@ -1785,10 +1889,16 @@ fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u3
         c.extend_from_slice(store);
         c.extend_from_slice(&[0x20, 4, 0x41, step, 0x6A, 0x21, 4, 0x0C, 0, 0x0B, 0x0B]);
     }
-    c.extend_from_slice(&[0x20, 3, 0x24]);
+    c.extend_from_slice(&[0x20, end]);
+    if let Some(text) = text {
+        c.extend_from_slice(&[0x41, 7, 0x6A, 0x41, 0x78, 0x71, 0x22, end, 0x24]); // (end + 7) & -8
+        uleb(c, text.top as u64);
+        c.extend_from_slice(&[0x20, end]);
+    }
+    c.push(0x24);
     uleb(c, heap_global as u64);
-    if let Some(free) = gen_free_global {
-        // Closed generator frames in the free list were just reclaimed.
+    for free in gen_free {
+        // Closed generator frames in the free lists were just reclaimed.
         c.extend_from_slice(&[0x41, 0, 0x24]);
         uleb(c, free as u64);
     }
@@ -2231,6 +2341,16 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let _arith_scope = ArithFaultScope::enter(arith);
     let arith_records = matches!(p.arith_errors, Some(ArithErrors::Records(_)));
     let helper_count = after_named + u32::from(arith_records);
+    let gen_free_count = if p.generators.is_empty() {
+        0
+    } else {
+        generator_runtime::frame_class_count(p)
+    };
+    let task_free_count = if p.tasks.is_empty() {
+        0
+    } else {
+        task_runtime::task_class_count(p)
+    };
     let layout = Layout {
         imports: p.imports.clone(),
         class_getters: if p.actors.is_empty() && p.generators.is_empty() && !p.guest_eh {
@@ -2248,26 +2368,28 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         mixed_base: p.imports.len() as u32 + helper_count
             + p.funcs.len() as u32 + 4 * u32::from(!p.generators.is_empty())
             + 2 * u32::from(!p.actors.is_empty())
-            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(checked_wakes).len() as u32 })
+            + (if p.tasks.is_empty() { 0 } else { task_runtime::runtime_names(p, checked_wakes).len() as u32 })
             + coverage_count,
         mixed_used: std::cell::Cell::new(false),
         str_base,
         state_base: 1 + u32::from(p.heap),
         coverage_rank: crate::coverage_export::emission_plan(p.globals.len()),
-        gen_free_global: (!p.generators.is_empty()).then_some(
+        gen_free_base: (gen_free_count > 0).then_some(
             1 + u32::from(p.heap) + p.globals.len() as u32
         ),
+        gen_free_count,
         gen_first_func: p.funcs.len() as u32,
         catch_depth: p.catch_depth.then_some(
-            1 + u32::from(p.heap) + p.globals.len() as u32 + u32::from(!p.generators.is_empty())
+            1 + u32::from(p.heap) + p.globals.len() as u32 + gen_free_count
         ),
         raise_tag: p.raise_tag,
         panic_tag,
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
-                + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
+                + gen_free_count + u32::from(p.catch_depth);
             (base, base + 1, base + 2)
         }),
+        task_free_count,
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
             + if p.actors.is_empty() { 0 } else { 2 },
@@ -2441,8 +2563,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // can grow the stack without a static bound, so only those are counted.
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
-        + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + layout.gen_free_count + u32::from(p.catch_depth)
+        + 2 * u32::from(has_tasks) + layout.task_free_count + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -2452,6 +2574,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             bodies.push(code);
         }
     }
+
+    let after_depth = depth_global + u32::from(depth_used);
+    let state_text = has_state_text(p).then(|| StateText { start: after_depth, top: after_depth + 1 });
+    let suspending_receive = task_runtime::has_suspending_receive(p);
+    let receive_cells = suspending_receive.then(|| {
+        let first = after_depth + if state_text.is_some() { 2 } else { 0 };
+        task_runtime::ReceiveCells { generation: first, live: first + 1, mark: first + 2 }
+    });
 
     // actor_init(type) / actor_receive(type, value, sequence) dispatchers
     let has_actors = !p.actors.is_empty();
@@ -2498,9 +2628,10 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
 
         func_types.push(types.idx(Sig(vec![I32, I64, I64], vec![])));
         let reclaim = reclaims_after_receive(p);
-        // Locals 3 and 4: the heap mark and the scrub cursor.
-        let mut c = if reclaim { vec![1, 2, I32] } else { vec![0] };
-        if reclaim {
+        let mut c = if let Some(_) = state_text { vec![1, 11, I32] } else if reclaim { vec![1, 2, I32] } else { vec![0] };
+        if let Some(text) = state_text {
+            mark_before_state_text(&mut c, heap_global, text);
+        } else if reclaim {
             c.push(0x23);
             uleb(&mut c, heap_global as u64);
             c.extend_from_slice(&[0x21, 3]); // mark = heap_ptr
@@ -2511,7 +2642,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
             uleb(&mut c, depth_global as u64);
         }
         for (ai, a) in p.actors.iter().enumerate() {
-            if let Some(r) = a.receive {
+            // A receive that can suspend starts with atto_actor_receive.
+            if let Some(r) = a.receive.filter(|_| task_runtime::receive_task(p, a).is_none()) {
                 c.extend_from_slice(&[0x20, 0, 0x41]);
                 sleb(&mut c, ai as i64);
                 c.extend_from_slice(&[0x46, 0x04, 0x40]); // actor type match
@@ -2536,7 +2668,13 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
                 uleb(&mut c, layout.func(r) as u64);
                 if reclaim {
-                    reclaim_receive(&mut c, heap_global, layout.gen_free_global);
+                    if let Some(text) = state_text {
+                        let fields: Vec<u32> = a.inits.iter().filter(|(g, _)| p.globals[*g as usize] == Type::Str)
+                            .map(|(g, _)| layout.state_base + g).collect();
+                        keep_state_text(&mut c, &fields, text);
+                    }
+                    let free = layout.gen_free_base.unwrap_or(0);
+                    reclaim_receive(&mut c, heap_global, free..free + layout.gen_free_count, state_text);
                 }
                 c.extend_from_slice(&[0x0F, 0x0B]);
             }
@@ -2546,7 +2684,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     // Task runtime ops come last, so every pre-existing index is unchanged.
     if has_tasks {
-        for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes) {
+        for (sig, code) in task_runtime::bodies(p, &layout, checked_wakes, receive_cells, state_text) {
             func_types.push(types.idx(sig));
             bodies.push(code);
         }
@@ -2597,7 +2735,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if panic_tag.is_some() || arith.is_some() {
         let mut targets = Vec::new();
         if p.task_main {
-            for &which in task_runtime::exports(checked_wakes) {
+            for which in task_runtime::exports(p, checked_wakes) {
                 targets.push(layout.func(layout.task_first_func + which));
             }
         } else {
@@ -2718,10 +2856,12 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // global 0: mut i32 panic_code = 0; then heap_ptr; then actor state
     let mut gsec = Vec::new();
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
-        + u64::from(!p.generators.is_empty())
+        + u64::from(layout.gen_free_count)
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
-        + u64::from(depth_used) + u64::from(coverage_count));
+        + 2 * u64::from(has_tasks) + u64::from(layout.task_free_count)
+        + u64::from(depth_used) + u64::from(coverage_count)
+        + if has_state_text(p) { 2 } else { 0 }
+        + if suspending_receive { 3 } else { 0 });
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
         let heap_start = ((p.data.len() as i64 + 7) & !7)
@@ -2732,10 +2872,14 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     }
     for t in &p.globals {
         let ty = vt(*t).expect("value global");
-        gsec.extend_from_slice(&[ty, 0x01, if ty == I64 { 0x42 } else { 0x41 }, 0, 0x0B]);
+        if ty == F64 {
+            gsec.extend_from_slice(&[ty, 0x01, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B]);
+        } else {
+            gsec.extend_from_slice(&[ty, 0x01, if ty == I64 { 0x42 } else { 0x41 }, 0, 0x0B]);
+        }
     }
-    if !p.generators.is_empty() {
-        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // frame freelist head
+    for _ in 0..layout.gen_free_count {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // per-class frame freelist head
     }
     if p.catch_depth {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // active catch/trap depth
@@ -2743,7 +2887,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_tasks {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
-        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        for _ in 0..layout.task_free_count {
+            gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // per-class frame freelist
+        }
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
@@ -2751,10 +2897,16 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if depth_used {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // live recursive call depth
     }
+    if has_state_text(p) {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B, I32, 0x01, 0x41, 0, 0x0B]); // StateText
+    }
+    for _ in 0..if suspending_receive { 3 } else { 0 } {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // ReceiveCells
+    }
     section(&mut out, 6, gsec);
 
     let mut exp = Vec::new();
-    uleb(&mut exp, (if p.task_main { task_runtime::exports(checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
+    uleb(&mut exp, (if p.task_main { task_runtime::exports(p, checked_wakes).len() as u64 + 1 } else if scalar_abi { 1 } else { 2 }) + u64::from(has_memory && !host_task) + (if has_actors { 2 } else { 0 }) + u64::from(coverage_count) + u64::from(sequence_runner.is_some()) + u64::from(scalar_export.is_some()) + cov.map_or(0, |(_, n)| n as u64));
     if let Some((base, n)) = cov {
         for i in 0..n {
             if site_getters {
@@ -2769,8 +2921,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         }
     }
     if p.task_main {
-        for &which in task_runtime::exports(checked_wakes) {
-            name(&mut exp, task_runtime::runtime_names(checked_wakes)[which as usize]);
+        for which in task_runtime::exports(p, checked_wakes) {
+            name(&mut exp, task_runtime::runtime_names(p, checked_wakes)[which as usize]);
             exp.push(0x00);
             uleb(&mut exp, export_fn(layout.func(layout.task_first_func + which)) as u64);
         }
@@ -2874,7 +3026,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         all.push("atto.actor_receive".into());
     }
     if has_tasks {
-        all.extend(task_runtime::runtime_names(checked_wakes).iter().map(|n| n.to_string()));
+        all.extend(task_runtime::runtime_names(p, checked_wakes).iter().map(|n| n.to_string()));
     }
     for i in 0..coverage_count { all.push(format!("atto.coverage.fn.{i}")); }
     if layout.mixed_used.get() {
@@ -2937,6 +3089,15 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         uleb(&mut map,coverage_count as u64);
         for f in &p.funcs { name(&mut map,&f.name); }
         section(&mut out,0,map);
+    }
+    if suspending_receive {
+        // One byte per actor in atto.actors order: 1 = its messages start with
+        // atto_actor_receive and run as tasks, 0 = they use actor_receive.
+        let mut s = Vec::new();
+        name(&mut s, "atto.actor_suspends.v1");
+        uleb(&mut s, p.actors.len() as u64);
+        s.extend(p.actors.iter().map(|a| u8::from(task_runtime::receive_task(p, a).is_some())));
+        section(&mut out, 0, s);
     }
     if p.task_main {
         // custom "atto.task.v1": one version byte; opts into the task ABI.
@@ -3119,6 +3280,140 @@ mod allocator_safety_tests {
         assert!(!admitted(limit + 1, 0));
         assert!(!admitted(256, u32::MAX)); // i32(-1) interpreted unsigned
         assert!(!admitted(256, u32::MAX - 255)); // wrapped p + size
+    }
+}
+
+#[cfg(test)]
+mod frame_class_global_tests {
+    /// A receive gives back every frame, so no free list may keep one. Actors
+    /// cannot call generators yet; this holds the rule for when they can.
+    #[test]
+    fn reclaiming_after_a_receive_empties_every_generator_free_list() {
+        let code = |lists| { let mut c = Vec::new(); super::reclaim_receive(&mut c, 1, lists, None); c };
+        let none = code(0..0);
+        assert_eq!(code(5..8)[none.len()..], [0x41, 0, 0x24, 5, 0x41, 0, 0x24, 6, 0x41, 0, 0x24, 7]);
+    }
+
+    /// Read the declared count from the module's global section.
+    fn global_count(bytes: &[u8]) -> u32 {
+        assert!(bytes.starts_with(b"\0asm\x01\0\0\0"), "wasm header");
+        let mut i = 8usize;
+        while i < bytes.len() {
+            let id = bytes[i];
+            i += 1;
+            let (size, used) = read_uleb(&bytes[i..]);
+            i += used;
+            let end = i + size as usize;
+            if id == 6 {
+                return read_uleb(&bytes[i..]).0;
+            }
+            i = end;
+        }
+        panic!("module has no global section");
+    }
+
+    fn read_uleb(bytes: &[u8]) -> (u32, usize) {
+        let mut value = 0u32;
+        let mut shift = 0;
+        for (n, &b) in bytes.iter().enumerate() {
+            value |= u32::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return (value, n + 1);
+            }
+            shift += 7;
+        }
+        panic!("truncated uleb");
+    }
+
+    /// Compile one module containing a generator per requested live-slot count
+    /// and return its declared global count.
+    fn module_globals(slot_counts: &[usize]) -> u32 {
+        let mut source = String::new();
+        for (g, &slots) in slot_counts.iter().enumerate() {
+            source.push_str(&format!("fnc *gen g{g}(): Generator<int> {{\n"));
+            for s in 0..slots {
+                source.push_str(&format!("  let v{s} = 1;\n"));
+            }
+            source.push_str("  yield 1;\n");
+            for s in 0..slots {
+                source.push_str(&format!("  yield v{s};\n"));
+            }
+            source.push_str("}\n");
+        }
+        source.push_str("pub fnc main(): int { let t = 0; ");
+        for g in 0..slot_counts.len() {
+            source.push_str(&format!("for v in g{g}() do t += v; done "));
+        }
+        source.push_str("return t; }");
+        global_count(&crate::compile(&source).expect("generator guest module"))
+    }
+
+    #[test]
+    fn distinct_slot_counts_add_one_free_list_global_and_equal_counts_share_it() {
+        let baseline = module_globals(&[1]);
+        assert_eq!(module_globals(&[0]), baseline, "one generator is one class");
+        assert_eq!(
+            module_globals(&[0, 1]),
+            baseline + 1,
+            "a second distinct slot count adds exactly one free-list global"
+        );
+        assert_eq!(
+            module_globals(&[1, 1]),
+            baseline,
+            "equal slot counts must share one free-list global"
+        );
+        assert_eq!(
+            module_globals(&[0, 1, 2, 16]),
+            baseline + 3,
+            "four distinct slot counts reserve four free-list globals"
+        );
+    }
+
+    /// Compile one module with eight task types whose bodies declare the
+    /// requested visible locals. main always has eight result locals, so its
+    /// own class is 8 slots; helper classes are the requested values.
+    fn task_module(slot_counts: &[usize; 8]) -> u32 {
+        let mut source = String::new();
+        for (h, &slots) in slot_counts.iter().enumerate() {
+            source.push_str(&format!("susp fnc h{h}(): int {{\n"));
+            for s in 0..slots {
+                source.push_str(&format!("  let v{s} = {};\n", s + 1));
+            }
+            source.push_str(&format!("  return {slots};\n}}\n"));
+        }
+        source.push_str("pub susp fnc main(): int { ");
+        for h in 0..slot_counts.len() {
+            source.push_str(&format!("let r{h} = await h{h}(); "));
+        }
+        source.push_str("return r7; }");
+        global_count(&crate::compile(&source).expect("task guest module"))
+    }
+
+    #[test]
+    fn task_frame_classes_reserve_one_global_per_distinct_slot_count() {
+        // main is class 8; with eight 0-slot helpers the module has classes
+        // {8, 0} and therefore two free-list globals beyond the fixed pair.
+        let zero = task_module(&[0; 8]);
+        assert_eq!(
+            task_module(&[8; 8]),
+            zero - 1,
+            "helpers matching main's 8-slot class add no global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 4, 5, 6, 7]),
+            zero + 7,
+            "seven new helper classes add one global each"
+        );
+        assert_eq!(
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            zero + 3,
+            "repeated slot counts share their class global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 0, 1, 2, 3]),
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            "class identity depends only on the slot count"
+        );
     }
 }
 

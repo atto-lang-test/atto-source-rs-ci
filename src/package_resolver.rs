@@ -11,6 +11,7 @@
 //! required before adversarial concurrently mutable trees are supported.
 use crate::diag::{Diagnostic, Pos};
 use crate::linker::{self, LinkUnit};
+use crate::namespace_units;
 use crate::dependency_lock::{self, LockedPackage};
 use crate::package_graph::{self, Dependency, PackageGraph, Place};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, Diagnostic>;
 const MAX_FILES: usize = 64;
+/// Files and folders looked at to find the files of a namespace.
+const MAX_PACKAGE_ENTRIES: usize = 20_000;
 pub const MAX_MANIFEST: usize = 8 * 1024;
 /// Ancestor directories searched for the nearest `.atto.pkg.toml`.
 pub const MAX_MANIFEST_ANCESTORS: usize = 64;
@@ -115,6 +118,7 @@ impl PackageManifest {
         }
         Ok(())
     }
+    pub(crate) fn is_project_v1(&self) -> bool { self.project_v1 }
     fn check_project_entry(&self, entry: &str) -> R<()> {
         if self.project_v1 && entry != "src/main.atto" {
             return Err(error("E_MANIFEST", "project v1 entry must match declared main"));
@@ -386,6 +390,33 @@ impl PackageFolder {
         }
     }
 
+    /// The package's source files, without those of a package inside it.
+    fn sources(&self) -> R<Vec<String>> {
+        let (mut out, mut folders, mut seen) = (Vec::new(), vec![String::new()], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(self.path.join(&folder)).map_err(|e| io_error("cannot list a package folder", e))? {
+                let entry = entry.map_err(|e| io_error("cannot list a package folder", e))?;
+                seen += 1;
+                if seen > MAX_PACKAGE_ENTRIES {
+                    return Err(error("E_SOURCE_LIMIT", format!(
+                        "the package has more than {MAX_PACKAGE_ENTRIES} files and folders. Import the file that declares the name")));
+                }
+                let name = entry.file_name();
+                // No import can name these, and a link is not followed.
+                let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else { continue };
+                let kind = entry.file_type().map_err(|e| io_error("cannot inspect a package file", e))?;
+                let path = format!("{folder}{name}");
+                if kind.is_dir() {
+                    if !entry.path().join(".atto.pkg.toml").exists() { folders.push(path + "/"); }
+                } else if kind.is_file() && linker::path_ok(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     fn source(&self, relative: &str) -> R<String> {
         let text = self.read_source(relative)?;
         self.check_digest(relative, &text)?;
@@ -607,8 +638,8 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             .map_err(|d| error(d.code, format!("{at}/.atto.pkg.toml: {}", d.message)))?;
         folders.insert(manifest.name.clone(), found);
         Ok(Some(manifest))
-    })?;
-    let (loaded, digests) = load_package_graph(&graph, entry, |linked| {
+    }).map_err(|d| d.in_file(".atto.pkg.toml"))?;
+    let load = |linked: &str| {
         let (owner, relative) = graph.owner(linked);
         let src = folders.get(&owner.manifest.name)
             .ok_or_else(|| error("E_INTERNAL", "a checked package has no folder"))?
@@ -626,13 +657,19 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
             }
         }
         Ok(src)
-    })?;
-    if let Some(pins) = pins {
-        if pins.files.len() != loaded.len() {
-            return Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins"));
+    };
+    // Only the pinned files exist for a locked build.
+    let list = |package: &str| -> R<Vec<String>> {
+        match pins {
+            Some(pins) => Ok(pins.files.keys().cloned().collect()),
+            None => folders.get(package).ok_or_else(|| error("E_INTERNAL", "a checked package has no folder"))?.sources(),
         }
-    }
-    compile_package_graph(&graph, entry, &loaded, &digests)
+    };
+    compile_with_namespaces(&graph, entry, load, list, |loaded| match pins {
+        Some(pins) if pins.files.len() != loaded.len() =>
+            Err(error("E_LOCK_HASH", "trusted lockfile contains unexpected/unreachable source pins")),
+        _ => Ok(()),
+    })
 }
 
 /// Compile an editable, unpinned local project snapshot. The manifest names
@@ -671,7 +708,8 @@ pub(crate) fn compile_local_snapshot(
     // after the linker combines the graph.
     let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
     let graph = PackageGraph::resolve("", metadata.clone(), None, &mut |_| Ok(None))?;
-    let (loaded, digests) = load_package_graph(&graph, entry, |path| {
+    // No folder can be listed here, so only imported files share their names.
+    compile_with_namespaces(&graph, entry, |path| {
         if path == entry {
             return Ok(source.clone());
         }
@@ -685,19 +723,89 @@ pub(crate) fn compile_local_snapshot(
             }
         }
         Ok(provider)
-    })?;
-    compile_package_graph(&graph, entry, &loaded, &digests)
+    }, |_| Ok(Vec::new()), |_| Ok(()))
+}
+
+/// Files that a program was compiled from, and the digests of their bytes.
+#[derive(Default)]
+struct Loaded { files: BTreeMap<String, String>, digests: BTreeMap<String, String> }
+
+/// Compile what the entry reaches by imports. If that fails, look for files of
+/// the same namespaces that declare what is missing (atto-spec
+/// 2026-12-31-same-namespace-access) and compile the larger program.
+/// `load` gets linked paths, `list` a package name; `accept` sees the files
+/// that are about to be compiled.
+fn compile_with_namespaces(
+    graph: &PackageGraph,
+    entry: &str,
+    mut load: impl FnMut(&str) -> R<String>,
+    mut list: impl FnMut(&str) -> R<Vec<String>>,
+    accept: impl Fn(&BTreeMap<String, String>) -> R<()>,
+) -> R<Vec<u8>> {
+    let mut loaded = Loaded::default();
+    load_package_graph(graph, vec![entry.to_owned()], &mut loaded, &mut load)?;
+    namespace_units::check_names(&loaded.files, graph)?;
+    let first = match accept(&loaded.files).and_then(|()| compile_package_graph(graph, entry, &loaded.files, &loaded.digests, None)) {
+        Ok(guest) => return Ok(guest),
+        Err(first) => first,
+    };
+    let siblings = load_siblings(graph, &mut loaded, &mut load, &mut list)?;
+    let also = |mut d: Diagnostic| {
+        if !siblings.is_empty() { d.message = format!("{} (also read for the namespace: {})", d.message, siblings.join(", ")); }
+        d
+    };
+    namespace_units::check_names(&loaded.files, graph).map_err(also)?;
+    let Some(joined) = namespace_units::join(&loaded.files, entry, graph).map_err(also)? else { return Err(first) };
+    if crate::borrow_export::enabled() {
+        return Err(error("E_UNSUPPORTED", "borrow facts are not recorded yet for a program that uses names of its namespace without an import"));
+    }
+    accept(&loaded.files)?;
+    compile_package_graph(graph, entry, &joined.files, &loaded.digests, Some(&joined.entry_names))
+        .map_err(|d| also(joined.original(d)))
+}
+
+/// Add the files whose declarations the loaded ones use without an import, and
+/// what those need. Returns their paths.
+fn load_siblings(
+    graph: &PackageGraph,
+    loaded: &mut Loaded,
+    load: &mut impl FnMut(&str) -> R<String>,
+    list: &mut impl FnMut(&str) -> R<Vec<String>>,
+) -> R<Vec<String>> {
+    let mut candidates: BTreeMap<String, Vec<(String, namespace_units::Names)>> = BTreeMap::new();
+    let mut pending: Vec<String> = loaded.files.keys().cloned().collect();
+    let mut added = Vec::new();
+    while let Some(user) = pending.pop() {
+        let package = graph.owner(&user).0.manifest.name.clone();
+        if !candidates.contains_key(&package) {
+            // A file that cannot be read has no known names, and an import of
+            // it reports why.
+            let files = list(&package)?.into_iter().filter_map(|file| {
+                let path = graph.linked_path(&package, &file);
+                let names = load(&path).and_then(|source| namespace_units::Names::read(&path, &source, graph)).ok()?;
+                Some((path, names))
+            }).collect();
+            candidates.insert(package.clone(), files);
+        }
+        let names = namespace_units::Names::read(&user, &loaded.files[&user], graph)?;
+        for (path, other) in &candidates[&package] {
+            if loaded.files.contains_key(path) || !names.need(other) { continue; }
+            let before: BTreeSet<String> = loaded.files.keys().cloned().collect();
+            load_package_graph(graph, vec![path.clone()], loaded, load)?;
+            pending.extend(loaded.files.keys().filter(|file| !before.contains(*file)).cloned());
+            added.push(path.clone());
+        }
+    }
+    Ok(added)
 }
 
 /// `load` gets linked paths: see `PackageGraph::linked_path`.
 fn load_package_graph(
     graph: &PackageGraph,
-    entry: &str,
-    mut load: impl FnMut(&str) -> R<String>,
-) -> R<(BTreeMap<String, String>, BTreeMap<String, String>)> {
-    let mut pending = vec![entry.to_string()];
-    let mut loaded = BTreeMap::new();
-    let mut digests = BTreeMap::new();
+    mut pending: Vec<String>,
+    Loaded { files: loaded, digests }: &mut Loaded,
+    load: &mut impl FnMut(&str) -> R<String>,
+) -> R<()> {
     while let Some(relative) = pending.pop() {
         let (owner, own_path) = graph.owner(&relative);
         let metadata = &owner.manifest;
@@ -712,10 +820,11 @@ fn load_package_graph(
         if crate::borrow_export::enabled() {
             digests.insert(relative.clone(), crate::sha256::hex_digest(original.as_bytes()));
         }
-        let src = crate::package_imports::lower(&original, &relative, graph)?;
-        let src = linker::resolve_manifest_imports(&src, &relative, metadata)?;
-        metadata.check_provider(own_path, &src)?;
-        for child in linker::import_paths(&src, &relative)? {
+        let here = |d: Diagnostic| d.in_file(&relative);
+        let src = crate::package_imports::lower(&original, &relative, graph).map_err(here)?;
+        let src = linker::resolve_manifest_imports(&src, &relative, metadata).map_err(here)?;
+        metadata.check_provider(own_path, &src).map_err(here)?;
+        for child in linker::import_paths(&src, &relative).map_err(here)? {
             // Compiler-embedded allocation libraries never live in the
             // caller's writable package tree or authenticated lockfile.
             if child.starts_with("__atto_builtin/alloc/") { continue; }
@@ -723,7 +832,7 @@ fn load_package_graph(
         }
         loaded.insert(relative, src);
     }
-    Ok((loaded, digests))
+    Ok(())
 }
 
 fn compile_package_graph(
@@ -731,6 +840,7 @@ fn compile_package_graph(
     entry: &str,
     loaded: &BTreeMap<String, String>,
     digests: &BTreeMap<String, String>,
+    joined: Option<&BTreeMap<String, BTreeSet<String>>>,
 ) -> R<Vec<u8>> {
     let identities: BTreeMap<&str, String> = graph.packages.iter()
         .map(|(name, package)| (name.as_str(), package.manifest.identity())).collect();
@@ -742,7 +852,10 @@ fn compile_package_graph(
             package: &identities[graph.owner(path).0.manifest.name.as_str()],
         })
         .collect();
-    linker::compile_linked_with_digests(entry, &units, digests)
+    match joined {
+        Some(names) => linker::compile_joined(entry, &units, digests, names),
+        None => linker::compile_linked_with_digests(entry, &units, digests),
+    }
 }
 
 /// Discover the *nearest* package manifest above an entry file and return its

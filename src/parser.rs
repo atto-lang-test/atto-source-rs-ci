@@ -2868,12 +2868,13 @@ impl Parser {
             }
             // Route a susp receive through the same sealed mailbox checks
             // as mtd receive. A handler without a suspension point runs in
-            // one mailbox turn. Leave await/task expressions subject to the
-            // ordinary synchronous handler restrictions. Persistence hooks
-            // still require their separate susp fnc signature below.
+            // one mailbox turn. Only susp/suspends admits await. Persistence
+            // hooks still require their separate susp fnc signature below.
+            let mut suspending_receive = false;
             if actor && matches!(self.word_at(0), Some("mtd" | "susp" | "suspends"))
                 && self.word_at(1) == Some("receive")
             {
+                suspending_receive = self.word_at(0) != Some("mtd");
                 self.advance();
             }
             let word = self.word_at(0).map(str::to_owned);
@@ -3086,7 +3087,7 @@ impl Parser {
                             format!("actor '{owner}' already declares receive"),
                         ));
                     }
-                    let r = self.parse_receive(owner)?;
+                    let r = self.parse_receive(owner, suspending_receive)?;
                     m.receive = Some(r);
                 }
                 Some(_) if *self.peek_at(1) == Tok::LParen => {
@@ -3418,7 +3419,7 @@ impl Parser {
 
     /// The one receive parameter is always ActorMail<T>; a bare message type
     /// is refused, never wrapped.
-    fn parse_receive(&mut self, owner: &str) -> R<Receive> {
+    fn parse_receive(&mut self, owner: &str, suspends: bool) -> R<Receive> {
         let pos = self.pos();
         self.advance();
         self.expect(Tok::LParen, "'('")?;
@@ -3449,8 +3450,11 @@ impl Parser {
             return Err(Diagnostic::new(pos, "E_TYPE",
                 format!("actor mailbox handler '{owner}.receive' must explicitly return void")));
         }
-        let body = self.parse_block()?;
-        Ok(Receive { pos, mail, payload, body })
+        self.in_suspending = suspends;
+        let body = self.parse_block();
+        self.in_suspending = false;
+        let body = body?;
+        Ok(Receive { pos, mail, payload, suspends, body })
     }
 
     /// Named callables MUST spell their return, including void. The second
@@ -5193,12 +5197,12 @@ impl Parser {
                 self.advance();
                 self.parse_scalar_colon_switch(true)
             }
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task")
+            Some("do") if self.word_at(1) == Some("task")
                 && self.word_at(2) == Some("with") && *self.peek_at(3) == Tok::LBrace
                 && *self.peek_at(4) == Tok::RBrace => {
                 // Empty options evaluate nothing and preserve existing scope policy.
                 for _ in 0..5 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -5206,11 +5210,11 @@ impl Parser {
                 Err(Diagnostic::new(pos, "E_TASK_OPTIONS_UNSUPPORTED",
                     "detached task scheduling options require typed admission and runtime lowering"))
             }
-            // `do task { }` is a detached atto.task.v1 task inside a susp callable.
-            Some("do") if self.in_suspending && self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
+            // `do task { }` is a detached atto.task.v1 task.
+            Some("do") if self.word_at(1) == Some("task") && *self.peek_at(2) == Tok::LBrace => {
                 self.advance();
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr(Expr { kind: ExprKind::Task { body, detached: true }, pos }))
             }
@@ -5629,7 +5633,7 @@ impl Parser {
 
     fn pure_state_value(e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
             ExprKind::Var(name) => name != "s",
             ExprKind::Member(base, field) => matches!(base.kind, ExprKind::SelfRef)
                 || field == "value" && matches!(&base.kind, ExprKind::Var(mail) if mail != "s"),
@@ -6053,6 +6057,14 @@ impl Parser {
             }
         };
         Ok(Stmt::FieldAssign { target, field, value, arrow, pos })
+    }
+
+    /// A task body may wait, also when the callable that starts it may not.
+    fn parse_task_body(&mut self) -> R<Vec<Stmt>> {
+        let outer = std::mem::replace(&mut self.in_suspending, true);
+        let body = self.parse_block();
+        self.in_suspending = outer;
+        body
     }
 
     fn parse_scalar_set(&mut self) -> R<(String, Option<BinOp>, Expr, bool, Pos)> {
@@ -9191,7 +9203,7 @@ impl Parser {
                 && *self.peek_at(2) == Tok::LBrace && *self.peek_at(3) == Tok::RBrace => {
                 // Exactly empty options: no request, no expression or new authority.
                 for _ in 0..4 { self.advance(); }
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             Tok::Ident(s) if s == "task" && self.word_at(1) == Some("with") => {
@@ -9200,7 +9212,7 @@ impl Parser {
             }
             Tok::Ident(s) if s == "task" && *self.peek_at(1) == Tok::LBrace => {
                 self.advance();
-                let body = self.parse_block()?;
+                let body = self.parse_task_body()?;
                 return Ok(Expr { kind: ExprKind::Task { body, detached: false }, pos });
             }
             // Ownership is a prefix unary expression, like trap. Its operand

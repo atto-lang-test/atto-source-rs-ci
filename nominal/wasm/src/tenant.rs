@@ -20,15 +20,24 @@
 //! nothing a turn allocates outlives it, and a host that keeps a copy of the block outside the actor's memory can
 //! restart the actor: it makes a new instance, puts the copy at `atto_state_at()` and calls `atto_restore(length)`.
 //!
+//! The same lets a host give a running actor another version of its code: it calls `atto_restore` on an instance of the
+//! new module, and leaves out the turn of length 0, so that the start hook does not run again. Both modules must have the
+//! same `state` line for the actor, and the same messages.
+//!
 //! Receivers never see bytes that are not a whole valid message of a type they take: the turn returns -2.
 use crate::asm::{Function, Import, Kind, Module, Signature};
-use crate::codec::{Codec, Shape, Wire};
+use crate::codec::{Codec, Shape, Wire, hex};
 use crate::runtime::{self, function};
+use crate::sha256::sha256;
 use crate::{Lower, Needs, Output, function_name, output, settled, unsupported, written};
 use Kind::{I32, I64};
 use atto_nominal_source::{ActorInterface, ActorKind, CliOp, MAIL_SCHEMA, Program, SEND_ERROR_SCHEMA, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
+
+/// Spec chapter 30: a tenant VM refuses threads, whatever its limit. Other programs cannot suspend here yet,
+/// so they never get this far.
+pub(super) const NO_THREADS: &str = "E_THREAD: a tenant VM cannot start threads";
 
 /// Makes the host start an actor that has nothing to do yet.
 const NO_MESSAGE: u8 = 0xc0;
@@ -45,6 +54,8 @@ struct Actor {
     messages: Vec<Wire>,
     replies: Vec<Wire>,
     state: Vec<Shape>,
+    /// The state's fields with their types, all by name. None if a type has no name that means the same in every build.
+    keeps: Option<String>,
 }
 
 /// What the code of every function in the module refers to.
@@ -87,6 +98,16 @@ impl Actor {
                 .collect::<Result<_, _>>()?,
         };
         let init = wires(&interface.init)?;
+        let keeps = match interface.kind {
+            ActorKind::Mail(mail) => program.mail_actors[mail].contract.state.clone(),
+            ActorKind::Request => (interface.state.iter().zip(&signature.fields))
+                .map(|(ty, field)| {
+                    let binding = if field.mutable { "let" } else { "val" };
+                    let ty = ty.as_ref().map_or("?", |ty| &ty.name);
+                    format!("{binding} {}:{ty};", field.name)
+                })
+                .collect(),
+        };
         Ok(Actor {
             name: interface.name.clone(),
             init: (!init.is_empty()).then(|| {
@@ -99,7 +120,18 @@ impl Actor {
             messages: wires(&interface.messages)?,
             replies: wires(&interface.replies)?,
             state,
+            keeps: (!keeps.contains('?')).then_some(keeps),
         })
+    }
+}
+
+impl Actor {
+    /// Names what the block of a turn holds, apart from the `init` arguments. Modules with the same name can read each
+    /// other's. Another order of the fields, or another form of the block, has to give another name.
+    fn state_name(&self) -> Option<String> {
+        let shape = Shape::Record(0, self.state.clone()).descriptor();
+        let text = format!("atto.tenant.state.v1/{}/{shape}", self.keeps.as_ref()?);
+        Some(format!("atto.state.v1.{}", hex(&sha256(text.as_bytes()))))
     }
 }
 
@@ -190,6 +222,9 @@ fn module(program: &Program, state_bytes: u32, needs: Needs) -> Result<(Module, 
         exports.push((format!("turn{kind}"), format!("atto_turn_{kind}")));
         let actor = &output.tenant.as_ref().expect("a guest").actors[kind];
         let _ = writeln!(note, "actor\t{}", actor.name);
+        if let Some(state) = actor.state_name() {
+            let _ = writeln!(note, "state\t{state}");
+        }
         let mut line = |what: &str, wire: &Wire| {
             let _ = writeln!(note, "{what}\t{}\t{}\t{}", wire.name, wire.schema(), wire.shape.descriptor());
         };
@@ -578,7 +613,7 @@ impl Lower<'_, '_> {
                 self.value(given)?;
                 put!(self, "i64.store i64.const {schema} i64.const 1 i64.const 0 call sum");
             }
-            CliOp::MailSend(actor, ordinal, schema) => {
+            CliOp::MailSend(actor, ordinal, schema, _) => {
                 self.all(arguments)?;
                 self.take(2);
                 let kind = self.guest()?.mail[*actor];
@@ -596,7 +631,7 @@ impl Lower<'_, '_> {
                      i64.const {schema} i64.const 0 i64.const {SEND_ERROR_SCHEMA} i64.const 0 i64.const {refused} call sum call sum end"
                 );
             }
-            CliOp::MailSpawn(actor, _) => {
+            CliOp::MailSpawn(actor, _, _) => {
                 self.all(arguments)?;
                 self.take(arguments.len());
                 let child = arguments.len();
@@ -619,6 +654,9 @@ impl Lower<'_, '_> {
             CliOp::ActorStop => {
                 self.all(arguments)?;
                 put!(self, "call atto_vm_stop drop i64.const 0");
+            }
+            CliOp::ThreadCreate(..) | CliOp::ThreadRun | CliOp::ThreadRunResult(..) => {
+                return Err(NO_THREADS.into());
             }
             _ => return unsupported("a host input, file, task or this actor operation"),
         }

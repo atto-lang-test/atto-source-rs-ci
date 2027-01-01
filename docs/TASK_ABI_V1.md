@@ -31,6 +31,7 @@ Task bodies capture enclosing **immutable** bindings by value (`val`,
 `E_TASK_CAPTURE`: a task never aliases a caller's mutable local.
 
 Not lowered yet (positioned diagnostics, no artifact): suspending lambdas,
+`trap` or `trap!` around an `await` (use `trap!` inside the awaited function),
 susp methods, `task { }` inside an actor's receive, `try`/`defer`/`recover` in susp
 callables outside the restricted persistent scalar defer slice below, await inside generator `for-in` bodies, `Future<T>` other than
 `int`, select/channels/cancellation.

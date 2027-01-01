@@ -28,6 +28,10 @@ pub(super) enum Mode {
     /// The body is wrong with a loan and with an owner. Checking it for real
     /// reports that error, so calls do not add a second one.
     Broken,
+    /// The body has an error that no mode of any parameter avoids. Its real
+    /// check binds the parameter as `Free`, so that it reports that error and
+    /// not one about the parameter.
+    Failing,
     /// Only while another parameter is probed: any use is allowed here, so
     /// that this parameter cannot decide the other one.
     Free,
@@ -86,11 +90,14 @@ pub(super) fn settle(g: &mut Globals, bodies: &[MarkedBody]) {
             for (i, passing) in current.iter().enumerate() {
                 let Some(lent @ Passing { mode: Mode::Loan, .. }) = *passing else { continue };
                 // One loan at a time: another parameter must not decide this one.
-                let mut trial: Vec<_> = current.iter().map(|p| p.map(|p| Passing { mode: Mode::Free, ..p })).collect();
+                let free: Vec<_> = current.iter().map(|p| p.map(|p| Passing { mode: Mode::Free, ..p })).collect();
+                let mut trial = free.clone();
                 trial[i] = Some(lent);
                 if !passes(g, body, trial.clone()) {
                     trial[i] = Some(Passing { mode: Mode::Owner, ..lent });
-                    let mode = if passes(g, body, trial) { Mode::Owner } else { Mode::Broken };
+                    let mode = if passes(g, body, trial) { Mode::Owner }
+                        else if passes(g, body, free) { Mode::Broken }
+                        else { Mode::Failing };
                     next[i] = Some(Passing { mode, ..lent });
                     changed = true;
                 }
@@ -114,12 +121,19 @@ fn passes(g: &mut Globals, body: &MarkedBody, trial: Vec<Option<Passing>>) -> bo
 /// A body that passes cannot have a parameter that no mode works for. Calls
 /// skip their checks for such a parameter, so never let that program through.
 pub(super) fn decided(g: &Globals, index: u32, pos: Pos) -> R<()> {
-    let broken = |p: &Option<Passing>| p.is_some_and(|p| p.mode == Mode::Broken);
+    let broken = |p: &Option<Passing>| p.is_some_and(|p| matches!(p.mode, Mode::Broken | Mode::Failing));
     if !g.probing && g.receives.get(&index).is_some_and(|passing| passing.iter().any(broken)) {
         return Err(Diagnostic::new(pos, "E_OWNERSHIP",
             "cannot decide whether a mut or rebind parameter keeps its value"));
     }
     Ok(())
+}
+
+/// Whether parameter `i` of a top-level function holds a loan, and if so
+/// whether that loan writes.
+pub(super) fn lent(g: &Globals, index: u32, i: usize) -> Option<bool> {
+    let passing = (*g.receives.get(&index)?.get(i)?)?;
+    (passing.mode == Mode::Loan).then_some(passing.writes)
 }
 
 pub(super) fn read_only_param(pos: Pos) -> Diagnostic {
@@ -134,15 +148,13 @@ impl FnCx<'_> {
         let receiver = matches!(self.owner, Owner::Class { is_static: false, .. }) as u32;
         for (i, passing) in passing.iter().enumerate() {
             let Some(passing) = passing else { continue };
-            if let Some(tr) = self.trace.as_mut() {
-                tr.unavailable("mut/rebind parameters have no canonical loan origin");
-            }
             let slot = receiver + i as u32;
             if !passing.writes { self.read_only_params.insert(slot); }
-            if passing.mode == Mode::Free {
+            if matches!(passing.mode, Mode::Free | Mode::Failing) {
                 self.fresh_class_roots.insert(slot);
                 for local in self.scopes[0].iter_mut().filter(|local| local.slot == slot) {
-                    local.permissions = BindingPermissions::legacy(true);
+                    // Like a receiver: written through, never given a new value.
+                    local.permissions = BindingPermissions::receiver(true);
                 }
             }
             if passing.mode == Mode::Loan {
@@ -158,11 +170,12 @@ impl FnCx<'_> {
                           args: &[Expr], params: &[Type]) -> R<Vec<TE>> {
         let g = self.g;
         let Some(passing) = g.receives.get(&index) else { return self.args(callee, args, params) };
-        if let Some(tr) = self.trace.as_mut() {
-            tr.unavailable("mut/rebind arguments have no canonical loan origin");
-        }
         let floor = self.call_loans;
-        if let Some(slot) = receiver { self.hold(slot, false); }
+        if let Some(slot) = receiver {
+            if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan of a method receiver"); }
+            self.hold(slot, false);
+        }
+        let traced = self.trace.as_ref().map_or(0, |tr| tr.argument_loan_count());
         let mut out = Vec::new();
         let mut failed = None;
         for (i, ((arg, want), passing)) in args.iter().zip(params).zip(passing).enumerate() {
@@ -180,7 +193,29 @@ impl FnCx<'_> {
             self.call_loans -= 1;
             self.loans.remove(&(CALLER_OWNER - 1 - self.call_loans));
         }
-        failed.map_or(Ok(out), Err)
+        if let Some(error) = failed { return Err(error); }
+        if let (Some(tr), Some(last)) = (self.trace.as_mut(), args.last()) {
+            tr.arguments_ended(traced, last.pos);
+        }
+        Ok(out)
+    }
+
+    /// Record the loan of an argument before the checks that may reject it.
+    fn trace_loan(&mut self, place: &Expr, want: Type, exclusive: bool, mode: Mode) {
+        let local = match &place.kind {
+            ExprKind::Var(name) => self.lookup(name).filter(|l| l.ty == want && l.mail.is_none()).map(|l| l.slot),
+            _ => None,
+        };
+        let borrowed = local.is_some_and(|slot| self.borrowed_slots.contains(&slot));
+        let Some(tr) = self.trace.as_mut() else { return };
+        match local {
+            _ if mode != Mode::Loan => tr.unavailable("argument of a parameter that does not hold a loan"),
+            None => tr.unavailable("loan of an argument that is not a named local"),
+            // Reading through a read-only loan is what lending it on does.
+            Some(slot) if borrowed && !exclusive && tr.is_shared_loan(slot) => {}
+            Some(_) if borrowed => tr.unavailable("reborrow of a loan binder (no canonical reborrow op)"),
+            Some(slot) => tr.lend_argument(slot, exclusive, place.pos),
+        }
     }
 
     fn hold(&mut self, owner: u32, mutable: bool) {
@@ -196,6 +231,8 @@ impl FnCx<'_> {
         let gives_owner = matches!(arg.kind, ExprKind::Ownership(OwnershipOp::Take, ..)
             | ExprKind::Ownership(OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)
             | ExprKind::New(..) | ExprKind::Call(..) | ExprKind::MethodCall(..));
+        let exclusive = passing.writes || explicit_mut;
+        if !gives_owner { self.trace_loan(place, want, exclusive, passing.mode); }
         let value = if gives_owner { self.consume_expected(arg, want)? } else { self.value(place)? };
         if value.ty != want {
             return Err(type_err(arg.pos, format!("argument {} of '{callee}' has type {} but expected {}",
@@ -203,12 +240,11 @@ impl FnCx<'_> {
         }
         if gives_owner { return Ok(value); }
         let n = i + 1;
-        let exclusive = passing.writes || explicit_mut;
         match passing.mode {
             Mode::Loan if passing.writes && !lends => return Err(Diagnostic::new(arg.pos, "E_BORROW_MUT_REQUIRED",
                 format!("'{callee}' can write through parameter {n}; lend it with borrow!"))),
             Mode::Loan => {}
-            Mode::Broken | Mode::Free => return Ok(value),
+            Mode::Broken | Mode::Failing | Mode::Free => return Ok(value),
             Mode::Owner => return Err(Diagnostic::new(arg.pos, "E_OWNERSHIP", format!(
                 "parameter {n} of '{callee}' keeps its value, so the call must give it up with take!"))),
             Mode::SuspendingOwner => return Err(Diagnostic::new(arg.pos, "E_BORROW_ACROSS_SUSPENSION", format!(

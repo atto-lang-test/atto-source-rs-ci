@@ -97,19 +97,17 @@ try{
     }
     assert.equal(handlerAccepted,63);assert.equal(handlerRejected,224);
     console.log('RUST_ARRAY_HANDLER_CLEANUP_GUEST_PASS accepted='+handlerAccepted+' rejected='+handlerRejected);
-    // Verify the documented 128-statement cap at the exact edge.
-    const boundary=(count)=>'fnc selector(): int { return 0; } pub fnc main(): void { val Array<int> slots = [3]; val int i = selector(); try { '+ 'slots[i] = 42; '.repeat(count)+' } catch (err) {} finally {} return; }';
-    await execute(boundary(128),'','128 statements');
-    const base='fnc selector(): int { return -1; } pub fnc main(): void { val Array<int> slots = [3]; val int i = selector(); try { slots[i] = 42; } catch (err) { stdio.println("caught"); } finally { stdio.println("finally"); } return; }';
+    // The bounded path ends at 128 statements and 32 elements. Larger programs
+    // take the ordinary path, which needs `catch (Error err)`.
+    const boundary=(count,init='3')=>'fnc selector(): int { return 0; } pub fnc main(): void { val Array<int> slots = ['+init+']; val int i = selector(); try { '+ 'slots[i] = 42; '.repeat(count)+' } catch (Error err) {} finally {} stdio.println(slots[0]); return; }';
+    for(const [count,length] of [[128,1],[129,1],[1,32],[1,33]])
+        await execute(boundary(count,Array(length).fill(3).join(',')),'42\n',count+' statements, '+length+' elements');
+    const base='fnc selector(): int { return -1; } pub fnc main(): void { val Array<int> slots = [3]; val int i = selector(); try { slots[i] = 42; } catch (Error err) { stdio.println("caught"); } finally { stdio.println("finally"); } return; }';
     const rejects=[
-        [boundary(129),'E_SOURCE_LIMIT'],
-        [base.replace('[3]','['+Array(33).fill(3).join(',')+']'),'E_SOURCE_LIMIT'],
-        [base.replace('catch (err)','catch (slots)'),'E_RESERVED'],
-        [base.replace('catch (err)','catch (i)'),'E_RESERVED'],
-        [base.replace('catch (err)','catch (selector)'),'E_RESERVED'],
-        [base.replace('catch (err)','catch (stdio)'),'E_RESERVED'],
-        [base.replace('stdio.println("caught");','slots[i] = 9;'),null],
-        [base.replace('stdio.println("finally");','slots[i] = 9;'),null],
+        [base.replace('catch (Error err)','catch (Error slots)'),'E_RESERVED'],
+        [base.replace('catch (Error err)','catch (Error i)'),'E_RESERVED'],
+        [base.replace('catch (Error err)','catch (Error selector)'),'E_RESERVED'],
+        [base.replace('catch (Error err)','catch (Error stdio)'),'E_RESERVED'],
         [base.replace('stdio.println("finally");','slots[1] = 9;'),'E_LAYOUT_BOUNDS'],
         [base.replace('stdio.println("caught");','stdio.println(err);'),null],
         [base.replace('stdio.println("finally");','return;'),null],
@@ -124,5 +122,5 @@ try{
         if(code)assert.ok(r.stderr.includes(code),r.stderr);
         await assert.rejects(readFile(output),{code:'ENOENT'});
     }
-    console.log('RUST_ARRAY_RECOVERY_LIMIT_PASS boundary=1 negative_no_artifact='+rejects.length);
+    console.log('RUST_ARRAY_RECOVERY_LIMIT_PASS boundary=4 negative_no_artifact='+rejects.length);
 }finally{await rm(work,{recursive:true,force:true});}

@@ -83,7 +83,6 @@ fn scalar_schema(name: &str, names: Vec<String>) -> ActorStateSchema {
         binding: FieldBinding::ActorState,
         implicit_binding: false,
         referent_mutable: false,
-        implicit_binding: false,
         init: None,
     });
     ActorStateSchema::for_actor(&ActorDecl {

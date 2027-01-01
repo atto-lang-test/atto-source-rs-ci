@@ -890,3 +890,96 @@ x.atto_task_close(h);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "loop cooperation guest: {}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn an_ordinary_function_starts_a_task_and_returns_its_future() {
+    let start = "fnc start(int n): Future<int> { return task { return n * 2; }; }
+        fnc twice(int n): Future<int> { return task { await sleeper(5ms); return await start(n); }; }\n";
+    for (body, want) in [
+        ("val int n = await start(21); return n;", "42"),
+        ("return await start(21);", "42"),
+        ("val Future<int> f = start(20); return 2 + await f;", "42"),
+        // Both start before either is awaited, in any order.
+        ("val a = start(20); val b = start(1); val y = await b; return y + await a;", "42"),
+        ("return await start(20) + await start(1);", "42"),
+        ("return await start(await start(10) + 1);", "42"),
+        ("let int sum = 0; for (let int i = 0; i < 7; i = i + 1) { val f = start(i); sum = sum + await f; } return sum;", "42"),
+        ("val t = task { return await start(21); }; return await t;", "42"),
+        ("val f = start(1); return 42;", "42"),
+        // The body of a task may wait, also inside an ordinary function.
+        ("return await twice(21);", "42"),
+    ] {
+        let out = run(&format!("{start}pub susp fnc main(): int {{ {body} }}"));
+        assert!(out.contains(&format!("\"value\":\"{want}\"")), "{body}: {out}");
+    }
+}
+
+#[test]
+fn a_task_starter_runs_to_its_return_before_any_task() {
+    // Through a second ordinary function, with the Future held in a local.
+    let out = run(r#"
+fnc start(int n): Future<int> {
+  stdio.println("a"); val f = task { stdio.println("task"); return n; }; stdio.println("b"); return f;
+}
+fnc outer(int n): Future<int> { stdio.println("<"); val f = start(n + 1); stdio.println(">"); return f; }
+fnc fire(): void { do task { stdio.println("detached"); }; stdio.println("fired"); }
+pub susp fnc main(): int { fire(); val f = outer(41); stdio.println("main"); return await f; }
+"#);
+    assert_eq!(out, r#"{"value":"42","stdout":"fired\n<\na\nb\n>\nmain\ndetached\ntask\n","now":0}"#);
+}
+
+#[test]
+fn a_task_starter_keeps_ordinary_control_flow_and_scalar_results() {
+    for (source, want) in [
+        ("fnc pick(bool b): Future<int> { if b { return task { return 42; }; } return task { return 1; }; }
+          pub susp fnc main(): int { return await pick(true); }", "42"),
+        ("fnc pick(bool b): Future<int> { val f = task { return 42; }; if b { return f; } return f; }
+          pub susp fnc main(): int { return await pick(false); }", "42"),
+        ("fnc count(int n): int { do task { stdio.println(n); }; return n + 1; }
+          pub susp fnc main(): int { return count(40) + 1; }", "42"),
+        ("fnc ok(): bool { do task { stdio.println(1); }; return true; }
+          pub susp fnc main(): int { if ok() { return 42; } return 0; }", "42"),
+        ("fnc down(int n): Future<int> { if n == 0 { return task { return 42; }; } return down(n - 1); }
+          pub susp fnc main(): int { return await down(5); }", "42"),
+    ] {
+        let out = run(source);
+        assert!(out.contains(&format!("\"value\":\"{want}\"")), "{source}: {out}");
+    }
+}
+
+#[test]
+fn a_task_starter_may_not_wait_and_hidden_waits_are_refused() {
+    let start = "fnc start(int n): Future<int> { return task { return n; }; }\n";
+    let fire = "fnc fire(int n): int { do task { stdio.println(n); }; return n; }\nfnc side(): int { stdio.println(0); return 1; }\n";
+    let susp = "susp fnc ready(): int { return 41; }\n";
+    let mut wrong = Vec::new();
+    for (code, source) in [
+        // An ordinary function still cannot wait.
+        ("E_SUSPEND", format!("{start}fnc bad(): int {{ return await start(1); }} pub susp fnc main(): int {{ return bad(); }}")),
+        ("E_SUSPEND", format!("{susp}fnc bad(): Future<int> {{ val n = ready(); return task {{ return n; }}; }} pub susp fnc main(): int {{ return await bad(); }}")),
+        ("E_SUSPEND", format!("{susp}fnc bad(): Future<int> {{ val n = await ready(); return task {{ return n; }}; }} pub susp fnc main(): int {{ return await bad(); }}")),
+        // The task ABI needs a susp main.
+        ("E_SUSPEND", format!("{fire}{susp}pub fnc main(): int {{ return fire(1); }}")),
+        ("E_SUSPEND", format!("{fire}{susp}pub fnc main(): int {{ do task {{ stdio.println(1); }}; return 1; }}")),
+        // Callers that cannot be resumed.
+        ("E_SUSPEND", format!("{fire}define class C as\n  pub mtd go(): int {{ return fire(1); }}\nend\npub susp fnc main(): int {{ val c = new C(); return c.go(); }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ try {{ val n = fire(1); }} catch (Error e) {{ return 1; }} return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val r = trap fire(1); return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}fnc use(fnc(int) => int f): int {{ return f(1); }} pub susp fnc main(): int {{ return use(fire); }}").replace("use(", "apply(")),
+        // Waiting early would change what runs, or in which order.
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ return side() + fire(1); }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val b = false; return b ? fire(1) : 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val b = false; if b && fire(1) == 1 {{ return 1; }} return 0; }}")),
+        // A Future is used once, and a susp callable still yields a plain value.
+        ("E_MOVED", format!("{start}pub susp fnc main(): int {{ val f = start(1); val a = await f; return a + await f; }}")),
+        ("E_TYPE", format!("{start}pub susp fnc main(): int {{ val int n = start(1); return n; }}")),
+        ("E_UNSUPPORTED", "susp fnc later(): Future<int> { return task { return 1; }; } pub susp fnc main(): int { return 0; }".into()),
+    ] {
+        match compile(&source) {
+            Ok(_) => wrong.push(format!("accepted: {source}")),
+            Err(d) if d.code != code => wrong.push(format!("{d} instead of {code}: {source}")),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

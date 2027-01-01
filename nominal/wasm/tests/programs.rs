@@ -67,6 +67,10 @@ fn host_features_are_refused_by_name() {
         "pub fnc main(): int { stdio.println(process.unique_id()); return 0; }\n",
     );
     assert!(error.contains("E_NOMINAL_WASM_UNSUPPORTED: process.unique_id"), "{error}");
+    for text in ["stdio.println(0.5);", "val text = to_string(0.5); stdio.println(text);"] {
+        let error = refusal("double_text.atto", &format!("pub fnc main(): int {{ {text} return 0; }}\n"));
+        assert!(error.contains("E_NOMINAL_WASM_UNSUPPORTED: a double as text"), "{text}: {error}");
+    }
 }
 
 #[test]

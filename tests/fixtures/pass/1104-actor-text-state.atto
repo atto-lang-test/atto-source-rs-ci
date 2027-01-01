@@ -3,7 +3,7 @@
 // expect-exit: 0
 // expect-stdout: main done
 // expect-stdout: caf|0.5
-// expect-stdout: cafcaf é|1
+// expect-stdout: cafcaf é|1.0
 // expect-stdout: cafcaf écafcaf é é|1.5
 define serial actor Log as
     let String text = "";

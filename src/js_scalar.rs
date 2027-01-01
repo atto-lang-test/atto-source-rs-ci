@@ -70,8 +70,8 @@ fn expr(e: &TE, recursive: &[bool]) -> R<String> {
                         BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", _ => ">=" };
                     format!("Number(({l}){op}({r}))")
                 }
-                BinOp::And | BinOp::Or => {
-                    let op = if matches!(op, BinOp::And) { "&" } else { "|" };
+                BinOp::And | BinOp::Or | BinOp::Xor => {
+                    let op = match op { BinOp::And => "&", BinOp::Or => "|", _ => "^" };
                     format!("(({l}){op}({r}))")
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {

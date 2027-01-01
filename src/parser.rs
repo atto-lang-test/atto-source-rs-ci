@@ -310,7 +310,7 @@ pub(crate) fn bare_call_operand_start(tokens: &[Token]) -> bool {
         Tok::Minus | Tok::Plus => name == "call" && first.pos.line == member.pos.line,
         Tok::Ident(n) => matches!(n.as_str(), "true" | "false" | "new" | "self" |
             "borrow" | "copy" | "take" | "share" | "freeze" | "weak" | "pin" | "drop" | "mut")
-            || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or")),
+            || (!is_reserved(n) && !matches!(n.as_str(), "ashr" | "eq" | "neq" | "is" | "as" | "matches" | "and" | "or" | "xor")),
         _ => false,
     }
 }
@@ -1009,6 +1009,13 @@ impl Parser {
                         "E_RESERVED",
                         format!("'{s}' is a reserved word and cannot be used as {what}"),
                     ));
+                }
+                // Operator words may name a callable (`option.or`), never a
+                // variable or parameter: `a xor b` must not depend on scope.
+                if matches!(s.as_str(), "and" | "or" | "xor")
+                    && ["variable", "parameter", "binding", "local"].iter().any(|w| what.contains(w)) {
+                    return Err(Diagnostic::new(pos, "E_RESERVED",
+                        format!("'{s}' is a Boolean operator and cannot be used as {what}")));
                 }
                 self.advance();
                 Ok((s, pos))
@@ -1989,7 +1996,8 @@ impl Parser {
                          BinOp::Shl | BinOp::LShr | BinOp::AShr, Type::Int, Type::Int) => Ok(Type::Int),
                         (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Type::Int, Type::Int) => Ok(Type::Bool),
                         (BinOp::Eq | BinOp::Ne, Type::Int, Type::Int) |
-                        (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
+                        (BinOp::Eq | BinOp::Ne | BinOp::And | BinOp::Or |
+                         BinOp::Xor | BinOp::BitXor, Type::Bool, Type::Bool) => Ok(Type::Bool),
                         _ => Err(invalid()),
                     }
                 }
@@ -5324,7 +5332,13 @@ impl Parser {
                         let at = self.toks[self.i + 1].pos;
                         self.advance(); // lhs
                         for _ in 0..count { self.advance(); }
-                        let value = self.parse_expr()?;
+                        let mut value = self.parse_expr()?;
+                        if op == BinOp::BitXor {
+                            // `^^=` stays integer-only: require an int operand
+                            // rather than selecting Boolean `^^` by type.
+                            let at = value.pos;
+                            value = Expr { kind: ExprKind::Ascribe(Box::new(value), Type::Int, false), pos: at };
+                        }
                         self.terminator()?;
                         return Ok(Stmt::Assign {
                             name: name.clone(),
@@ -6747,7 +6761,7 @@ impl Parser {
                     Add | Sub | Mul if a == b && matches!(a, Type::Int | Type::Float) => Some(a),
                     Add if a == Type::Str && b == Type::Str => Some(Type::Str),
                     Eq | Ne | Lt | Le | Gt | Ge if a == b => Some(Type::Bool),
-                    And | Or if a == Type::Bool && b == Type::Bool => Some(Type::Bool),
+                    And | Or | Xor | BitXor if a == Type::Bool && b == Type::Bool => Some(Type::Bool),
                     BitAnd | BitOr | BitXor | Shl | LShr | AShr if a == Type::Int && b == Type::Int => Some(Type::Int),
                     _ => None,
                 }
@@ -8721,18 +8735,25 @@ impl Parser {
     fn parse_bitwise_xor(&mut self) -> R<Expr> {
         let mut left = self.parse_bitwise_and()?;
         let mut links = 0;
-        while *self.peek() == Tok::Caret {
+        // `^^` (int or bool, by type) and `xor` (bool) share one precedence, so
+        // the parse never depends on operand types.
+        while *self.peek() == Tok::Caret || self.is_word("xor") {
             let pos = self.pos();
-            if *self.peek_at(1) != Tok::Caret || !self.joined_at(0) {
-                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
-                    "single infix caret is invalid; use adjacent ^^ for integer XOR"));
-            }
-            self.advance();
+            let op = if self.is_word("xor") {
+                BinOp::Xor
+            } else {
+                if *self.peek_at(1) != Tok::Caret || !self.joined_at(0) {
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "single infix caret is invalid; use adjacent ^^ for XOR"));
+                }
+                self.advance();
+                BinOp::BitXor
+            };
             self.advance();
             self.grow(1)?;
             links += 1;
             let right = self.parse_bitwise_and()?;
-            left = Expr { kind: ExprKind::Binary(BinOp::BitXor, Box::new(left), Box::new(right)), pos };
+            left = Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right)), pos };
         }
         self.height -= links;
         Ok(left)

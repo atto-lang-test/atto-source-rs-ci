@@ -72,7 +72,10 @@ fn require_int(value: ScalarType, context: &str) -> Result<(), SemanticError> {
     if value == ScalarType::Int {
         Ok(())
     } else {
-        Err(failure("operand_not_int", format!("{context} requires int")))
+        Err(failure(
+            "operand_not_int",
+            format!("{context} requires int"),
+        ))
     }
 }
 
@@ -89,17 +92,27 @@ fn validate_expr(
             if variables.contains(name) {
                 Ok(ScalarType::Int)
             } else {
-                Err(failure("unknown_name", format!("undeclared scalar '{name}'")))
+                Err(failure(
+                    "unknown_name",
+                    format!("undeclared scalar '{name}'"),
+                ))
             }
         }
         Expr::Call { name, args } => {
             let Some(expected) = signatures.get(name) else {
-                return Err(failure("unknown_name", format!("unknown function '{name}'")));
+                return Err(failure(
+                    "unknown_name",
+                    format!("unknown function '{name}'"),
+                ));
             };
             if args.len() != *expected {
-                return Err(failure("call_arity", format!(
-                    "{name}: expected {expected} parameters, received {}", args.len()
-                )));
+                return Err(failure(
+                    "call_arity",
+                    format!(
+                        "{name}: expected {expected} parameters, received {}",
+                        args.len()
+                    ),
+                ));
             }
             for arg in args {
                 if validate_expr(arg, variables, signatures)? != ScalarType::Int {
@@ -131,9 +144,16 @@ fn validate_expr(
             }
             Ok(ScalarType::Bool)
         }
-        Expr::Conditional { condition, when_true, when_false } => {
+        Expr::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
             if validate_expr(condition, variables, signatures)? != ScalarType::Bool {
-                return Err(failure("condition_not_bool", "ternary condition must be bool"));
+                return Err(failure(
+                    "condition_not_bool",
+                    "ternary condition must be bool",
+                ));
             }
             let yes = validate_expr(when_true, variables, signatures)?;
             let no = validate_expr(when_false, variables, signatures)?;
@@ -343,7 +363,10 @@ pub(crate) fn lower_guarded_i32(source: &str) -> Result<GuardedI32Module, String
 /// Legacy linear analysis schemas do not represent typed Boolean or CFG branches.
 pub fn uses_typed_conditionals(module: &Module) -> bool {
     for function in &module.functions {
-        let roots = function.locals.iter().map(|(_, expr)| expr)
+        let roots = function
+            .locals
+            .iter()
+            .map(|(_, expr)| expr)
             .chain(std::iter::once(&function.return_value));
         for root in roots {
             let mut stack = vec![root];
@@ -372,7 +395,23 @@ pub fn lower_with_ref_layout(
     program: Program,
     managed_refs: ManagedRefLayout,
 ) -> Result<Module, SemanticError> {
+    lower_importing(program, managed_refs, &[])
+}
+
+pub(crate) fn lower_importing(
+    program: Program,
+    managed_refs: ManagedRefLayout,
+    imports: &[(String, usize)],
+) -> Result<Module, SemanticError> {
     let mut signatures = HashMap::new();
+    for (name, arity) in imports {
+        if protected_identity(name) || signatures.insert(name.clone(), *arity).is_some() {
+            return Err(failure(
+                "invalid_import",
+                "reserved or duplicate scalar import",
+            ));
+        }
+    }
     for function in &program.functions {
         if protected_identity(&function.name) {
             return Err(failure(
@@ -427,7 +466,10 @@ pub fn lower_with_ref_layout(
         let mut locals = Vec::new();
         for local in function.locals {
             if validate_expr(&local.value, &vars, &signatures)? != ScalarType::Int {
-                return Err(failure("local_type_mismatch", "local declaration requires int"));
+                return Err(failure(
+                    "local_type_mismatch",
+                    "local declaration requires int",
+                ));
             }
             if !vars.insert(local.name.clone()) {
                 return Err(failure(
@@ -438,7 +480,10 @@ pub fn lower_with_ref_layout(
             locals.push((local.name, local.value));
         }
         if validate_expr(&function.expression, &vars, &signatures)? != ScalarType::Int {
-            return Err(failure("return_type_mismatch", "scalar function requires int return"));
+            return Err(failure(
+                "return_type_mismatch",
+                "scalar function requires int return",
+            ));
         }
         functions.push(Function {
             symbol: function.name,

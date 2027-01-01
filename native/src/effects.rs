@@ -61,7 +61,11 @@ pub fn check_tree_budget(module: &Module) -> Result<(), String> {
                     pending.push((a, depth + 1));
                     pending.push((b, depth + 1));
                 }
-                Expr::Conditional { condition, when_true, when_false } => {
+                Expr::Conditional {
+                    condition,
+                    when_true,
+                    when_false,
+                } => {
                     pending.push((condition, depth + 1));
                     pending.push((when_true, depth + 1));
                     pending.push((when_false, depth + 1));

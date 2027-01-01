@@ -26,6 +26,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable snapshot 2026-10-25
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --all-targets
+      - name: Link separately compiled libraries and check the emitted objects
+        shell: bash
+        run: |
+          cargo build --locked --bin oresc
+          CC_ATTO="$PWD/target/debug/oresc" bash tests/separate.sh
+          sh tests/execution-boundary-smoke.sh "$PWD/target/debug/oresc"
       - name: Export scalar CFG contract
         run: |
           cargo run --locked --bin oresc -- --flow 6 tests/fixtures/flow-scalar.ores > target/flow.json

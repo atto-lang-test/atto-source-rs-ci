@@ -593,6 +593,9 @@ pub enum BinOp {
     And,
     /// `|` inside an if/while condition: eager, left-to-right OR
     Or,
+    /// `xor`: eager Boolean exclusive or, bool operands only. `^^` parses as
+    /// `BitXor` and the checker selects its meaning from the operand types.
+    Xor,
 }
 
 impl BinOp {
@@ -604,7 +607,8 @@ impl BinOp {
             BinOp::Div => "/",
             BinOp::BitAnd => "&",
             BinOp::BitOr => "|",
-            BinOp::BitXor => "^",
+            BinOp::BitXor => "^^",
+            BinOp::Xor => "xor",
             BinOp::Shl => "<<<",
             BinOp::LShr => ">>>",
             BinOp::AShr => "ashr",

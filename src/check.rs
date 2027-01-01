@@ -33,6 +33,7 @@ pub mod lambda_types;
 mod direct_lambda;
 pub(crate) use direct_lambda::lower_forwarded_scalar_callback;
 mod inline_factory;
+mod static_callback;
 pub mod inline_factory_certificate;
 mod task_desugar;
 mod task_plan;
@@ -1768,6 +1769,8 @@ pub(crate) fn check_with_return_origin_impl(p:&Program,bodies:&crate::project_bo
             }
         }
     }
+    let specialized = static_callback::specialize(p);
+    let p = specialized.as_ref().unwrap_or(p);
     let desugared = task_desugar::desugar(p)?;
     let lowered = direct_lambda::lower(&desugared)?;
     let checked=check_lowered(&lowered,bodies,origin,queries)?;
@@ -4037,7 +4040,13 @@ fn body_check_with_return_origin(
         crate::coverage_export::finish_body(*index, body, cx.cov_next_event);
     }
     if let Some(mut r)=cx.loan_census.take(){
-        let expected:Vec<usize>=body.iter().enumerate().filter_map(|(i,s)|match s{Stmt::Bind{init,..} if matches!(init.kind,ExprKind::Ownership(OwnershipOp::Borrow,_,_))=>Some(i),_=>None}).collect();
+        let expected:Vec<(usize,bool)>=body.iter().enumerate().filter_map(|(i,s)|match s{
+            Stmt::Bind{init,..}=>match &init.kind{
+                ExprKind::Ownership(OwnershipOp::Borrow,mutable,_)=>Some((i,*mutable)),
+                _=>None,
+            },
+            _=>None,
+        }).collect();
         r.source_issues=expected;
         crate::loan_binding_census::record(r);
     }
@@ -4154,7 +4163,7 @@ fn pure_expr(value: &TE, pure_indices: &BTreeSet<u32>) -> bool {
             let read_only = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div |
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le |
-                BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or |
+                BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or | BinOp::Xor |
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr => true,
             };
@@ -7398,6 +7407,20 @@ impl<'a> FnCx<'a> {
     fn binary_values(&mut self, op: BinOp, a: TE, b: TE, pos: Pos) -> R<TE> {
         let op = &op;
         Ok({
+            // `xor` and `^^` on two bools are the eager Xor(bool,bool) builtin.
+            if matches!(op, BinOp::Xor | BinOp::BitXor) && a.ty == Type::Bool && b.ty == Type::Bool {
+                return Ok(TE { e: TExpr::Builtin(Builtin::Xor, Box::new(a), Box::new(b)), ty: Type::Bool });
+            }
+            if *op == BinOp::Xor {
+                return Err(type_err(pos, format!(
+                    "'xor' requires two bool operands, found {} and {}; use ^^ for integer XOR",
+                    self.tn(a.ty), self.tn(b.ty))));
+            }
+            if *op == BinOp::BitXor && (a.ty != Type::Int || b.ty != Type::Int) {
+                return Err(type_err(pos, format!(
+                    "'^^' requires two int or two bool operands, found {} and {}",
+                    self.tn(a.ty), self.tn(b.ty))));
+            }
             if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
                 BinOp::Shl | BinOp::LShr | BinOp::AShr) {
                 if a.ty != Type::Int || b.ty != Type::Int {
@@ -7508,8 +7531,8 @@ impl<'a> FnCx<'a> {
             let ty = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => Type::Int,
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor |
-                BinOp::Shl | BinOp::LShr | BinOp::AShr =>
-                    unreachable!("bitwise operations handled before numeric promotion"),
+                BinOp::Shl | BinOp::LShr | BinOp::AShr | BinOp::Xor =>
+                    unreachable!("bitwise and xor operations handled before numeric promotion"),
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Type::Bool,
                 BinOp::Eq | BinOp::Ne => {
                     if a.ty != b.ty {

@@ -151,6 +151,7 @@ mod module_names;
 /// Bounded host-independent direct relative-file linker.
 pub mod const_import_link;
 pub mod import_link;
+pub mod index_link;
 /// Bounded in-memory project compiler transport; no filesystem or network access.
 pub mod browser_project_v1;
 mod project_body_origin;
@@ -774,8 +775,20 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
 }
 
 pub(crate) fn compile_with_import_origin<F>(
-    source: &str, logical_path: &std::path::Path, mut load: F,
+    source: &str, logical_path: &std::path::Path, load: F,
     origin: &mut Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, Diagnostic>
+where F: FnMut(&std::path::Path) -> std::io::Result<String> {
+    compile_with_import_links(source, logical_path, load, origin, Vec::new(), &mut Default::default())
+}
+
+/// `extra` holds already-linked declarations appended after the entry's own;
+/// `body_origins` receives the original file and name of every linked function.
+/// Both are empty for ordinary compilation.
+pub(crate) fn compile_with_import_links<F>(
+    source: &str, logical_path: &std::path::Path, mut load: F,
+    origin: &mut Option<std::path::PathBuf>, extra: Vec<lexer::Token>,
+    body_origins: &mut project_body_origin::Bodies,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     *origin = Some(logical_path.to_owned());
@@ -865,12 +878,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
     // Environment-backed initialization still fails closed.
     let mut substituted = false;
     let mut return_origins = import_link::ReturnOrigins::new();
-    let mut body_origins = project_body_origin::Bodies::new();
     let lowered = match const_import_link::lower(&source, logical_path, &mut checked_load)? {
         Some(constants) if !constants.has_function_imports => {
             // Const substitution changes the evidence source; no original body
             // mapping is available in this lane.
-            let compile = || compile_prelexed(constants.tokens, Some(logical_path));
+            let tokens = index_link::with_extra(constants.tokens, extra);
+            let compile = || compile_prelexed(tokens, Some(logical_path));
             return if capture_borrow {
                 borrow_export::with_import_origins(Default::default(), true, compile)
             } else { compile() };
@@ -883,24 +896,28 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
                 None => checked_load(path),
             };
             import_link::lower_tokens_with_origin(constants.tokens, logical_path, load_once,
-                origin, &mut return_origins, &mut body_origins)
+                origin, &mut return_origins, body_origins)
         }
         None => import_link::lower_with_origin(&source, logical_path, checked_load,
-            origin, &mut return_origins, &mut body_origins),
+            origin, &mut return_origins, body_origins),
     };
-    if !unchanged { *origin = None; return_origins.clear(); body_origins.clear(); }
-    let tokens = lowered?;
+    if !unchanged { *origin = None; return_origins.clear(); }
+    let tokens = index_link::with_extra(lowered?, extra);
     *origin = None;
+    // The index lane still needs to know where each function came from, but
+    // diagnostics cannot be attributed through an expanded library source.
+    let unattributed = project_body_origin::Bodies::new();
+    let body_origins = if unchanged { &*body_origins } else { &unattributed };
     let mut checked_origin = None;
     let mut evidence_origins = borrow_export::ImportOrigins::new();
     if capture_borrow {
-        for (symbol, (path, _, _)) in &body_origins {
+        for (symbol, (path, _, _)) in body_origins {
             if let Some(provider) = provider_sources.get(path) {
                 evidence_origins.insert(symbol.clone(), provider.clone());
             }
         }
     }
-    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((&body_origins, &mut checked_origin)));
+    let compile = || compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((body_origins, &mut checked_origin)));
     let result = if capture_borrow {
         borrow_export::with_import_origins(evidence_origins, !unchanged || substituted, compile)
     } else { compile() };
@@ -916,6 +933,12 @@ where F: FnMut(&std::path::Path) -> std::io::Result<String> {
         }
     }
     result
+}
+
+/// Check tokens the index linker already combined from several files.
+pub(crate) fn compile_linked_tokens(tokens: Vec<lexer::Token>, logical_path: &std::path::Path,
+    bodies: &project_body_origin::Bodies) -> Result<Vec<u8>, Diagnostic> {
+    compile_prelexed_mode(tokens, Some(logical_path), false, false, None, Some((bodies, &mut None)))
 }
 
 // Select the typed lane for file-leading dimension/unit declarations followed
@@ -1360,7 +1383,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 if output != WasmOutput::Plain || coverage_export::enabled() || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
                 lowered
             }
-            Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED") => tokens,
+            Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED")
+                && !pair_local_lower::shorthand(&tokens) => tokens,
             Err(d) => return Err(d),
         }
     } else { tokens };
@@ -1688,8 +1712,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
-    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(
-        nominal_lower::lower(dyn_lower::lower(lowered_modules.tokens)?)?)?)?)?;
+    let (toks, receiver_rules) = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
+    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(toks)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
     let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
@@ -1866,6 +1890,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else {
         parse_selected(toks)?
     };
+    program.receiver_rules = receiver_rules;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

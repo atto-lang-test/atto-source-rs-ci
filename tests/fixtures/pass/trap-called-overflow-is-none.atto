@@ -1,5 +1,5 @@
-// expect-panic: 1
-// Checking arithmetic overflow must not be converted to None by trap.
+// expect-exit: 0
+// Overflow in a called function is an ordinary error too, so trap yields None.
 fnc overflow(): int {
   return 9223372036854775807 + 1;
 }

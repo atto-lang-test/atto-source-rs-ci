@@ -816,7 +816,13 @@ pub fn compile_with_imports<F>(
     source: &str, logical_path: &std::path::Path, load: F,
 ) -> Result<Vec<u8>, Diagnostic>
 where F: FnMut(&std::path::Path) -> std::io::Result<String> {
-    compile_with_import_origin(source, logical_path, load, &mut None)
+    let mut origin = None;
+    compile_with_import_origin(source, logical_path, load, &mut origin).map_err(|d| {
+        match origin.as_deref().and_then(std::path::Path::to_str) {
+            Some(file) => d.in_file(file),
+            None => d,
+        }
+    })
 }
 
 pub(crate) fn compile_with_import_origin<F>(

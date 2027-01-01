@@ -62,8 +62,8 @@ try {
     assert.deepEqual(WebAssembly.Module.imports(module), []);
     const instance = new WebAssembly.Instance(module, {}).exports;
     if (expected === null) {
-      assert.throws(() => instance.main(), WebAssembly.Exception);
-      assert.equal(instance.panic_code.value, 0);
+      assert.throws(() => instance.main(), WebAssembly.RuntimeError);
+      assert.equal(instance.panic_code.value, 10);
     } else {
       assert.equal(instance.main(), BigInt(expected));
     }

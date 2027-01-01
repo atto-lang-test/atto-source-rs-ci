@@ -15,7 +15,7 @@ use Kind::{I32, I64};
 pub const FREE_LISTS: u32 = 16;
 pub const DATA_START: u32 = FREE_LISTS + 32 * 4;
 
-fn function(name: &str, parameters: &[(&str, Kind)], result: Option<Kind>, locals: &[(&str, Kind)], body: &str) -> Function {
+pub fn function(name: &str, parameters: &[(&str, Kind)], result: Option<Kind>, locals: &[(&str, Kind)], body: &str) -> Function {
     Function {
         name: name.into(),
         signature: Signature {

@@ -2,14 +2,24 @@
 //!
 //! `atto-nominal-source` reads and checks the program, with the same rules as the
 //! Cranelift and LLVM compilers; this crate only writes code. Anything that needs a
-//! host beyond printing and the clock, such as actors and HTTP, is refused.
+//! host beyond printing and the clock, such as HTTP, is refused. Actors need a tenant
+//! VM: see `tenant`.
+/// Appends code to the function being written.
+macro_rules! put {
+    ($lower:expr, $($format:tt)*) => {{ use std::fmt::Write; let _ = write!($lower.body, $($format)*); $lower.body.push(' '); }};
+}
+
 mod asm;
+mod codec;
 mod runtime;
+mod sha256;
+mod tenant;
 
 use asm::{Function, Import, Kind, Module, Signature};
 use atto_nominal_source::{Binary, ERROR_SCHEMA, Instruction, LoopScratch, ProcessOp, Program, Ty, Unary, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+pub use tenant::compile_tenant;
 
 /// 256 MiB. A program that needs more traps.
 const MAX_PAGES: u32 = 4096;
@@ -39,6 +49,7 @@ struct Output<'a> {
     /// Per written function: whether it throws by itself, and the calls whose
     /// errors leave it.
     throws: BTreeMap<usize, (bool, BTreeSet<usize>)>,
+    tenant: Option<tenant::Guest>,
 }
 
 impl Output<'_> {
@@ -46,12 +57,23 @@ impl Output<'_> {
         if let Some(address) = self.texts.get(value) {
             return *address;
         }
-        let address = self.next;
         let mut bytes = (value.len() as u64).to_le_bytes().to_vec();
         bytes.extend_from_slice(value.as_bytes());
-        self.next += (bytes.len() as u32).next_multiple_of(8);
-        self.data.push((address, bytes));
+        let address = self.bytes(bytes);
         self.texts.insert(value.into(), address);
+        address
+    }
+
+    fn bytes(&mut self, bytes: Vec<u8>) -> u32 {
+        let address = self.reserve(bytes.len() as u32);
+        self.data.push((address, bytes));
+        address
+    }
+
+    /// Memory that no object uses, zero at first.
+    fn reserve(&mut self, size: u32) -> u32 {
+        let address = self.next;
+        self.next += size.next_multiple_of(8);
         address
     }
 }
@@ -63,21 +85,26 @@ const IMPORTS: [(&str, &[Kind], Option<Kind>); 4] = [
     ("unix_ms", &[], Some(Kind::I64)),
 ];
 
-fn module(program: &Program) -> Result<Module, String> {
-    let mut output = Output {
+fn output(program: &Program) -> Output<'_> {
+    Output {
         program,
         texts: BTreeMap::new(),
         data: Vec::new(),
         next: runtime::DATA_START.next_multiple_of(8),
         imports: BTreeSet::new(),
-        wanted: BTreeSet::from([program.entry]),
+        wanted: BTreeSet::new(),
         throws: BTreeMap::new(),
-    };
+        tenant: None,
+    }
+}
+
+/// The runtime and every wanted function, and which of those can throw.
+fn written(output: &mut Output) -> Result<(Vec<Function>, BTreeSet<usize>), String> {
     let invalid = output.text(INVALID_SCALAR);
     let mut functions = runtime::functions(ERROR_SCHEMA, invalid);
     let mut written = BTreeMap::new();
     while let Some(index) = output.wanted.iter().find(|index| !written.contains_key(*index)).copied() {
-        written.insert(index, emit(&mut output, index)?);
+        written.insert(index, emit(output, index)?);
     }
     // A call that can throw is followed by a test. Which ones can is known only now.
     let mut throwing: BTreeSet<usize> = (output.throws.iter())
@@ -98,6 +125,13 @@ fn module(program: &Program) -> Result<Module, String> {
         function.body = resolve_checks(&function.body, &throwing);
         functions.push(function);
     }
+    Ok((functions, throwing))
+}
+
+fn module(program: &Program) -> Result<Module, String> {
+    let mut output = output(program);
+    output.wanted.insert(program.entry);
+    let (mut functions, throwing) = written(&mut output)?;
     let mut body = format!("call {} ", function_name(program.entry));
     if throwing.contains(&program.entry) {
         body += "global.get thrown if uncaught unreachable end";
@@ -116,6 +150,7 @@ fn module(program: &Program) -> Result<Module, String> {
     Ok(Module {
         imports: (IMPORTS.iter().filter(|(name, ..)| output.imports.contains(name)))
             .map(|(name, parameters, result)| Import {
+                from: "atto",
                 name,
                 signature: Signature {
                     parameters: parameters.to_vec(),
@@ -127,8 +162,9 @@ fn module(program: &Program) -> Result<Module, String> {
         globals: vec![("heap", output.next as i32), ("thrown", 0)],
         data: output.data,
         pages,
-        max_pages: MAX_PAGES,
-        export: ("main".into(), "main"),
+        max_pages: Some(MAX_PAGES),
+        exports: vec![("main".into(), "main".into())],
+        notes: vec![],
     })
 }
 
@@ -167,20 +203,25 @@ struct Lower<'a, 'b> {
     handlers: Vec<String>,
     throws: bool,
     calls: BTreeSet<usize>,
+    /// The kind of actor this function belongs to.
+    kind: Option<usize>,
 }
 
-macro_rules! put {
-    ($lower:expr, $($format:tt)*) => {{ let _ = write!($lower.body, $($format)*); $lower.body.push(' '); }};
-}
-
+/// Hooks of general actors are tasks. They are numbered after the functions.
 fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     let program = output.program;
-    let function = &program.functions[index];
-    if function.suspends || function.actor.is_some() {
-        return unsupported("a suspending function or an actor");
+    let hook = index.checked_sub(program.functions.len()).map(|task| &program.tasks[task]);
+    let function = hook.map_or_else(|| &program.functions[index], |hook| &hook.function);
+    if output.tenant.is_none() && function.actor.is_some() {
+        return unsupported("an actor outside a tenant VM");
     }
+    if hook.is_none() && function.suspends {
+        return unsupported("a suspending function");
+    }
+    let kind = (function.actor).and_then(|actor| program.actor_interfaces.iter().position(|kind| kind.actor == actor));
     let mut lower = Lower {
         output,
+        kind,
         body: String::new(),
         scratch: 0,
         loops: 0,
@@ -202,7 +243,13 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
         ..
     } = lower;
     output.throws.insert(index, (throws, calls));
-    let mut locals: Vec<(String, Kind)> = (function.parameters..function.locals)
+    // What a hook is given becomes its locals of those numbers.
+    let parameters: Vec<usize> = match hook {
+        Some(hook) => hook.captures.iter().map(|(local, _)| *local).collect(),
+        None => (0..function.parameters).collect(),
+    };
+    let mut locals: Vec<(String, Kind)> = (0..function.locals)
+        .filter(|local| !parameters.contains(local))
         .map(|local| (format!("v{local}"), Kind::I64))
         .collect();
     locals.extend((0..scratch).map(|index| (format!("t{index}"), Kind::I64)));
@@ -211,10 +258,10 @@ fn emit(output: &mut Output, index: usize) -> Result<Function, String> {
     Ok(Function {
         name: function_name(index),
         signature: Signature {
-            parameters: vec![Kind::I64; function.parameters],
+            parameters: vec![Kind::I64; parameters.len()],
             result: Some(Kind::I64),
         },
-        parameters: (0..function.parameters).map(|local| format!("v{local}")).collect(),
+        parameters: parameters.iter().map(|local| format!("v{local}")).collect(),
         locals,
         body,
     })
@@ -265,9 +312,13 @@ impl Lower<'_, '_> {
         put!(self, "call {} ?{function}:{handler}", function_name(function));
     }
 
-    fn import(&mut self, name: &'static str) {
+    fn import(&mut self, name: &'static str) -> Result<(), String> {
+        if self.output.tenant.is_some() {
+            return unsupported("printing or a clock in a tenant VM");
+        }
         self.output.imports.insert(name);
         put!(self, "call {name}");
+        Ok(())
     }
 
     fn condition(&mut self, value: &Value) -> Result<(), String> {
@@ -466,29 +517,28 @@ impl Lower<'_, '_> {
                     self,
                     "local.get t0 i32.wrap_i64 i32.const 8 i32.add local.get t0 i32.wrap_i64 i32.load"
                 );
-                self.import("print_str");
+                self.import("print_str")?;
                 if *newline {
-                    self.import("print_newline");
+                    self.import("print_newline")?;
                 }
                 put!(self, "i64.const 0");
             }
             Value::Process(ProcessOp::UniqueId) => return unsupported("process.unique_id"),
-            Value::Process(ProcessOp::MonotonicNs) => self.import("monotonic_ns"),
-            Value::Process(ProcessOp::UnixMs) => self.import("unix_ms"),
-            Value::Block(code, result) => {
+            Value::Process(ProcessOp::MonotonicNs) => self.import("monotonic_ns")?,
+            Value::Process(ProcessOp::UnixMs) => self.import("unix_ms")?,
+            // One turn of an actor runs at a time, so a loan of its state needs no lock.
+            Value::Block(code, result) | Value::StateGuard(code, result) | Value::ActorInline(code, result) => {
                 self.statements(code)?;
                 self.value(result)?;
             }
             Value::Http(..) | Value::HttpServe(..) => return unsupported("HTTP"),
-            Value::Cli(..) | Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => {
-                return unsupported("a host input, file or actor operation");
-            }
+            Value::Cli(op, arguments) => self.actor_operation(op, arguments)?,
+            Value::CliStaticSelect(..) | Value::CliMixedSelect(..) => return unsupported("select"),
             Value::TaskSpawn(..) | Value::TaskSpawnV2(..) | Value::TaskSpawnV3(..) | Value::ChannelNew(..) => {
                 return unsupported("a task or channel");
             }
             Value::SuspCall(..) | Value::TrapAwait(..) | Value::Await(..) => return unsupported("await"),
             Value::StreamSink(..) | Value::PipeOpen(..) => return unsupported("a stream"),
-            Value::StateGuard(..) | Value::ActorInline(..) => return unsupported("actor state"),
             Value::Row(..) => return Err("E_NOMINAL_ROW_PLACE".into()),
         }
         Ok(())

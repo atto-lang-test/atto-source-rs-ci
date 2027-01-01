@@ -34,6 +34,7 @@ pub struct Function {
 }
 
 pub struct Import {
+    pub from: &'static str,
     pub name: &'static str,
     pub signature: Signature,
 }
@@ -46,9 +47,12 @@ pub struct Module {
     pub globals: Vec<(&'static str, i32)>,
     pub data: Vec<(u32, Vec<u8>)>,
     pub pages: u32,
-    pub max_pages: u32,
-    /// Function name, and the name it is exported under.
-    pub export: (String, &'static str),
+    /// `None` for memory that the host provides and that never grows.
+    pub max_pages: Option<u32>,
+    /// Function names, and the names they are exported under.
+    pub exports: Vec<(String, String)>,
+    /// Name and contents of custom sections.
+    pub notes: Vec<(&'static str, Vec<u8>)>,
 }
 
 fn unsigned(out: &mut Vec<u8>, mut value: u64) {
@@ -289,25 +293,34 @@ impl Module {
             content.extend(signature.result.iter().map(|kind| kind.byte()));
         }
         section(&mut out, 1, signatures.len(), &content);
-        if !self.imports.is_empty() {
+        let host_memory = self.max_pages.is_none();
+        if host_memory || !self.imports.is_empty() {
             content.clear();
+            if host_memory {
+                text(&mut content, "env");
+                text(&mut content, "memory");
+                content.extend([2, 0]);
+                unsigned(&mut content, self.pages.into());
+            }
             for import in &self.imports {
-                text(&mut content, "atto");
+                text(&mut content, import.from);
                 text(&mut content, import.name);
                 content.push(0);
                 unsigned(&mut content, index(&import.signature));
             }
-            section(&mut out, 2, self.imports.len(), &content);
+            section(&mut out, 2, self.imports.len() + usize::from(host_memory), &content);
         }
         content.clear();
         for function in &self.functions {
             unsigned(&mut content, index(&function.signature));
         }
         section(&mut out, 3, self.functions.len(), &content);
-        content = vec![1];
-        unsigned(&mut content, self.pages.into());
-        unsigned(&mut content, self.max_pages.into());
-        section(&mut out, 5, 1, &content);
+        if let Some(max_pages) = self.max_pages {
+            content = vec![1];
+            unsigned(&mut content, self.pages.into());
+            unsigned(&mut content, max_pages.into());
+            section(&mut out, 5, 1, &content);
+        }
         content.clear();
         for (_, start) in &self.globals {
             content.extend([Kind::I32.byte(), 1, 0x41]);
@@ -316,13 +329,17 @@ impl Module {
         }
         section(&mut out, 6, self.globals.len(), &content);
         content.clear();
-        text(&mut content, "memory");
-        content.extend([2, 0]);
-        text(&mut content, self.export.1);
-        content.push(0);
-        let entry = names.functions.get(self.export.0.as_str());
-        unsigned(&mut content, (*entry.ok_or("E_NOMINAL_WASM_ENTRY")?).into());
-        section(&mut out, 7, 2, &content);
+        if !host_memory {
+            text(&mut content, "memory");
+            content.extend([2, 0]);
+        }
+        for (function, name) in &self.exports {
+            text(&mut content, name);
+            content.push(0);
+            let function = names.functions.get(function.as_str());
+            unsigned(&mut content, (*function.ok_or("E_NOMINAL_WASM_ENTRY")?).into());
+        }
+        section(&mut out, 7, self.exports.len() + usize::from(!host_memory), &content);
         content.clear();
         for function in &self.functions {
             let body = encode(function, &names)?;
@@ -340,6 +357,14 @@ impl Module {
                 content.extend_from_slice(bytes);
             }
             section(&mut out, 11, self.data.len(), &content);
+        }
+        for (name, note) in &self.notes {
+            content.clear();
+            text(&mut content, name);
+            content.extend_from_slice(note);
+            out.push(0);
+            unsigned(&mut out, content.len() as u64);
+            out.extend_from_slice(&content);
         }
         Ok(out)
     }

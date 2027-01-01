@@ -35,10 +35,13 @@ mod enums;
 #[path = "nominal_function.rs"]
 mod function;
 pub use function::Targets;
+pub use interface::{ActorInterface, ActorKind, ActorType};
 #[path = "nominal_actor.rs"]
 mod generic_actor;
 #[path = "nominal_generics.rs"]
 mod generics;
+#[path = "nominal_interface.rs"]
+mod interface;
 #[path = "nominal_inverted.rs"]
 mod inverted;
 #[path = "nominal_mail.rs"]
@@ -3082,6 +3085,8 @@ pub struct Program {
     pub channels: Vec<ActorValueLayout>,
     pub serve_callbacks: Vec<usize>,
     pub mail_actors: Vec<MailActorProgram>,
+    /// The actors another host could run, in source order.
+    pub actor_interfaces: Vec<ActorInterface>,
 }
 struct TypedValue {
     ty: Ty,
@@ -9865,9 +9870,11 @@ fn checked_root(
         ));
     }
     let mail_actors = declarations.mail_programs(&mail_tasks);
+    let actor_interfaces = declarations.actor_interfaces()?;
     let array_free = declarations.array_free_types();
     Ok(entry.map(|entry| Program {
         mail_actors,
+        actor_interfaces,
         functions,
         array_free,
         entry,

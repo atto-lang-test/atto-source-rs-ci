@@ -503,7 +503,7 @@ fn nested_bodies_mut(s: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
 }
 
 /// Deep mutable walk over every expression, entering task bodies.
-fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn walk_exprs_mut(body: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for s in body.iter_mut() {
         map_stmt_exprs(s, &mut |e| walk_expr_mut(e, f));
         for nested in nested_bodies_mut(s) {

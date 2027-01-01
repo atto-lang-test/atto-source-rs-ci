@@ -356,11 +356,11 @@ and at most one `yield* child()` or `yield* child(limit)` per
 function. Delegation targets are statically checked and acyclic; their
 arguments may be a signed-i64-compatible nonnegative literal or their
 parent's immutable parameter. Computed delegate arguments remain gated.
-Generator creation is lazy: it allocates a uniform 184-byte arena-owned
-continuation frame (immutable i64 parameter, legacy counter, one child handle,
-and up to 16 isolated i64 live-local slots). Every generator uses the same
-frame size to make recycling safe across generator types. Only a consumer
-pull advances
+Generator creation is lazy: it allocates an arena-owned continuation frame of
+56 to 184 bytes (immutable i64 parameter, legacy counter, one child handle,
+and one i64 slot for each local that lives across a yield, at most 16).
+Generators with equally large frames share a free list, so a recycled frame
+always has the right size. Only a consumer pull advances
 its resume PC and yields one item. The typed `for value in values() do ...
 done` loop owns a **fresh** iterator and automatically calls the guest
 close operation on completion, `break`, and early function `return`.
@@ -368,7 +368,7 @@ Closed frames are recycled with incremented generations, detecting stale
 handles and forbidding a double insertion into the free list. Before
 entering the free list, close transitions through CLOSING, detaches and closes
 an active child, then wipes the last yielded value, captured scalar parameter,
-counter and all 16 local slots. Header generation survives closure solely
+counter and all local slots. Header generation survives closure solely
 for stale-handle fencing. The checked handle verifier also checks the actual
 allocated arena high-water mark, not only the fixed Wasm memory limit.
 

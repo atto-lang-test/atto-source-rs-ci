@@ -128,8 +128,8 @@ fn a_failed_startup_never_receives_mail() {
 #[test]
 fn up_to_32_fields_are_accepted() {
     let with = |n: usize| {
-        let fields: String = (0..n).map(|i| format!("int f{i}; ")).collect();
-        let values: String = (0..n).map(|i| format!("f{i} = {i}; ")).collect();
+        let fields = (0..n).map(|i| format!("int f{i};")).collect::<Vec<_>>().join(" ");
+        let values = (0..n).map(|i| format!("f{i} = {i};")).collect::<Vec<_>>().join(" ");
         let s = change(SOURCE, "int seed; int step;", &fields);
         let s = change(&s, "step = mark(step); seed = mark(calculate(42));", &values);
         change(&s, "data.seed - data.step", &format!("data.f0 + data.f{}", n - 1))

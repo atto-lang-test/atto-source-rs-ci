@@ -87,7 +87,8 @@ fn ident(tokens: &[Token], i: usize, what: &str) -> R<String> {
         Some(Token {
             tok: Tok::Ident(s),
             pos: _,
-        }) if !s.is_empty() && s.len() <= MAX_NAME && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
+        }) if !s.is_empty()
+            && (s.len() <= MAX_NAME || crate::extension_methods::is_generated(s)) && !matches!(s.as_str(), "as" | "end" | "pub" | "fnc" | "define" | "module") => {
             Ok(s.clone())
         }
         Some(token) => Err(Diagnostic::new(

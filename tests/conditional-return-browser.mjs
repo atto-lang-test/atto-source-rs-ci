@@ -100,6 +100,7 @@ function executeGuest(bytes, expected, trace, label) {
 }
 const main = body => 'pub fnc main(): int { ' + body + ' }';
 const positives = [
+  ['dead-divisor', main('val int d = 0; ^? false ? Integer.div_trunc(1, d) : 42; return 7;'), 42, ''],
   ['short-default', main('^? 0; ^? -42; return 1;'), -42, ''],
   ['long-default', main('return? 0; return? 42; return 1;'), 42, ''],
   ['short-explicit-zero', main('^?=0 42; ^?=0 0; return 1;'), 0, ''],
@@ -113,7 +114,6 @@ const positives = [
   ['result-err','fnc get(): Result<int,string> { return Err("no"); } '+main('^? get(); return 42;'),42,''],
   ['once','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^?=[1,42] attempt(7); return?=[1,42] attempt(42); ^? attempt(9); return 1;'),42,'7\n42\n'],
   ['lazy-ternary','fnc attempt(int n): int { stdio.println(n); return n; } '+main('^? attempt(false ? 99 : 0); return? attempt(true ? 42 : 98); return 1;'),42,'0\n42\n'],
-  ['division-by-a-local',main('val int d = 2; ^? true ? Integer.div_trunc(84, d) : 1; return 7;'),42,''],
   ['gallery',await readFile(new URL('./fixtures/conditional-return-playground.atto',import.meta.url),'utf8'),42,'42\n0\n42\n-1\n0\n0\ntrue\n']
 ];
 const negatives = ['^? true; return 42;', '^? 0;', '^? "yes"; return 42;', '^?=[] 42; return 1;',
@@ -182,6 +182,14 @@ test('conditional return native and browser compiler differential (non-release)'
       executeGuest(recovered.bytes,42,'','recovery');
     });
   } finally { await rm(scratch,{recursive:true,force:true}); }
+});
+
+test('a taken arm that divides by zero stops the guest', () => {
+  const result = compileViaBrowserAbi(main('val int d = 0; ^? true ? Integer.div_trunc(1, d) : 42; return 7;'));
+  assert.ok(result.ok, result.message);
+  const guest = new WebAssembly.Instance(new WebAssembly.Module(result.bytes)).exports;
+  assert.throws(() => guest.main(), WebAssembly.RuntimeError);
+  assert.equal(guest.panic_code.value, 2);
 });
 
 test('Chapter 27 browser compiler emits lazy pure value chains', async () => {

@@ -49,7 +49,7 @@ test('String stages writes and admits only valid UTF-8 scalars',()=>{
  assert.match(s,/n > 9223372036854775807 - width/);
  const a=s.indexOf('let mut Array<int> staged = new Array<int>()');
  const b=s.indexOf('append_encoded_scalar_unchecked(borrow! mut staged, scalar)');
- const c=s.indexOf('self.bytes = take! staged');
+ const c=s.indexOf('set self.bytes <- take! staged');
  assert.ok(a>=0 && a<b && b<c,'buffer commit must occur after staged encoding');
  assert.match(s,/a == 224 && \(b < 160 \|\| b > 191\)/);
  assert.match(s,/a == 237 && \(b < 128 \|\| b > 159\)/);

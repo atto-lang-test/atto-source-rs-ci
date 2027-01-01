@@ -33,7 +33,11 @@ trap 'rm -rf "$tools"' EXIT
 cp ci/browser-optimizer/package.json ci/browser-optimizer/package-lock.json "$tools/"
 npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
 compiler="$root/target/wasm32-unknown-unknown/release/atto_compiler.optimized.wasm"
-"$tools/node_modules/.bin/wasm-opt" -Oz "$plain" -o "$compiler"
+# Keep this command equal to the one in the Play site's build.
+node --stack-size=8000 "$tools/node_modules/binaryen/bin/wasm-opt" -Oz \
+  --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+  --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue \
+  "$plain" -o "$compiler"
 max_bytes=4194304
 actual_bytes="$(wc -c < "$compiler" | tr -d ' ')"
 echo "COMPILER_SIZE plain=$(wc -c < "$plain" | tr -d ' ') optimized=$actual_bytes limit=$max_bytes"
@@ -45,5 +49,5 @@ export ATTO_RUST_WASM_COMPILER="$compiler"
 export ATTO_RUST_NATIVE_CLI="$root/target/release/attoc"
 node --test tests/rust_browser_compiler_e2e.mjs
 node tests/explicit-scalar-set-guest.mjs
-sha256sum "$compiler" "$ATTO_RUST_NATIVE_CLI"
+sha256sum "$plain" "$compiler" "$ATTO_RUST_NATIVE_CLI"
 echo "PASS: exact Rust compiler source -> optimized wasm32 compiler -> real executed Atto guest Wasm"

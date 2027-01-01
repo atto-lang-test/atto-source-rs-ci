@@ -1,4 +1,4 @@
-//! Extension methods on `int`, `bool` and `string` (atto-spec S-64).
+//! Extension methods on `int`, `bool` and `string` (atto-spec S-69).
 //!
 //! `extension mtd (int self) name(...)` is a static function, never an
 //! attachment to the receiver type. This pass rewrites only the declaration

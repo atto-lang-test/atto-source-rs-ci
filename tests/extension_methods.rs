@@ -1,4 +1,4 @@
-//! Extension methods on int, bool and string (atto-spec S-64).
+//! Extension methods on int, bool and string (atto-spec S-69).
 //! Guest results are checked by tests/extension_methods_guest.mjs and
 //! tests/extension_imports_guest.mjs.
 use atto_compiler::{compile, compile_with_imports};

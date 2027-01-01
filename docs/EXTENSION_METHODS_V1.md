@@ -1,6 +1,6 @@
 # Extension methods v1
 
-Implements part of [atto-spec extension methods v1](https://github.com/atto-lang/atto-spec/pull/1076) (S-64).
+Implements part of [atto-spec extension methods v1](https://github.com/atto-lang/atto-spec/pull/1076) (S-69).
 
 ```atto
 extension mtd (int self) add_twice(int amount): int {

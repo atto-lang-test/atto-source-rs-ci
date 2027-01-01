@@ -1056,3 +1056,42 @@ console.log('TASK_CLASS_ISOLATION_PASS 88 40 64 96');
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
         "TASK_CLASS_ISOLATION_PASS 88 40 64 96");
 }
+
+/// An await is hoisted in front of its statement, so a trap around it would
+/// not catch the error and the guest would die with an uncaught exception.
+#[test]
+fn a_trap_around_an_await_is_refused_instead_of_losing_the_error() {
+    let fns = "fnc plain(int n): int { if n > 0 { throw new Error(\"x\"); } return 1; }
+        susp fnc bad(int n): int { if n > 0 { throw new Error(\"x\"); } return 1; }\n";
+    let mut wrong = Vec::new();
+    for body in [
+        "val r = trap! await bad(1); return r.is_err() ? 42 : 0;",
+        "val r = trap await bad(1); return r.is_none() ? 42 : 0;",
+        "val r = trap! (await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! (1 + await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! plain(await bad(1)); return r.is_err() ? 42 : 0;",
+        "val r = trap! await plain(1); return r.is_err() ? 42 : 0;",
+        "val r = trap! (plain(1) |> await); return r.is_err() ? 42 : 0;",
+        "val r = trap! await task { return plain(1); }; return r.is_err() ? 42 : 0;",
+        "val f = task { return plain(1); }; val r = trap! await f; return r.is_err() ? 42 : 0;",
+        "if (trap! await bad(1)).is_err() { return 42; } return 0;",
+        "val t = task { val r = trap! await bad(1); return r.is_err() ? 42 : 0; }; return await t;",
+        "val g = susp |int n|: int -> { val r = trap! await bad(n); return r.is_err() ? 42 : 0; }; return await g(1);",
+    ] {
+        match compile(&format!("{fns}pub susp fnc main(): int {{ {body} }}")) {
+            Ok(_) => wrong.push(format!("accepted: {body}")),
+            Err(d) if d.code == "E_UNSUPPORTED" && d.message.contains("trap cannot catch") => {}
+            Err(d) => wrong.push(format!("{d}: {body}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // What the message suggests: trap inside the awaited function, or wait first.
+    for main in [
+        "susp fnc safe(int n): int { await sleeper(1ms); val r = trap! plain(n); return r.is_err() ? 42 : 0; }
+         pub susp fnc main(): int { return await safe(1); }",
+        "pub susp fnc main(): int { val n = await bad(0); val r = trap! plain(n); return r.is_err() ? 42 : 0; }",
+    ] {
+        let out = run(&format!("{fns}{main}"));
+        assert!(out.contains(r#""value":"42""#), "{main}: {out}");
+    }
+}

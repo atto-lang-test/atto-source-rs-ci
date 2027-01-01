@@ -218,3 +218,20 @@ fn only_a_susp_receive_awaits_and_only_outside_critical_scopes() {
         assert_eq!(code(&serial.replace(from, to)), expected, "{to}");
     }
 }
+
+#[test]
+fn a_trap_around_an_await_in_a_receive_is_refused() {
+    let error = atto_compiler::compile(r#"
+susp fnc bad(int n): int { if n > 0 { throw new Error("x"); } return 1; }
+define actor A as
+  let int total = 0;
+  susp receive(ActorMail<int> mail): void {
+    val r = trap! await bad(1);
+    if r.is_err() { stdio.println("caught"); }
+  }
+end
+pub fnc main(): int { val a = spawn A(); return 0; }
+"#).unwrap_err();
+    assert_eq!(error.code, "E_UNSUPPORTED", "{error}");
+    assert!(error.message.contains("trap cannot catch"), "{error}");
+}

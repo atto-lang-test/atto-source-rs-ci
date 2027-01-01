@@ -427,6 +427,11 @@ impl Cx {
                     "await on the right of a short-circuit operator; bind it first")),
             ExprKind::Ternary(_, a, b) if contains_await(a) || contains_await(b) =>
                 return Err(err(e.pos, "E_UNSUPPORTED", "await inside a ternary arm or behind a short-circuit operator; bind it first or use if/else")),
+            // The await would be hoisted out of the trap, which then could not
+            // catch its error. The spec wants the trap to span the suspension.
+            ExprKind::Trap(..) if contains_await(&e) =>
+                return Err(err(e.pos, "E_UNSUPPORTED",
+                    "trap cannot catch an error from an await yet; use trap inside the awaited function, or await first if only later code can throw")),
             ExprKind::Lambda { .. } if contains_await(&e) =>
                 return Err(err(e.pos, "E_UNSUPPORTED",
                     "suspending lambdas are not lowered yet; declare a susp fnc")),

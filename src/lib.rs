@@ -85,6 +85,7 @@ pub mod parametric_bundle;
 pub mod copy_graph_v1;
 pub mod borrow_export;
 pub mod index_export;
+pub mod interface_header;
 pub mod coverage_export;
 /// Compile-time admission of actor hot upgrades (CBC21 HU02, HU03).
 pub mod actor_state_manifest_v1;
@@ -562,6 +563,21 @@ pub fn compile_with_gradual_scalar_audit(source: &str, unit: &str, selected: &st
     Ok((bytes, report))
 }
 
+/// Check a closed source that may declare no `main` and return its typed
+/// program. This is the `--check --index` library path; no artifact is returned.
+pub(crate) fn check_library_program(source: &str) -> Result<check::TProgram, Diagnostic> {
+    let denied = |message| Diagnostic::new(Pos { line: 1, col: 1 }, "E_HEADER_UNIT", message);
+    if library::expand(source)? != source {
+        return Err(denied("a unit that imports another library has no generated interface yet"));
+    }
+    index_export::begin_check_only();
+    let mut typed = None;
+    let checked = compile_inner_mode(source, None, false, false, Some(&mut typed));
+    index_export::finish();
+    checked?;
+    typed.ok_or_else(|| denied("this language profile has no checked program to describe"))
+}
+
 /// Diagnostic census from the same checked program used for ordinary Wasm.
 /// Only a closed acyclic straight-line normal-completion profile is admitted.
 pub fn compile_with_allocation_census(source:&str)->Result<(Vec<u8>,allocation_census::Census),Diagnostic>{
@@ -1021,6 +1037,7 @@ pub fn compile_with_diagnostics(source: &str, version: parser::LanguageVersion)
     Ok((wasm, warnings))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_collecting_warnings(source: &str, logical_path: Option<&std::path::Path>, javascript: bool, output: WasmOutput,
     capture: Option<&mut Option<check::TProgram>>, direct: Option<&mut Option<Vec<direct_census_identity::DirectDecl>>>, policy: Option<&callback_contract::Contract>,
     warnings: Option<&mut Vec<Diagnostic>>, version: parser::LanguageVersion)
@@ -1308,6 +1325,7 @@ enum CompilerInput<'a> {
     Local(Vec<lexer::Token>),
     Linked(Vec<lexer::Token>),
 }
+#[allow(clippy::too_many_arguments)]
 fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&std::path::Path>,javascript:bool,output:WasmOutput,
     capture:Option<&mut Option<check::TProgram>>,return_origin:Option<ReturnOrigin<'_>>,
     direct:Option<(&str,&mut Option<Vec<direct_census_identity::DirectDecl>>)>,
@@ -1429,7 +1447,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
             return Err(Diagnostic::new(original_tokens[0].pos, "E_OUTPUT_LIMIT",
                 "generated module exceeds 1 MiB"));
         }
-        return Ok(bytes);
+        Ok(bytes)
     };
     let word = |i: usize| match original_tokens.get(i).map(|t| &t.tok) {
         Some(lexer::Tok::Ident(s)) => Some(s.as_str()),
@@ -1670,8 +1688,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     let mut visibility = visibility_lower::lower(source_tokens)?;
     collection_layout::reject_unlowered(&visibility.tokens)?;
     let lowered_modules = module_lower::lower_with_manifest(visibility.tokens)?;
-    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(
-        nominal_lower::lower(dyn_lower::lower(lowered_modules.tokens)?)?)?)?)?;
+    let (toks, receiver_rules) = nominal_lower::lower_with_receiver_rules(dyn_lower::lower(lowered_modules.tokens)?)?;
+    let toks = any_type_lower::lower(routine_lower::lower(shape_lower::lower(toks)?)?)?;
     // Only the checked, bounded Copy-scalar Tuple profile can reach guest
     // lowering. Non-scalar tuple graphs/borrows fail closed before parser.
     let toks = pointer_local::lower(tuple_binding_lower::lower(toks)?)?;
@@ -1848,6 +1866,7 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
     } else {
         parse_selected(toks)?
     };
+    program.receiver_rules = receiver_rules;
     let direct_expected=if direct.is_some(){Some(direct_census_identity::describe(&program)?)}else{None};
     // Validate exports against the parsed top-level symbol table, never a
     // lexical occurrence inside a class, nested method or foreign prototype.

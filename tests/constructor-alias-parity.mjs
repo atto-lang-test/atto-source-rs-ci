@@ -22,7 +22,7 @@ define class Controller as
     constructor(Capability initial) { self.capability = initial; }
 end
 `;
-// The ESM target admits scalar class fields but not enums yet.
+// Both targets admit enum and scalar class fields.
 const scalar = `define class Counter as
     pub final int step;
     pub let int count = 40;
@@ -42,7 +42,7 @@ try {
         if a.capability neq Capability.Dynamic then return 0; fi
         if b.capability neq Capability.Stripped then return 0; fi
         if b.count neq 40 then return 0; fi
-        return a.count;`), null, 'E_JS_UNSUPPORTED'],
+        return a.count;`), null],
       ['scalar', scalar + `pub fnc main(): int {
         let a = ${form.replace('Controller', 'Counter')}(2);
         a.count = a.count + a.step;
@@ -90,8 +90,8 @@ try {
       }
     }
   }
-  assert.equal(accepted, 12);
-  assert.equal(rejected, 28);
+  assert.equal(accepted, 16);
+  assert.equal(rejected, 24);
   console.log('CONSTRUCTOR_ALIAS_GUESTS_EXECUTED', accepted, 'REJECTIONS', rejected);
 } finally {
   rmSync(tmp, { recursive: true, force: true });

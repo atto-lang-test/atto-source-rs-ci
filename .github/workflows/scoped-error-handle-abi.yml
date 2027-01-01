@@ -83,7 +83,7 @@ jobs:
           cargo +1.85.1 test --locked --offline --test bounded_scalar_array_dynamic --test bounded_scalar_array_recovery
           cargo +1.85.1 build --locked --offline --bin attoc
           ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/bounded-scalar-array-dynamic.mjs | tee "$RUNNER_TEMP/dynamic-array.log"
-          grep -Fx 'RUST_DYNAMIC_ARRAY_GUEST_PASS read=36 write=204 ordinary_throw=16' "$RUNNER_TEMP/dynamic-array.log"
+          grep -Fx 'RUST_DYNAMIC_ARRAY_GUEST_PASS read=36 write=204 trap=16' "$RUNNER_TEMP/dynamic-array.log"
           ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/bounded-scalar-array-recovery.mjs | tee "$RUNNER_TEMP/array-recovery.log"
           grep -Fx 'RUST_ARRAY_RECOVERY_GUEST_PASS accepted=528 rejected_preserved=231' "$RUNNER_TEMP/array-recovery.log"
           ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/defer_recover_guest.mjs | tee "$RUNNER_TEMP/error-guest.log"

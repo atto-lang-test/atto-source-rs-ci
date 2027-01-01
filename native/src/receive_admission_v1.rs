@@ -2015,7 +2015,7 @@ mod storage_tests {
 
     fn finish<T>(f: impl Future<Output = T>) -> T {
         let (w, rx) = signal();
-        let mut f = Box::pin(f);
+        let mut f = std::pin::pin!(f);
         loop {
             match f.as_mut().poll(&mut Context::from_waker(&w)) {
                 Poll::Ready(value) => return value,

@@ -48,5 +48,6 @@ jobs:
           cargo new --lib --vcs none "$RUNNER_TEMP/adapter"
           cp src/{stdio_scheduler,buffered_stdio,locality_budget,ready_slots}.rs "$RUNNER_TEMP/adapter/src/"
           printf 'pub mod buffered_stdio;\npub mod locality_budget;\npub mod ready_slots;\npub mod stdio_scheduler;\n' > "$RUNNER_TEMP/adapter/src/lib.rs"
+          printf '\n[lints.rust]\nunexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }\n' >> "$RUNNER_TEMP/adapter/Cargo.toml"
           (cd "$RUNNER_TEMP/adapter" && cargo clippy --offline --all-targets -- -D warnings && cargo test --offline)
           test -z "$(git status --porcelain --untracked-files=all)"

@@ -82,6 +82,22 @@ impl Ownership {
         for (slot, _) in unused { self.loans.remove(slot); }
     }
 
+    /// This state, but with the `changed` locals as they are in `from`.
+    pub(super) fn with(mut self, changed: &BTreeSet<u32>, from: &Ownership) -> Self {
+        for slot in changed {
+            match from.moved.get(slot) {
+                Some(&at) => { self.moved.insert(*slot, at); }
+                None => { self.moved.remove(slot); }
+            }
+            for (mine, theirs) in [(&mut self.borrowed, &from.borrowed), (&mut self.roots, &from.roots)] {
+                if theirs.contains(slot) { mine.insert(*slot); } else { mine.remove(slot); }
+            }
+            self.loans.remove(slot);
+            for loan in from.loans.of(*slot) { self.loans.add(*slot, loan); }
+        }
+        self
+    }
+
     /// Forget the locals from `floor` on, which end on this path.
     fn leave(mut self, floor: u32) -> Self {
         let ended = |slot: u32| (floor..NO_LOCAL).contains(&slot);

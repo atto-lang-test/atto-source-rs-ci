@@ -856,8 +856,9 @@ struct FnCx<'a> {
     arm_loans: Vec<(u32, String)>,
     /// Loans that nothing uses after the loop being checked. A `break` ends them.
     loop_loans: Vec<(u32, String)>,
-    /// Loans that no block uses which can run after a `throw` here. `None`
-    /// outside every `try`, where a `throw` leaves the function.
+    /// Loans from around the innermost `try` that no code uses which can run
+    /// after an error here. `None` outside every `try`, where an error leaves
+    /// the function.
     throw_loans: Option<Vec<(u32, String)>>,
     /// Scopes around the innermost `try`. Its handlers can still use their loans
     /// after a `return`.
@@ -4900,10 +4901,11 @@ impl<'a> FnCx<'a> {
             .flat_map(|(depth, scope)| scope.iter().map(move |local| (depth, local)))
             .filter(|(depth, local)| {
                 // A handler around here cannot name what is declared inside its try.
-                let inside_try = *depth >= self.handler_scopes;
+                // A call on the way to a `return` can fail, so the handler counts
+                // for a `return` too.
                 self.loans.contains_key(&local.slot)
-                    && (!ways.returns || inside_try)
-                    && (!ways.throws || inside_try
+                    && (ways.breaks && !ways.returns && !ways.throws
+                        || *depth >= self.handler_scopes
                         || self.throw_loans.as_ref().is_none_or(|unused| has(unused, local.slot)))
                     && (!ways.breaks || local.slot >= floor
                         || self.loop_edges.last().is_some_and(|edges| has(&edges.unused, local.slot)))
@@ -5595,19 +5597,22 @@ impl<'a> FnCx<'a> {
                 // Loans that nothing uses after the try. One ends inside a block
                 // only if no block that can still run mentions it.
                 let arm_loans = std::mem::take(&mut self.arm_loans);
+                let leaving = self.loans_unused_after(loan_liveness::Ways { throws: true, ..Default::default() });
                 let fuel = &mut self.nll_fuel;
                 let mut unused_in = |block: &[Stmt], loans: &[(u32, String)]| -> Vec<(u32, String)> {
                     loans.iter().filter(|(_, name)| !block.iter().any(|s| loan_liveness::stmt_mentions(s, name, fuel)))
                         .cloned().collect()
                 };
                 let handler_loans = unused_in(finally.as_deref().unwrap_or(&[]), &arm_loans);
+                // An error in the handler runs the finally block and leaves the try.
+                let leaving = unused_in(finally.as_deref().unwrap_or(&[]), &leaving);
                 let body_loans = unused_in(catch.as_ref().map_or(&[], |(_, handler)| handler.as_slice()), &handler_loans);
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
                 let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
                 let protected = |cx: &mut Self| -> R<paths::Protected> {
                     let mut after = None;
-                    cx.throw_loans = Some(body_loans.clone());
+                    cx.throw_loans = Some(if catch.is_some() { body_loans.clone() } else { leaving.clone() });
                     let (body, thrown) = cx.throwing(|cx| cx.arm(body, &body_loans))?;
                     if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
@@ -5628,7 +5633,7 @@ impl<'a> FnCx<'a> {
                             let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
                             let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
                             cx.catch_views.push((binder.clone(), slot));
-                            cx.throw_loans = Some(handler_loans.clone());
+                            cx.throw_loans = Some(leaving.clone());
                             let checked = cx.arm(handler, &handler_loans);
                             cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
@@ -5650,15 +5655,20 @@ impl<'a> FnCx<'a> {
                     Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), mut thrown)| {
                         thrown.end_loans(&handler_loans);
                         // The cleanup starts after any outcome of the other blocks.
-                        self.set_ownership(thrown.clone());
-                        let mut cleanup = self.scoped(cleanup)?;
+                        self.set_ownership(thrown);
+                        let fuel = &mut self.nll_fuel;
+                        let mentioned: BTreeSet<u32> = self.scopes.iter().flatten()
+                            .filter(|local| cleanup.iter().any(|s| loan_liveness::stmt_mentions(s, &local.name, fuel)))
+                            .map(|local| local.slot).collect();
+                        let mut cleanup = self.arm(cleanup, &arm_loans)?;
                         if let Some(c) = self.cov_hit("cleanup", "finally", *pos) { cleanup.insert(0, c); }
                         if exits_anywhere(&cleanup) {
                             return Err(Diagnostic::new(*pos, "E_UNSUPPORTED",
                                 "a finally block must not return, throw or raise: it would replace the pending outcome"));
                         }
-                        // A cleanup that changes no owner leaves the other state as it was.
-                        if self.ownership() == thrown { self.continue_from(after); }
+                        // The code after the try runs only after a normal end, so what
+                        // the cleanup does not name is as that end left it.
+                        self.continue_from(after.map(|end| end.with(&mentioned, &self.ownership())));
                         Ok((body, catch, Some(cleanup)))
                     }),
                 };

@@ -201,9 +201,10 @@ pub struct CheckedErrorOperand(TE);
 
 impl CheckedErrorOperand {
     pub(crate) fn as_expr(&self) -> &TE { &self.0 }
+    fn into_expr(self) -> TE { self.0 }
 
-    /// A fixed message with two scratch locals, for the passes' own tests.
-    #[cfg(test)]
+    /// A new Error with a fixed message. The caller reserves the two scratch
+    /// locals, one Str and one Error, in its own frame.
     pub(crate) fn literal_message(offset: u32, len: u32, message_tmp: u32, handle_tmp: u32) -> Self {
         Self(TE {
             e: TExpr::ErrorNew {
@@ -272,14 +273,16 @@ pub enum TExpr {
     /// Immutable tagged ADT value: 16-byte allocation, i32 tag at 0,
     /// i64 payload at 8; no payload for None. tmp is a fresh i32 local.
     AdtNew { tag: u32, payload: Option<Box<TE>>, tmp: u32 },
-    /// Typed prefix trap: the operand is evaluated exactly once before
-    /// allocating Some; only the private guest ordinary-throw tag yields None.
-    /// All temporaries are function-local to avoid shared error state.
+    /// Typed prefix trap. The operand is evaluated exactly once into
+    /// `value_tmp` (none for void), then `ok` builds the outcome. Only the
+    /// private ordinary-throw tag reaches `err`, which finds the original
+    /// Error in `caught`. All temporaries are function-local.
     Trap {
         value: Box<TE>,
-        value_tmp: u32,
-        some_tmp: u32,
-        none_tmp: u32,
+        value_tmp: Option<u32>,
+        ok: Box<TE>,
+        caught: Option<ErrorHandleSlot>,
+        err: Box<TE>,
     },
     /// Compare the discriminant with a known variant tag.
     AdtIs { obj: Box<TE>, tag: u32 },
@@ -970,6 +973,10 @@ fn resolve(t: Type, type_names: &[(String, Pos)], classes: &[String], enums: &[E
         // Internal Error identities are not yet an admitted source value type.
         Type::Error => return Err(Diagnostic::new(Pos::default(), "E_UNSUPPORTED_TYPE",
             "first-class Error values require validated ownership and escape analysis")),
+        Type::ResultError(_) if classes.iter().chain(actors).any(|name| name == "Error")
+            || enums.iter().any(|e| e.name == "Error") =>
+            return Err(Diagnostic::new(Pos::default(), "E_RESERVED",
+                "Result<T,Error> uses the built-in Error, which this program redeclares")),
         Type::Named(i) => {
             let (n, pos) = &type_names[i as usize];
             if let Some(c) = classes.iter().position(|c| c == n) {
@@ -3000,8 +3007,9 @@ fn audit_cleanup_slots(f: &TFunc) -> R<()> {
         TExpr::AdtPropagate { tmp, .. } => reserved.contains(tmp),
         TExpr::ErrorNew { message_tmp, handle_tmp, .. } =>
             reserved.contains(message_tmp) || reserved.contains(&handle_tmp.0),
-        TExpr::Trap { value_tmp, some_tmp, none_tmp, .. } =>
-            [value_tmp, some_tmp, none_tmp].iter().any(|slot| reserved.contains(*slot)),
+        TExpr::Trap { value_tmp, caught, .. } =>
+            value_tmp.iter().any(|slot| reserved.contains(slot))
+                || caught.iter().any(|slot| reserved.contains(&slot.0)),
         _ => false,
     }) {
         return Err(fail(frame_pos, "expression scratch aliases a reserved cleanup slot"));
@@ -3111,7 +3119,8 @@ mod cleanup_slot_integrity_tests {
         let mut f = valid();
         if let TStmt::Recover { body, .. } = &mut f.body[2] {
             body.push(TStmt::Expr(TE { e: TExpr::Trap {
-                value: Box::new(integer()), value_tmp: 9, some_tmp: 10, none_tmp: 8
+                value: Box::new(integer()), value_tmp: Some(8), ok: Box::new(integer()),
+                caught: None, err: Box::new(integer())
             }, ty: Type::OptionInt }));
         }
         rejected(&f);
@@ -3572,7 +3581,7 @@ fn ctor_init_expr(e: &Expr, flow: &ConstructorInitFlow, fields: &[FieldInfo]) ->
             for arg in args { ctor_init_expr(arg, flow, fields)?; }
             Ok(())
         }
-        ExprKind::Unary(_, v) | ExprKind::Trap(v) | ExprKind::Propagate(v)
+        ExprKind::Unary(_, v) | ExprKind::Trap(_, v) | ExprKind::Propagate(v)
         | ExprKind::Ownership(_, _, v) | ExprKind::Ascribe(v, _, _) => ctor_init_expr(v, flow, fields),
         ExprKind::Binary(_, a, b) => {
             ctor_init_expr(a, flow, fields)?;
@@ -3819,7 +3828,7 @@ fn constructor_self_expr(e: &Expr, captured: bool) -> R<()> {
             for arg in args { constructor_self_expr(arg, captured)?; }
             Ok(())
         }
-        ExprKind::Unary(_, inner) | ExprKind::Trap(inner)
+        ExprKind::Unary(_, inner) | ExprKind::Trap(_, inner)
         | ExprKind::Ownership(_, _, inner) | ExprKind::Propagate(inner)
         | ExprKind::Ascribe(inner, _, _) =>
             constructor_self_expr(inner, captured),
@@ -4428,7 +4437,8 @@ pub(crate) fn any_in(e: &TE, f: &dyn Fn(&TE) -> bool) -> bool {
         return true;
     }
     match &e.e {
-        TExpr::Trap { value, .. } | TExpr::ErrorNew { message: value, .. } => any_in(value, f),
+        TExpr::ErrorNew { message: value, .. } => any_in(value, f),
+        TExpr::Trap { value, ok, err, .. } => any_in(value, f) || any_in(ok, f) || any_in(err, f),
         TExpr::RefinementCheck(a, _, _, _) | TExpr::Neg(a) | TExpr::Not(a) | TExpr::FNeg(a) | TExpr::IntToFloat(a) => any_in(a, f),
         TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => any_in(a, f) || any_in(b, f),
         TExpr::Sequence(s, e) => any_in_stmts(s, f) || any_in(e, f),
@@ -4686,7 +4696,7 @@ impl<'a> FnCx<'a> {
         }
         // Do not admit arbitrary expression values, aliases or implicit
         // conversions. Raise of an existing identity remains gated.
-        if what == "throw" {
+        if matches!(what, "throw" | "Err") {
             if let ExprKind::Var(name) = &error.kind {
                 self.reject_moved_error(name, error.pos)?;
                 if let Some(slot) = self.lexical_error_slot(name) {
@@ -5678,7 +5688,7 @@ impl<'a> FnCx<'a> {
                 }
                 let v = self.expr(e)?;
                 if self.cleanup_depth > 0 && matches!(v.ty,
-                    Type::ResultIntStr | Type::ResultIntInt |
+                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) |
                     Type::OptionResultIntStr | Type::Callable(_))
                 {
                     return Err(Diagnostic::new(e.pos, "E_UNWIND_EFFECT",
@@ -5686,7 +5696,7 @@ impl<'a> FnCx<'a> {
                 }
                 // Direct statement disposal is distinct from path-sensitive
                 // obligation tracking for stored/aggregate values.
-                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt) {
+                if matches!(v.ty, Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_)) {
                     return Err(Diagnostic::new(e.pos, "E_RESULT_DISPOSITION",
                         "fallible Result cannot be discarded as an expression statement; handle or propagate it explicitly"));
                 }
@@ -6015,7 +6025,7 @@ impl<'a> FnCx<'a> {
             lowered = a;
             lowered.as_slice()
         } else { arms };
-        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+        if matches!(sty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr) {
             return self.match_adt(subj, arms, arm_loans, pos);
         }
         if !matches!(sty, Type::Int | Type::Bool | Type::Enum(_) | Type::Float | Type::Str) {
@@ -6356,7 +6366,7 @@ impl<'a> FnCx<'a> {
             Type::Int => scalar(compare(BinOp::Ne, int(0))),
             Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr =>
                 Ok((Pattern::Adt("Some".into(), Some(binding.into())), None)),
-            Type::ResultIntStr | Type::ResultIntInt =>
+            Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) =>
                 Ok((Pattern::Adt("Ok".into(), Some(binding.into())), None)),
             _ => Err(type_err(pos, "conditional return requires bool, int or an admitted Option/Result carrier")),
         }
@@ -6405,6 +6415,8 @@ impl<'a> FnCx<'a> {
                         (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
                         (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
                         (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
+                        (Type::ResultError(ok), "Ok") => (0, Some(ok.ty()).filter(|ty| *ty != Type::Void)),
+                        (Type::ResultError(_), "Err") => (1, Some(Type::Error)),
                         (Type::OptionInt | Type::OptionStr, "None") => (0, None),
                         (Type::OptionInt, "Some") => (1, Some(Type::Int)),
                         (Type::OptionStr, "Some") => (1, Some(Type::Str)),
@@ -6864,6 +6876,8 @@ impl<'a> FnCx<'a> {
             (Type::ResultIntStr, "Err") => (1, Some(Type::Str)),
             (Type::ResultIntInt, "Ok") => (0, Some(Type::Int)),
             (Type::ResultIntInt, "Err") => (1, Some(Type::Int)),
+            (Type::ResultError(ok), "Ok") => (0, Some(ok.ty()).filter(|ty| *ty != Type::Void)),
+            (Type::ResultError(_), "Err") => (1, Some(Type::Error)),
             (Type::OptionInt | Type::OptionStr, "None") => (0, None),
             (Type::OptionInt, "Some") => (1, Some(Type::Int)),
             (Type::OptionStr, "Some") => (1, Some(Type::Str)),
@@ -6876,7 +6890,11 @@ impl<'a> FnCx<'a> {
             (Some(arg), Some(ty)) => {
                 // A nested Some(Ok(...)) or Some(Err(...)) carries the
                 // expected inner Result type; constructors are contextual.
-                let value = self.consume_expected(arg, ty)?;
+                let value = if ty == Type::Error {
+                    self.guest_error_handle(arg, "Err", arg.pos)?.into_expr()
+                } else {
+                    self.consume_expected(arg, ty)?
+                };
                 if value.ty != ty {
                     return Err(type_err(arg.pos,
                         format!("'{variant}' payload must be {}, found {}", self.tn(ty), self.tn(value.ty))));
@@ -7283,7 +7301,7 @@ impl<'a> FnCx<'a> {
                 // not borrowed from a temporary. Do not turn borrow! into
                 // a general expression-copy operator for ADT temporaries.
                 if matches!(value.ty, Type::OptionInt | Type::OptionStr | Type::ResultIntStr
-                    | Type::ResultIntInt | Type::OptionResultIntStr)
+                    | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
                     && !matches!(&inner.kind, ExprKind::Var(_))
                 {
                     return Err(Diagnostic::new(pos, "E_BORROW",
@@ -7490,11 +7508,12 @@ impl<'a> FnCx<'a> {
     // These non-inlined helpers keep the per-level stack frame of the
     // recursively invoked expression checker bounded on the browser runner.
     #[inline(never)]
-    fn trap_value(&mut self, inner: &Expr, pos: Pos) -> R<TE> {
+    fn trap_value(&mut self, kind: TrapKind, inner: &Expr, pos: Pos) -> R<TE> {
         if self.owner != Owner::TopLevel {
             return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
                 "caller-side trap inside class/actor requires lifecycle integration"));
         }
+        if kind == TrapKind::Result { return self.trap_result(inner, pos); }
         let value = self.consume(inner)?;
         let option_ty = match value.ty {
             Type::Int => Type::OptionInt,
@@ -7503,12 +7522,118 @@ impl<'a> FnCx<'a> {
                 format!("browser trap supports only int and Result<int,string> operands, found {}", self.tn(value.ty)))),
         };
         let value_tmp = self.temp(value.ty, pos)?;
-        let some_tmp = self.temp(option_ty, pos)?;
-        let none_tmp = self.temp(option_ty, pos)?;
+        let payload = TE { e: TExpr::Local(value_tmp), ty: value.ty };
+        let ok = self.adt(option_ty, 1, Some(payload), pos)?;
+        let err = self.adt(option_ty, 0, None, pos)?;
         Ok(TE {
-            e: TExpr::Trap { value: Box::new(value), value_tmp, some_tmp, none_tmp },
+            e: TExpr::Trap { value: Box::new(value), value_tmp: Some(value_tmp), ok: Box::new(ok), caught: None, err: Box::new(err) },
             ty: option_ty,
         })
+    }
+
+    fn adt(&mut self, ty: Type, tag: u32, payload: Option<TE>, pos: Pos) -> R<TE> {
+        let tmp = self.temp(ty, pos)?;
+        Ok(TE { e: TExpr::AdtNew { tag, payload: payload.map(Box::new), tmp }, ty })
+    }
+
+    /// `trap!` (atto-spec chapter 07 and trap-option-normalization-v2): a plain
+    /// value or Some becomes Ok, None becomes Err, and an existing
+    /// Result<T,Error> is the outcome itself. A throw becomes Err with the
+    /// original Error. Raise, panic and machine failures pass through.
+    fn trap_result(&mut self, inner: &Expr, pos: Pos) -> R<TE> {
+        let value = match &inner.kind {
+            // Only a call can be void.
+            ExprKind::Call(..) | ExprKind::MethodCall(..) => self.expr(inner)?,
+            _ => self.consume(inner)?,
+        };
+        let source = value.ty;
+        let ok_kind = match source {
+            Type::OptionInt => ErrorOk::Int,
+            Type::OptionStr => ErrorOk::Str,
+            Type::ResultError(ok) => ok,
+            Type::ResultIntStr | Type::ResultIntInt => return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                format!("trap! of {} needs an error type that holds both errors, which this compiler does not have yet", self.tn(source)))),
+            _ => ErrorOk::of(source).ok_or_else(|| Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                format!("trap! supports int, bool, float, string, void and their Option or Result<T,Error> here, found {}", self.tn(source))))?,
+        };
+        let ty = Type::ResultError(ok_kind);
+        let value_tmp = if source == Type::Void { None } else { Some(self.temp(source, pos)?) };
+        let read = || TE { e: TExpr::Local(value_tmp.expect("only void has no value")), ty: source };
+        let ok = match source {
+            Type::ResultError(_) => read(),
+            Type::OptionInt | Type::OptionStr => {
+                let payload = TE { e: TExpr::AdtPayload(Box::new(read())), ty: ok_kind.ty() };
+                let some = self.adt(ty, 0, Some(payload), pos)?;
+                let absent = self.literal_error("value is None", pos)?.into_expr();
+                let none = self.adt(ty, 1, Some(absent), pos)?;
+                let present = TE { e: TExpr::AdtIs { obj: Box::new(read()), tag: 1 }, ty: Type::Bool };
+                TE { e: TExpr::Ternary(Box::new(present), Box::new(some), Box::new(none)), ty }
+            }
+            Type::Void => self.adt(ty, 0, None, pos)?,
+            _ => self.adt(ty, 0, Some(read()), pos)?,
+        };
+        let caught = ErrorHandleSlot(self.temp(Type::Error, pos)?);
+        let err = self.adt(ty, 1, Some(TE { e: TExpr::ErrorHandle(caught), ty: Type::Error }), pos)?;
+        Ok(TE {
+            e: TExpr::Trap { value: Box::new(value), value_tmp, ok: Box::new(ok), caught: Some(caught), err: Box::new(err) },
+            ty,
+        })
+    }
+
+    /// A new Error with a fixed message, made by the compiler itself.
+    fn literal_error(&mut self, message: &str, pos: Pos) -> R<CheckedErrorOperand> {
+        let (offset, len) = self.string(message, pos)?;
+        let message_tmp = self.temp(Type::Str, pos)?;
+        let handle_tmp = self.temp(Type::Error, pos)?;
+        Ok(CheckedErrorOperand::literal_message(offset, len, message_tmp, handle_tmp))
+    }
+
+    /// `unwrap()` returns the value or throws an ordinary Error. `unwrap_or(d)`
+    /// returns the value or `d`, which is always evaluated, like any argument.
+    fn unwrap_value(&mut self, recv: TE, args: &[Expr], or: bool, pos: Pos) -> R<Option<TE>> {
+        let (success, ty, message) = match recv.ty {
+            Type::OptionInt => (1, Type::Int, "called Option::unwrap() on a None value"),
+            Type::OptionStr => (1, Type::Str, "called Option::unwrap() on a None value"),
+            Type::ResultIntStr | Type::ResultIntInt => (0, Type::Int, "called Result::unwrap() on an Err value"),
+            Type::ResultError(ok) => (0, ok.ty(), "called Result::unwrap() on an Err value"),
+            _ => return Ok(None),
+        };
+        self.arity(if or { "unwrap_or" } else { "unwrap" }, usize::from(or), args.len(), pos)?;
+        if ty == Type::Void {
+            return Err(Diagnostic::new(pos, "E_UNSUPPORTED_TYPE",
+                "Result<void,Error> has no value to unwrap; use is_ok(), is_err() or match"));
+        }
+        let source = recv.ty;
+        let tmp = self.temp(source, pos)?;
+        let read = || Box::new(TE { e: TExpr::Local(tmp), ty: source });
+        let has_value = TE { e: TExpr::AdtIs { obj: read(), tag: success }, ty: Type::Bool };
+        let payload = TE { e: TExpr::AdtPayload(read()), ty };
+        let mut steps = vec![TStmt::Set(tmp, recv)];
+        let tail = if or {
+            let other = self.value(&args[0])?;
+            if other.ty != ty {
+                return Err(type_err(args[0].pos,
+                    format!("unwrap_or needs {}, found {}", self.tn(ty), self.tn(other.ty))));
+            }
+            let slot = self.temp(ty, pos)?;
+            steps.push(TStmt::Set(slot, other));
+            let other = TE { e: TExpr::Local(slot), ty };
+            TE { e: TExpr::Ternary(Box::new(has_value), Box::new(payload), Box::new(other)), ty }
+        } else {
+            if self.cleanup_depth > 0 {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "'unwrap' inside a defer/recover body could replace the pending failure"));
+            }
+            if self.owner != Owner::TopLevel {
+                return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                    "unwrap() can throw, which class and actor methods do not support here yet; use match"));
+            }
+            let failure = TStmt::Throw(self.literal_error(message, pos)?);
+            let missing = TE { e: TExpr::Not(Box::new(has_value)), ty: Type::Bool };
+            steps.push(TStmt::If(vec![(missing, vec![failure])], None));
+            payload
+        };
+        Ok(Some(TE { e: TExpr::Sequence(steps, Box::new(tail)), ty }))
     }
 
     #[inline(never)]
@@ -7638,7 +7763,7 @@ impl<'a> FnCx<'a> {
                 ty: Type::Int,
             }),
             ExprKind::Unary(op, inner) => self.unary(*op, inner, e.pos),
-            ExprKind::Trap(inner) => self.trap_value(inner, e.pos),
+            ExprKind::Trap(kind, inner) => self.trap_value(*kind, inner, e.pos),
             ExprKind::Ownership(action, mutable, inner) => self.explicit_ownership(*action, *mutable, inner, e.pos),
             ExprKind::Binary(..) => self.binary_tree(e),
             ExprKind::Sequence(s, tail) => self.sequence(s, tail, e.pos),
@@ -7669,7 +7794,7 @@ impl<'a> FnCx<'a> {
             ExprKind::Propagate(inner) => {
                 let value = self.consume(inner)?;
                 let success_tag = match value.ty {
-                    Type::ResultIntStr | Type::ResultIntInt => 0,
+                    Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) => 0,
                     Type::OptionInt | Type::OptionStr => 1,
                     _ => return Err(type_err(e.pos,
                         format!("postfix '?' requires Option<int> or Result<int,string>, found {}", self.tn(value.ty)))),
@@ -7678,7 +7803,13 @@ impl<'a> FnCx<'a> {
                     return Err(type_err(e.pos,
                         format!("postfix '?' can propagate {} only from a function returning the same type; found {}", self.tn(value.ty), self.tn(self.ret))));
                 }
-                let payload_ty = if value.ty == Type::OptionStr { Type::Str } else { Type::Int };
+                let payload_ty = match value.ty {
+                    Type::OptionStr => Type::Str,
+                    Type::ResultError(ErrorOk::Void) => return Err(Diagnostic::new(e.pos, "E_UNSUPPORTED_TYPE",
+                        "postfix '?' on Result<void,Error> is not supported yet; use match")),
+                    Type::ResultError(ok) => ok.ty(),
+                    _ => Type::Int,
+                };
                 let tmp = self.temp(value.ty, e.pos)?;
                 Ok(TE { e: TExpr::AdtPropagate {
                     source: Box::new(value), tmp, success_tag
@@ -7966,7 +8097,7 @@ impl<'a> FnCx<'a> {
                             ),
                         ));
                     }
-                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr) {
+                    if matches!(a.ty, Type::Class(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr) {
                         return Err(Diagnostic::new(
                             pos,
                             "E_UNSUPPORTED",
@@ -9087,13 +9218,16 @@ impl<'a> FnCx<'a> {
         let predicate = match (recv.ty, name) {
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_none") => Some(0),
             (Type::OptionInt | Type::OptionStr | Type::OptionResultIntStr, "is_some") => Some(1),
-            (Type::ResultIntStr | Type::ResultIntInt, "is_ok") => Some(0),
-            (Type::ResultIntStr | Type::ResultIntInt, "is_err") => Some(1),
+            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_), "is_ok") => Some(0),
+            (Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_), "is_err") => Some(1),
             _ => None,
         };
         if let Some(tag) = predicate {
             self.arity(name, 0, args.len(), pos)?;
             return Ok(TE { e: TExpr::AdtIs { obj: Box::new(recv), tag }, ty: Type::Bool });
+        }
+        if matches!(name, "unwrap" | "unwrap_or") {
+            if let Some(value) = self.unwrap_value(recv.clone(), args, name == "unwrap_or", pos)? { return Ok(value); }
         }
         if name == "expect" {
             let carrier = match recv.ty {
@@ -9101,6 +9235,7 @@ impl<'a> FnCx<'a> {
                 Type::OptionStr => Some((1, Type::Str)),
                 Type::OptionResultIntStr => Some((1, Type::ResultIntStr)),
                 Type::ResultIntStr | Type::ResultIntInt => Some((0, Type::Int)),
+                Type::ResultError(ok) if ok != ErrorOk::Void => Some((0, ok.ty())),
                 _ => None,
             };
             if let Some((success_tag, ty)) = carrier {
@@ -9949,7 +10084,7 @@ enum ArrowSource<'e> {
 
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
-        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)
+        | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr)
 }
 
 // ---------------------------------------------------------------------------

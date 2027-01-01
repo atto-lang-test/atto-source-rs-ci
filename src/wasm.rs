@@ -112,7 +112,7 @@ fn vt(t: Type) -> Option<u8> {
         Type::Void => None,
         Type::Float => Some(F64),
         Type::Str => Some(I64),
-        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr => Some(I32),
+        Type::Class(_) | Type::Array(_) | Type::Enum(_) | Type::ActorRef(_) | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::ResultError(_) | Type::OptionResultIntStr => Some(I32),
         Type::GeneratorInt | Type::FutureInt => Some(I64),
         Type::Named(_) | Type::NamedRef(_) | Type::Callable(_) | Type::GenericResult(_) => unreachable!("types are resolved or rejected by the checker"),
     }
@@ -1163,7 +1163,7 @@ impl Emit<'_> {
                 }
             }
             TExpr::EnumVal(i) => self.i32c(*i as i32),
-            TExpr::Trap { value, value_tmp, some_tmp, none_tmp } => {
+            TExpr::Trap { value, value_tmp, ok, caught, err } => {
                 // The only caught signal is our private ordinary-throw tag.
                 // WebAssembly engine traps, panics, cancellation,
                 // host exceptions, and any other tag bypass this catch.
@@ -1171,34 +1171,20 @@ impl Emit<'_> {
                 // must defer to it (two-phase dispatch). No-op without recover.
                 self.depth_add(1);
                 self.open(0x06, I32, Frame::Other); // try (result i32)
-                self.expr(value); // evaluate once, before any Some allocation
-                self.op(0x21); // local.set value_tmp
-                uleb(&mut self.code, *value_tmp as u64);
+                self.expr(value); // evaluate once, before building the outcome
+                if let Some(slot) = value_tmp { self.set(*slot); }
                 self.depth_add(-1);
-                self.i32c(16);
-                self.call(self.l.helper(H_ALLOC));
-                self.op(0x21);
-                uleb(&mut self.code, *some_tmp as u64);
-                self.op(0x20); uleb(&mut self.code, *some_tmp as u64);
-                self.i32c(1); // Some
-                field_op(&mut self.code, Type::Bool, 0, true);
-                self.op(0x20); uleb(&mut self.code, *some_tmp as u64);
-                self.op(0x20); uleb(&mut self.code, *value_tmp as u64);
-                field_op(&mut self.code, value.ty, 8, true);
-                self.op(0x20); uleb(&mut self.code, *some_tmp as u64);
+                self.expr(ok);
 
                 self.op(0x07); // catch private tag 0
                 uleb(&mut self.code, 0);
                 self.landing();
-                self.op(0x1A); // drop i64 Error identity (legacy Option profile)
+                match caught {
+                    Some(slot) => self.set(slot.index()),
+                    None => self.op(0x1A), // drop the identity (older Option form)
+                }
                 self.depth_add(-1);
-                self.i32c(16);
-                self.call(self.l.helper(H_ALLOC));
-                self.op(0x21); uleb(&mut self.code, *none_tmp as u64);
-                self.op(0x20); uleb(&mut self.code, *none_tmp as u64);
-                self.i32c(0); // None
-                field_op(&mut self.code, Type::Bool, 0, true);
-                self.op(0x20); uleb(&mut self.code, *none_tmp as u64);
+                self.expr(err);
                 // Restore this trap's registration on escaping non-ordinary
                 // guest tags. Never synthesize None or consume the payload.
                 if self.l.catch_depth.is_some() {

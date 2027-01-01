@@ -146,7 +146,7 @@ impl Cursor<'_> {
                     }
                 }
             }
-            if text.starts_with("./") || text.starts_with("../") || text.starts_with('/') {
+            if crate::project_root_import::is_file(&text) || text.starts_with('/') {
                 return Err(self.err("E_SYNTAX", "invalid package selector"));
             }
             if text.chars().any(char::is_whitespace) {
@@ -163,7 +163,7 @@ impl Cursor<'_> {
         }
         // The local linker resolves these exact aliases from embedded source only.
         if crate::import_link::TEST_SCALAR_ALIASES.contains(&text.as_str())
-            || text.starts_with("./") || text.starts_with("../") {
+            || crate::project_root_import::is_file(&text) {
             return Ok(Source::Local(text));
         }
         if let Some((layer, unit)) = crate::library::normalize(&text) {
@@ -193,7 +193,7 @@ pub(crate) fn extension_kind(tokens: &[Token], i: usize) -> bool {
         }
 }
 
-fn kind_token(tokens: &[Token], i: usize) -> bool {
+pub(crate) fn kind_token(tokens: &[Token], i: usize) -> bool {
     extension_kind(tokens, i) || matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(s)) if matches!(s.as_str(),
         "class" | "classes" | "fnc" | "fncs" | "module" | "modules" | "const" | "consts" | "namespace" | "namespaces" | "actor" | "actors" |
         "enum" | "enums" | "type" | "types" | "trait" | "traits" | "interface" | "interfaces" | "impl" | "impls" | "struct" | "structs"))

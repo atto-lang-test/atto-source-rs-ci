@@ -8311,6 +8311,7 @@ impl Parser {
             if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
                 return Err(unsupported(self.pos(), "named arguments"));
             }
+            self.refuse_mut_argument()?;
             let start = self.i;
             let arg = self.parse_expr()?;
             let mut groups = 0usize;
@@ -9430,6 +9431,14 @@ impl Parser {
         Ok(args)
     }
 
+    /// `mut` marks a parameter. A call lends with `borrow!`, and the parameter
+    /// decides whether that is a read or a write loan.
+    fn refuse_mut_argument(&self) -> R<()> {
+        if !self.is_word("mut") { return Ok(()); }
+        Err(Diagnostic::new(self.pos(), "E_CALLSITE_MUT_REQUIRES_BORROW",
+            "use borrow! at the call site and mut on the parameter"))
+    }
+
     fn parse_args(&mut self) -> R<Vec<Expr>> {
         if self.struct_target { return self.struct_args(); }
         self.expect(Tok::LParen, "'('")?;
@@ -9482,6 +9491,7 @@ impl Parser {
                     self.advance();
                     args.push(Expr { kind: ExprKind::Var("$atto_slot".into()), pos });
                 } else {
+                    self.refuse_mut_argument()?;
                     args.push(self.parse_expr()?);
                 }
                 if args.len() > MAX_PARAMS {

@@ -101,7 +101,7 @@ add('import over several lines', 81, app("import\n  fnc http.port as p\n  from p
 // 4. Each package has its own root and its own names.
 const pair = (name, n, more = {}) => ({
   [`${name}/.atto.pkg.toml`]: manifest({ name: `@acme.lib.${name}`, namespaces: { http: 'src/http.atto' }, ...more }),
-  [`${name}/src/http.atto`]: `use namespace http;\nimport fnc base from "+src/base.atto";\ndefine pub class Box as\n  let n: int;\n  pub constructor(int n) { self.n = n; }\n  pub get(): int { return self.n + ${n}; }\nend\npub fnc port(): int { return base() + ${n}; }\n`,
+  [`${name}/src/http.atto`]: `use namespace http;\nimport fnc base from "+src/base.atto";\ndefine pub class Box as\n  int n = 0;\n  constructor(int n) { self.n = n; }\n  pub get(): int { return self.n + ${n}; }\nend\npub fnc port(): int { return base() + ${n}; }\n`,
   [`${name}/src/base.atto`]: `pub fnc base(): int { return ${n * 100}; }\n`,
 });
 const two = { '@acme.lib.one': { path: '../one' }, '@acme.lib.two': { path: '../two' } };

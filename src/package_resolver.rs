@@ -11,7 +11,8 @@
 //! required before adversarial concurrently mutable trees are supported.
 use crate::diag::{Diagnostic, Pos};
 use crate::linker::{self, LinkUnit};
-use crate::package_graph::{self, Dependency, PackageGraph};
+use crate::dependency_lock::{self, LockedPackage};
+use crate::package_graph::{self, Dependency, PackageGraph, Place};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -335,6 +336,8 @@ pub fn parse_package_identity(manifest: &str) -> R<String> {
 /// then open it, which does not hold against someone replacing files meanwhile.
 struct PackageFolder {
     path: PathBuf,
+    /// SHA-256 of every file of a locked package, which its lock entry covers.
+    locked: Option<BTreeMap<String, [u8; 32]>>,
     #[cfg(target_os = "linux")]
     handle: crate::secure_fs::LockedRoot,
 }
@@ -342,7 +345,7 @@ struct PackageFolder {
 impl PackageFolder {
     fn open(root: &Path) -> R<Self> {
         #[cfg(target_os = "linux")]
-        return Ok(Self { handle: crate::secure_fs::LockedRoot::open(root)?, path: root.to_path_buf() });
+        return Ok(Self { handle: crate::secure_fs::LockedRoot::open(root)?, path: root.to_path_buf(), locked: None });
         #[cfg(not(target_os = "linux"))]
         {
             let meta = fs::symlink_metadata(root).map_err(|e| io_error("cannot inspect package root", e))?;
@@ -350,11 +353,26 @@ impl PackageFolder {
                 return Err(error("E_IMPORT_PATH", "package root must be a directory, not a symlink"));
             }
             let path = fs::canonicalize(root).map_err(|e| io_error("cannot canonicalize package root", e))?;
-            Ok(Self { path })
+            Ok(Self { path, locked: None })
         }
     }
 
     fn manifest(&self) -> R<String> {
+        let text = self.read_manifest()?;
+        self.check_digest(".atto.pkg.toml", &text)?;
+        Ok(text)
+    }
+
+    /// What is compiled must be what the lock's digest was checked against.
+    fn check_digest(&self, relative: &str, text: &str) -> R<()> {
+        match &self.locked {
+            Some(files) if files.get(relative) != Some(&crate::sha256::sha256(text.as_bytes())) =>
+                Err(error("E_PACKAGE_DIGEST", format!("'{relative}' of the locked package in '{}' changed during the build", self.path.display()))),
+            _ => Ok(()),
+        }
+    }
+
+    fn read_manifest(&self) -> R<String> {
         #[cfg(target_os = "linux")]
         return self.handle.read(".atto.pkg.toml", MAX_MANIFEST, "E_MANIFEST");
         #[cfg(not(target_os = "linux"))]
@@ -369,6 +387,12 @@ impl PackageFolder {
     }
 
     fn source(&self, relative: &str) -> R<String> {
+        let text = self.read_source(relative)?;
+        self.check_digest(relative, &text)?;
+        Ok(text)
+    }
+
+    fn read_source(&self, relative: &str) -> R<String> {
         if let Some(nested) = crate::project_root_import::nested_package(&self.path, Path::new(relative)) {
             return Err(error("E_IMPORT_PATH", format!(
                 "'{relative}' is in the package '{}'. List it in [dependencies] and import it with pkg", nested.display())));
@@ -417,8 +441,103 @@ fn checked_path(root: &Path, relative: &str) -> R<PathBuf> {
     Ok(physical)
 }
 
-/// The folder of a path dependency, or `None` when it holds no package. The
-/// path named the last `named` components: none may be a symlink, and each must
+const MAX_LOCKED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// SHA-256 of every file below a locked package's folder. A symlink, a special
+/// file or a name that a lock cannot hold is an error, and nothing is skipped.
+fn file_digests(folder: &Path, prefix: &str, files: &mut BTreeMap<String, [u8; 32]>, bytes: &mut u64) -> R<()> {
+    let bad = |why: String| error("E_PACKAGE_DIGEST", why);
+    for entry in fs::read_dir(folder).map_err(|e| io_error("cannot list a locked package", e))? {
+        let entry = entry.map_err(|e| io_error("cannot list a locked package", e))?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| bad(format!("a file name below '{}' is not UTF-8", folder.display())))?;
+        let path = format!("{prefix}{name}");
+        let meta = fs::symlink_metadata(entry.path()).map_err(|e| io_error("cannot inspect a locked package", e))?;
+        if meta.is_dir() {
+            file_digests(&entry.path(), &format!("{path}/"), files, bytes)?;
+        } else if meta.is_file() {
+            *bytes += meta.len();
+            if files.len() >= dependency_lock::MAX_TREE_FILES || *bytes > MAX_LOCKED_BYTES {
+                return Err(bad(format!("the locked package in '{}' is too large to verify", folder.display())));
+            }
+            let content = fs::read(entry.path()).map_err(|e| io_error("cannot read a locked package", e))?;
+            files.insert(path, crate::sha256::sha256(&content));
+        } else {
+            return Err(bad(format!("'{path}' of a locked package is a symlink or a special file")));
+        }
+    }
+    Ok(())
+}
+
+/// Check a locked package's files before any of them is parsed.
+fn verify_locked(found: &mut PackageFolder, pin: &LockedPackage) -> R<()> {
+    let mut files = BTreeMap::new();
+    file_digests(&found.path, "", &mut files, &mut 0)?;
+    let digest = dependency_lock::tree_digest_of(&files).map_err(|d| error("E_PACKAGE_DIGEST", d.message))?;
+    if digest != pin.tree_sha256 {
+        return Err(error("E_PACKAGE_DIGEST", format!("the files of {} in '{}' differ from .atto.lock", pin.id(), found.path.display())));
+    }
+    found.locked = Some(files);
+    Ok(())
+}
+
+/// The lock beside the root manifest, checked against the `.zpkg.lock` it names.
+fn read_dependency_lock(root: &Path) -> R<Option<dependency_lock::Lock>> {
+    let bad = |why: &str| error("E_PACKAGE_LOCK", format!(".atto.lock {why}"));
+    let read = |name: &str| -> R<Option<Vec<u8>>> {
+        let path = root.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() <= dependency_lock::MAX_LOCK_BYTES as u64 =>
+                fs::read(&path).map(Some).map_err(|e| io_error("cannot read a lock", e)),
+            Ok(_) => Err(error("E_PACKAGE_LOCK", format!("{name} must be a regular file of at most 256 KiB"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error("cannot inspect a lock", e)),
+        }
+    };
+    let Some(bytes) = read(".atto.lock")? else { return Ok(None) };
+    let text = String::from_utf8(bytes).map_err(|_| bad("is not UTF-8"))?;
+    let lock = dependency_lock::parse(&text).map_err(|d| bad(&format!("is not valid: {}", d.message)))?;
+    match (&lock.uses_sha256, read(".zpkg.lock")?) {
+        (None, None) => Ok(Some(lock)),
+        (None, Some(_)) => Err(bad("is out of date: it does not name the .zpkg.lock beside it")),
+        (Some(_), None) => Err(bad("names a .zpkg.lock that does not exist")),
+        (Some(want), Some(bytes)) if *want == crate::sha256::hex_digest(&bytes) => Ok(Some(lock)),
+        (Some(_), Some(_)) => Err(bad("is out of date: .zpkg.lock changed after it was made")),
+    }
+}
+
+/// Follow one link of the user's dependency folder, `$ATTO_HOME/deps` or
+/// `~/.atto/deps`. Only the last component may be a link, and the folder is
+/// never searched for another version. The lock's digest decides what is used.
+fn installed_folder(link: &str) -> R<Option<PackageFolder>> {
+    let bad = |why: &str| error("E_PACKAGE_LOCK", format!("cannot find the dependency folder: {why}"));
+    let home = match std::env::var_os("ATTO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| bad("neither ATTO_HOME nor HOME is set"))?).join(".atto"),
+    };
+    if !home.is_absolute() { return Err(bad("ATTO_HOME is not an absolute path")); }
+    let mut at = home.join("deps");
+    let mut parts = link.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if parts.peek().is_some() && !meta.is_dir() =>
+                return Err(error("E_PACKAGE_LOCK", format!("'{}' must be a real folder", at.display()))),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error("cannot inspect the dependency folder", e)),
+        }
+    }
+    match fs::canonicalize(&at) {
+        Ok(folder) => PackageFolder::open(&folder).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error("cannot follow a link in the dependency folder", e)),
+    }
+}
+
+/// The folder of a dependency, or `None` when it holds no package. None of the
+/// components that the manifest or lock named may be a symlink, and each must
 /// have the letter case that is on disk.
 fn dependency_folder(folder: &str, named: usize) -> R<Option<PackageFolder>> {
     let path = Path::new(folder);
@@ -469,14 +588,21 @@ fn compile_package_impl(root: &Path, entry: &str, pins: Option<&LockedSources>) 
     if pins.is_some() { metadata.refuse_dependencies()?; }
     metadata.check_project_entry(entry)?;
     let name = metadata.name.clone();
+    // A locked source snapshot has its own lock and no dependencies.
+    let lock = if pins.is_some() { None } else { read_dependency_lock(&own.path)? };
     let folder = if metadata.dependencies.is_empty() { String::new() } else {
         fs::canonicalize(&own.path).map_err(|e| io_error("cannot canonicalize package root", e))?
             .to_str().ok_or_else(|| error("E_IMPORT_PATH", "non-UTF8 package folder"))?
             .replace(std::path::MAIN_SEPARATOR, "/")
     };
     let mut folders = BTreeMap::from([(name, own)]);
-    let graph = PackageGraph::resolve(&folder, metadata, &mut |at, named| {
-        let Some(found) = dependency_folder(at, named)? else { return Ok(None) };
+    let graph = PackageGraph::resolve(&folder, metadata, lock.as_ref(), &mut |Place { folder: at, named, locked }| {
+        let found = match at.strip_prefix("deps:") {
+            Some(link) => installed_folder(link)?,
+            None => dependency_folder(at, named)?,
+        };
+        let Some(mut found) = found else { return Ok(None) };
+        if let Some(pin) = locked { verify_locked(&mut found, pin)?; }
         let manifest = parse_package_manifest(&found.manifest()?)
             .map_err(|d| error(d.code, format!("{at}/.atto.pkg.toml: {}", d.message)))?;
         folders.insert(manifest.name.clone(), found);
@@ -544,7 +670,7 @@ pub(crate) fn compile_local_snapshot(
     // Provider source must not gain access to the entry's builtin modules
     // after the linker combines the graph.
     let (source, builtin_modules) = crate::library::expand_project_entry(&source)?;
-    let graph = PackageGraph::resolve("", metadata.clone(), &mut |_, _| Ok(None))?;
+    let graph = PackageGraph::resolve("", metadata.clone(), None, &mut |_| Ok(None))?;
     let (loaded, digests) = load_package_graph(&graph, entry, |path| {
         if path == entry {
             return Ok(source.clone());

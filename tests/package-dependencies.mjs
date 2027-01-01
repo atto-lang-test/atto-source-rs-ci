@@ -1,5 +1,6 @@
 // node package-dependencies.mjs ATTOC: build small packages that use each other.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -19,15 +20,29 @@ const manifest = ({ name, version = '1.0.0', namespaces = {}, exports = {}, depe
   + table('exports', Object.fromEntries(Object.entries(exports).map(([k, v]) => [k, quote(v)])))
   + table('dependencies', Object.fromEntries(Object.entries(dependencies).map(([k, v]) =>
     [k, typeof v === 'string' ? quote(v) : Object.keys(v).length ? `{ ${Object.entries(v).map(([a, b]) => `${a} = ${quote(b)}`).join(', ')} }` : '{}'])));
+const sha = (data) => createHash('sha256').update(data).digest();
+const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+/** tree_sha256 of a folder: every file below it, by path. */
+const treeDigest = (files, folder) => {
+  const inside = Object.entries(files).filter(([path]) => path.startsWith(`${folder}/`)).map(([path, text]) => [path.slice(folder.length + 1), text]);
+  const parts = [Buffer.from('atto-dependency-tree-v1\0'), u64(inside.length)];
+  for (const [path, text] of inside.sort((a, b) => (a[0] < b[0] ? -1 : 1))) parts.push(u64(path.length), Buffer.from(path), sha(text));
+  return sha(Buffer.concat(parts)).toString('hex');
+};
+const lockText = ({ root, uses, usesSha256, packages }, files) => '# .atto.lock v1: generated from .zpkg.lock; do not edit by hand\n[lock]\nversion = "1"\n'
+  + `root = "${root}"\noffline = "true"\n` + (uses === undefined ? '' : `uses = "${uses}"\n`) + (usesSha256 === undefined ? '' : `uses_sha256 = "${usesSha256}"\n`)
+  + [...packages].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => `\n[[package]]\nname = "${p.name}"\nversion = "${p.version}"\nsource = "${p.source}"\ntree_sha256 = "${
+    p.digestMatches === false ? '0'.repeat(64) : treeDigest(files, p.folder ?? join('app', p.source.replace('vendor:', '')))}"\ndeps = "${p.deps.join()}"\n`).join('');
 const header = (namespace) => namespace === 'default' ? '' : `use namespace ${namespace};\n`;
 
-// 1. The spec's graphs that need no lock. A dependency that no import uses is checked too.
-const needsLock = (c) => c.lock || c.zpkgLock || c.manifest || c.overrides || c.sources
-  || Object.values(c.packages).some((p) => Object.values(p.dependencies).some((d) => typeof d === 'string' || d.source || (d.version && !d.path)));
-const graphs = spec.graphs.filter((c) => !needsLock(c));
+// 1. The spec's graphs. A dependency that no import uses is checked too. This
+// compiler reads only .atto.pkg.toml, which has no overrides and, here, no [sources].
+const graphs = spec.graphs.filter((c) => !(c.manifest || c.overrides || c.sources));
 for (const c of graphs) {
   const files = { 'app/src/main.atto': 'pub fnc main(): int { return 1; }\n' };
   for (const [folder, p] of Object.entries(c.packages)) files[`${folder}/.atto.pkg.toml`] = manifest(p);
+  if (c.zpkgLock !== undefined) files['app/.zpkg.lock'] = c.zpkgLock;
+  if (c.lock) files['app/.atto.lock'] = lockText(c.lock, files);
   add(`graph: ${c.id}`, c.error ?? 1, files);
 }
 
@@ -132,17 +147,58 @@ use('a default entry with another header', 'E_MANIFEST', 'import default as baz'
 add('the internal folder name', 'E_RESERVED', app('import fnc version from "+__atto_pkg/acme.bar.baz/src/lib.atto";\npub fnc main(): int { return version(); }\n'));
 add('a symlinked folder', 'E_PACKAGE_MANIFEST', app('pub fnc main(): int { return 1; }\n', {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../link' } } }) }), { link: ['baz', 'link'] });
-add('a version without a path', 'E_PACKAGE_LOCK', app('pub fnc main(): int { return 1; }\n', {
+add('a version without a lock', 'E_PACKAGE_LOCK', app('pub fnc main(): int { return 1; }\n', {
   'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': '1.0.0' } }) }));
 add('the same dependency twice', 'E_PACKAGE_MANIFEST', app('pub fnc main(): int { return 1; }\n', {
   'app/.atto.pkg.toml': `${manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../baz' } } })}"@acme.bar.baz" = { path = "../baz" }\n` }));
 add('messages show the package', "'@acme.bar.baz/src/lib.atto'", app("import fnc nothing from pkg '@acme.bar.baz';\npub fnc main(): int { return nothing(); }\n"), { contains: true });
 
+// 5. Locked packages: the files that are compiled are the ones that were locked.
+const vendored = (change = (files) => files, extra = {}) => {
+  const files = {
+    'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': '1.0.0' } }),
+    'app/src/main.atto': "import fnc version from pkg '@acme.bar.baz';\npub fnc main(): int { return version(); }\n",
+    'app/vendor/baz/.atto.pkg.toml': manifest({ name: '@acme.bar.baz', namespaces: { default: 'src/lib.atto' } }),
+    'app/vendor/baz/src/lib.atto': 'pub fnc version(): int { return 3; }\n', ...extra,
+  };
+  files['app/.atto.lock'] = lockText({ root: '@acme.bar.app@1.0.0', packages: [{ name: '@acme.bar.baz', version: '1.0.0', source: 'vendor:vendor/baz', deps: [] }] }, files);
+  return change(files);
+};
+add('a locked package', 3, vendored());
+add('a changed file', 'E_PACKAGE_DIGEST', vendored((f) => ({ ...f, 'app/vendor/baz/src/lib.atto': 'pub fnc version(): int { return 4; }\n' })));
+add('an added file', 'E_PACKAGE_DIGEST', vendored((f) => ({ ...f, 'app/vendor/baz/.hidden': '' })));
+add('a symlink in a locked package', 'E_PACKAGE_DIGEST', vendored(), { link: ['app/src/main.atto', 'app/vendor/baz/src/more.atto'] });
+add('a lock that is not in canonical form', 'E_PACKAGE_LOCK', vendored((f) => ({ ...f, 'app/.atto.lock': f['app/.atto.lock'].replace('offline = ', 'offline  = ') })));
+add('an old lock header', 'E_PACKAGE_LOCK', vendored((f) => ({ ...f, 'app/.atto.lock': f['app/.atto.lock'].replace('# .atto.lock v1: generated from .zpkg.lock;', '# atto.lock v1: generated;') })));
+add('the lock of a dependency is not read', 3, vendored((f) => f, { 'app/vendor/baz/.atto.lock': 'not a lock' }));
+use('an npm package is not a Zed package', 'E_PACKAGE_UNDECLARED', 'import default as baz', 'baz.version()', {
+  ...vendored(), 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { version: '1.0.0', source: 'npm' } } }),
+  'app/src/main.atto': "import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version(); }\n" });
+
+// 6. The user's dependency folder. `store` stands for ~/.zpkg, where the links lead.
+const installed = (source, more = {}) => {
+  const files = vendored();
+  for (const path of Object.keys(files)) if (path.startsWith('app/vendor/baz/')) { files[path.replace('app/vendor/baz', 'store/baz')] = files[path]; delete files[path]; }
+  files['app/.atto.lock'] = lockText({ root: '@acme.bar.app@1.0.0', packages: [{ name: '@acme.bar.baz', version: '1.0.0', source, deps: [], folder: 'store/baz' }] }, files);
+  return { ...files, 'home/deps/acme/bar/baz/.keep': '', ...more };
+};
+const link = ['store/baz', 'home/deps/acme/bar/baz/1.0.0'];
+add('an installed package', 3, installed('deps:acme/bar/baz/1.0.0'), { link });
+add('not installed', 'E_PACKAGE_MISSING', installed('deps:acme/bar/baz/1.0.0'));
+add('only another version is installed', 'E_PACKAGE_MISSING', installed('deps:acme/bar/baz/1.0.0'), { link: ['store/baz', 'home/deps/acme/bar/baz/1.0.1'] });
+add('a link to other files', 'E_PACKAGE_DIGEST', installed('deps:acme/bar/baz/1.0.0', { 'store/baz/src/lib.atto': 'pub fnc version(): int { return 9; }\n' }), { link });
+add('a lock that names another link', 'E_PACKAGE_LOCK', installed('deps:evil/bar/baz/1.0.0'), { link });
+add('a link above the last folder', 'E_PACKAGE_LOCK', { ...installed('deps:acme/bar/baz/1.0.0'), 'real/bar/baz/1.0.0/x': '', 'home/deps/.keep': '', 'home/deps/acme/bar/baz/.keep': undefined }, { link: ['real', 'home/deps/acme'] });
+add('a relative ATTO_HOME', 'E_PACKAGE_LOCK', installed('deps:acme/bar/baz/1.0.0'), { link, home: 'home' });
+add('an installed package that the manifest does not list', 'E_PACKAGE_UNDECLARED', { ...installed('deps:acme/bar/baz/1.0.0'), 'app/.atto.lock': undefined, 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app' }) }, { link });
+
 const run = (c, index) => new Promise((done) => {
   const root = join(top, String(index)), wasm = join(root, 'out.wasm');
-  for (const [path, text] of Object.entries(c.files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+  for (const [path, text] of Object.entries(c.files)) {
+    if (text === undefined) continue;
+    mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
   if (c.link) symlinkSync(join(root, c.link[0]), join(root, c.link[1]));
-  execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root }, (error, out, text) => {
+  execFile(attoc, ['--package', 'app/src/main.atto', '-o', wasm], { cwd: root, env: { ...process.env, ATTO_HOME: c.home ?? join(root, 'home') } }, (error, out, text) => {
     if (typeof c.want === 'string') {
       const found = c.contains ? text.includes(c.want) : text.includes(`: ${c.want}`);
       return done(error && found ? null : `${c.id}: wanted ${c.want}, got ${error ? text.trim() : 'a guest'}`);
@@ -158,9 +214,10 @@ const run = (c, index) => new Promise((done) => {
   });
 });
 const wrong = [];
+if (treeDigest(Object.fromEntries(Object.entries(spec.treeDigest.files).map(([p, t]) => [`x/${p}`, t])), 'x') !== spec.treeDigest.sha256) wrong.push('the digest in this file is not the one of the spec');
 const queue = cases.entries();
 await Promise.all(Array.from({ length: 4 }, async () => { for (const [i, c] of queue) { const bad = await run(c, i); if (bad) wrong.push(bad); } }));
 rmSync(top, { recursive: true });
-if (graphs.length !== 28 || imports.length !== 21) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
+if (graphs.length !== 64 || imports.length !== 21) wrong.push(`the shared cases changed: ${graphs.length} graphs, ${imports.length} imports`);
 console.log(`${cases.length} cases, ${wrong.length} wrong`);
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1); }

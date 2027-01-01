@@ -39,7 +39,7 @@ jobs:
           cargo +1.85.1 build --locked --offline --bin attoc
           ATTOC="$CARGO_TARGET_DIR/debug/attoc" node tests/defer_recover_guest.mjs | tee "$RUNNER_TEMP/unwind-guest.log"
           grep -Fx 'PASS unwind guest: catch-only raise bypass followed by independent ordinary recovery' "$RUNNER_TEMP/unwind-guest.log"
-          grep -Fx 'PASS unwind guest: legacy trap raise bypass followed by independent ordinary recovery' "$RUNNER_TEMP/unwind-guest.log"
+          grep -Fx 'PASS unwind guest: raise bypasses trap, followed by independent ordinary recovery' "$RUNNER_TEMP/unwind-guest.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

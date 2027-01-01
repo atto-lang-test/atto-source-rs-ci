@@ -101,7 +101,9 @@ fn byte_at(source: &str, pos: Pos) -> R<usize> {
 fn erase(mut source: String, mut spans: Vec<(usize, usize)>) -> String {
     spans.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     for (start, end) in spans {
-        source.replace_range(start..end, "");
+        // Blank, not cut: an error in the rest keeps its line and column.
+        let blank: String = source[start..end].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+        source.replace_range(start..end, &blank);
     }
     source
 }
@@ -224,7 +226,7 @@ fn path_in_package(from: &str, rel: &str, pos: Pos) -> R<String> {
 /// declarations. No import is executable merely because its name occurs in a
 /// namespace. The path must resolve exactly among provided input units.
 fn header(source: &str, file: &str) -> R<Header> {
-    unit_memo::header(source, file, header_uncached)
+    unit_memo::header(source, file, header_uncached).map_err(|d| d.in_file(file))
 }
 
 /// `AttoFnImport<n>` names the hidden edge of a function import. `header` writes
@@ -1053,8 +1055,8 @@ fn visit<'a>(
         .get(path)
         .ok_or_else(|| err(Pos::default(), "E_UNBOUND", format!("missing source file '{path}'")))?;
     states.insert(path, 1);
-    let hdr = header_bound(unit.source, path, files)?;
-    check_selections(&hdr, files)?;
+    let hdr = header_bound(unit.source, path, files).map_err(|d| d.in_file(path))?;
+    check_selections(&hdr, files).map_err(|d| d.in_file(path))?;
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
@@ -1084,17 +1086,17 @@ fn visit<'a>(
     for imp in &hdr.imports {
         *edges += 1;
         if *edges > MAX_UNITS * MAX_IMPORTS {
-            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded"));
+            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded").in_file(path));
         }
         if imp.path == path {
-            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself"));
+            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself").in_file(path));
         }
         let dep = files
             .get(imp.path.as_str())
-            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)))?;
+            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)).in_file(path))?;
         // Module visibility and real ownership must be checked on every
         // edge, even when another parent already traversed this dependency.
-        let _ = imported_module(imp, dep, unit.package)?;
+        imported_module(imp, dep, unit.package).map_err(|d| d.in_file(path))?;
         visit(dep.path, files, states, providers, ordered, edges, entry)?;
     }
     states.insert(path, 2);
@@ -1386,7 +1388,8 @@ fn compile_linked_impl(
     }
     for (path, unit) in &files {
         if states.get(*path) == Some(&2) {
-            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records, *path == entry_path)?;
+            preflight_file_authority(path, unit.source, &provider_names, &entry_modules, &root_funcs, &entry_records, *path == entry_path)
+                .map_err(|d| d.in_file(path))?;
         }
     }
     // Translate source-owned qualified module identities to deterministic
@@ -1432,7 +1435,9 @@ fn compile_linked_impl(
     let mut origins = LinkedOrigins::new();
     let mut end_line = 0u32;
     let mut pieces: Vec<String> = Vec::with_capacity(ordered.len() + 1);
+    let mut places = Vec::with_capacity(ordered.len() + 1);
     let mut push_piece = |piece: String, unit: &LinkUnit<'_>, unit_id: usize| -> R<()> {
+        places.push((piece.bytes().filter(|b| *b == b'\n').count() as u32 + 1, unit.path.to_owned(), unit.source.to_owned()));
         if capture {
             let sha256 = match original_digests {
                 Some(digests) if unit.path != BUILTIN_ALIGNED_PATH => {
@@ -1475,9 +1480,45 @@ fn compile_linked_impl(
         })
     } else { crate::compile(&linked) };
     compiled.map_err(|mut diagnostic| {
+        original_place(&mut diagnostic, &linked, &places);
         diagnostic.message = demangle_linked_names(&diagnostic.message, &diagnostic_names);
         diagnostic
     })
+}
+
+/// Turn a position in the linked text into one in the file that holds it.
+/// `places` lists each piece: its line count, its file and that file's text.
+fn original_place(diagnostic: &mut Diagnostic, linked: &str, places: &[(u32, String, String)]) {
+    if diagnostic.file.is_some() || diagnostic.pos.line == 0 { return; }
+    let mut line = diagnostic.pos.line;
+    for (count, file, source) in places {
+        if line > *count { line -= count; continue; }
+        // `imported_module` puts a namespace's body inside a module, one line down.
+        let added = (*count).saturating_sub(source.bytes().filter(|b| *b == b'\n').count() as u32 + 1).min(1);
+        let Some(line) = line.checked_sub(added).filter(|line| *line > 0) else { break };
+        let text = |source: &str, line: u32| source.split('\n').nth(line as usize - 1).unwrap_or_default().to_owned();
+        let col = same_token(&text(linked, diagnostic.pos.line), diagnostic.pos.col, &text(source, line));
+        diagnostic.pos = Pos { line, col };
+        diagnostic.file = Some(file.as_str().into());
+        return;
+    }
+}
+
+/// The column in `original` of the word at `col` of `linked`. Linking changes
+/// only the names of modules in a line, so the word is the same one among its
+/// equals. A word that linking itself wrote has no equal: then the line's start.
+fn same_token(linked: &str, col: u32, original: &str) -> u32 {
+    let words = |line: &str| -> Vec<(u32, String)> {
+        lexer::lex(line).map(|tokens| tokens.into_iter().map(|t| (t.pos.col, format!("{:?}", t.tok))).collect()).unwrap_or_default()
+    };
+    let found = words(linked);
+    let first = || original.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+    let Some(at) = found.iter().position(|(c, _)| *c == col) else {
+        // Not a word of a complete line, as inside a string over several lines.
+        return if linked == original { col } else { first() };
+    };
+    let before = found[..at].iter().filter(|(_, word)| *word == found[at].1).count();
+    words(original).into_iter().filter(|(_, word)| *word == found[at].1).nth(before).map_or_else(first, |(c, _)| c)
 }
 
 /// Rewrite flattened `__atto_internal_module_<n>_<owner>_<m>_<member>` names

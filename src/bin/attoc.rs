@@ -108,6 +108,49 @@ fn source_root(source_path: &Path) -> Result<SourceRoot, atto_compiler::Diagnost
     Err(root_error("E_MANIFEST", "package root discovery exceeded ancestor budget"))
 }
 
+/// Every component of an import must equal its directory entry. macOS and Windows
+/// open `Lib.atto` for `lib.atto`, and the same source would then fail on Linux
+/// (language/import-path-resolution-v1.md, section 2).
+fn require_exact_spelling(root: &Path, path: &Path) -> std::io::Result<()> {
+    let mut directory = root.to_path_buf();
+    for component in path.components() {
+        let name = component.as_os_str();
+        let (mut exact, mut similar) = (false, None);
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?.file_name();
+            if entry == name { exact = true; break; }
+            if entry.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase() {
+                similar = Some(entry);
+            }
+        }
+        if !exact {
+            let found = match similar {
+                Some(entry) => format!("'{}'", entry.to_string_lossy()),
+                // A missing file keeps its own error. The disk can also open a name
+                // it lists differently, such as another Unicode form.
+                None => std::fs::symlink_metadata(directory.join(name)).map(|_| "different".into())?,
+            };
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+                format!("import spells '{}', but the name on disk is {found}", name.to_string_lossy())));
+        }
+        directory.push(name);
+    }
+    Ok(())
+}
+
+/// The first folder on the way to a file that holds its own manifest. It is
+/// another package, which a file import may not enter (section 3).
+fn nested_package(root: &Path, file: &Path) -> Option<PathBuf> {
+    let mut folder = PathBuf::new();
+    for component in file.parent()?.components() {
+        folder.push(component);
+        let nested = [".atto.pkg.toml", ".ores.pkg.toml"].iter()
+            .any(|marker| std::fs::symlink_metadata(root.join(&folder).join(marker)).is_ok());
+        if nested { return Some(folder); }
+    }
+    None
+}
+
 /// The directory a source's unit key is relative to, when the key is a suffix
 /// of where the source really is.
 fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -119,10 +162,16 @@ fn unit_root(source: &Path, unit: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Read one imported file. Only canonical paths inside the project root are
 /// admitted, and never more than the compiler's own source byte cap.
 fn read_import(root: &Path, path: &Path) -> std::io::Result<String> {
+    let denied = |text: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, text);
+    require_exact_spelling(root, path)?;
     let resolved = root.join(path).canonicalize()?;
-    if !resolved.starts_with(root) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-            "import resolves outside project root"));
+    let inside = resolved.strip_prefix(root)
+        .map_err(|_| denied("import resolves outside project root".into()))?;
+    // The spelled path and the file it really names must both stay in this package.
+    for place in [path, inside] {
+        if let Some(package) = nested_package(root, place) {
+            return Err(denied(format!("import enters the nested package '{}'", package.display())));
+        }
     }
     // Read at most SOURCE_CAP+1 bytes: importing a huge
     // dependency must never allocate its entire contents

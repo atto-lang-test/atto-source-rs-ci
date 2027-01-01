@@ -37,7 +37,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/check.rs)" = 7641fa6bf8ad6db9225597c5b157a332aacda7ce
+          test "$(git hash-object src/check.rs)" = be356d80bb4145b54dfe7bd1da9178c36fbff2ca
           test "$(git hash-object src/wasm.rs)" = aa82c82e26dbaf632a90420bb5e3dbaf20f9d049
           test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f

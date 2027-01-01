@@ -1,7 +1,7 @@
 // expect-exit: 29
 // Declaration order does not matter; receivers may be calls or literals.
 extension mtd (int self) is_even(): bool {
-    return self / 2 * 2 == self;
+    return (self & 1) == 0;
 }
 
 extension mtd (int self) inc(): int {

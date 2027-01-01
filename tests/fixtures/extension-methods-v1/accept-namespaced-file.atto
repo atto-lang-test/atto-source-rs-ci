@@ -2,7 +2,7 @@
 use namespace numbers;
 
 extension mtd (int self) is_even(): bool {
-    return self / 2 * 2 == self;
+    return (self & 1) == 0;
 }
 
 pub fnc main(): int {

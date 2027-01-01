@@ -1,6 +1,6 @@
 // expect-exit: 42
 pub extension mtd (int self) is_even(): bool {
-    return self / 2 * 2 == self;
+    return (self & 1) == 0;
 }
 
 extension mtd (self: int) add_twice(int amount): int {
@@ -9,6 +9,7 @@ extension mtd (self: int) add_twice(int amount): int {
 
 pub fnc main(): int {
     val n = 20;
+    if 21.is_even() { return 1; }
     if n.is_even() { return n.add_twice(11); }
     return 0;
 }

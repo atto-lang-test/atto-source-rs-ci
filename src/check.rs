@@ -612,6 +612,18 @@ struct MethodInfo {
     returns_new: bool,
 }
 
+/// The v2 guest mailbox carries one i64. A nominal envelope may expose a
+/// single public integer projection, never the sender's object address.
+/// Keep the nominal type through admission and compare it before lowering.
+fn integer_mail_field(classes: &[ClassInfo], ty: Type) -> Option<&FieldInfo> {
+    let Type::Class(id) = ty else { return None };
+    let class = classes.get(id as usize)?;
+    let [field] = class.fields.as_slice() else { return None };
+    (!class.state_container && class.methods.is_empty() && class.ctor_idx.is_none()
+        && field.visibility == FieldVisibility::Public && field.ty == Type::Int)
+        .then_some(field)
+}
+
 struct ClassInfo {
     name: String,
     /// Distinct protected-state nominal declaration (single Worker-local profile).
@@ -2245,12 +2257,12 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
         let payload = match &a.receive {
             Some(r) => {
                 let t = res(r.payload)?;
-                if !matches!(t, Type::Int | Type::Bool) {
+                if !matches!(t, Type::Int | Type::Bool) && integer_mail_field(&classes, t).is_none() {
                     return Err(Diagnostic::new(
                         r.pos,
                         "E_UNSUPPORTED_TYPE",
                         format!(
-                            "ActorMail<{}> is not supported by the browser compiler yet; mail payloads may be int or bool",
+                            "ActorMail<{}> is not supported by the browser compiler yet; expected int, bool or a plain single-public-int class",
                             tn_plain(t, tn, &class_names, &p.enums, &actor_names)
                         ),
                     ));
@@ -3604,7 +3616,7 @@ fn ctor_init_stmts(
             Stmt::Assign { value, .. } => {
                 ctor_init_expr(value, flow, fields)?; true
             }
-            Stmt::FieldAssign { target, field, value, pos } => {
+            Stmt::FieldAssign { target, field, value, pos, .. } => {
                 if !matches!(target.kind, ExprKind::SelfRef) {
                     ctor_init_expr(target, flow, fields)?;
                 }
@@ -5184,6 +5196,17 @@ impl<'a> FnCx<'a> {
                     if let Some(ix) = self.ix.as_mut() { ix.gap("nominal Error ownership and allocation provenance not qualified"); }
                     return Ok(TStmt::Set(slot, operand.0));
                 }
+                let init = match &init.kind {
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
+                        match self.arrow_source(rhs) {
+                            ArrowSource::Loan(place) =>
+                                return self.arrow_let_loan(*kind, name, *ty, place, *pos),
+                            ArrowSource::Owned(rhs) => rhs,
+                            ArrowSource::Checked => init,
+                        }
+                    }
+                    _ => init,
+                };
                 if let ExprKind::Ownership(OwnershipOp::Borrow, mutable, inner) = &init.kind {
                     if *mutable { self.check_owner_change(*pos)?; }
                     return self.borrow_binding(*kind, name, *ty, inner, *mutable, *pos);
@@ -5345,8 +5368,14 @@ impl<'a> FnCx<'a> {
                         format!("cannot reassign val binding '{name}'"),
                     ));
                 }
-                if self.borrowed_slots.contains(&slot) || self.loans.values().any(|loan| loan.owner == slot) {
+                if self.loans.values().any(|loan| loan.owner == slot) {
                     return Err(Diagnostic::new(*pos, "E_BORROW", "cannot reassign a borrowed alias or owner while the loan is live"));
+                }
+                // `set a <- new T();` after `set a <- b;`: the loan ends here.
+                let was_loan = self.borrowed_slots.contains(&slot);
+                if was_loan && !self.set_runs_once_here(slot) {
+                    return Err(Diagnostic::new(*pos, "E_BORROW", format!(
+                        "'{name}' borrows its value; setting it again is supported only in the block that declares it")));
                 }
                 if self.mutable_field_aliases.contains(&slot) {
                     self.live_field_alias(slot, *pos)?;
@@ -5359,13 +5388,15 @@ impl<'a> FnCx<'a> {
                     let (obj, offset) = self.live_field_alias(slot, *pos)?;
                     return Ok(TStmt::FieldSet { obj, offset, ty, value: v });
                 }
-                // A fresh constructor has no source binding to retire. Retain
-                // the normal class, loan and mutability checks for replacement.
                 let value = match &value.kind {
-                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs)
-                        if cfg!(feature = "local-owner-permissions")
-                            && matches!(ty, Type::Class(_))
-                            && matches!(rhs.kind, ExprKind::New(..)) => rhs.as_ref(),
+                    ExprKind::Ownership(OwnershipOp::BindingTransfer, false, rhs) => {
+                        match self.arrow_source(rhs) {
+                            ArrowSource::Loan(place) =>
+                                return self.arrow_set_loan(slot, name, ty, place, *pos),
+                            ArrowSource::Owned(rhs) => rhs,
+                            ArrowSource::Checked => value,
+                        }
+                    }
                     _ => value,
                 };
                 let v = self.consume_expected(value, ty)?;
@@ -5377,8 +5408,18 @@ impl<'a> FnCx<'a> {
                 }
                 // Replacing one fresh root with another preserves uniqueness.
                 // Never insert here: a prior join may already have lost it.
-                if !matches!(value.kind, ExprKind::New(..)) && !self.moved_fresh_root(&v) && !self.fresh_array(&v) {
+                let fresh = matches!(value.kind, ExprKind::New(..))
+                    || self.moved_fresh_root(&v) || self.fresh_array(&v);
+                if !fresh {
                     self.fresh_class_roots.remove(&slot);
+                }
+                if was_loan {
+                    // The binding held a loan, so nothing is known about it
+                    // from before, and this write runs on every path after it.
+                    self.loans.remove(&slot);
+                    self.borrowed_slots.remove(&slot);
+                    if fresh { self.fresh_class_roots.insert(slot); }
+                    self.arrow_loan_unproved();
                 }
                 // Canonically the operand reads come first, then the write.
                 if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, *pos); }
@@ -5419,7 +5460,15 @@ impl<'a> FnCx<'a> {
                 }
                 TStmt::StateCriticalWrite(checked)
             }
-            Stmt::FieldAssign { target, field, value, pos } => self.field_assign(target, field, value, *pos)?,
+            Stmt::FieldAssign { target, field, value, arrow, pos } => {
+                // `self.f = p;`, as in a constructor, keeps its meaning.
+                if *arrow && matches!(self.place_type(value), Some(Type::Class(_) | Type::Array(_))) {
+                    return Err(Diagnostic::new(value.pos, "E_OWNERSHIP", format!(
+                        "field '{field}' can outlive this object, so a plain name cannot set it; \
+                         write take! to move the object or copy! to copy it")));
+                }
+                self.field_assign(target, field, value, *pos)?
+            }
             Stmt::Expr(Expr { kind: ExprKind::MethodCall(base, method, args), pos })
                 if method == "next" && args.is_empty()
                     && matches!(&base.kind, ExprKind::Var(n) if self.recover_cursor.as_deref() == Some(n.as_str())) =>
@@ -6846,6 +6895,117 @@ impl<'a> FnCx<'a> {
         Ok((TE { e: TExpr::Local(loan.owner), ty }, offset))
     }
 
+    /// Type of a plain name or a field path, without reading it.
+    fn place_type(&self, e: &Expr) -> Option<Type> {
+        match &e.kind {
+            ExprKind::Var(name) => self.lookup(name).filter(|l| l.mail.is_none()).map(|l| l.ty),
+            ExprKind::SelfRef => match self.owner {
+                Owner::Class { c, is_static: false, .. } => Some(Type::Class(c)),
+                _ => None,
+            },
+            ExprKind::Member(base, field) => match self.place_type(base)? {
+                Type::Class(c) => self.g.classes[c as usize].fields.iter()
+                    .find(|f| f.name == *field).map(|f| f.ty),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the right side of `let a <- ..` or `set a <- ..` does, by its type:
+    /// a plain name lends an object and copies a value; everything that makes
+    /// or gives up a value moves it in.
+    fn arrow_source<'e>(&self, rhs: &'e Expr) -> ArrowSource<'e> {
+        let (place, lends) = match &rhs.kind {
+            ExprKind::Ownership(OwnershipOp::Borrow, false, inner) => (&**inner, true),
+            _ => (rhs, false),
+        };
+        match self.place_type(place) {
+            Some(Type::Class(_)) => ArrowSource::Loan(place),
+            Some(ty) if is_value(ty) => ArrowSource::Owned(place),
+            None if !lends && matches!(rhs.kind, ExprKind::New(..) | ExprKind::Array(_) | ExprKind::Call(..)
+                | ExprKind::MethodCall(..)
+                | ExprKind::Ownership(OwnershipOp::Take | OwnershipOp::Copy | OwnershipOp::DeepCopy, ..)) =>
+                ArrowSource::Owned(rhs),
+            _ => ArrowSource::Checked,
+        }
+    }
+
+    /// `let a <- b;` on an object: the read-only loan of `val a = borrow! b;`,
+    /// in a binding that may get another value later.
+    fn arrow_let_loan(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
+                      place: &Expr, pos: Pos) -> R<TStmt> {
+        if !matches!(place.kind, ExprKind::Var(_)) {
+            return Err(arrow_field_loan(place.pos));
+        }
+        let checked = self.borrow_binding(kind, name, annotation, place, false, pos)?;
+        // The live loan still denies every write through the borrower.
+        let local = self.scopes.last_mut().and_then(|s| s.last_mut()).expect("the new borrower");
+        debug_assert!(local.name == name);
+        local.permissions = BindingPermissions::local(kind, true);
+        Ok(checked)
+    }
+
+    /// `set a <- b;` on an object: `a` stops holding its old value and borrows.
+    ///
+    /// Loans are not part of the state that branches and loops join, so this is
+    /// admitted only where it runs exactly once for each life of `a`.
+    fn arrow_set_loan(&mut self, slot: u32, name: &str, ty: Type, place: &Expr, pos: Pos) -> R<TStmt> {
+        let ExprKind::Var(source) = &place.kind else { return Err(arrow_field_loan(place.pos)) };
+        let Some((owner, owner_ty)) = self.lookup(source).map(|l| (l.slot, l.ty)) else {
+            return Err(Diagnostic::new(place.pos, "E_UNBOUND", format!("unknown name '{source}'")));
+        };
+        if owner_ty != ty {
+            return Err(type_err(place.pos,
+                format!("cannot assign {} to '{name}' of type {}", self.tn(owner_ty), self.tn(ty))));
+        }
+        if self.scope_of(owner) > self.scope_of(slot) {
+            return Err(Diagnostic::new(pos, "E_BORROW", format!(
+                "'{name}' would outlive '{source}', which it borrows; write take! {source} to move the value")));
+        }
+        if self.suspending || !self.set_runs_once_here(slot) {
+            return Err(Diagnostic::new(pos, "E_BORROW", format!(
+                "'{name}' can borrow '{source}' only in the block that declares '{name}', outside suspending \
+                 functions; write take! {source} to move the value")));
+        }
+        if self.shared_handles.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_SHARE",
+                "loaning a frozen shared class handle needs typed shared-borrow provenance (not yet supported)"));
+        }
+        if self.borrowed_slots.contains(&owner) {
+            return Err(Diagnostic::new(pos, "E_BORROW",
+                "reborrowing a borrowed handle requires a verified lifetime contract"));
+        }
+        if self.loans.values().any(|loan| loan.owner == owner && loan.mutable) {
+            return Err(Diagnostic::new(pos, "E_BORROW", "conflicting loans of overlapping class places"));
+        }
+        let value = self.value(place)?;
+        self.arrow_loan_unproved();
+        self.moved.remove(&slot);
+        self.fresh_class_roots.remove(&slot);
+        self.loans.insert(slot, ScopedLoan { owner, field: None, mutable: false });
+        self.borrowed_slots.insert(slot);
+        Ok(TStmt::Set(slot, value))
+    }
+
+    /// The exporters model a loan as a new binder, not as a change of one.
+    fn arrow_loan_unproved(&mut self) {
+        if let Some(tr) = self.trace.as_mut() { tr.unavailable("loan held by a binding that is set again"); }
+        if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
+    }
+
+    fn scope_of(&self, slot: u32) -> Option<usize> {
+        self.scopes.iter().position(|s| s.iter().any(|l| l.slot == slot))
+    }
+
+    /// The current statement is in the block that declares `slot`, and no loop
+    /// repeats it while `slot` lives.
+    fn set_runs_once_here(&self, slot: u32) -> bool {
+        slot >= self.nparams
+            && self.scope_of(slot) == self.scopes.len().checked_sub(1)
+            && self.loop_floors.last().is_none_or(|floor| slot >= *floor)
+    }
+
     /// Class loans are bound to lexical locals; no owner transfer or escape.
     fn borrow_binding(&mut self, kind: BindKind, name: &str, annotation: Option<Type>,
                       inner: &Expr, mutable: bool, pos: Pos) -> R<TStmt> {
@@ -7183,12 +7343,12 @@ impl<'a> FnCx<'a> {
                     "pin! requires stable-address storage and verified cleanup; not lowered by this Wasm backend"))
             }
             OwnershipOp::BindingTransfer => {
-                // Phase one: checked intrinsic by-value scalars only. Do not
-                // infer owner retirement or move permission from this spelling.
+                // The statement resolved loans and moves (arrow_source), so
+                // only an expression without an owner may reach this point.
                 let value = self.value(inner)?;
-                if !matches!(value.ty, Type::Int | Type::Bool) {
-                    return Err(Diagnostic::new(pos, "E_OWNERSHIP",
-                        "binding transfer requires an intrinsic int/bool value in this profile"));
+                if !is_value(value.ty) {
+                    return Err(Diagnostic::new(pos, "E_OWNERSHIP", format!(
+                        "'<-' does not support this source of type {} yet", self.tn(value.ty))));
                 }
                 Ok(value)
             }
@@ -8333,6 +8493,20 @@ impl<'a> FnCx<'a> {
     }
 
     fn member(&mut self, base: &Expr, name: &str, pos: Pos) -> R<TE> {
+        // Decode only mail.value.<declared field>. This does not construct a
+        // class handle, authorize sibling class access or expose a raw word.
+        if let ExprKind::Member(root, projection) = &base.kind {
+            if let ExprKind::Var(n) = &root.kind {
+                if let Some(payload) = self.lookup(n).and_then(|l| l.mail) {
+                    if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                        if projection == "value" && name == field.name {
+                            return Ok(TE { e: TExpr::Local(0), ty: Type::Int });
+                        }
+                        return Err(type_err(pos, "invalid nominal mailbox field projection"));
+                    }
+                }
+            }
+        }
         if let ExprKind::Var(n) = &base.kind {
             self.reject_moved_error(n, base.pos)?;
             if let Some(slot) = self.lexical_error_slot(n) {
@@ -8355,6 +8529,8 @@ impl<'a> FnCx<'a> {
             if let Some(l) = self.lookup(n) {
                 if let Some(payload) = l.mail {
                     return match name {
+                        "value" if matches!(payload, Type::Class(_)) => Err(type_err(pos,
+                            "read the declared integer field of the mailbox payload")),
                         "value" if payload == Type::Bool => Ok(TE {
                             e: TExpr::Bin(
                                 BinOp::Ne,
@@ -8911,6 +9087,15 @@ impl<'a> FnCx<'a> {
                         ),
                     ));
                 }
+                let v = if let Some(field) = integer_mail_field(&self.g.classes, payload) {
+                    // self.value above checked the explicit move, including
+                    // live loans, shared handles, loop fences and later reuse.
+                    if !matches!(args[0].kind, ExprKind::Ownership(OwnershipOp::Take, false, _)) {
+                        return Err(Diagnostic::new(args[0].pos, "E_OWNERSHIP",
+                            "nominal actor mail requires move! or take! of an owned local"));
+                    }
+                    self.field_get(v, &field.name, args[0].pos)?
+                } else { v };
                 self.imports.push(Import::ActorSend);
                 Ok(TE {
                     e: TExpr::Send {
@@ -9648,6 +9833,25 @@ pub(crate) fn stmt_exists(body: &[TStmt], f: &dyn Fn(&TStmt) -> bool) -> bool {
 }
 
 /// Identity-free admitted scalars: value copies, never ownership roots.
+/// Strings and scalars are values: naming one never lends or moves it.
+fn is_value(t: Type) -> bool {
+    matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_))
+}
+
+fn arrow_field_loan(pos: Pos) -> Diagnostic {
+    Diagnostic::new(pos, "E_BORROW", "'<-' can borrow only an object that a local names, not one in a field yet")
+}
+
+/// The right side of a local's `<-`.
+enum ArrowSource<'e> {
+    /// A named object: a read-only loan.
+    Loan(&'e Expr),
+    /// A value, a new object or an explicit `take!`/`copy!`: the same as `=`.
+    Owned(&'e Expr),
+    /// Anything else: only a value result is admitted.
+    Checked,
+}
+
 fn is_copy_scalar(t: Type) -> bool {
     matches!(t, Type::Int | Type::Bool | Type::Float | Type::Str | Type::Enum(_)
         | Type::OptionInt | Type::OptionStr | Type::ResultIntStr | Type::ResultIntInt | Type::OptionResultIntStr)

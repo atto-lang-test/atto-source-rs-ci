@@ -26,6 +26,14 @@ pub(crate) const TEST_SCALAR_ALIASES: [&str; 4] = [
 fn word(t: Option<&Token>, name: &str) -> bool {
     matches!(t.map(|x| &x.tok), Some(Tok::Ident(s)) if s == name)
 }
+/// Why a loader could not give a source. Messages from the system differ per
+/// platform, so only the error kind is shown; a reason the loader wrote is kept.
+pub(crate) fn load_reason(error: &std::io::Error) -> String {
+    match error.get_ref() {
+        Some(reason) => format!("{:?}: {reason}", error.kind()),
+        None => format!("{:?}", error.kind()),
+    }
+}
 fn diagnostic(pos: Pos, code: &'static str, msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(pos, code, msg)
 }
@@ -494,7 +502,7 @@ where F: FnMut(&Path) -> std::io::Result<String> {
                 BUILTIN_TEST_SCALAR_SOURCE.to_owned()
             } else {
                 load(&imp.path).map_err(|e| diagnostic(imp.pos, "E_IMPORT",
-                    format!("cannot load source {}: {:?}", imp.path.display(), e.kind())))?
+                    format!("cannot load source {}: {}", imp.path.display(), load_reason(&e))))?
             };
             if text.len() > crate::SOURCE_CAP {
                 return Err(diagnostic(imp.pos, "E_SOURCE_LIMIT", "imported file exceeds 64 KiB"));

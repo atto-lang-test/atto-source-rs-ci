@@ -187,7 +187,7 @@ impl StarterCalls<'_> {
         if let Some(d) = fail { return Err(d); }
         in_order(&seen)?;
         let inner = seen.iter().any(|(calls, ..)| *calls);
-        if inner && matches!(e.kind, ExprKind::Trap(_)) {
+        if inner && matches!(e.kind, ExprKind::Trap(..)) {
             return Err(err(e.pos, "E_UNSUPPORTED", "trap around a call that starts a task is not lowered yet"));
         }
         let ExprKind::Call(name, args) = &e.kind else { return Ok(inner) };

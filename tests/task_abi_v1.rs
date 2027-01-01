@@ -987,6 +987,7 @@ fn a_task_starter_may_not_wait_and_hidden_waits_are_refused() {
         ("E_SUSPEND", format!("{fire}define class C as\n  pub mtd go(): int {{ return fire(1); }}\nend\npub susp fnc main(): int {{ val c = new C(); return c.go(); }}")),
         ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ try {{ val n = fire(1); }} catch (Error e) {{ return 1; }} return 0; }}")),
         ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val r = trap fire(1); return 0; }}")),
+        ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ val r = trap! fire(1); return 0; }}")),
         ("E_UNSUPPORTED", format!("{fire}fnc use(fnc(int) => int f): int {{ return f(1); }} pub susp fnc main(): int {{ return use(fire); }}").replace("use(", "apply(")),
         // Waiting early would change what runs, or in which order.
         ("E_UNSUPPORTED", format!("{fire}pub susp fnc main(): int {{ return side() + fire(1); }}")),

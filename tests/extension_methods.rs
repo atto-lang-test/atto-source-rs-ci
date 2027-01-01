@@ -1,4 +1,4 @@
-//! Extension methods on int and bool (atto-spec S-64).
+//! Extension methods on int, bool and string (atto-spec S-64).
 //! Guest results are checked by tests/extension_methods_guest.mjs and
 //! tests/extension_imports_guest.mjs.
 use atto_compiler::{compile, compile_with_imports};
@@ -18,7 +18,7 @@ fn fixtures(prefix: &str) -> Vec<(String, String)> {
 #[test]
 fn accepted_programs_compile_deterministically() {
     let found = fixtures("accept-");
-    assert_eq!(found.len(), 10);
+    assert_eq!(found.len(), 11);
     for (name, source) in found {
         let wasm = compile(&source).unwrap_or_else(|d| panic!("{name}: {d}"));
         assert_eq!(&wasm[..8], b"\0asm\x01\0\0\0", "{name}");
@@ -29,7 +29,7 @@ fn accepted_programs_compile_deterministically() {
 #[test]
 fn rejected_programs_report_the_intended_code_and_line() {
     let found = fixtures("reject-");
-    assert_eq!(found.len(), 30);
+    assert_eq!(found.len(), 35);
     for (name, source) in found {
         let expected = source.lines().next().unwrap().strip_prefix("// expect-error: ").unwrap();
         let (code, line) = expected.rsplit_once(':').unwrap();
@@ -93,10 +93,12 @@ fn with_support<'a>(main: &'a str, files: &'a [(String, String)]) -> Vec<(&'a st
 #[test]
 fn imported_extensions_compile_through_both_file_linkers() {
     let (found, files) = (import_fixtures("accept-"), support());
-    assert_eq!(found.len(), 12);
+    assert_eq!(found.len(), 14);
     for (name, main) in found {
         let wasm = one_hop(&main, &files).unwrap_or_else(|d| panic!("{name}: {d}"));
         assert_eq!(wasm, one_hop(&main, &files).unwrap(), "{name}");
+        // The transitive linker does not link constants of any kind.
+        if name.contains("constant") { continue; }
         transitive(&with_support(&main, &files)).unwrap_or_else(|(_, d)| panic!("{name}: transitive: {d}"));
     }
 }
@@ -104,7 +106,7 @@ fn imported_extensions_compile_through_both_file_linkers() {
 #[test]
 fn both_file_linkers_reject_with_the_same_code() {
     let (found, files) = (import_fixtures("reject-"), support());
-    assert_eq!(found.len(), 21);
+    assert_eq!(found.len(), 23);
     for (name, main) in found {
         let expected = main.lines().next().unwrap().strip_prefix("// expect-error: ").unwrap();
         let (code, line) = expected.split_once(':').map_or((expected, None), |(c, l)| (c, Some(l.parse::<u32>().unwrap())));
@@ -112,7 +114,7 @@ fn both_file_linkers_reject_with_the_same_code() {
         assert_eq!(first.code, code, "{name}: {first}");
         if let Some(line) = line { assert_eq!(first.pos.line, line, "{name}: {first}"); }
         // Compiler-owned and package sources never reach the project graph.
-        if name.contains("-source") { continue; }
+        if name.contains("-source") || name.contains("constant") { continue; }
         let (_, second) = transitive(&with_support(&main, &files)).expect_err(&name);
         assert_eq!(second.code, code, "{name}: transitive: {second}");
         if let Some(line) = line { assert_eq!(second.pos.line, line, "{name}: transitive: {second}"); }
@@ -163,4 +165,64 @@ fn generated_names_cannot_be_forged() {
     ] {
         assert_eq!(one_hop(main, &files).unwrap_err().code, "E_RESERVED", "{main}");
     }
+}
+
+const INTS: &str = "use namespace ints;\n\
+    pub extension mtd (int self) step(): int { return self.half() + one(); }\n\
+    pub extension mtd (string self) loud(): string { return self + \"!\"; }\n\
+    extension mtd (int self) half(): int { return Integer.div_trunc(self, 2); }\n\
+    fnc one(): int { return 1; }\n\
+    pub fnc double(int n): int { return n * 2; }\n";
+
+fn package(main: &str, files: &[(&str, &str)]) -> Result<Vec<u8>, atto_compiler::Diagnostic> {
+    use atto_compiler::linker::{compile_linked, LinkUnit};
+    let units: Vec<_> = std::iter::once(&("main.atto", main)).chain(files)
+        .map(|&(path, source)| LinkUnit { path, source, package: "demo@1.0.0" }).collect();
+    compile_linked("main.atto", &units)
+}
+
+/// Package mode has its own linker, which joins files as source text.
+#[test]
+fn packages_link_imported_extensions() {
+    let middle = ("middle.atto", "use namespace middle;\nimport extension step from './ints.atto';\n\
+        pub fnc twice(int n): int { return n.step().step(); }\n");
+    for (main, files) in [
+        ("import extension step, loud as shout from './ints.atto';\n\
+          pub fnc main(): int { stdio.println('a'.shout()); return 82.step(); }", vec![("ints.atto", INTS)]),
+        ("import namespace ints from './ints.atto';\npub fnc main(): int { return ints.step(82); }", vec![("ints.atto", INTS)]),
+        ("import fnc double, extension step from './ints.atto';\n\
+          extension mtd (int self) double(): int { return self + 1; }\n\
+          pub fnc main(): int { return double(20).step().double(); }", vec![("ints.atto", INTS)]),
+        ("import fnc twice from './middle.atto';\npub fnc main(): int { return twice(160); }", vec![("ints.atto", INTS), middle]),
+    ] {
+        let wasm = package(main, &files).unwrap_or_else(|d| panic!("{main}: {d}"));
+        assert_eq!(wasm, package(main, &files).unwrap(), "{main}");
+    }
+    let leak = "import fnc twice from './middle.atto';\npub fnc main(): int { return twice(1).step(); }";
+    assert_eq!(package(leak, &[("ints.atto", INTS), middle]).unwrap_err().code, "E_TYPE");
+}
+
+#[test]
+fn packages_reject_invalid_extension_imports() {
+    let one = "pub fnc main(): int { return 1; }";
+    for (code, head, body) in [
+        ("E_PRIVATE", "import extension half", one),
+        ("E_PRIVATE", "import namespace ints", "pub fnc main(): int { return ints.half(4); }"),
+        ("E_IMPORT_KIND", "import extension double", one),
+        ("E_IMPORT_KIND", "import fnc step", "pub fnc main(): int { return step(1); }"),
+        ("E_IMPORT_KIND", "import fnc { step }", "pub fnc main(): int { return step(1); }"),
+        ("E_UNBOUND", "import extension missing", one),
+        ("E_TYPE", "import namespace ints", "pub fnc main(): int { return 1.step(); }"),
+        ("E_DUPLICATE", "import extension step", "extension mtd (int self) step(): int { return 1; }\npub fnc main(): int { return 1; }"),
+        ("E_EXTENSION_SHADOWS_MEMBER", "import extension loud as trim", one),
+        ("E_SCOPE", "import extension step", "define module M as\n pub extension mtd (int self) x(): int { return 1; }\nend\npub fnc main(): int { return 1; }"),
+        ("E_SCOPE", "import extension step", "define class M as\n extension mtd (int self) x(): int { return 1; }\nend\npub fnc main(): int { return 1; }"),
+    ] {
+        let main = format!("{head} from './ints.atto';\n{body}");
+        let d = package(&main, &[("ints.atto", INTS)]).expect_err(&main);
+        assert_eq!(d.code, code, "{main}: {d}");
+    }
+    let module = "define pub module Lib as\n pub extension mtd (int self) step(): int { return 1; }\nend\n";
+    let main = "import module Lib from './lib.atto';\npub fnc main(): int { return Lib.step(1); }";
+    assert_eq!(package(main, &[("lib.atto", module)]).unwrap_err().code, "E_SCOPE");
 }

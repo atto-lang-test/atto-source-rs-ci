@@ -1,4 +1,3 @@
-define module http_response_policy as
 // Atto hosted std HTTP response decisions: portable pure policy only.
 // This module performs NO DNS, TLS, socket I/O, redirects or host admission.
 // The transport must authenticate the response and enforce permissions.
@@ -38,4 +37,3 @@ pub fnc http_get_status_may_have_body(int status): bool {
   if status == 304 do return false; fi
   return true;
 }
-end

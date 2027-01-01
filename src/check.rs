@@ -4877,7 +4877,8 @@ impl<'a> FnCx<'a> {
         let arm_loans = if !self.suspending && !self.loans.is_empty() && loan_liveness::always_returns(body) {
             all = self.scopes.iter().skip(self.handler_scopes).flatten()
                 .filter(|local| self.loans.contains_key(&local.slot))
-                .map(|local| (local.slot, local.name.clone())).collect::<Vec<_>>();
+                .map(|local| (local.slot, local.name.clone()))
+                .chain(arm_loans.iter().cloned()).collect::<Vec<_>>();
             all.as_slice()
         } else { arm_loans };
         self.arm_loans = arm_loans.to_vec();
@@ -5025,7 +5026,7 @@ impl<'a> FnCx<'a> {
                 if let Some(r) = self.loan_census.as_mut() { r.valid = false; }
             }
             let new_start = self.ix.as_ref().map_or(0, |ix| ix.checked_new_sites.len());
-            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. }) && !self.suspending && !self.loans.is_empty() {
+            if matches!(stmt, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Try { .. }) && !self.suspending && !self.loans.is_empty() {
                 let loans = &self.loans;
                 let fuel = &mut self.nll_fuel;
                 self.arm_loans = self.scopes.last().unwrap().iter()
@@ -5563,12 +5564,22 @@ impl<'a> FnCx<'a> {
             Stmt::Try { body, catch, finally, pos } => {
                 self.unwind_frame(*pos, "try")?;
                 let saved = self.temp(Type::Bool, *pos)?;
+                // Loans that nothing uses after the try. One ends inside a block
+                // only if no block that can still run mentions it.
+                let arm_loans = std::mem::take(&mut self.arm_loans);
+                let fuel = &mut self.nll_fuel;
+                let mut unused_in = |block: &[Stmt], loans: &[(u32, String)]| -> Vec<(u32, String)> {
+                    loans.iter().filter(|(_, name)| !block.iter().any(|s| loan_liveness::stmt_mentions(s, name, fuel)))
+                        .cloned().collect()
+                };
+                let handler_loans = unused_in(finally.as_deref().unwrap_or(&[]), &arm_loans);
+                let body_loans = unused_in(catch.as_ref().map_or(&[], |(_, handler)| handler.as_slice()), &handler_loans);
                 // break/continue may not bypass a handler or finally block.
                 let loops = std::mem::replace(&mut self.loops, 0);
                 let handler_scopes = std::mem::replace(&mut self.handler_scopes, self.scopes.len());
                 let protected = |cx: &mut Self| -> R<paths::Protected> {
                     let mut after = None;
-                    let (body, thrown) = cx.throwing(|cx| cx.scoped(body))?;
+                    let (body, thrown) = cx.throwing(|cx| cx.arm(body, &body_loans))?;
                     if !leaves(&body) { paths::arrive(&mut after, cx.ownership()); }
                     let catch = match catch {
                         Some((binder, handler)) => {
@@ -5588,7 +5599,7 @@ impl<'a> FnCx<'a> {
                             let slot = ErrorHandleSlot(cx.temp(Type::Error, *pos)?);
                             let msg = ErrorHandleSlot(cx.unwind.expect("try needs unwind slots").2);
                             cx.catch_views.push((binder.clone(), slot));
-                            let checked = cx.scoped(handler);
+                            let checked = cx.arm(handler, &handler_loans);
                             cx.catch_views.pop();
                             let mut handler = vec![TStmt::Set(slot.0, TE { e: TExpr::ErrorHandle(msg), ty: Type::Error })];
                             handler.extend(checked?);
@@ -5605,7 +5616,8 @@ impl<'a> FnCx<'a> {
                         self.continue_from(after);
                         (body, catch, None)
                     }),
-                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), thrown)| {
+                    Some(cleanup) => self.throwing(protected).and_then(|((body, catch, after), mut thrown)| {
+                        thrown.end_loans(&handler_loans);
                         // The cleanup starts after any outcome of the other blocks.
                         self.set_ownership(thrown.clone());
                         let mut cleanup = self.scoped(cleanup)?;
@@ -5622,6 +5634,7 @@ impl<'a> FnCx<'a> {
                 self.loops = loops;
                 self.handler_scopes = handler_scopes;
                 let (body, catch, finally) = checked?;
+                for (slot, _) in &arm_loans { self.loans.remove(slot); }
                 TStmt::Try { saved, body, catch, finally, pos: *pos }
             }
             Stmt::Defer { params, body, args, pos } => {

@@ -77,6 +77,11 @@ pub(super) struct Ownership {
 impl Ownership {
     fn expired(&self, slot: u32) -> bool { self.borrowed.contains(&slot) && !self.loans.contains_key(&slot) }
 
+    /// End loans that nothing uses from here on.
+    pub(super) fn end_loans(&mut self, unused: &[(u32, String)]) {
+        for (slot, _) in unused { self.loans.remove(slot); }
+    }
+
     /// Forget the locals from `floor` on, which end on this path.
     fn leave(mut self, floor: u32) -> Self {
         let ended = |slot: u32| (floor..NO_LOCAL).contains(&slot);

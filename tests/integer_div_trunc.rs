@@ -60,7 +60,6 @@ fn values_match_an_i128_reference() {
     let source = format!(
         "fnc divide(int x, int y): int {{\n  {GUARD}\n  return Integer.div_trunc(x, y);\n}}\npub fnc main(): int {{\n{body}  return 42;\n}}\n"
     );
-    let wasm = compile(&source).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(run(&source), "42 0", "the number names the failing check");
 }
 

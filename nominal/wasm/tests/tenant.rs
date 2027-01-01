@@ -119,6 +119,19 @@ fn what_a_tenant_vm_cannot_do_is_refused_by_name() {
         ),
         ("wait", actor("await sleep(1ms);", ""), "await"),
         ("end", actor("", "  tear_down(): void { }\n"), "tear_down of actor A"),
+        (
+            "thread",
+            actor("val int n = await thread.create(work, 1).run().join();", "") + "fnc work(int n): int { return n; }\n",
+            "E_THREAD: a tenant VM cannot start threads",
+        ),
+        (
+            "thread_result",
+            actor(
+                "match trap! thread.create(work, 1).run() over on Ok(h) -> { val int n = await h.join(); } on Err(e) -> { return; } end",
+                "",
+            ) + "fnc work(int n): int { return n; }\n",
+            "E_THREAD: a tenant VM cannot start threads",
+        ),
         ("none", "pub fnc main(): int { return 0; }\n".into(), "declares no actor"),
     ];
     for (name, source, expected) in cases {

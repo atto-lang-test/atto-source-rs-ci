@@ -117,7 +117,7 @@ fn a_parameter_that_keeps_needs_take() {
 
 #[test]
 fn a_value_given_up_is_gone() {
-    for call in ["read(take! a)", "plain(take! a)", "read_mut(take! a)", "keep(take! a).v"] {
+    for call in ["read(take! a)", "read_mut(take! a)", "keep(take! a).v"] {
         fails("", &format!("val a = new P(); val x = {call}; return a.v;"), "E_MOVED");
     }
     fails("", "val a = new P(); return two(take! a, a);", "E_MOVED");
@@ -178,4 +178,77 @@ pub susp fnc main(): int {{ val a = new P(); return await park({argument}); }}"
     for argument in ["a", "borrow! a"] {
         assert_eq!(program(argument).unwrap_err().code, "E_BORROW_ACROSS_SUSPENSION");
     }
+}
+
+/// Each parameter is decided alone. A body that writes to one parameter used to
+/// make the others undecidable, and calls then skipped every check for them.
+#[test]
+fn a_write_to_one_parameter_does_not_decide_another() {
+    let reads = "fnc copy(rebind P src, mut P to): int { to.v = src.v; return to.v; }
+fnc copy_two(rebind P a, rebind P b, mut P to): int { to.v = a.v + b.v; return to.v; }
+fnc swap(mut P a, mut P b): int { val x = a.v; a.v = b.v; b.v = x; return a.v; }
+fnc countdown(rebind P p, mut P to, int n): int { to.v = p.v; if n == 0 { return to.v; } return countdown(p, borrow! to, n - 1); }";
+    passes(reads, "val a = new P(); val b = new P(); return copy(a, borrow! b);");
+    passes(reads, "val a = new P(); val b = new P(); return copy_two(a, a, borrow! b) - 42;");
+    passes(reads, "val a = new P(); val b = new P(); return swap(borrow! a, borrow! b);");
+    for call in [
+        "copy(a, borrow! a)", "copy(a, take! a)", "copy_two(a, a, borrow! a)", "copy_two(b, a, borrow! a)",
+        "swap(borrow! a, borrow! a)", "countdown(a, borrow! a, 2)",
+    ] {
+        fails(reads, &format!("val a = new P(); val b = new P(); return {call};"), "E_BORROW");
+    }
+    fails(reads, "val a = new P(); val b = new P(); return copy(a, b);", "E_BORROW_MUT_REQUIRED");
+
+    let keeps = "fnc keep_and_write(rebind P kept, mut P to): P { to.v = 3; return kept; }";
+    passes(keeps, "val a = new P(); val b = new P(); val c = keep_and_write(take! a, borrow! b); return c.v + b.v - 3;");
+    fails(keeps, "val a = new P(); val b = new P(); val c = keep_and_write(a, borrow! b); return c.v;", "E_OWNERSHIP");
+    fails(keeps, "val a = new P(); val b = new P(); val c = keep_and_write(take! a, borrow! b); return a.v;", "E_MOVED");
+    // A parameter that is both kept and written directly has no working mode yet.
+    fails("fnc both(mut P p, rebind P q): P { p.v = q.v; return p; }", "return 0;", "E_OWNERSHIP");
+}
+
+/// An error that has nothing to do with the parameter used to be reported as a
+/// wrong write to it.
+#[test]
+fn a_marked_parameter_does_not_hide_another_error() {
+    let body = "val a = new P(); return f(borrow! a);";
+    fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val b = take! a; return a.v; }", body, "E_MOVED");
+    fails("fnc f(mut P p): int { p.v = 1; val a = new P(); val r = borrow! a; val b = take! a; return r.v; }", body, "E_BORROW");
+    fails("fnc f(mut P p): int { p.v = 1; return missing; }", body, "E_UNBOUND");
+}
+
+/// `T x` is a read-only loan: the caller keeps the value, and cannot give it up.
+#[test]
+fn a_parameter_without_a_marker_only_reads() {
+    let more = "fnc both(P a, P b): int { return a.v + b.v; }
+fnc on(P p): int { return plain(p) + read(p); }
+define class Reader as
+  let int seen = 0;
+  constructor(P p) { self.seen = p.v; }
+  pub fnc get(): int { return self.seen; }
+  pub fnc read(P p): int { return p.v; }
+end";
+    for body in [
+        "val a = new P(); return plain(a) + plain(borrow! a) - a.v;",
+        "return plain(new P());",
+        "val a = new P(); return both(a, a) - a.v;",
+        "val a = new P(); return on(a) - a.v;",
+        "val a = new P(); val r = new Reader(a); return r.get() + r.read(a) - a.v;",
+    ] {
+        passes(more, body);
+    }
+    for (decls, body, code) in [
+        ("", "val a = new P(); return plain(take! a);", "E_OWNERSHIP"),
+        (more, "val a = new P(); val r = new Reader(take! a); return r.get();", "E_OWNERSHIP"),
+        ("fnc f(P p): P { return p; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): P { return take! p; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): int { p.v = 1; return p.v; }", "return 0;", "E_BORROW"),
+        ("fnc f(P p): int { write(borrow! p); return p.v; }", "return 0;", "E_BORROW"),
+        ("fnc f(P a, mut P b): int { b.v = a.v; return b.v; }", "val a = new P(); return f(a, borrow! a);", "E_BORROW"),
+        ("fnc f(P a, rebind P b): int { return a.v + b.v; }", "val a = new P(); return f(a, take! a);", "E_BORROW"),
+    ] {
+        fails(decls, body, code);
+    }
+    // Scalars and tuples are values, not objects to lend.
+    passes("fnc add(int a, int b): int { return a + b; }", "val n = 21; return add(n, n);");
 }

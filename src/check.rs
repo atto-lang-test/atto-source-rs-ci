@@ -655,6 +655,8 @@ struct Globals<'a> {
     receives: receives::PassingTable,
     /// Checking a body only to see whether it passes: export nothing.
     probing: bool,
+    /// How the probed body receives its own parameters; calls use `receives`.
+    trial: Vec<Option<receives::Passing>>,
     pure_indices: BTreeSet<u32>,
     sigs: BTreeMap<(String, usize), (u32, Vec<Type>, Type)>,
     /// (name, arity) of top-level `susp`/`suspends` callables.
@@ -2257,6 +2259,7 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
     let mut g = Globals {
         receives: BTreeMap::new(),
         probing: false,
+        trial: Vec::new(),
         pure_indices,
         sigs,
         overloads,
@@ -3840,22 +3843,22 @@ fn constructor_self_stmts(body: &[Stmt], captured: bool) -> R<()> {
 /// Verified callable signature and its source body. Grouping this
 /// context avoids long positional argument lists where receiver/return
 /// authority could accidentally be swapped between checker call sites.
-/// Every body that declares a `mut` or `rebind` class parameter.
+/// Every body that declares a class parameter.
 fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<'a>>> {
     use receives::{marker, rebinds, MarkedBody};
     let mut out = Vec::new();
     let mut add = |params: &'a [Param], types: &[Type], receiver: Option<(Type, bool)>, rest: MarkedBody<'a>| {
         let markers: Vec<_> = params.iter().zip(types).map(|(q, t)| marker(q, *t)).collect();
-        if markers.iter().all(Option::is_none) { return; }
+        let plain: Vec<_> = params.iter().zip(types).map(|(q, t)| receives::plain(g, q, *t, rest.suspends)).collect();
+        if markers.iter().all(Option::is_none) && !plain.contains(&true) { return; }
         let named = receiver.iter().map(|&(ty, mutable)| ("self", ty, mutable))
             .chain(params.iter().zip(types).map(|(q, t)| (q.name.as_str(), *t, rebinds(q, *t)))).collect();
-        out.push(MarkedBody { named, markers, ..rest });
+        out.push(MarkedBody { named, markers, plain, ..rest });
     };
     let body = |owner, index, ret, body: &'a [Stmt], label: String, pos| MarkedBody {
-        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(),
+        owner, index, ret, body, label, pos, alias: None, suspends: false, named: Vec::new(), markers: Vec::new(), plain: Vec::new(),
     };
     for (i, f) in p.funcs.iter().enumerate() {
-        if f.params.iter().all(|q| q.receives.is_none()) { continue; }
         // Overloaded and omittable families admit no class parameter.
         let Some((index, types, ret)) = g.sigs.get(&(f.name.clone(), f.params.len())) else { continue };
         if *index != i as u32 { continue; }
@@ -3863,6 +3866,7 @@ fn marked_bodies<'a>(p: &'a Program, g: &Globals) -> R<Vec<receives::MarkedBody<
             return Err(Diagnostic::new(f.pos, "E_UNSUPPORTED",
                 "a generator cannot declare mut or rebind class parameters"));
         }
+        if f.is_generator { continue; }
         add(&f.params, types, None, MarkedBody { suspends: f.is_suspending,
             ..body(Owner::TopLevel, *index, *ret, &f.body, f.name.clone(), f.pos) });
     }
@@ -3951,7 +3955,10 @@ fn body_check_with_return_origin(
     if traced {
         let mut trace = crate::borrow_export::FnTrace::new();
         for (i, (_, t, _)) in named.iter().enumerate() {
-            trace.init(i as u32, is_copy_scalar(*t), pos);
+            match receives::lent(g, index, i) {
+                Some(writes) => trace.lent_parameter(i as u32, writes, pos),
+                None => trace.init(i as u32, is_copy_scalar(*t), pos),
+            }
         }
         cx.trace = Some(trace);
     }
@@ -3999,7 +4006,7 @@ fn body_check_with_return_origin(
             ));
         }
         Ok(tbody)
-    });
+    }).and_then(|tbody| receives::decided(g, index, pos).map(|()| tbody));
     if !g.probing { crate::borrow_export::record(
         label,
         cx.trace.take(),
@@ -5233,7 +5240,7 @@ impl<'a> FnCx<'a> {
                     self.fresh_class_roots.remove(&slot);
                 }
                 // Canonically the operand reads come first, then the write.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, *pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, *pos); }
                 // a reassigned object binding owns a value again
                 self.moved.remove(&slot);
                 TStmt::Set(slot, v)
@@ -6291,7 +6298,7 @@ impl<'a> FnCx<'a> {
                     if !loan.mutable {
                         let slot = local.slot;
                         if let Some(tr) = self.trace.as_mut() {
-                            tr.field_write(slot, Some(loan.owner), pos);
+                            tr.field_write(slot, true, pos);
                         }
                         return Err(Diagnostic::new(pos, "E_BORROW", "shared borrow cannot mutate a field"));
                     }
@@ -6327,7 +6334,7 @@ impl<'a> FnCx<'a> {
                     let checked = self.consume_expected(value, fty)?;
                     if checked.ty != fty { return Err(type_err(value.pos, "borrowed field assignment type mismatch")); }
                     if let Some(tr) = self.trace.as_mut() {
-                        tr.field_write(slot, Some(loan.owner), pos);
+                        tr.field_write(slot, true, pos);
                     }
                     return Ok(TStmt::FieldSet { obj: TE { e: TExpr::Local(slot), ty: Type::Class(c) },
                         offset, ty: fty, value: checked });
@@ -6346,7 +6353,7 @@ impl<'a> FnCx<'a> {
                         "cannot mutate a field through a readonly borrowed handle"));
                 }
                 if self.moved.contains_key(&slot) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "cannot mutate a field of a moved owner"));
                 }
@@ -6354,7 +6361,7 @@ impl<'a> FnCx<'a> {
                 // Keep specific borrow diagnostics ahead of write authority checks.
                 if self.loans.values().any(|loan| loan.owner == slot && loan.field.is_none()) {
                     // Export the attempted write before the rejection (#968).
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active whole-owner loan"));
                 }
@@ -6404,14 +6411,14 @@ impl<'a> FnCx<'a> {
                 }
                 if self.loans.values().any(|loan| loan.owner == slot &&
                     (loan.field.is_none() || loan.field == Some(offset))) {
-                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                    if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                     return Err(Diagnostic::new(pos, "E_BORROW",
                         "cannot write a field overlapping an active loan"));
                 }
                 let checked = self.consume_expected(value, fty)?;
                 // RHS may execute nested calls and take! the owner, or
                 // introduce an overlapping loan. Revalidate AFTER effects.
-                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, None, pos); }
+                if let Some(tr) = self.trace.as_mut() { tr.field_write(slot, false, pos); }
                 if self.moved.contains_key(&slot) {
                     return Err(Diagnostic::new(pos, "E_MOVED",
                         "class field assignment RHS moved its owner"));

@@ -518,6 +518,33 @@ fn may_moved_owner_after_a_branch_is_rejected_by_both_sides() {
 }
 
 #[test]
+fn a_loan_that_nothing_uses_after_the_if_ends_on_every_path_through_it() {
+    let r = main_record(
+        "pub fnc main(): int { let c = new C(); val v = borrow! c; if v.x > 5 then c.x = 5; fi return c.x; }",
+    );
+    assert_eq!(code(&r), None);
+    assert_eq!(
+        cfg(&r),
+        [
+            "0:[Init(1) Borrow(1,2,shared) Read(1)]->[1,2]",
+            "1:[EndBorrow(2) Write(1)]->[3]",
+            "2:[EndBorrow(2)]->[3]",
+            "3:[Read(1) Return]->[]",
+        ]
+    );
+}
+
+#[test]
+fn an_arm_that_moves_and_breaks_does_not_reach_the_code_after_it() {
+    let r = main_record(
+        "pub fnc main(): int { let k = 0; while k < 5 { val c = new C(); k = k + 1; \
+         if k > 2 then val d = take! c; break; fi k = k + c.x; } return k; }",
+    );
+    assert_eq!(code(&r), None);
+    assert!(r.mir.is_ok());
+}
+
+#[test]
 fn arms_that_return_do_not_reach_the_join() {
     let r = main_record(
         "pub fnc main(): int { val int x = 1; if x > 0 then return 1; else return 2; fi }",

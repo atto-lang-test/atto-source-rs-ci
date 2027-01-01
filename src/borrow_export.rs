@@ -527,6 +527,11 @@ impl FnTrace {
         }
     }
 
+    /// Every arm of the `if` before this point has already ended these loans.
+    pub fn loans_ended_in_arms(&mut self, binders: &[u32]) {
+        self.live.retain(|loan| !binders.iter().any(|slot| owner_id(*slot) == loan.loan));
+    }
+
     pub fn dropped(&mut self, slot: u32, pos: Pos) {
         // The checker evaluates the final primitive read once, after drop!'s
         // checks. Canonically the read precedes the release.

@@ -167,8 +167,10 @@ struct Layout {
     /// global index of actor-state global 0
     state_base: u32,
     coverage_rank: Option<(u32, Vec<u32>)>,
-    /// Per-instance free-list for 32-byte generator continuation frames.
-    gen_free_global: Option<u32>,
+    /// First per-class free-list global; class `c` uses `base + c`.
+    gen_free_base: Option<u32>,
+    /// Number of generator frame size classes (0 when there are no generators).
+    gen_free_count: u32,
     /// Function index within source funcs+runtime helpers: first appended
     /// generator operation is new(); then checked_ptr, next, close.
     gen_first_func: u32,
@@ -178,8 +180,10 @@ struct Layout {
     raise_tag: bool,
     /// Module-private panic tag index; present only with panic cleanup.
     panic_tag: Option<u32>,
-    /// (current frame i32, wake value i64, frame free list i32) globals.
+    /// (current frame i32, wake value i64, first per-class free list i32) globals.
     task_globals: Option<(u32, u32, u32)>,
+    /// Number of task frame size classes (0 when there are no tasks).
+    task_free_count: u32,
     /// Function index (in source-func space) of the first task runtime op.
     task_first_func: u32,
 }
@@ -1774,7 +1778,7 @@ fn reclaims_after_receive(p: &TProgram) -> bool {
 /// `mark` (local 3) is read before the receive, so a host that nests one
 /// receive in another reclaims only the inner one. A receive that traps skips
 /// this; its instance has failed and the host replaces it.
-fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u32>) {
+fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free: std::ops::Range<u32>) {
     // p = mark; while (heap_ptr - p >=u 8) { i64[p] = 0; p += 8 }
     // while (p != heap_ptr) { i8[p] = 0; p += 1 }
     c.extend_from_slice(&[0x20, 3, 0x21, 4]);
@@ -1787,8 +1791,8 @@ fn reclaim_receive(c: &mut Vec<u8>, heap_global: u32, gen_free_global: Option<u3
     }
     c.extend_from_slice(&[0x20, 3, 0x24]);
     uleb(c, heap_global as u64);
-    if let Some(free) = gen_free_global {
-        // Closed generator frames in the free list were just reclaimed.
+    for free in gen_free {
+        // Closed generator frames in the free lists were just reclaimed.
         c.extend_from_slice(&[0x41, 0, 0x24]);
         uleb(c, free as u64);
     }
@@ -2231,6 +2235,16 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let _arith_scope = ArithFaultScope::enter(arith);
     let arith_records = matches!(p.arith_errors, Some(ArithErrors::Records(_)));
     let helper_count = after_named + u32::from(arith_records);
+    let gen_free_count = if p.generators.is_empty() {
+        0
+    } else {
+        generator_runtime::frame_class_count(p)
+    };
+    let task_free_count = if p.tasks.is_empty() {
+        0
+    } else {
+        task_runtime::task_class_count(p)
+    };
     let layout = Layout {
         imports: p.imports.clone(),
         class_getters: if p.actors.is_empty() && p.generators.is_empty() && !p.guest_eh {
@@ -2254,20 +2268,22 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         str_base,
         state_base: 1 + u32::from(p.heap),
         coverage_rank: crate::coverage_export::emission_plan(p.globals.len()),
-        gen_free_global: (!p.generators.is_empty()).then_some(
+        gen_free_base: (gen_free_count > 0).then_some(
             1 + u32::from(p.heap) + p.globals.len() as u32
         ),
+        gen_free_count,
         gen_first_func: p.funcs.len() as u32,
         catch_depth: p.catch_depth.then_some(
-            1 + u32::from(p.heap) + p.globals.len() as u32 + u32::from(!p.generators.is_empty())
+            1 + u32::from(p.heap) + p.globals.len() as u32 + gen_free_count
         ),
         raise_tag: p.raise_tag,
         panic_tag,
         task_globals: (!p.tasks.is_empty()).then(|| {
             let base = 1 + u32::from(p.heap) + p.globals.len() as u32
-                + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth);
+                + gen_free_count + u32::from(p.catch_depth);
             (base, base + 1, base + 2)
         }),
+        task_free_count,
         task_first_func: p.funcs.len() as u32
             + if p.generators.is_empty() { 0 } else { 4 }
             + if p.actors.is_empty() { 0 } else { 2 },
@@ -2441,8 +2457,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // can grow the stack without a static bound, so only those are counted.
     // Programs without recursion keep byte-identical output.
     let depth_global = 1 + u32::from(p.heap) + p.globals.len() as u32
-        + u32::from(!p.generators.is_empty()) + u32::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 } + coverage_count;
+        + layout.gen_free_count + u32::from(p.catch_depth)
+        + 2 * u32::from(has_tasks) + layout.task_free_count + coverage_count;
     let depth_used = bound_recursive_calls(&mut bodies, &fn_meta, depth_global);
 
     // Runtime ops after source functions preserve every existing index.
@@ -2536,7 +2552,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
                 c.extend_from_slice(&[0x20, 1, 0x20, 2, 0x10]);
                 uleb(&mut c, layout.func(r) as u64);
                 if reclaim {
-                    reclaim_receive(&mut c, heap_global, layout.gen_free_global);
+                    let free = layout.gen_free_base.unwrap_or(0);
+                    reclaim_receive(&mut c, heap_global, free..free + layout.gen_free_count);
                 }
                 c.extend_from_slice(&[0x0F, 0x0B]);
             }
@@ -2718,9 +2735,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // global 0: mut i32 panic_code = 0; then heap_ptr; then actor state
     let mut gsec = Vec::new();
     uleb(&mut gsec, 1 + u64::from(p.heap) + p.globals.len() as u64
-        + u64::from(!p.generators.is_empty())
+        + u64::from(layout.gen_free_count)
         + u64::from(p.catch_depth)
-        + if has_tasks { 3 } else { 0 }
+        + 2 * u64::from(has_tasks) + u64::from(layout.task_free_count)
         + u64::from(depth_used) + u64::from(coverage_count));
     gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]);
     if p.heap {
@@ -2734,8 +2751,8 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         let ty = vt(*t).expect("value global");
         gsec.extend_from_slice(&[ty, 0x01, if ty == I64 { 0x42 } else { 0x41 }, 0, 0x0B]);
     }
-    if !p.generators.is_empty() {
-        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // frame freelist head
+    for _ in 0..layout.gen_free_count {
+        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // per-class frame freelist head
     }
     if p.catch_depth {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // active catch/trap depth
@@ -2743,7 +2760,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     if has_tasks {
         gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // current task frame
         gsec.extend_from_slice(&[I64, 0x01, 0x42, 0, 0x0B]); // host wake value
-        gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // task frame freelist
+        for _ in 0..layout.task_free_count {
+            gsec.extend_from_slice(&[I32, 0x01, 0x41, 0, 0x0B]); // per-class frame freelist
+        }
     }
     for _ in 0..coverage_count {
         gsec.extend_from_slice(&[I32,0x01,0x41,0,0x0b]);
@@ -3119,6 +3138,140 @@ mod allocator_safety_tests {
         assert!(!admitted(limit + 1, 0));
         assert!(!admitted(256, u32::MAX)); // i32(-1) interpreted unsigned
         assert!(!admitted(256, u32::MAX - 255)); // wrapped p + size
+    }
+}
+
+#[cfg(test)]
+mod frame_class_global_tests {
+    /// A receive gives back every frame, so no free list may keep one. Actors
+    /// cannot call generators yet; this holds the rule for when they can.
+    #[test]
+    fn reclaiming_after_a_receive_empties_every_generator_free_list() {
+        let code = |lists| { let mut c = Vec::new(); super::reclaim_receive(&mut c, 1, lists); c };
+        let none = code(0..0);
+        assert_eq!(code(5..8)[none.len()..], [0x41, 0, 0x24, 5, 0x41, 0, 0x24, 6, 0x41, 0, 0x24, 7]);
+    }
+
+    /// Read the declared count from the module's global section.
+    fn global_count(bytes: &[u8]) -> u32 {
+        assert!(bytes.starts_with(b"\0asm\x01\0\0\0"), "wasm header");
+        let mut i = 8usize;
+        while i < bytes.len() {
+            let id = bytes[i];
+            i += 1;
+            let (size, used) = read_uleb(&bytes[i..]);
+            i += used;
+            let end = i + size as usize;
+            if id == 6 {
+                return read_uleb(&bytes[i..]).0;
+            }
+            i = end;
+        }
+        panic!("module has no global section");
+    }
+
+    fn read_uleb(bytes: &[u8]) -> (u32, usize) {
+        let mut value = 0u32;
+        let mut shift = 0;
+        for (n, &b) in bytes.iter().enumerate() {
+            value |= u32::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return (value, n + 1);
+            }
+            shift += 7;
+        }
+        panic!("truncated uleb");
+    }
+
+    /// Compile one module containing a generator per requested live-slot count
+    /// and return its declared global count.
+    fn module_globals(slot_counts: &[usize]) -> u32 {
+        let mut source = String::new();
+        for (g, &slots) in slot_counts.iter().enumerate() {
+            source.push_str(&format!("fnc *gen g{g}(): Generator<int> {{\n"));
+            for s in 0..slots {
+                source.push_str(&format!("  let v{s} = 1;\n"));
+            }
+            source.push_str("  yield 1;\n");
+            for s in 0..slots {
+                source.push_str(&format!("  yield v{s};\n"));
+            }
+            source.push_str("}\n");
+        }
+        source.push_str("pub fnc main(): int { let t = 0; ");
+        for g in 0..slot_counts.len() {
+            source.push_str(&format!("for v in g{g}() do t += v; done "));
+        }
+        source.push_str("return t; }");
+        global_count(&crate::compile(&source).expect("generator guest module"))
+    }
+
+    #[test]
+    fn distinct_slot_counts_add_one_free_list_global_and_equal_counts_share_it() {
+        let baseline = module_globals(&[1]);
+        assert_eq!(module_globals(&[0]), baseline, "one generator is one class");
+        assert_eq!(
+            module_globals(&[0, 1]),
+            baseline + 1,
+            "a second distinct slot count adds exactly one free-list global"
+        );
+        assert_eq!(
+            module_globals(&[1, 1]),
+            baseline,
+            "equal slot counts must share one free-list global"
+        );
+        assert_eq!(
+            module_globals(&[0, 1, 2, 16]),
+            baseline + 3,
+            "four distinct slot counts reserve four free-list globals"
+        );
+    }
+
+    /// Compile one module with eight task types whose bodies declare the
+    /// requested visible locals. main always has eight result locals, so its
+    /// own class is 8 slots; helper classes are the requested values.
+    fn task_module(slot_counts: &[usize; 8]) -> u32 {
+        let mut source = String::new();
+        for (h, &slots) in slot_counts.iter().enumerate() {
+            source.push_str(&format!("susp fnc h{h}(): int {{\n"));
+            for s in 0..slots {
+                source.push_str(&format!("  let v{s} = {};\n", s + 1));
+            }
+            source.push_str(&format!("  return {slots};\n}}\n"));
+        }
+        source.push_str("pub susp fnc main(): int { ");
+        for h in 0..slot_counts.len() {
+            source.push_str(&format!("let r{h} = await h{h}(); "));
+        }
+        source.push_str("return r7; }");
+        global_count(&crate::compile(&source).expect("task guest module"))
+    }
+
+    #[test]
+    fn task_frame_classes_reserve_one_global_per_distinct_slot_count() {
+        // main is class 8; with eight 0-slot helpers the module has classes
+        // {8, 0} and therefore two free-list globals beyond the fixed pair.
+        let zero = task_module(&[0; 8]);
+        assert_eq!(
+            task_module(&[8; 8]),
+            zero - 1,
+            "helpers matching main's 8-slot class add no global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 4, 5, 6, 7]),
+            zero + 7,
+            "seven new helper classes add one global each"
+        );
+        assert_eq!(
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            zero + 3,
+            "repeated slot counts share their class global"
+        );
+        assert_eq!(
+            task_module(&[0, 1, 2, 3, 0, 1, 2, 3]),
+            task_module(&[0, 0, 1, 1, 2, 2, 3, 3]),
+            "class identity depends only on the slot count"
+        );
     }
 }
 

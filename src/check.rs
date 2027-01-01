@@ -1623,9 +1623,10 @@ mod compiler_copy_descriptor_tests {
             assert_eq!(r.concrete_class,0);
             assert_eq!((r.shared_loans,r.exclusive_loans),(0,0));
         }
-        // A move hands the marker on. A call result has none to hand on.
-        for (init,fresh) in [("new Boxed()",true),("make()",false)] {
-            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
+        // A move hands the marker on. A call result has it when the function
+        // is known to make the object itself.
+        for (init,fresh) in [("new Boxed()",true),("make()",true),("pass()",false)] {
+            let source=format!("{prefix}fnc make(): Boxed {{ return new Boxed(); }} fnc pass(): Boxed {{ let p = make(); return p; }} pub fnc main(): int {{ let a = {init}; let b = a; let c = copy! b; return c.n; }}");
             let records=observe_copy(&source);
             assert_eq!(records.len(),1);
             assert!(records[0].fresh_root_marker == fresh && !records[0].moved, "{init}");

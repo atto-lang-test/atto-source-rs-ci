@@ -102,6 +102,14 @@ fn pair_at(ts: &[Token], i: usize) -> bool {
         && a.pos.line == b.pos.line && a.pos.col.checked_add(1) == Some(b.pos.col)
 }
 
+/// `let x := value`, with no type. Only this profile reads that form.
+pub(crate) fn shorthand(ts: &[Token]) -> bool {
+    ts.iter().enumerate().any(|(i, t)|
+        matches!(&t.tok, Tok::Ident(s) if matches!(s.as_str(), "const"|"val"|"let"))
+            && matches!(ts.get(i+1).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && pair_at(ts, i+2))
+}
+
 pub(crate) fn present(ts: &[Token]) -> bool {
     stored_pair_binding(ts) || ts.iter().any(|t|
         matches!(&t.tok, Tok::Ident(s) if s.starts_with(PREFIX)))

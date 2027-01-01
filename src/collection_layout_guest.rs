@@ -292,7 +292,10 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
     let mut fixed_size = seed.as_ref().map(|base| base.size);
     if matches!(p.peek(), Tok::Ident(word) if word == "with") {
         p.word("with")?;
-        p.expect(Tok::LBrace, "'{' after parametric with")?;
+        if *p.peek() == Tok::LBrace {
+            return Err(error(p.pos(), "E_LAYOUT_SYNTAX", "write this clause in angle brackets, as in `with <size=2>`"));
+        }
+        p.expect(Tok::Lt, "'<' after parametric with")?;
         p.word("size")?;
         p.expect(Tok::Assign, "'=' after size")?;
         let pos = p.pos();
@@ -307,7 +310,7 @@ fn build(p: &mut Parser<'_>) -> Result<TProgram, Diagnostic> {
             bind(&schema, &inherited, &[("size", size)],
                 if seed.is_some() { Mode::Refinement } else { Mode::Application })
         }.map_err(|_| error(pos, "E_LAYOUT_SIZE", "invalid fixed size or inference evidence"))?;
-        p.expect(Tok::RBrace, "'}' after size parameter")?;
+        p.expect(Tok::Gt, "'>' after size parameter")?;
         fixed_size = resolved.first().map(|(_, n)| *n);
     }
     if fixed_size.is_some_and(|n| n != rows.len() as i64) {
@@ -1167,7 +1170,7 @@ fnc main() -> int {
     fn seeded_bundle_scope_and_initialization_are_checked() {
         let source = PROGRAM.replace("fnc main()", "type Base = <T=Particle,size=5,layout=soa>;\nfnc main()")
             .replace("Array<Particle, layout=soa>", "Array<infer X from Base>")
-            .replace("    ];", "    ] with {size=infer};");
+            .replace("    ];", "    ] with <size=infer>;");
         assert_eq!(compiler(&source).unwrap(), compiler(PROGRAM).unwrap());
         for replacement in ["infer Base from Base", "infer Particle from Base", "infer particles from Base",
             "infer bool from Base", "infer Option from Base", "infer Atomic from Base"] {
@@ -1176,7 +1179,7 @@ fnc main() -> int {
                     "E_GENERIC_DUP"
                 } else { "E_GENERIC_NAME" });
         }
-        assert_eq!(compiler(&source.replace(" with {size=infer}", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
+        assert_eq!(compiler(&source.replace(" with <size=infer>", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
         assert_eq!(compiler(&source.replace("size=infer", "size=2")).unwrap(), compiler(PROGRAM).unwrap());
         assert!(compiler(&source.replace("Particle(x=10, y=20, velocity=1)", "make {x=X.size,y=20,velocity=1}")).is_err());
     }
@@ -1185,7 +1188,7 @@ fnc main() -> int {
     fn seeded_aosoa_uses_canonical_parser_and_logical_size() {
         let source = PROGRAM.replace("fnc main()", "type Base = <T=Particle,size=5,layout=aosoa(2)>;\nfnc main()")
             .replace("Array<Particle, layout=soa>", "Array<infer X from Base>")
-            .replace("    ];", "    ] with {size=infer};");
+            .replace("    ];", "    ] with <size=infer>;");
         assert_eq!(compiler(&source).unwrap(), compiler(&PROGRAM.replace("layout=soa", "layout=aosoa(2)")).unwrap());
         for lanes in ["1", "4", "1024"] {
             assert!(compiler(&source.replace("aosoa(2)", &format!("aosoa({lanes})"))).is_ok());
@@ -1194,7 +1197,7 @@ fnc main() -> int {
             assert_eq!(compiler(&source.replace("aosoa(2)", &format!("aosoa({lanes})"))).unwrap_err().code, "E_LAYOUT_SIZE");
         }
         assert_eq!(compiler(&source.replace("columns.x[0]", "columns.x[2]")).unwrap_err().code, "E_LAYOUT_BOUNDS");
-        assert_eq!(compiler(&source.replace(" with {size=infer}", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
+        assert_eq!(compiler(&source.replace(" with <size=infer>", "")).unwrap_err().code, "E_ARRAY_SIZE_MISMATCH");
     }
 
     #[test]
@@ -1204,7 +1207,7 @@ fnc main() -> int {
         assert_eq!(compiler(&contextual).unwrap(), compiler(PROGRAM).unwrap());
         let typed = contextual.replace("make {", "make Particle {");
         assert_eq!(compiler(&typed).unwrap(), compiler(PROGRAM).unwrap());
-        let fixed = contextual.replace("    ];", "    ] with {size=2};");
+        let fixed = contextual.replace("    ];", "    ] with <size=2>;");
         assert_eq!(compiler(&fixed).unwrap(), compiler(PROGRAM).unwrap());
         for invalid in [
             contextual.replace("make {", "new {"),
@@ -1227,18 +1230,21 @@ fnc main() -> int {
     fn explicit_literal_size_matches_initialization_before_wasm_emission() {
         let original = compiler(PROGRAM).unwrap();
         let with_size = |clause: &str| PROGRAM.replace("    ];", &format!("    ] {clause};"));
-        assert_eq!(compiler(&with_size("with {size=2}")).unwrap(), original);
+        assert_eq!(compiler(&with_size("with <size=2>")).unwrap(), original);
         for size in [0, 1, 3, 1024] {
-            assert_eq!(compiler(&with_size(&format!("with {{size={size}}}"))).unwrap_err().code,
+            assert_eq!(compiler(&with_size(&format!("with <size={size}>"))).unwrap_err().code,
                 "E_ARRAY_SIZE_MISMATCH");
         }
         for size in [-1, 1025] {
-            assert_eq!(compiler(&with_size(&format!("with {{size={size}}}"))).unwrap_err().code,
+            assert_eq!(compiler(&with_size(&format!("with <size={size}>"))).unwrap_err().code,
                 "E_LAYOUT_SIZE");
         }
-        for invalid in ["with {size=infer}", "with {size=2,size=2}", "with {size:2}", "with {unknown=2}"] {
+        for invalid in ["with <size=infer>", "with <size=2,size=2>", "with <size:2>", "with <unknown=2>"] {
             assert!(compiler(&with_size(invalid)).is_err(), "{invalid}");
         }
+        // The spelling before atto-spec 2027-01-01-type-argument-clause.
+        let old = compiler(&with_size("with {size=2}")).unwrap_err();
+        assert!(old.message.contains("with <size=2>"), "{}", old.message);
     }
 
     #[test]

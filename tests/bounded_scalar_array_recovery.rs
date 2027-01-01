@@ -24,13 +24,14 @@ fn recovery_scope_rejects_unsupported_cleanup_and_binder_escapes(){
     for source in [
         BASE.replace("catch (err)","catch (slots)"),
         BASE.replace("catch (err)","catch (stdio)"),
-        BASE.replace("stdio.println(\"finally\");","slots[index] = 9;"),
         BASE.replace("stdio.println(\"caught\");","stdio.println(err);"),
         BASE.replace("stdio.println(\"finally\");","return;"),
     ]{
         assert_ne!(source,BASE);
         assert!(compile(&source).is_err(),"{source}");
     }
+    // A write in `finally` takes the ordinary path, as with `catch (Error err)`.
+    compile(&BASE.replace("stdio.println(\"finally\");","slots[index] = 9;")).unwrap();
 }
 
 #[test]

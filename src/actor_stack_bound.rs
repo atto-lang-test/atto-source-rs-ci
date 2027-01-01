@@ -79,11 +79,15 @@ fn direct_calls(mut work: Vec<Work<'_>>) -> Vec<usize> {
                 TExpr::AdtIs { obj: v, .. } | TExpr::AdtPropagate { source: v, .. } |
                 TExpr::AdtExpect { source: v, .. } |
                 TExpr::Print { value: v, .. } | TExpr::PrintStrVal { value: v, .. } |
-                TExpr::Trap { value: v, .. } | TExpr::PrintObj { obj: v, .. } => {
+                TExpr::PrintObj { obj: v, .. } => {
                     work.push(Work::Expr(v));
                 }
                 TExpr::Bin(_, a, b) | TExpr::Builtin(_, a, b) => {
                     work.push(Work::Expr(a)); work.push(Work::Expr(b));
+                }
+                TExpr::Trap { value, ok, err, .. } => {
+                    work.push(Work::Expr(value)); work.push(Work::Expr(ok));
+                    work.push(Work::Expr(err));
                 }
                 TExpr::Sequence(steps, tail) => {
                     work.push(Work::Expr(tail));

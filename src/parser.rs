@@ -489,6 +489,8 @@ pub struct Parser {
     state_method: bool,
     /// Parsing an actor's members, where self.handle_state(...) is compiler-owned.
     in_actor: bool,
+    /// Parsing an extension method, whose `self` is its first parameter.
+    in_extension: bool,
     state_binder: Option<String>,
     inspect_machines: bool,
     machine_inspections: Vec<ActorMachineInspection>,
@@ -866,6 +868,7 @@ impl Parser {
             keyword_if_depth: 0,
             state_method: false,
             in_actor: false,
+            in_extension: false,
             state_binder: None,
             inspect_machines: false,
             machine_inspections: Vec::new(),
@@ -1211,6 +1214,8 @@ impl Parser {
                     Type::ResultIntStr
                 } else if good == Type::Int && bad == Type::Int {
                     Type::ResultIntInt
+                } else if let Some(ok) = ErrorOk::of(good).filter(|_| self.is_error_type(bad)) {
+                    Type::ResultError(ok)
                 } else {
                     // Intern full generic arguments in the PRODUCTION AST.
                     // Checking and ABI admission remain separate phases.
@@ -1287,6 +1292,11 @@ impl Parser {
             return Err(unsupported(self.pos(), "generic, nested optional, union and sequence types"));
         }
         Ok(ty)
+    }
+
+    /// The built-in Error, which a program may not redeclare next to Result<T,Error>.
+    fn is_error_type(&self, ty: Type) -> bool {
+        matches!(ty, Type::Named(i) if self.type_names[i as usize].0 == "Error")
     }
 
     fn type_name(&mut self, name: String, pos: Pos) -> u32 {
@@ -3719,12 +3729,14 @@ impl Parser {
         let previous_stage = self.named_stage_allowed;
         self.named_stage_allowed = ordinary_fnc && !is_generator && !is_suspending && !infer
             && declared_effects.is_none() && *self.peek() == Tok::LBrace;
-        let body = self.parse_callable_body(arrow_type, colon_type, return_first,
+        self.in_extension = params.first().is_some_and(|p| p.name == crate::extension_methods::RECEIVER);
+        let parsed = self.parse_callable_body(arrow_type, colon_type, return_first,
             if infer { Type::Int } else { ret });
+        self.in_extension = false;
         self.named_stage_allowed = previous_stage;
         self.in_generator = false;
         self.in_suspending = false;
-        let body = body?;
+        let body = parsed?;
         if let (Some((clause_start, type_start, type_text)), Some(body_start), Some(sites)) =
             (clause, body_start, self.return_clause_sites.as_mut()) {
             if self.i > 0 && self.toks[self.i - 1].tok == Tok::RBrace {
@@ -3831,12 +3843,15 @@ impl Parser {
                 // for this restricted EH slice.
                 "$catch_ignored".to_owned()
             } else {
-                let (ty, ty_pos) = self.ident("the caught Error type")?;
-                if ty != "Error" {
+                let (ty, ty_pos) = self.ident("the caught Error type or a catch binding name")?;
+                let binder = if *self.peek() == Tok::RParen && ty != "Error" {
+                    ty // `catch (err)` takes every ordinary error
+                } else if ty != "Error" {
                     return Err(Diagnostic::new(ty_pos, "E_TYPE",
                         "this browser slice catches only the built-in Error"));
-                }
-                let (binder, _) = self.ident("a catch binding name")?;
+                } else {
+                    self.ident("a catch binding name")?.0
+                };
                 self.expect(Tok::RParen, "')' after the catch binding")?;
                 binder
             };
@@ -4247,6 +4262,10 @@ impl Parser {
     /// Braces, explicit begin/end and return-first bare statement/end use
     /// ordinary statement semantics. Preserve legacy arrow-type comma/end
     /// tail-expression behavior as a distinct, compatible body family.
+    fn self_value(&self) -> ExprKind {
+        if self.in_extension { ExprKind::Var(crate::extension_methods::RECEIVER.into()) } else { ExprKind::SelfRef }
+    }
+
     fn parse_callable_body(
         &mut self, arrow_type: bool, colon_type: bool,
         return_first: bool, ret: Type,
@@ -5379,6 +5398,10 @@ impl Parser {
                     self.terminator()?;
                     return Ok(binding);
                 }
+                let receiver = |e: &Expr| matches!(&e.kind, ExprKind::Var(name) if name == crate::extension_methods::RECEIVER);
+                if receiver(&e) && matches!(self.peek(), Tok::Assign | Tok::PlusAssign | Tok::PlusPlus | Tok::MinusMinus) {
+                    return Err(Diagnostic::new(self.pos(), "E_ASSIGN_TARGET", "'self' cannot be given a new value"));
+                }
                 // Compound addition uses the existing checked binary addition.
                 // Other field and index targets need once-only lvalue lowering.
                 if *self.peek() == Tok::PlusAssign {
@@ -5399,7 +5422,7 @@ impl Parser {
                         }),
                         // 'self' and a guard's binder name one place, so reading it
                         // twice evaluates nothing twice.
-                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) =>
+                        ExprKind::Member(target, field) if matches!(target.kind, ExprKind::SelfRef) || receiver(&target) =>
                             Ok(Stmt::FieldAssign {
                                 target: (*target).clone(),
                                 field: field.clone(),
@@ -8362,7 +8385,7 @@ impl Parser {
             }
         }
         let kind = if callable_value {
-            let kind = if receiver == "self" { ExprKind::SelfRef } else { ExprKind::Var(receiver) };
+            let kind = if receiver == "self" { self.self_value() } else { ExprKind::Var(receiver) };
             ExprKind::MethodCall(Box::new(Expr { kind, pos }), marker, args)
         } else {
             ExprKind::Call(receiver, args)
@@ -9237,28 +9260,22 @@ impl Parser {
                     "lt! a / lifetime! a binds a lifetime, not an expression; lifetime generic lowering is unavailable in this browser subset"));
             }
             Tok::Ident(s) if s == "trap!" => {
-                // Canonical trap! is a typed Result<T,E> boundary. Existing
-                // legacy trap returns Option<T> on ordinary throw; routing
-                // canonical source through it would silently erase Error
-                // identity and violate the language's Result contract.
-                return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
-                    "trap! requires checked Result<T,Error> and guest unwind; legacy trap Option<T> is not equivalent"));
+                self.advance();
+                let inner = self.parse_unary()?;
+                return Ok(Expr { kind: ExprKind::Trap(TrapKind::Result, Box::new(inner)), pos });
             }
             Tok::Ident(s) if s == "trap" => {
                 self.advance();
-                // Canonical trap! / trap!? must not fall through to legacy
-                // Option-valued trap applied to a logical-not expression.
-                // Keep the bare compatibility spelling unchanged until the
-                // nominal Error Result representation and EH lowering are ready.
+                // trap!? must not become a bare trap of a logical-not expression.
                 if *self.peek() == Tok::Bang
                     && self.pos().line == pos.line
                     && self.pos().col == pos.col + 4
                 {
-                    return Err(Diagnostic::new(pos, "E_TRAP_BANG_RESULT_UNVERIFIED",
-                        "canonical trap! and trap!? require verified Result/Error lowering; legacy bare trap is a separate Option-valued profile"));
+                    return Err(Diagnostic::new(pos, "E_UNSUPPORTED",
+                        "trap!? is not supported by the browser compiler yet; trap! turns a missing value into Err"));
                 }
                 let inner = self.parse_unary()?;
-                return Ok(Expr { kind: ExprKind::Trap(Box::new(inner)), pos });
+                return Ok(Expr { kind: ExprKind::Trap(TrapKind::LegacyOption, Box::new(inner)), pos });
             }
             _ => return self.parse_postfix(),
         };
@@ -10342,7 +10359,7 @@ impl Parser {
                             "state fields are sealed; use a critical state lease"));
                     }
                     self.advance();
-                    ExprKind::SelfRef
+                    self.self_value()
                 }
                 name if self.state_method && Self::is_state_intrinsic(name) => self.parse_state_critical_read()?,
                 _ if self.struct_value_bindings.is_some() &&
@@ -10553,14 +10570,12 @@ fn describe(t: &Tok) -> String {
 }
 
 #[cfg(test)]
-mod canonical_trap_bang_result_guard_tests {
+mod canonical_trap_bang_result_tests {
     use super::*;
     use crate::lexer::lex;
 
     #[test]
-    fn canonical_trap_bang_never_reuses_legacy_option_ast() {
-        // Source-level parser admission only: this deliberately blocks
-        // unchecked Result semantics before guest Wasm/LLVM emission.
+    fn canonical_trap_bang_is_a_result_and_never_the_legacy_option() {
         for source in [
             "trap! 7",
             "trap! Some(7)",
@@ -10568,8 +10583,8 @@ mod canonical_trap_bang_result_guard_tests {
         ] {
             let tokens = lex(source).expect("canonical lexer must admit trap! spelling");
             let mut parser = Parser::new(tokens);
-            let err = parser.parse_unary().expect_err("Result trap! must fail closed");
-            assert_eq!(err.code, "E_TRAP_BANG_RESULT_UNVERIFIED", "{err}");
+            let expression = parser.parse_unary().expect("trap! takes one operand");
+            assert!(matches!(expression.kind, ExprKind::Trap(TrapKind::Result, _)), "{source}");
         }
     }
 
@@ -10577,7 +10592,7 @@ mod canonical_trap_bang_result_guard_tests {
     fn bare_trap_retains_separate_legacy_option_lowering() {
         let tokens = lex("trap 7").expect("legacy lexical spelling");
         let expression = Parser::new(tokens).parse_unary().expect("legacy unary trap");
-        assert!(matches!(expression.kind, ExprKind::Trap(_)));
+        assert!(matches!(expression.kind, ExprKind::Trap(TrapKind::LegacyOption, _)));
     }
 }
 

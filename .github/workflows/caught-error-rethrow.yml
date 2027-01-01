@@ -33,8 +33,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git c1446242e16729661b4550ca3e8fca138
-          test "$(git hash-object tests/preview_defer_recover.rs)" = bd0a7e0dc01454e1cefad723bc7486bab1e29a54
+          test "$(git hash-object src/check.rs)" = b355b409e79a4bcc122b09babd2de36661dbf2b7
+          test "$(git hash-object tests/preview_defer_recover.rs)" = 378dbc3e1d509695e04198d7f99c532cefedb323
           test "$(git hash-object tests/defer_recover_guest.mjs)" = c9a5135c4fb919dea128e4821f75e197646e345f
           rustup toolchain install 1.85.1 --profile minimal
           export CARGO_TARGET_DIR="$RUNNER_TEMP/atto-rethrow-build"

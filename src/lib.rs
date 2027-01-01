@@ -1360,7 +1360,8 @@ fn compile_prelexed_mode_with_direct(input:CompilerInput,logical_path:Option<&st
                 if output != WasmOutput::Plain || coverage_export::enabled() || capture.is_some() || direct.is_some() { return Err(output.unsupported()); }
                 lowered
             }
-            Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED") => tokens,
+            Err(d) if matches!(d.code, "E_PAIR_STORAGE_UNSUPPORTED" | "E_PAIR_PROJECTION_UNSUPPORTED")
+                && !pair_local_lower::shorthand(&tokens) => tokens,
             Err(d) => return Err(d),
         }
     } else { tokens };

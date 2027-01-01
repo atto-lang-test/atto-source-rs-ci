@@ -43,6 +43,8 @@ pub enum Type {
     GenericResult(u32),
     /// Result<int,int>: integer error codes (core/result v1).
     ResultIntInt,
+    /// Result<T,Error>: Err keeps the identity of the Error that was caught.
+    ResultError(ErrorOk),
     /// First nested ADT profile: Some(Result<int,string>) or None.
     /// Generic ADT instantiations remain deliberately restricted.
     OptionResultIntStr,
@@ -53,6 +55,41 @@ pub enum Type {
     FutureInt,
     /// Compiler-internal immutable Error identity; source value admission is gated.
     Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrapKind {
+    /// `trap!`: Result<T,Error>.
+    Result,
+    /// The older bare `trap`: Option<T>, where a throw becomes None.
+    LegacyOption,
+}
+
+/// The payloads that Result<T,Error> can carry in this compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ErrorOk { Int, Bool, Float, Str, Void }
+
+impl ErrorOk {
+    pub fn of(ty: Type) -> Option<Self> {
+        Some(match ty {
+            Type::Int => Self::Int,
+            Type::Bool => Self::Bool,
+            Type::Float => Self::Float,
+            Type::Str => Self::Str,
+            Type::Void => Self::Void,
+            _ => return None,
+        })
+    }
+
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Int => Type::Int,
+            Self::Bool => Type::Bool,
+            Self::Float => Type::Float,
+            Self::Str => Type::Str,
+            Self::Void => Type::Void,
+        }
+    }
 }
 
 impl Type {
@@ -70,6 +107,13 @@ impl Type {
             Type::ResultIntStr => "Result<int,string>",
             Type::GenericResult(_) => "Result<T,E>",
             Type::ResultIntInt => "Result<int,int>",
+            Type::ResultError(ok) => match ok {
+                ErrorOk::Int => "Result<int,Error>",
+                ErrorOk::Bool => "Result<bool,Error>",
+                ErrorOk::Float => "Result<float,Error>",
+                ErrorOk::Str => "Result<string,Error>",
+                ErrorOk::Void => "Result<void,Error>",
+            },
             Type::OptionResultIntStr => "Option<Result<int,string>>",
             Type::GeneratorInt => "Generator<int>",
             Type::FutureInt => "Future<int>",
@@ -656,9 +700,9 @@ pub enum ExprKind {
     Str(String),
     Var(String),
     Unary(UnOp, Box<Expr>),
-    /// Unary call-site trap: evaluates its operand once and wraps only
-    /// an ordinary guest throw into None, preserving all successful values.
-    Trap(Box<Expr>),
+    /// Call-site trap: evaluates its operand once and catches only an
+    /// ordinary guest throw.
+    Trap(TrapKind, Box<Expr>),
     /// Prefix ownership: borrow! x, borrow! mut x, copy! x, copy!! x,
     /// take! x, share! x, freeze! x, weak! x, pin! x, drop! x.
     /// lt! a is a lifetime binder, never a runtime expression.

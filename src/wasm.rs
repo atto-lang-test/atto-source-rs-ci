@@ -152,6 +152,7 @@ struct Layout {
     class_getters: Vec<Option<(Type, Type, u32)>>,
     helpers: u32,
     named_remainder: Option<u32>,
+    named_division: Option<u32>,
     quantity_div: Option<u32>,
     refinement_check: Option<u32>,
     // Appended on demand after every existing source/runtime/coverage function.
@@ -1121,6 +1122,10 @@ impl Emit<'_> {
                         let h = self.l.named_remainder.expect("named remainder helper planned");
                         self.call(self.l.helper(h + u32::from(*b == Builtin::IntMod)));
                     }
+                    Builtin::IntDiv => {
+                        let h = self.l.named_division.expect("named division helper planned");
+                        self.call(self.l.helper(h));
+                    }
                 }
             }
             TExpr::Print { value, newline } => {
@@ -2046,7 +2051,7 @@ fn coverage_hit(code: &mut Vec<u8>, slot: u32) {
     code.push(0x0b);
 }
 
-fn quantity_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
+fn checked_div_body() -> (Sig, Vec<u8>, Vec<u8>) {
     // Test zero before the signed MIN/-1 overflow case, then perform actual div_s.
     let mut c = vec![0x20, 1, 0x50, 0x04, 0x40];
     arith_fault(&mut c, PANIC_DIV_ZERO);
@@ -2116,6 +2121,27 @@ struct EmitProfile {
     private_scalar_memory: bool,
 }
 
+/// Whether the program uses any of `kinds` and so needs their helpers.
+fn uses_builtin(p: &TProgram, kinds: &[Builtin]) -> bool {
+    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(kind, _, _) if kinds.contains(kind));
+    let in_expr = |e: &TE| crate::check::any_in(e, &named);
+    let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
+    p.funcs.iter().any(|f| in_stmts(&f.body))
+        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
+        || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
+            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
+            TGenStep::Delegate { .. } | TGenStep::CountTo { .. } | TGenStep::Jump { .. } | TGenStep::Done => false,
+        }))
+        || p.tasks.iter().any(|t| t.steps.iter().any(|s| match s {
+            crate::check::TTaskStep::Run(body) => in_stmts(body),
+            crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
+            crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
+            crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
+            crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
+            crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
+        }))
+}
+
 fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let EmitProfile { quantity_division, function_coverage, sequence_runner, scalar_export, host_task, checked_wakes, private_scalar_memory } = profile;
     // Private panic tag after throw (0) and raise (1); see `panic`.
@@ -2129,25 +2155,11 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     let str_base = if p.heap { H_ALLOC + 1 } else { H_ALLOC };
     let base_helpers = str_base + if p.strings { STRING_HELPERS } else { 0 };
     // Preserve the exact old helper/function indices when neither operation is used.
-    let named = |e: &TE| matches!(&e.e, TExpr::Builtin(Builtin::IntRem | Builtin::IntMod, _, _));
-    let in_expr = |e: &TE| crate::check::any_in(e, &named);
-    let in_stmts = |body: &[TStmt]| crate::check::any_in_stmts(body, &named);
-    let uses_named = p.funcs.iter().any(|f| in_stmts(&f.body))
-        || p.actors.iter().any(|a| a.inits.iter().any(|(_, e)| in_expr(e)))
-        || p.generators.iter().any(|g| g.steps.iter().any(|s| match s {
-            TGenStep::Yield(e) | TGenStep::Set { value: e, .. } | TGenStep::Guard { condition: e, .. } => in_expr(e),
-            TGenStep::Delegate { .. } | TGenStep::CountTo { .. } | TGenStep::Jump { .. } | TGenStep::Done => false,
-        }))
-        || p.tasks.iter().any(|t| t.steps.iter().any(|s| match s {
-            crate::check::TTaskStep::Run(body) => in_stmts(body),
-            crate::check::TTaskStep::Guard { condition, .. } => in_expr(condition),
-            crate::check::TTaskStep::Return(Some(e)) => in_expr(e),
-            crate::check::TTaskStep::Suspend(op) => crate::check::suspend_operands(op).into_iter().any(in_expr),
-            crate::check::TTaskStep::Jump { .. } | crate::check::TTaskStep::Receive { .. } |
-            crate::check::TTaskStep::Return(None) | crate::check::TTaskStep::Unreachable => false,
-        }));
+    let uses_named = uses_builtin(p, &[Builtin::IntRem, Builtin::IntMod]);
+    let uses_division = uses_builtin(p, &[Builtin::IntDiv]);
     let after_quantity = base_helpers + 2 * u32::from(quantity_division);
-    let after_named = after_quantity + 2 * u32::from(uses_named);
+    let after_remainder = after_quantity + 2 * u32::from(uses_named);
+    let after_named = after_remainder + u32::from(uses_division);
     let arith = p.arith_errors.map(|errors|
         ArithFault { errors, func: p.imports.len() as u32 + after_named });
     let _arith_scope = ArithFaultScope::enter(arith);
@@ -2162,6 +2174,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         },
         helpers: helper_count,
         named_remainder: uses_named.then_some(after_quantity),
+        named_division: uses_division.then_some(after_remainder),
         quantity_div: quantity_division.then_some(base_helpers),
         refinement_check: quantity_division.then_some(base_helpers + 1),
         // Same order as the function name section: imports, helpers, source
@@ -2236,8 +2249,9 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
         let alloc = p.heap.then(|| layout.helper(H_ALLOC));
         helpers.extend(string_helpers(layout.str_helper(S_BYTES_EQ), alloc));
     }
-    if quantity_division { helpers.push(quantity_div_body()); helpers.push(refinement_check_body()); }
+    if quantity_division { helpers.push(checked_div_body()); helpers.push(refinement_check_body()); }
     if uses_named { helpers.push(named_remainder_body(false)); helpers.push(named_remainder_body(true)); }
+    if uses_division { helpers.push(checked_div_body()); }
     if arith_records { helpers.push(arith_error_body(layout.helper(H_ALLOC))); }
     debug_assert_eq!(helpers.len() as u32, helper_count);
     for (sig, locals, code) in helpers {
@@ -2760,6 +2774,7 @@ fn emit_inner(p: &TProgram, profile: EmitProfile) -> Vec<u8> {
     // Every helper needs a name here, or all later names shift.
     if quantity_division { helper_names.extend(["atto.quantity_div", "atto.refinement_check"]); }
     if uses_named { helper_names.extend(["atto.int_rem", "atto.int_mod"]); }
+    if uses_division { helper_names.push("atto.int_div"); }
     if arith_records { helper_names.push("atto.arith_error"); }
     debug_assert_eq!(helper_names.len() as u32, helper_count);
     let mut all: Vec<String> = p

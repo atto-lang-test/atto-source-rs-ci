@@ -13,9 +13,9 @@ fn truncating_and_double_division_emit_wasm() {
         let guest = compile(source).unwrap_or_else(|e| panic!("division: {e}"));
         assert_eq!(&guest[..8], b"\0asm\x01\0\0\0");
     }
-    // A divisor that is not proven nonzero is rejected before any guest exists.
+    // A divisor that is not proven nonzero is checked while the guest runs.
     let unproven = "fnc quotient(int a, int b): int { return Integer.div_trunc(a, b); } pub fnc main(): int { return quotient(-7, 3); }";
-    assert_eq!(compile(unproven).unwrap_err().code, "E_UNSUPPORTED");
+    compile(unproven).expect("checked division");
 }
 
 #[test]

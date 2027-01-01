@@ -6076,6 +6076,8 @@ impl Parser {
                 Self::nested_set_pure_rhs(a, depth + 1),
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) =>
                 Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1),
+            ExprKind::MethodCall(..) => e.integer_operation().is_some_and(|(a, b)|
+                Self::nested_set_pure_rhs(a, depth + 1) && Self::nested_set_pure_rhs(b, depth + 1)),
             _ => false,
         }
     }
@@ -8411,8 +8413,11 @@ impl Parser {
             if depth >= 128 {
                 return Err(Diagnostic::new(e.pos, "E_NESTING", "named stage expression nesting limit"));
             }
+            let named_operation = e.integer_operation().is_some() && param != "Integer" && name != "Integer";
             match &mut e.kind {
                 ExprKind::Int(_) => Ok(()),
+                ExprKind::MethodCall(_, _, args) if named_operation => args.iter_mut()
+                    .try_for_each(|arg| closed(arg, param, name, hidden, depth + 1)),
                 ExprKind::Var(n) if n == param => Ok(()),
                 ExprKind::Unary(UnOp::Neg | UnOp::Plus, inner) =>
                     closed(inner, param, name, hidden, depth + 1),

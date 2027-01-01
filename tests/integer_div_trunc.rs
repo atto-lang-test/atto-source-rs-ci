@@ -104,3 +104,35 @@ fn operands_arity_and_shadowing_fail_closed() {
     }
     assert_ne!(code("pub fnc main(): int { return Integer.div_floor(7, 2); }"), "COMPILED");
 }
+
+/// This profile has no floating point, so it refuses `/` on two ints.
+#[test]
+fn overflow_recovery_profile_uses_the_named_operation() {
+    let source = |e: &str| {
+        format!("fnc q(int a, int b): int {{ try {{ return {e}; }} catch (e) {{ if e is type DivisionByZeroError {{ return -9; }} else {{ throw e; }} fi }} finally {{ }} }} pub fnc main(): int {{ return q(7, 2); }}")
+    };
+    compile(&source("Integer.div_trunc(a, b)")).expect("named division");
+    assert_eq!(compile(&source("a / b")).unwrap_err().code, "E_INT_DIVISION");
+    assert!(compile(&source("Integer.rem(a, b)")).is_err());
+}
+
+#[test]
+fn struct_constructors_type_both_divisions() {
+    let source = |e: &str| {
+        format!("define struct Half {{int value;}} with {{constructor(int n){{self.value={e};}}}} pub fnc main():int{{const Half h=Half::make(84);return h.value;}}")
+    };
+    compile(&source("n")).expect("the program without a division");
+    compile(&source("Integer.div_trunc(n, 2)")).expect("named division");
+    assert!(compile(&source("n / 2")).is_err(), "a double does not fit the int field");
+}
+
+/// Restricted expression checks that admitted `/` admit the named operation.
+#[test]
+fn nested_set_and_named_stages_admit_the_named_operation() {
+    for source in [
+        "pub fnc main(): int { let int n = 84; val int m = (set n <- Integer.div_trunc(n, 2)) + 0; return m; }",
+        "pub fnc main(): int { return 84 |> fnc half(int n): int { return Integer.div_trunc(n, 2); }; }",
+    ] {
+        if let Err(e) = compile(source) { panic!("{source}: {e}"); }
+    }
+}

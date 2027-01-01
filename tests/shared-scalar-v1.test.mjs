@@ -65,7 +65,7 @@ const CASES = Object.freeze([
     "kind": "reject",
     "value": null,
     "sha1": "74d97f3fc4cb6e0765dbf5ef378e52d90cd7187b",
-    "source": "pub fnc main(): int { return Integer.div_trunc(3, 2); }\n"
+    "source": "pub fnc main(): int { return 3 / 2; }\n"
   },
   {
     "id": "reject.actor",

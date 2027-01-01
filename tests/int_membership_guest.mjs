@@ -58,7 +58,7 @@ const fail = [
   'const Pattern p = on 1; fnc f(Pattern x): int { return 42; } pub fnc main(): int { return f(p); }',
   'const Pattern[] z = [on 1,on 2]; '+program('2','in z -> 42, on 2 -> 0, on _ -> 0'),
   // A guard is still statically checked even when its pattern cannot match.
-  program('7','in [0,1,2] when (1 / 0) eq 1 -> 0, on _ -> 42'),
+  program('7','in [0,1,2] when Integer.div_trunc(1, 0) eq 1 -> 0, on _ -> 42'),
   program('2','in [2,2] -> 42, on _ -> 0'),
   program('7','is in [int,int] -> 42'),
   program('7','is in [string,String] -> 42'),
@@ -156,7 +156,7 @@ pass.push(...[
   opt+'pub fnc main(): int { let result = 0; match value() over Some(n) when n eq 42 -> { result = n; } Some(n) when n > 0 -> { result = 99; } Some() -> { result = 1; } None -> { result = 2; } end return result; }'
 ]);
 fail.push(...[
-  none+program('value()','Some(n) when (1 / n) eq 1 -> 0, Some() -> 1, None -> 42'),
+  none+program('value()','Some(n) when Integer.div_trunc(1, n) eq 1 -> 0, Some() -> 1, None -> 42'),
   opt+program('value()','Some() -> n, None -> 0'),
   opt+program('value()','Some(_) -> _ , None -> 0'),
   opt+program('value()','Some(n) when n > 0 -> n, None -> 0'),

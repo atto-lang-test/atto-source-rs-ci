@@ -19,7 +19,7 @@ const negatives=[
  'pub fnc main():int{return Integer.div_trunc(42, 9223372036854775807*2);}',
  'fnc d():int{return 2;} pub fnc main():int{return Integer.div_trunc(42, d());}',
  'fnc calc(int n):int{return Integer.div_trunc(42, n);} pub fnc main():int{return calc(2);}',
- 'pub fnc main():int{return 42/('+Array(34).fill('1').join('+')+');}',
+ 'pub fnc main():int{return Integer.div_trunc(42, '+Array(34).fill('1').join('+')+');}',
 ];
 for(const [source,expected] of [...positives,...negatives.map(s=>[s,null])]){
  const dir=mkdtempSync(join(tmpdir(),'atto-div-proof-'));

@@ -90,6 +90,13 @@ fn member_expr(e: &Expr, params: &Slots, fields: &Slots) -> R<Expr> {
         ExprKind::Ternary(c, a, b) => ExprKind::Ternary(
             Box::new(member_expr(c, params, fields)?), Box::new(member_expr(a, params, fields)?),
             Box::new(member_expr(b, params, fields)?)),
+        // A parameter named Integer shadows the intrinsic.
+        ExprKind::MethodCall(base, name, _) if e.integer_operation().is_some()
+            && !params.contains_key("Integer") => {
+            let (a, b) = e.integer_operation().unwrap();
+            ExprKind::MethodCall(base.clone(), name.clone(),
+                vec![member_expr(a, params, fields)?, member_expr(b, params, fields)?])
+        }
         _ => return Err(denied(pos, "attached member requires a closed scalar expression")),
     };
     Ok(Expr { kind, pos })

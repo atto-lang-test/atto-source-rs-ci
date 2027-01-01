@@ -89,7 +89,7 @@ assert.deepEqual(evaluate(module, ['3, 3', '2, 3', '4, 3', '0, 0'].map(args => `
   [true, false, false, false]);
 
 // Control: a module that drops one digest bit per word must miss a vector.
-const broken = module.replace('(w / 256) & 255', '(w / 256) & 127');
+const broken = module.replace('Integer.div_trunc(w, 256) & 255', 'Integer.div_trunc(w, 256) & 127');
 assert.notEqual(broken, module);
 assert.ok(firstMismatch(broken, cases), 'a broken module must be detected');
 

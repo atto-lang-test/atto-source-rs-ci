@@ -948,6 +948,28 @@ fn a_task_starter_keeps_ordinary_control_flow_and_scalar_results() {
 }
 
 #[test]
+fn every_admitted_call_form_of_a_task_starter_waits_for_its_result() {
+    let fire = "fnc fire(int n): int { do task { stdio.println(n); }; return n; }
+        fnc start(int n): Future<int> { return task { return n; }; }
+        fnc other(int x): int { return x + 41; }
+        fnc hidden(fnc(int) => int fire): int { return fire(1); }\n";
+    for (body, out) in [
+        ("return fire::call(42);", "42\\n"),
+        ("return 42 |> fire;", "42\\n"),
+        ("let int s = 1; s += fire(41); return s;", "41\\n"),
+        ("let int i = 0; while fire(i) < 2 do i = i + 1; done return i + 40;", "0\\n1\\n2\\n"),
+        ("val f = start(42); return fire(await f);", "42\\n"),
+        // The value is printed before the detached task runs.
+        ("stdio.println(fire(7) + 1); return 42;", "8\\n7\\n"),
+        // A parameter hides the function of the same name.
+        ("return hidden(other);", ""),
+    ] {
+        let got = run(&format!("{fire}pub susp fnc main(): int {{ {body} }}"));
+        assert_eq!(got, format!(r#"{{"value":"42","stdout":"{out}","now":0}}"#), "{body}");
+    }
+}
+
+#[test]
 fn a_task_starter_may_not_wait_and_hidden_waits_are_refused() {
     let start = "fnc start(int n): Future<int> { return task { return n; }; }\n";
     let fire = "fnc fire(int n): int { do task { stdio.println(n); }; return n; }\nfnc side(): int { stdio.println(0); return 1; }\n";

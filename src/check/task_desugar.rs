@@ -1103,7 +1103,7 @@ mod capture_shadow_tests {
     #[test]
     fn disjoint_local_names_preserve_transitive_capture() {
         let source = "pub susp fnc main(): int { val x=21; val t=task { val u=task { val y=x; return y; }; return await u; }; return await t; }";
-        let lowered = desugar(&parsed(source)).unwrap();
+        let (lowered, _) = desugar(&parsed(source)).unwrap();
         let captures: Vec<_> = lowered.funcs.iter().filter(|f| f.name.contains("__task"))
             .map(|f| f.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()).collect();
         assert_eq!(captures, vec![vec!["x"], vec!["x"]]);

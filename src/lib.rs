@@ -196,6 +196,8 @@ pub mod layout_plan;
 /// Verified source-graph imports and canonical module identities.
 pub mod linked_symbols;
 pub mod linker;
+pub mod package_graph;
+mod package_imports;
 pub mod package_resolver;
 pub mod project_root_import;
 mod verified_quantities;

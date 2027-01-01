@@ -1022,8 +1022,9 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // Refuse namespace source with no public callable, or any non-function
         // declaration. The established module lowering validates functions,
         // visibility, private helpers and safe, braced source bodies.
-        let _source_tokens = body_tokens(&hdr)?;
-        let any_public = top_level_declarations(&hdr.body)?.values().any(|(_, public)| *public);
+        let here = |d: Diagnostic| d.in_file(dependency.path);
+        let _source_tokens = body_tokens(&hdr).map_err(here)?;
+        let any_public = top_level_declarations(&hdr.body).map_err(here)?.values().any(|(_, public)| *public);
         if !any_public {
             return Err(err(imp.pos, "E_VISIBILITY",
                 "imported namespace must explicitly publish a function or class"));
@@ -1043,9 +1044,9 @@ fn imported_module(imp: &Import, dependency: &LinkUnit<'_>, entry_package: &str)
         // hidden bindings of this file's own imports.
         let bridge = Header { namespace: None, explicit_namespace: false, imports: Vec::new(), selected: Vec::new(),
             extensions: Vec::new(), braced: Vec::new(), body: bridged };
-        return linked_module(&synthetic_import, &bridge, &hdr.imports, dependency, entry_package);
+        return linked_module(&synthetic_import, &bridge, 1, &hdr.imports, dependency, entry_package);
     }
-    linked_module(imp, &hdr, &hdr.imports, dependency, entry_package)
+    linked_module(imp, &hdr, 0, &hdr.imports, dependency, entry_package)
 }
 
 /// Spell `Import.Class` type names as one identifier. The class itself lives in
@@ -1072,7 +1073,14 @@ fn name_imported_types(tokens: Vec<Token>, imports: &[Import]) -> Vec<Token> {
     out
 }
 
-fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+/// `added` lines stand before the file's own text in `hdr.body`.
+fn linked_module(imp: &Import, hdr: &Header, added: u32, imports: &[Import], dependency: &LinkUnit<'_>, entry_package: &str) -> R<String> {
+    // An error in the imported text belongs to that file. One about the import
+    // itself has `imp.pos`, which the caller places in the importing file.
+    let here = |mut d: Diagnostic| {
+        if d.pos.line > added { d.pos.line -= added; }
+        d.in_file(dependency.path)
+    };
     // Cache only source-local facts. Package identity belongs to the current
     // import edge, so always recheck it, even on an exact body hit.
     if let Some((source, public)) = unit_memo::module(&hdr.body, &imp.name) {
@@ -1083,10 +1091,10 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
     // Each import edge was validated against the whole graph before this
     // function is called. Module imports in the header are not declarations
     // and are erased before local parsing; no transitive runtime authority.
-    let tokens = body_tokens(hdr)?;
+    let tokens = body_tokens(hdr).map_err(here)?;
     // Only a real, file-owned module declaration may satisfy an import.
-    let mut visible = visibility_lower::lower(tokens.clone())?;
-    let lowered = module_lower::lower_with_manifest(visible.tokens)?;
+    let mut visible = visibility_lower::lower(tokens.clone()).map_err(here)?;
+    let lowered = module_lower::lower_with_manifest(visible.tokens).map_err(here)?;
     if lowered.modules.len() != 1 || lowered.modules[0].name != imp.name {
         return Err(err(
             imp.pos,
@@ -1094,7 +1102,7 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
             format!("import '{}' does not match exactly one declared module in its source", imp.name),
         ));
     }
-    let parsed = parser::Parser::new(name_imported_types(lowered.tokens, imports)).parse_program()?;
+    let parsed = parser::Parser::new(name_imported_types(lowered.tokens, imports)).parse_program().map_err(here)?;
     // Module-owned classes are flattened with the module prefix; any other
     // top-level class would be ambient authority outside the import.
     if parsed.classes.iter().any(|c| !c.name.starts_with("__atto_internal_module_"))
@@ -1115,7 +1123,7 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
             "imported module source cannot expose unrelated file-level symbols",
         ));
     }
-    visibility_lower::resolve_exports_with_modules(&mut visible.exports, &parsed, &lowered.modules)?;
+    visibility_lower::resolve_exports_with_modules(&mut visible.exports, &parsed, &lowered.modules).map_err(here)?;
     let module = &lowered.modules[0];
     let allowed = visible.exports.iter().find(|e| e.name == imp.name);
     // A module that is neither `pub` nor exported belongs to its package, like
@@ -1129,17 +1137,17 @@ fn linked_module(imp: &Import, hdr: &Header, imports: &[Import], dependency: &Li
     let mut i = 0;
     while i < tokens.len() {
         if word(&tokens, i, "export") {
-            let (_, next) = visibility_lower::parse_export_directive(&tokens, i)?;
+            let (_, next) = visibility_lower::parse_export_directive(&tokens, i).map_err(here)?;
             spans.push(span(&hdr.body, &tokens, i, next - 1)?);
             i = next;
             continue;
         }
         if word(&tokens, i, "internal") || word(&tokens, i, "external") || word(&tokens, i, "protected") {
-            return Err(err(
+            return Err(here(err(
                 tokens[i].pos,
                 "E_UNSUPPORTED",
                 "imported module cannot contain unresolved local/foreign/protected modifiers",
-            ));
+            )));
         }
         // An imported inline-public module is made file-local in the
         // combined guest, so it cannot become an accidental re-export.
@@ -1168,7 +1176,20 @@ pub(crate) fn import_paths(source: &str, file: &str) -> R<Vec<String>> {
 /// emitted. Postorder ensures that imported declarations precede their users.
 /// Every edge checks visibility against its immediate *consumer's* package,
 /// never against a globally trusted entry-package string.
+/// Visit a file and what it imports. An error names the file it is in.
 fn visit<'a>(
+    path: &'a str,
+    files: &BTreeMap<&'a str, &'a LinkUnit<'a>>,
+    states: &mut BTreeMap<&'a str, u8>,
+    providers: &mut BTreeMap<&'a str, String>,
+    ordered: &mut Vec<(String, String)>,
+    edges: &mut usize,
+    entry: &'a str,
+) -> R<()> {
+    visit_file(path, files, states, providers, ordered, edges, entry).map_err(|d| d.in_file(path))
+}
+
+fn visit_file<'a>(
     path: &'a str,
     files: &BTreeMap<&'a str, &'a LinkUnit<'a>>,
     states: &mut BTreeMap<&'a str, u8>,
@@ -1186,9 +1207,9 @@ fn visit<'a>(
         .get(path)
         .ok_or_else(|| err(Pos::default(), "E_UNBOUND", format!("missing source file '{path}'")))?;
     states.insert(path, 1);
-    let hdr = header_bound(unit.source, path, files).map_err(|d| d.in_file(path))?;
-    check_selections(&hdr, files).map_err(|d| d.in_file(path))?;
-    check_extension_scope(&hdr).map_err(|d| d.in_file(path))?;
+    let hdr = header_bound(unit.source, path, files)?;
+    check_selections(&hdr, files)?;
+    check_extension_scope(&hdr)?;
     // A file may import different file-local modules, but this executable
     // profile permits exactly one module declaration per imported source.
     let provider = if path != entry {
@@ -1218,17 +1239,17 @@ fn visit<'a>(
     for imp in &hdr.imports {
         *edges += 1;
         if *edges > MAX_UNITS * MAX_IMPORTS {
-            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded").in_file(path));
+            return Err(err(imp.pos, "E_SOURCE_LIMIT", "module import graph edge budget exceeded"));
         }
         if imp.path == path {
-            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself").in_file(path));
+            return Err(err(imp.pos, "E_IMPORT_CYCLE", "module cannot import itself"));
         }
         let dep = files
             .get(imp.path.as_str())
-            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)).in_file(path))?;
+            .ok_or_else(|| err(imp.pos, "E_UNBOUND", format!("missing imported source '{}'", imp.path)))?;
         // Module visibility and real ownership must be checked on every
         // edge, even when another parent already traversed this dependency.
-        imported_module(imp, dep, unit.package).map_err(|d| d.in_file(path))?;
+        imported_module(imp, dep, unit.package)?;
         visit(dep.path, files, states, providers, ordered, edges, entry)?;
     }
     states.insert(path, 2);

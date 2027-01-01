@@ -203,6 +203,9 @@ place('in a second file of the package', 'app/src/more.atto: 2:30', { ...app('im
 place('in an import', 'app/src/main.atto: 2:1', app("// one\nimport ftp from pkg '@acme.bar.baz';\npub fnc main(): int { return 1; }\n"));
 place('in an import of a dependency', '@acme.bar.baz/src/lib.atto: 1:1', app("import default as baz from pkg '@acme.bar.baz';\npub fnc main(): int { return baz.version(); }\n", { 'baz/src/lib.atto': "import http from pkg '@acme.no.where';\npub fnc version(): int { return 1; }\n" }));
 place('a private function', 'app/src/main.atto: 1:1', app("import fnc secret from pkg '@acme.bar.baz';\npub fnc main(): int { return secret(); }\n"));
+const broken = '  *gen one(): Generator<int> { yield 1; }\n  pub fnc two(): int { return 2; }\n';
+place('in a namespace that cannot be a module', 'app/src/more.atto: 2:3', { ...app('import * as more from "./more.atto";\npub fnc main(): int { return more.two(); }\n'), 'app/src/more.atto': 'use namespace more;\n' + broken });
+place('in a module that cannot be read', 'app/src/more.atto: 3:3', { ...app('import module More from "./more.atto";\npub fnc main(): int { return More.two(); }\n'), 'app/src/more.atto': '// one\ndefine pub module More as\n' + broken + 'end\n' });
 place('in a manifest', 'app/.atto.pkg.toml: 1:1', app('pub fnc main(): int { return 1; }\n', { 'app/.atto.pkg.toml': manifest({ name: '@acme.bar.app', dependencies: { '@acme.bar.baz': { path: '../gone' } } }) }));
 
 const run = (c, index) => new Promise((done) => {

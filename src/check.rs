@@ -2455,6 +2455,9 @@ fn check_lowered(p: &Program, bodies: &crate::project_body_origin::Bodies,
             } else if let Some(pos) = return_origin {
                 *origin = Some((f.name.clone(), pos, false));
             }
+        }).map_err(|d| match bodies.get(&f.name).and_then(|(file, _, _)| file.to_str()) {
+            Some(file) => d.in_file(file),
+            None => d,
         })?;
         // Apply the supplied-None default in the callee, before user code.
         // Omitted inputs already carry their omission default and never cascade.
